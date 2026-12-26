@@ -45,6 +45,8 @@ const GATE_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps", "access
 const KEEP_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps"];
 /** Names the Access objects the gate owns, so a run that lost its state finds them again; one pair per hostname in an account. */
 const CERT_NAME = "clp-addons panel gate";
+/** Cloudflare's states of an origin-pull certificate, or its use, that is on its way out. */
+const GONE = /^(?:pending_deletion|deleted|deletion_timed_out)$/;
 const markerFor = (hostname: string) => `CloudPanel ${hostname} (clp-addons panel gate)`;
 const PANEL_ROLES = ["ROLE_ADMIN", "ROLE_SITE_MANAGER", "ROLE_USER"];
 const EMAIL_RE = /^[^\s@"<>]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$/;
@@ -1061,10 +1063,13 @@ export async function setPanelGate(
   return withNginxLocks(paths, "panel gate", () => switchGate(paths, level, confirm, seen, followers, options));
 }
 
-/** Whether the addon made that certificate, for a gate whose state was lost. */
-async function madeHere(api: CloudflareApi, zoneId: string, certId: string): Promise<boolean> {
-  const pem = (await api.hostnameCertificates(zoneId)).find((entry) => entry.id === certId)?.certificate ?? "";
-  try { return new X509Certificate(pem).subject === `CN=${CERT_NAME}`; } catch { return false; }
+/** Whether someone else's certificate is in use for the hostname. One of the addon's own can be left when a gate's state was lost, or one Cloudflare no longer has. */
+async function foreignCertificate(api: CloudflareApi, zoneId: string, hostname: string, ownId: string | undefined): Promise<boolean> {
+  const auth = await api.hostnameAuth(zoneId, hostname);
+  if (!auth?.certId || auth.enabled === null || auth.certId === ownId || GONE.test(auth.status) || GONE.test(auth.certStatus)) return false;
+  const found = (await api.hostnameCertificates(zoneId)).find((entry) => entry.id === auth.certId);
+  if (!found) return false;
+  try { return new X509Certificate(found.certificate).subject !== `CN=${CERT_NAME}`; } catch { return true; }
 }
 
 async function switchGate(
@@ -1080,8 +1085,7 @@ async function switchGate(
   const hostname = found.hostname!;
   if (current === "domain" && state.domain !== hostname) refuseWithoutStepUp(options);
   const { api, zone } = found.found!;
-  const auth = await api.hostnameAuth(zone.id, hostname);
-  if (auth?.certId && auth.enabled !== null && auth.certId !== state.certId && !await madeHere(api, zone.id, auth.certId)) {
+  if (await foreignCertificate(api, zone.id, hostname, state.certId)) {
     failAction(`${hostname} already has an origin-pull certificate of its own in Cloudflare, which Cloudflare Access would replace. Remove it from the hostname first, if nothing else needs it.`);
   }
   const review = accessReview(state, hostname, found.emails, found.notes, followers);

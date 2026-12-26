@@ -1161,6 +1161,22 @@ describe("keeping it and turning it off", () => {
     expect(b.cf.writes()).toEqual([]);
     expect([...b.cf.originHosts.values()]).toEqual([own]);
 
+    // Nor does one Cloudflare is done with stand in the way.
+    for (const over of [{ status: "pending_deletion" }, { cert_id: crypto.randomUUID() }]) {
+      const gone = box();
+      const cert = crypto.randomUUID();
+      gone.cf.originCerts.set(cert, { id: cert, zone: gone.zoneId, certificate: "someone else's" } as never);
+      const answer = { hostname: HOST, cert_id: cert, enabled: false, status: "active", cert_status: "active", ...over };
+      const real = gone.options.fetch!;
+      let reads = 0;
+      gone.options.fetch = (async (input: never, init?: RequestInit) => {
+        const url = String((input as Request).url ?? input);
+        if ((init?.method ?? "GET") === "GET" && url.endsWith(`/hostnames/${HOST}`) && reads++ < 2) return Response.json({ success: true, errors: [], result: answer });
+        return real(input, init!);
+      }) as typeof real;
+      expect((await turnOn(gone)).reply).toMatchObject({ notice: expect.stringContaining("is on") });
+    }
+
     // One of ours, from a gate whose state was lost, is.
     const lost = box();
     await turnOn(lost);

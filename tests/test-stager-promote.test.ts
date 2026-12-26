@@ -504,6 +504,21 @@ test("an upload that reaches the new release before the live site's own are move
       expect(read("wp-content/uploads/a.jpg")).toBe("a");
       expect(read("wp-content/uploads/visitor.jpg")).toBe("visitor");
     });
+
+    // A folder that is a link on the live site does not fit into the one just made there, and must not undo the promote.
+    const other = join(root, "linked");
+    mkdirSync(join(other, "elsewhere"), { recursive: true });
+    withRunuser(other, () => {
+      const { ctx, read } = assembled(other);
+      writeFileSync(join(other, "elsewhere/old.jpg"), "old");
+      symlinkSync(join(other, "elsewhere"), join(ctx.dstRoot, "wp-content/uploads/2026"));
+      mkdirSync(join(ctx.stageRoot, "wp-content/uploads/2026"), { recursive: true });
+      writeFileSync(join(ctx.stageRoot, "wp-content/uploads/2026/visitor.jpg"), "visitor");
+      switchOver(ctx, same(UPLOADS));
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(read("wp-content/uploads/2026/old.jpg")).toBe("old");
+      expect(read("wp-content/uploads.~1~/2026/visitor.jpg")).toBe("visitor");
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

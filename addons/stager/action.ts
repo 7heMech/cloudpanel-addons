@@ -2464,10 +2464,9 @@ function movePreserved(origin: string, destination: string, user: string): "abse
 /** Moves what the live site owns onto a release that is live already, with what the site got there since beside it. */
 function mergePreserved(from: string, to: string, user: string): "absent" | "moved" | "failed" {
   if (!pathExists(from) || !pathExists(to)) return movePreserved(from, to, user);
-  if (isDirectory(from, true) && isDirectory(to, true)) {
-    return asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok ? movePreserved(from, to, user) : "failed";
-  }
-  // One of them is a link, so what the site made there is kept beside it.
+  if (isDirectory(from, true) && isDirectory(to, true)
+    && asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) return movePreserved(from, to, user);
+  // They do not fit into each other, as where one is a link, so what the site made there is kept beside it.
   return asSiteUser(user, "mv", ["-T", "--backup=numbered", "--", from, to]).ok ? "moved" : "failed";
 }
 

@@ -264,13 +264,21 @@ export function redirectAction(rule: Pick<CfRule, "action" | "action_parameters"
   return concat ? { target: concat[1]!, status, keepPath: true, keepQuery } : null;
 }
 
+/** Whether a rule leaves the visitor's query to Cloudflare, which puts it in place of the target's own. */
+export function losesTargetQuery(rule: Pick<CfRule, "action" | "action_parameters">): boolean {
+  const action = redirectAction(rule);
+  return !!action && !action.keepPath && action.keepQuery && action.target.includes("?") && preservesQuery(rule);
+}
+
+function preservesQuery(rule: Pick<CfRule, "action_parameters">): boolean {
+  return (rule.action_parameters as { from_value?: { preserve_query_string?: unknown } } | undefined)?.from_value?.preserve_query_string === true;
+}
+
 function sameRule(current: CfRule, wanted: RuleWrite): boolean {
   const action = redirectAction(current);
   const want = redirectAction(wanted)!;
-  const byCloudflare = (rule: Pick<CfRule, "action_parameters">) =>
-    (rule.action_parameters as { from_value?: { preserve_query_string?: unknown } } | undefined)?.from_value?.preserve_query_string === true;
   return current.enabled && normalised(current.expression) === wanted.expression
-    && action !== null && JSON.stringify(action) === JSON.stringify(want) && byCloudflare(current) === byCloudflare(wanted);
+    && action !== null && JSON.stringify(action) === JSON.stringify(want) && preservesQuery(current) === preservesQuery(wanted);
 }
 
 export type RedirectRuleState =

@@ -546,6 +546,8 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
 
     // As every version before this wrote it.
     rule().action_parameters = { from_value: { status_code: 301, target_url: { value: target }, preserve_query_string: true } };
+    const review = await env.act("save-redirect", found("shop-old.example", `${target}er`, false));
+    expect(review.review!.sites[0]!.changes).toMatchObject([{ action: "update", before: expect.stringContaining("loses the target's own query") }]);
     await env.act("check");
     expect(rule().action_parameters).toEqual(wanted);
   });

@@ -23,7 +23,7 @@ import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
 import type { Policy, Redirect } from "./model";
 import {
   describeRedirect, foundRedirect, isOurRedirectRef, PLACEHOLDER, REDIRECT_PHASE, redirectAction, redirectHosts,
-  redirectRuleState, standInHosts, wantedRedirectRule, type FoundRedirect,
+  losesTargetQuery, redirectRuleState, standInHosts, wantedRedirectRule, type FoundRedirect,
 } from "./rules";
 import type { StandIns } from "./stand-in";
 
@@ -737,6 +737,7 @@ export class RedirectsRun {
         const before = [
           action ? describeRedirect(action) : found.rule.expression,
           / and not starts_with\(http\.request\.uri\.path, "\/\.well-known\/acme-challenge\/"\)\s*$/.test(found.rule.expression) && "except Let's Encrypt checks",
+          losesTargetQuery(found.rule) && "loses the target's own query",
           !found.rule.enabled && "disabled",
           !isOurRedirectRef(found.rule.ref, redirect.source) && "another tool's rule, taken over in place",
         ].filter(Boolean).join(" · ");
@@ -889,13 +890,14 @@ export class RedirectsRun {
     state.ruleset = updated;
     state.rulesetLoaded = true;
     const action = found.state === "update" ? redirectAction(found.rule) : null;
+    const lost = found.state === "update" && losesTargetQuery(found.rule) ? " · loses the target's own query" : "";
     this.logged(
       [redirect.source],
       state.ref.zone.name,
       found.state,
       "Cloudflare redirect rule",
       `${hosts.join(" and ")}: ${describeRedirect(redirect)}`,
-      action ? describeRedirect(action) : undefined,
+      action ? `${describeRedirect(action)}${lost}` : undefined,
     );
   }
 
