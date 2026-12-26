@@ -34,6 +34,8 @@
 .key-block pre { max-height: 140px; }
 .key-block .actions { margin-top: 12px; }
 .git-webhook-setup > .copy-block { margin-top: 12px; }
+.copy-block:has(> .git-webhook-rotate) > pre { padding-right: 84px; }
+.git-webhook-rotate { position: absolute; top: 4px; right: 42px; padding: 6px 9px; }
 .git-fleet .toolbar { flex-wrap: wrap; }
 .git-card-branch { display: none; }
 .git-fleet .site-cell { min-width: 170px; }
