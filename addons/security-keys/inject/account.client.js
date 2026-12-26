@@ -26,6 +26,7 @@ if (card) {
     syncedPasskeys = data.syncedPasskeys;
     card.querySelector(".clp-sk-unsupported").hidden = usable || !data.canAdd;
     card.querySelector(".clp-sk-off").hidden = data.canAdd;
+    card.querySelector(".clp-sk-removable").hidden = !data.keys.length;
     card.querySelector(".clp-sk-hardware").hidden = !usable || !data.canAdd || data.syncedPasskeys;
     form.hidden = !usable || !data.canAdd;
   };
@@ -35,6 +36,7 @@ if (card) {
     var keys = data.keys;
     list.textContent = "";
     if (!keys.length) {
+      if (!data.canAdd) return;
       var none = document.createElement("p");
       none.className = "clp-sk-none";
       none.textContent = "No security keys yet.";

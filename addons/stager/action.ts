@@ -2319,12 +2319,11 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (!stepUp.ok) failJob(ctx, stepUp.reason);
       const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`);
       ctx.notes.push(
-        `the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s); that is everything the export contained, so check it against ${ctx.source} rather than against what you expect`,
-        `the clone's PUBLIC_ORIGIN is https://${ctx.target}, but absolute links typed into a page still name ${ctx.source}; the bundle carries content, not a URL rewrite`,
-        `integration secrets such as API keys and TOTP seeds are encrypted under ${ctx.source}'s own key and are deliberately absent from the bundle; re-enter them on the clone`,
-        `publish the clone in its own admin before using it: the site bundle carries content, not the runtime assets a publish produces, so /_instatic/assets/* on ${ctx.target} will 404 until it has been published once`,
-        `plugins are not part of the site bundle, so any plugin installed on ${ctx.source} has to be installed again on the clone`,
-        `the export contains only the rows the account you signed in as may see: without the content.manage capability Instatic exports that account's own rows and still answers 200, so compare the clone's pages against ${ctx.source}'s before trusting it`,
+        `Publish ${ctx.target} once in its own admin before using it. Until then /_instatic/assets/* answers 404.`,
+        `Compare its pages with ${ctx.source}'s. The import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s), but an account without the content.manage capability exports only its own rows, with no error.`,
+        "Enter integration secrets such as API keys and TOTP seeds again. They were not copied.",
+        `Install ${ctx.source}'s plugins again. They were not copied.`,
+        `Absolute links typed into a page still name ${ctx.source}.`,
       );
     }
 
@@ -2739,12 +2738,16 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
     ctx.notes.push(`${ctx.target} had neither a wp-config.php nor a .env of its own, so the promoted release has none either; if the application needs one, write it with the live database's credentials`);
   }
 
-  ctx.notes.push(`the live database was not touched: it holds what ${ctx.target}'s own visitors created since the staging copy was taken, and no part of a promote can tell that apart from a stale row`);
-  ctx.notes.push(`absolute URLs written into the live database still name whatever was there before; a promote moves files, not database content`);
+  noteDatabase(ctx);
+}
+
+/** A site without a CloudPanel database may keep one in the files that were replaced. */
+export function noteDatabase(ctx: PromoteContext): void {
   if (ctx.dbBackup) {
-    ctx.notes.push(`a dump of the live database was taken before the switch and is kept with this job for ${JOB_RETENTION_DAYS} days`);
+    ctx.notes.push(`The live database was not changed, so content edited in ${ctx.source}'s database is not on ${ctx.target}.`);
+  } else if (ctx.siteType === "php") {
+    ctx.notes.push(`CloudPanel lists no database for ${ctx.target}, so none was dumped. An SQLite database in its files was replaced with them, and is now only in the replaced files.`);
   }
-  ctx.notes.push(`${ctx.prevRoot} holds the document root that was replaced, for ${JOB_RETENTION_DAYS} days; it still has ${ctx.target}'s own configuration files, which were copied onto the new release${ctx.movedPreserved.length ? `, but not ${ctx.movedPreserved.map(({ from }) => from).join(" or ")}, which ${ctx.movedPreserved.length === 1 ? "was" : "were"} moved` : ""}`);
 }
 
 export function copyPreserved(ctx: PromoteContext, copied: PreservedPlace[]): void {
@@ -2844,11 +2847,9 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
 
   const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`);
   ctx.notes.push(
-    `the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s)`,
-    `the import replaced ${ctx.target}'s content: anything written on the live instance since the staging copy was taken is gone, and ${backup} is the copy taken just before it`,
-    `publish ${ctx.target} in its own admin before trusting it: the site bundle carries content, not the runtime assets a publish produces`,
-    `integration secrets such as API keys and TOTP seeds are encrypted under each instance's own key and are not part of a bundle, so ${ctx.target} keeps the ones it already had`,
-    `plugins are not part of the site bundle, so a plugin installed on ${ctx.source} has to be installed again on ${ctx.target}`,
+    `Publish ${ctx.target} once in its own admin before trusting it. The import brings no runtime assets.`,
+    `The import replaced ${ctx.target}'s content with ${tables} table(s), ${rows} row(s) and ${media} media file(s). Anything written there since the staging copy was taken is only in the content export kept with this job.`,
+    `Plugins and integration secrets are not copied. ${ctx.target} keeps its own, so install there any plugin you added on ${ctx.source}.`,
   );
 }
 

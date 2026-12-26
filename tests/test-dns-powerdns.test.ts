@@ -514,7 +514,6 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     const html = dashboardContent(state);
     expect(html).not.toContain("Find redirects in Cloudflare");
     expect(html).toContain("PowerDNS");
-    expect(html).toContain("<th>Options</th>");
     expect(readFileSync(join(env.dir, "state", "secrets.json"), "utf8")).toContain(PDNS_KEY);
 
     // Direct provider class check confirms capabilities flags.

@@ -39,7 +39,7 @@ import { present } from "../../lib/trusted-file";
 import { validateJob } from "../../lib/validate";
 import { GIT_VERBS } from "./verbs";
 
-const JOB_RETENTION_DAYS = 14;
+export const JOB_RETENTION_DAYS = 14;
 
 /** Bounds on the stored configuration; every one of these reaches a command line. */
 export const MAX_REMOTE_LENGTH = 512;

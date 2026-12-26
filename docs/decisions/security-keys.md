@@ -25,8 +25,9 @@ role is off and counts the synced passkeys it refuses, since both leave keys on
 file that silently do nothing. Search and a filter for keys unused in 90 days,
 synced passkeys, and keys that cannot sign in hide rows in the browser; every
 key is already on the page. A key works only at the address it was added on, so
-that address shows only when it differs from the one the panel is open on. Only
-synced passkeys are labelled; a key without a label stays on its device.
+that address shows only when it differs from the one the panel is open on: once
+above the table when every key shares it, otherwise on each key it is true of.
+Only synced passkeys are labelled; a key without a label stays on its device.
 
 A user's own card leaves out the key type, except to mark a synced passkey the
 panel no longer accepts, the one case where the type changes what a key can do.
@@ -86,10 +87,11 @@ so no make of key is preferred or refused.
 Each key is stored with the origin it was registered on. Sign-in requires the
 same origin in the client data and the SHA-256 of its hostname as the RP ID
 hash, so a key added on `panel.example.com:8443` does not work on another
-address of the same panel. Browsers refuse WebAuthn on an IP address and on a
-certificate error, and the action refuses to store an IP origin, so the panel
-needs a hostname with a valid certificate; both injected blocks say so instead
-of offering a button that cannot work. Setup declares `panel-hostname` as a
+address of the same panel, another port of the same name included. Browsers
+refuse WebAuthn on an IP address and on a certificate error, and the action
+refuses to store an IP origin, so the panel needs a hostname with a valid
+certificate; both injected blocks say so instead of offering a button that
+cannot work. Setup declares `panel-hostname` as a
 prerequisite for `passkeys`, warns when the browser is on port 8443 or an IP
 address while a custom domain exists, and unlocks enrollment automatically when
 the browser is already on a valid HTTPS hostname such as a Cloudflare Tunnel.
