@@ -11,7 +11,7 @@
    submit row, whose two buttons stay side by side. These rules carry a
    `body` in front for the same reason the header's do. */
 @media (max-width: 760px) {
-  body .new-site-container-fix { width: auto; max-width: 800px; }
+  body .new-site-container-fix { width: auto; max-width: 800px; padding: 0; }
   body .new-site-container .page-header .page-title h1 { font-size: 24px; }
   body .site-type-container { justify-content: center; }
   body .site-type-container .application,

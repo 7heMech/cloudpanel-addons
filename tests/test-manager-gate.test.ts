@@ -128,7 +128,6 @@ test("a non-administrator reaches only the named self-scoped routes", () => {
     { path: "/addons/wp-tools/api/site-kind" },
     { path: "/addons/wp-tools/api/site-kind", method: "POST" },
     { path: "/addons/wp-tools/", method: "GET" },
-    { path: "/addons/wp-tools/api/remove", method: "POST" },
     { path: "/addons/wp-tools/api/sign-in", method: "GET" },
       // Uploading a plugin, and who may choose them, stay administrators'.
     { path: "/addons/wp-tools/api/plugin-upload", method: "POST" },

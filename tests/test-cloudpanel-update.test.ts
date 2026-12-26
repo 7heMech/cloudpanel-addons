@@ -14,7 +14,7 @@ import { NGINX_MAINTENANCE_BLOCK, reconcileNginxMaintenance } from "../addons/ma
 import { applyClpctlGuard } from "../addons/system-tweaks/clpctl-guard";
 import { backupCompressionStatus, reconcileBackupCompression, DEFAULT_BACKUP_COMPRESSION } from "../addons/system-tweaks/backup-compression";
 import { baselineFiles, hasBaseline, readBaselineVersion, rebaselineVerdict } from "../lib/baseline";
-import { compareUpstream, conffileMd5, packageVersion, parseRange, readPanelVersion, unplacedPanelVersion, rangeFit, upstreamVersion } from "../lib/cloudpanel-version";
+import { compareUpstream, conffileMd5, owningPackage, packageVersion, parseRange, readPanelVersion, unplacedPanelVersion, rangeFit, upstreamVersion } from "../lib/cloudpanel-version";
 import { cmdStatus } from "../cli/status";
 import { holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -480,4 +480,27 @@ test("a version that changes while a file is read means dpkg may have been writi
   expect(reconcileNginxMaintenance({ ...m.paths, packageVersion: () => (settingsReads++ === 0 ? null : "1.26.3-4") })).toMatchObject({
     state: "upstream-changed", refusal: { reason: "busy" },
   });
+});
+
+test("the likely package is believed only when dpkg's own list gives it the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-dpkg-"));
+  const file = "/etc/nginx/global_settings";
+  const list = join(dir, "info", "nginx-common.list");
+  const asked: string[][] = [];
+  const owner = () => owningPackage(file, "nginx-common", (args) => { asked.push(args); return `other: ${file}\n`; }, dir);
+  try {
+    mkdirSync(join(dir, "info"));
+    expect(owner()).toBe("other");
+    writeFileSync(join(dir, "diversions"), "");
+    writeFileSync(list, `/etc/nginx\n${file}.bak\n`);
+    expect(owner()).toBe("other");
+    expect(asked).toEqual([["-S", file], ["-S", file]]);
+    writeFileSync(list, `/etc/nginx\n${file}\n`);
+    expect(owner()).toBe("nginx-common");
+    expect(asked).toHaveLength(2);
+    writeFileSync(join(dir, "diversions"), `${file}\n${file}.distrib\nlocal\n`);
+    expect(owner()).toBe("other");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
