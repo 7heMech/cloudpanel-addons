@@ -61,8 +61,10 @@ processes holding pipes or locks. Output caps at 64 KiB per stream and errors
 truncate to 500 sanitized characters. All Varnish routes stay admin-only.
 
 The page uses `.section-shell` to split Sites, New sites, and Settings, hiding
-unconfigured MainWP controls until a Dashboard is picked. Mutations repaint
-from `/api/dashboard`.
+unconfigured MainWP controls until a Dashboard is picked. Ticking sites only
+connects them to MainWP, so the checkboxes and connect buttons are left out
+while every site that can be connected is. Mutations repaint from
+`/api/dashboard`.
 
 A running job's progress sits in the section that starts it, below the
 control pressed: each policy's job under its setting on Settings, a batch

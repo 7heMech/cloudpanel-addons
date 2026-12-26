@@ -16,6 +16,7 @@ import {
   type EdgeOptions, type EdgeZoneStatus,
 } from "../addons/firewall/edge";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
+import { esc } from "../lib/app-http";
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
 import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, hexId, policy } from "./fixtures/dns-api";
@@ -1862,6 +1863,26 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       },
     });
     expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier · 245 more to read in the next checks</);
+    const zonesPage = (zones: EdgeZoneStatus[]) => dashboardView({
+      ...base,
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, log: [], zones,
+      },
+    });
+    const sorted = zonesPage(([
+      ["z.example", "synced"], ["y.example", "conflict"], ["b.example", "synced"], ["x.example", "needs_review"],
+      ["w.example", "pending"], ["c.example", "conflict"], ["v.example", "error"], ["a.example", "error"],
+    ] as const).map(([name, status]) => ({ ...zone(name, ""), status })));
+    expect([...sorted.matchAll(/data-zone-key="cf-1:([a-z])/g)].map((match) => match[1]).join("")).toBe("cxyavwbz");
+
+    const at = "2026-12-24T10:15:00.000Z";
+    const current = (change: Partial<EdgeZoneStatus>) => zonesPage([{ ...zone("one.example", at), ...change }]).match(/data-label="Current edge">(.*?)<\/td>/)![1];
+    expect(current({ current: { acmeRule: true } })).toBe(`<span class="hint">${esc("Rules: Let's Encrypt")}</span>`);
+    expect(current({ current: { acmeRule: false } })).toContain("No rules from these defaults");
+    expect(current({})).toContain("No rules from these defaults");
+    expect(current({ checkedAt: undefined })).toContain("Not read");
+    expect(current({ status: "error", error: "Cloudflare: refused" })).toContain("Not read");
     expect(partlyRead).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC\. Checks resume after that/);
     expect(midSetup).not.toContain("asked this server to wait");
     expect(() => new Function(CLIENT_JS)).not.toThrow();

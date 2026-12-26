@@ -234,15 +234,15 @@ test("only a successful manager update reloads its replaced script", async () =>
   }
 });
 
-test("each of our own pages is named by its tab, with the heading left to screen readers and no way back beside it", async () => {
+test("each of our own pages is named in the header, with the heading left to screen readers and no way back beside it", async () => {
   const pages = {
     "Addons": [page, "Addons"], "Setup": [setup, "Setup"], "Setup's error": [await setupErrorPage("no answer").text(), "Setup"],
     "Updates": [updates, "Updates"], "Access's error": [await accessErrorPage("no answer").text(), "Access"],
     "a preview from Access": [await accessPreviewPage("Preview", "", "").text(), "Access"],
   } as const;
-  for (const [name, [html, tab]] of Object.entries(pages)) {
-    const strip = /<nav class="clp-addon-tabs addons-tabs"[\s\S]*?<\/nav>/.exec(html)![0];
-    expect(strip.match(/aria-current="page">([^<]*)</)![1], name).toBe(tab);
+  for (const [name, [html, title]] of Object.entries(pages)) {
+    expect(/id="clp-addons-button"[^>]*>([^<]*)</.exec(html)![1], name).toBe(title);
+    expect(/id="clp-addons-menu"[\s\S]*?aria-current="page">([^<]*)</.exec(html)![1], name).toBe(title);
     expect(html, name).not.toInclude("Back to Addons");
     if (name !== "a preview from Access") expect(html.match(/<h1[^>]*>/g), name).toEqual(['<h1 class="visually-hidden">']);
   }
@@ -253,7 +253,7 @@ test("an unknown address is a page with a way back", async () => {
   expect(missing.status).toBe(404);
   const html = await missing.text();
   expect(html).toInclude("<h1>Page not found</h1>");
-  expect(html).toMatch(/<nav class="clp-addon-tabs addons-tabs"[^>]*><a class="clp-addon-nav-link" href="\/addons\/"/);
+  expect(html).toMatch(/id="clp-addons-menu" hidden><a href="\/addons\/"/);
 });
 
 describe("what the installed release changed", () => {

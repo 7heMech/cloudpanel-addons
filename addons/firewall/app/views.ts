@@ -9,6 +9,7 @@ import {
   CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { SSL_LABELS } from "../../../lib/cloudflare/edge";
+import { compareAscii } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { commandHtml, commandsHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import { waitClock } from "../../../lib/provider-http";
@@ -319,11 +320,13 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
     ...(info.current ? [] : ["Its rules differ from Cloudflare's list; the next repair puts them back."]),
     ...(info.on && info.open ? [`${info.open} ${words.on} and lets anyone in; the next repair takes it off.`] : []),
   ]);
-  const attached = [info.on && info.firewall ? esc(info.firewall) : "", info.open ? `${esc(info.open)} · open to anyone` : ""].filter(Boolean).join("<br>");
-  const others = view.others.length ? ` Also on it: ${view.others.map(esc).join(", ")}.` : "";
-  const rules = view.rules ? ` <span class="hz-fw-name">${esc(view.rules.name)}</span> keeps CloudPanel's Firewall rules open.` : "";
+  const fwName = (name: string) => `<span class="hz-fw-name">${esc(name)}</span>`;
+  const attached = [...(info.on && info.firewall ? [info.firewall] : []), ...view.others].map(fwName);
+  const others = attached.length ? ` On it: ${attached.join(", ")}.` : "";
+  const open = info.open && !info.on ? ` ${fwName(info.open)} keeps ports 80 and 443 open to anyone.` : "";
+  const rules = view.rules ? ` ${fwName(view.rules.name)} keeps CloudPanel's Firewall rules open.` : "";
   const panel = view.panel.open
-    ? ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>: <span class="hz-fw-name">${esc(view.panel.open)}</span> lets anyone reach it.`
+    ? ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>: ${fwName(view.panel.open)} lets anyone reach it.`
     : ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>.`;
   const drift = warnLines([
     ...(view.rules && !view.rules.current ? [`${view.rules.name} differs from CloudPanel's Firewall rules; the next repair puts them back.`] : []),
@@ -331,10 +334,10 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
   ]);
   return `${problems(provider, view)}
       <div class="pv-row">
-        <div><h3>${SITES_SWITCH}</h3><p class="hint">${SITES_SWITCH_HINT}</p>${attached ? `<p class="hint hz-fw-name">${attached}</p>` : ""}${notes}</div>
+        <div><h3>${SITES_SWITCH}</h3><p class="hint">${SITES_SWITCH_HINT}</p>${notes}</div>
         <label class="switch"><input id="${provider}-web" type="checkbox" aria-label="${SITES_SWITCH}" ${info.on ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloud(this, '${provider}')"><span></span></label>
       </div>
-      <div class="pv-status"><p class="hint">${where}${others}${rules}${panel}</p>${drift}</div>`;
+      <div class="pv-status"><p class="hint">${where}${others}${open}${rules}${panel}</p>${drift}</div>`;
 }
 
 /** A connected provider's card until it answers: the switch as last seen, which cannot be changed yet. */
@@ -426,11 +429,9 @@ function sitesAttention(state: FirewallPageState): "bad" | "warn" | undefined {
 function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): string {
   const line = state.problem
     ? `${badgeHtml("Unknown", "warn")} <span>${commandsHtml(state.problem)}</span>`
-    : state.enabled && state.applied
-      ? `${badgeHtml("On", "ok")} <span>Behind Cloudflare, sites see the visitor's IP.</span>`
-      : state.enabled
-        ? `${badgeHtml("Not applied", "warn")} <span>${RUN_REPAIR}</span>`
-        : `${badgeHtml("Off", "plain")} <span>Behind Cloudflare, sites see Cloudflare's or the tunnel's address.</span>`;
+    : state.enabled && !state.applied
+      ? `${badgeHtml("Not applied", "warn")} <span>${RUN_REPAIR}</span>`
+      : "";
   const locked = lock !== "unlocked" && state.enabled;
   const lockHint = lock === "damaged"
     ? `<p class="hint tone-warn">Root's lock file cannot be trusted, so this switch can go on but not off. Run ${commandHtml("clp-addons lock")} as root to see how to fix it.</p>`
@@ -440,9 +441,9 @@ function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): 
   return `
     <div class="card split-card cf-policy" id="visitor-ip-card">
       <div><h2>Cloudflare visitor IPs</h2>
-        <p class="hint">Site access logs and PHP take the visitor's IP from Cloudflare's proxy or a Cloudflare Tunnel on this server, never from other remote clients.</p>
-        <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules still see the connecting address, so put a vhost's IP rules in its first server, not port 8080.</p>
-        <p class="fw-status">${line}</p>${lockHint}</div>
+        <p class="hint">Site access logs and PHP get the visitor's IP from Cloudflare's proxy or a Cloudflare Tunnel on this server, never from other remote clients. When off, they get Cloudflare's or the tunnel's address.</p>
+        <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules always see the connecting address, so put a vhost's IP rules in its first server block, not in the one on port 8080.</p>
+        ${line ? `<p class="fw-status">${line}</p>` : ""}${lockHint}</div>
       <label class="switch"><input id="visitor-ip-switch" type="checkbox" aria-label="Cloudflare visitor IPs" ${state.enabled ? "checked" : ""} ${locked ? "disabled" : ""} onchange="setVisitorIp(this)"><span></span></label>
     </div>`;
 }
@@ -482,9 +483,11 @@ function zoneCurrentSummary(zone: EdgeZoneStatus): string {
     zone.current.webmailRule && "webmail",
     zone.current.skipIps && zone.current.skipIps.length > 0 && `WAF skip (${zone.current.skipIps.length})`,
   ].filter(Boolean);
-  const top = parts.length ? esc(parts.join(" · ")) : '<span class="tone-muted">—</span>';
   const sub = rules.length ? `<span class="hint">${esc(`Rules: ${rules.join(", ")}`)}</span>` : "";
-  return `${top}${sub}`;
+  if (parts.length || sub) return `${esc(parts.join(" · "))}${sub}`;
+  // Settings left as they are in Cloudflare are not read, so a zone in sync can have none to show.
+  const read = Object.keys(zone.current).length > 0 || (zone.checkedAt && !zone.error);
+  return `<span class="tone-muted">${read ? "No rules from these defaults" : "Not read"}</span>`;
 }
 
 function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
@@ -522,8 +525,11 @@ function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
   if (approved && (zone.status === "needs_review" || zone.status === "pending")) {
     return `<button class="btn" type="button" onclick="fwReviewEdgeZone('${esc(zone.zoneKey)}')">Review</button>`;
   }
-  return '<span class="tone-muted">—</span>';
+  return "";
 }
+
+/** Zones that wait for the operator come first, so a long list does not hide them; each group is by name. */
+const ZONE_ORDER: Record<EdgeZoneStatus["status"], number> = { conflict: 0, needs_review: 0, error: 1, pending: 2, synced: 3 };
 
 function edgeLogRow(entry: EdgeLogEntry): string {
   const before = entry.before ? `<span class="hint">Was: ${esc(entry.before)}</span>` : "";
@@ -634,7 +640,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
 
   const earlier = edge.zones.filter((zone) => zone.checkedAt && edge.checkedAt && zone.checkedAt < edge.checkedAt).length;
   const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}${earlier ? `, ${earlier} of them earlier` : ""}` : "Not checked yet";
-  const zoneRows = edge.zones.map((zone) => `
+  const zoneRows = [...edge.zones].sort((a, b) => ZONE_ORDER[a.status] - ZONE_ORDER[b.status] || compareAscii(a.zoneName, b.zoneName)).map((zone) => `
     <tr data-zone-key="${esc(zone.zoneKey)}">
       <td class="site-cell"><strong>${esc(zone.zoneName)}</strong>${!singleConn && zone.connectionLabel ? `<span class="hint">${esc(zone.connectionLabel)}${zone.accountName ? ` · ${esc(zone.accountName)}` : ""}</span>` : zone.accountName ? `<span class="hint">${esc(zone.accountName)}</span>` : ""}</td>
       <td data-label="Current edge">${zoneCurrentSummary(zone)}</td>
@@ -758,7 +764,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
 
   return `
     <div class="page-heading">
-      <div><h1>Firewall</h1><p>Cloudflare-only sites and edge defaults, who can reach the panel, UDP rules on CloudPanel's Firewall page, and Hetzner Cloud or netcup firewalls that admit only Cloudflare.</p></div>
+      <div><h1>Firewall</h1><p>Who can reach this server's sites, panel and ports.</p></div>
     </div>
     ${sectionShellHtml("firewall", "Firewall sections", tabs, "sites")}${cfDialog}${EDGE_REVIEW_DIALOG}${REVIEW_DIALOG}`;
 }

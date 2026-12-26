@@ -27,9 +27,9 @@ withdrawal than not having it on the box.
 
 The page uses the shared `.section-shell` to split Sites, Whole panel, and
 Theme & Branding. Sites opens first with its switches and the live preview of
-the Sites page directly under them. Whole panel holds the two switches that
-change the whole panel -- its mobile layout and the device theme on first visit
--- and Theme & Branding holds its master switch above the logos, CSS, and footer
+the Sites page directly under them. Whole panel holds the three switches that
+change the whole panel -- its mobile layout, the current page in the header and
+the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
 editors.
 Measured sizes is nested under the Sites table enhancement
 because the size column is its only visible result. A short branch and smaller
@@ -110,6 +110,12 @@ is in the row; the addon asks for them whenever its switch is on. They carry a
 present, the styles the manager sends with it explicitly repeat the navigation's
 second-row placement and full-width flex basis so its shared flex shorthand
 cannot collapse that row; the update controls then occupy the third row.
+
+The frontend header also marks the current page, under a switch of its own that
+does not need the mobile layout: CloudPanel draws every link alike, all grey or,
+in the dark theme, all white. Twig reads the route, so there is no script and
+the first paint is right. A site's own pages and the new-site forms count as
+Sites; an account page marks neither. The Admin Area's header has no such links.
 
 Below 760px those rules give the panel's header the shape the addon's own pages
 already use: the logo and the tools in one 64px row of equal cells, the
@@ -492,6 +498,11 @@ asked what a phone would see while a desktop is reading the page, which is what
 the Phone button does. And the look being previewed is the panel's, so the frame
 loads `/assets/css/style.css` from the CloudPanel it is installed beside instead
 of a copy kept here that would drift with the next panel release.
+
+The card is narrower than the window, below the 1100px where the table becomes
+cards, so a frame of its width would show a desktop the phone layout. This
+screen therefore lays the frame out at the window's width, up to 1240px, and
+scales it down to fit.
 
 The two things that costs are named on the route that serves the frame: it
 allows this origin to frame it, and to load styles from it. The page holding it

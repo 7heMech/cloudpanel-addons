@@ -10,7 +10,7 @@ import {
   type SetTweaksResult,
 } from "../addons/panel-tweaks/action";
 import {
-  PANEL_TWEAKS_TARGETS, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
+  PANEL_TWEAKS_TARGETS, currentPageSnippet, currentPageStyle, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
 } from "../addons/panel-tweaks/inject/targets";
 import type { PanelTweaks } from "../addons/panel-tweaks/action";
 import { previewPage } from "../addons/panel-tweaks/app/preview";
@@ -485,6 +485,17 @@ test("the narrow-screen table, the row menu and the header are each in or out of
   expect(panelMobileSnippet(true)).toContain("@media (width <= 760px)");
 });
 
+test("the header marks Dashboard or Sites by CloudPanel's own route, without the mobile layout", () => {
+  expect(currentPageSnippet(false)).toBe("");
+  const snippet = currentPageSnippet(true);
+  expect(snippet).toContain("clp_addons_route == 'clp_dashboard' ? path('clp_dashboard')");
+  expect(snippet).toContain("clp_addons_route starts with 'clp_site' ? path('clp_sites') : ''");
+  expect(snippet).toContain('a[href="{{ clp_addons_page }}"]:not(:hover) { color: #212529; }');
+  // Hover and Terminal's own link in that row keep their colours.
+  for (const rule of currentPageStyle("/").match(/[^{}<>]+\{ color/g)!) expect(rule).toContain(":not(:hover)");
+  expect(currentPageStyle("/").match(/html\.dark[^{]+/g)!.every((selector) => selector.includes(":not(.clp-root-shell-nav)"))).toBe(true);
+});
+
 // A site's own tabs -- certificates, databases, users, cron jobs, security --
 // have tables wider than a phone, which cut off their last columns. They become
 // one card per row, labelled from the table's own headings; the Admin area has
@@ -618,7 +629,7 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
   try {
     for (const on of [true, false]) {
       await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false,
-        input: JSON.stringify({ panelMobile: on }) });
+        input: JSON.stringify({ panelMobile: on, currentPage: false }) });
       const frontendSnippet = frontend.snippet("/addons/panel-tweaks");
       const adminSnippet = admin.snippet("/addons/panel-tweaks");
       if (on) {
@@ -631,6 +642,10 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
         expect(adminSnippet).toBe("");
       }
     }
+    // The current page's switch works without the mobile layout, and not in the Admin Area.
+    await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false, input: JSON.stringify({ currentPage: true }) });
+    expect(frontend.snippet("/addons/panel-tweaks")).toBe(currentPageSnippet(true));
+    expect(admin.snippet("/addons/panel-tweaks")).toBe("");
   } finally {
     Object.assign(DEFAULT_PANEL_TWEAKS_PATHS, originalPaths);
     rmSync(directory, { recursive: true, force: true });

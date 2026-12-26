@@ -73,6 +73,12 @@ const COPY: TweakCopy[] = [
     description: "Fits CloudPanel's header, Dashboard charts, new-site pages, site tabs' tables and Admin Area to phone screens.",
   },
   {
+    key: "currentPage",
+    category: "Panel",
+    title: "Current page in the header",
+    description: "Highlights Dashboard or Sites in CloudPanel's header while you are on it.",
+  },
+  {
     key: "deviceTheme",
     category: "Panel",
     title: "Device theme on first visit",
