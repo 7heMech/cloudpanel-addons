@@ -721,7 +721,6 @@ export async function runManagerJob(
       jobSet(dir, "state", state);
       return state === "done" ? 0 : 1;
     } else if (kind === "update") {
-      jobSet(dir, "step", "Looking for the latest release");
       ended = await collectWarnings(() => ops.update(() => {
         jobSet(dir, "step", "Restarting the Addons services");
         jobSet(dir, "event", "restarting");

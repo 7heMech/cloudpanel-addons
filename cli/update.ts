@@ -44,7 +44,7 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
     reconcilePanelIdentity(!verbose);
     removeLegacyUnits(true);
     rmSync(LEGACY_GH, { force: true });
-    installUnits(specs);
+    const changes = installUnits(specs);
     ensureDirs(specs);
     reconcileAnchors(verbose ? false : "count");
     if (!reconcilePanelBlocks(false)) log.warn("CloudPanel's Nginx settings could not all be updated; fix the problem above, then run clp-addons repair");
@@ -53,7 +53,7 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
     const grants = prepareStepUp(log.warn, updatedFrom);
     if (grants) renames.push({ from: "terminal", to: "terminal", config: null, stateMoved: false, undo: grants });
     log.step("Restarting the Addons services");
-    startUnits({ beforeManagerRestart });
+    startUnits({ beforeManagerRestart, changes });
     // Last, just before the parent makes the same check: with the manager down
     // it rolls back, and a repair of this version left waiting for the lock
     // would migrate state again under the restored one. The parent can be a
@@ -214,6 +214,8 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   // back, on a rate limit or a network blip. Files that do not match still ask.
   const handedOff = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && VERSION_TAG_RE.test(requested)
     && currentArtifactsMatch(requested.replace(/^v/, ""));
+  const step = options.onStep ?? log.step;
+  if (!handedOff && requested === "latest") step("Looking for the latest release");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
   const unchanged = (line: string) => {
     log.ok(line);
@@ -234,7 +236,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   let artifacts: FetchedArtifact[] | undefined;
   if (!artifactsCurrent) {
     const release = await resolve();
-    (options.onStep ?? log.step)(upToDate ? `Installing v${target} again` : `Updating v${current} to v${target}`);
+    step(upToDate ? `Installing v${target} again` : `Updating v${current} to v${target}`);
     const verified = await beforeInstalling(current, () => fetchRelease(release, artifactNames(), {
       skipAttestation: flags["skip-attestation"] === true, onProgress: options.onProgress,
     }));

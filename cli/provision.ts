@@ -923,6 +923,8 @@ export function platformProvisioned(commands: ProvisionCommandRunner = { run, tr
 
 interface StartUnitsOptions {
   beforeManagerRestart?: () => void;
+  /** From `installUnits`: beside the two services, only units it changed restart. Without it all do. */
+  changes?: UnitChanges;
 }
 
 export function startUnits(options: StartUnitsOptions = {}): void {
@@ -934,7 +936,14 @@ export function startUnits(options: StartUnitsOptions = {}): void {
   options.beforeManagerRestart?.();
   // In one call, which systemd orders by the units' own After=: the socket
   // comes before the manager, whose requests all fail closed without it.
-  run("systemctl", ["restart", ...units]);
+  const { changes } = options;
+  if (!changes) run("systemctl", ["restart", ...units]);
+  else {
+    run("systemctl", ["restart", ...changes.auth ? [AUTH_SOCKET_UNIT] : [], AUTH_SERVICE_UNIT, MANAGER_UNIT,
+      ...changes.reconcile ? [RECONCILE_TIMER, RECONCILE_PATH] : [], ...addedWatchers(changes)]);
+    // Leaves what runs alone.
+    run("systemctl", ["start", ...units]);
+  }
   ensureTimerArmed(RECONCILE_TIMER);
 }
 

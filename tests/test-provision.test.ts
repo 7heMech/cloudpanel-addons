@@ -915,6 +915,18 @@ exit 0
     };
     expect(run("enabled")).toEqual(["is-enabled", "restart", "is-enabled", "show"]);
     expect(run("disabled").slice(0, 3)).toEqual(["is-enabled", "enable", "restart"]);
+
+    // An update passes what it changed on disk, and everything else keeps running.
+    const restarted = (changes: Record<string, unknown>) => {
+      rmSync(calls, { force: true });
+      probe(`import { startUnits } from "./cli/provision.ts"; startUnits({ changes: ${JSON.stringify(changes)} });`, { PATH: `${root}:${process.env.PATH}`, CALLS: calls, STATE: "enabled" });
+      return readFileSync(calls, "utf8").split("\n").filter((line) => /^(re)?start /.test(line));
+    };
+    const none = { manager: false, reconcile: false, newSites: null, certificates: null, firewall: null, auth: false, cron: false, systemd: false };
+    expect(restarted(none)[0]).toBe("restart clp-addons-auth.service clp-addons.service");
+    expect(restarted(none)[1]).toStartWith("start clp-addons-auth.socket clp-addons-auth.service clp-addons.service clp-addons-reconcile.timer");
+    expect(restarted({ ...none, auth: true, reconcile: true, firewall: "added" })[0])
+      .toBe("restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service clp-addons-reconcile.timer clp-addons-anchor.path clp-addons-firewall.path");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

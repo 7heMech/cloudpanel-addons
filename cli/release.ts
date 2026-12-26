@@ -17,6 +17,7 @@ const BUNDLES_ASSET = "attestations.jsonl";
 const SUMS_ASSET = "SHA256SUMS";
 /** How long GitHub may take to begin an answer before RELEASE_FALLBACK is used. */
 const GITHUB_ANSWER_MS = 5_000;
+const FALLBACK_ANSWER_MS = 15_000;
 const FALLBACK_HOST = new URL(RELEASE_FALLBACK).host;
 
 interface ResolvedRelease {
@@ -53,9 +54,9 @@ const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
 /** Rate limited or failing, as opposed to an answer such as 404. */
 const unanswered = (status: number) => status === 403 || status === 429 || status >= 500;
 
-async function get(url: string, answerMs?: number): Promise<Response | null> {
+async function get(url: string, answerMs = FALLBACK_ANSWER_MS): Promise<Response | null> {
   const late = new AbortController();
-  const timer = answerMs === undefined ? undefined : setTimeout(() => late.abort(), answerMs);
+  const timer = setTimeout(() => late.abort(), answerMs);
   try {
     return await fetch(url, {
       redirect: "follow",
@@ -381,6 +382,8 @@ async function verifyProvenance(
     return `could not load Sigstore's trusted keys: ${errorMessage(error)}`;
   }
 
+  // One attestation names every file of a release.
+  const verifiedBundles = new Set<object>();
   for (const artifact of artifacts) {
     const digest = digestOf(artifact.bytes);
     const candidates = bundles.filter((candidate) => {
@@ -391,8 +394,10 @@ async function verifyProvenance(
     if (!candidates.length) return `provenance verification failed for ${artifact.name}: no attestation names these bytes under this name`;
     let failure = "";
     const verified = candidates.some((bundle) => {
+      if (verifiedBundles.has(bundle)) return true;
       try {
         verifier.verify(toSignedEntity(bundleFromJSON(bundle)), provenancePolicy(rel.tag));
+        verifiedBundles.add(bundle);
         return true;
       } catch (error) {
         failure = errorMessage(error);

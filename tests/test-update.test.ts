@@ -416,7 +416,7 @@ test("an update names the release tag it installs", async () => {
 
   await cmdUpdate([], { onStep: (step) => steps.push(step) });
 
-  expect(steps).toEqual(["Updating v1.2.3 to v1.3.0"]);
+  expect(steps).toEqual(["Looking for the latest release", "Updating v1.2.3 to v1.3.0"]);
 });
 
 test("the update handoff pins a latest release to the version it installed", async () => {
