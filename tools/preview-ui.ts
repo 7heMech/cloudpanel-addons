@@ -1827,7 +1827,7 @@ function twigForSite(block: string, domain: string): string {
 const STAGER_SITES_STYLE = STAGER_TARGETS.find((target) => target.slug === "site-list-style")!;
 
 function unwrapTwig(block: string): string {
-  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
+  return block.replace(/\{% if is_granted\([^%]*%\}/, "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
 }
 
 /**

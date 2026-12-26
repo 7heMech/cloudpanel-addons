@@ -56,7 +56,7 @@
   table.table-sites td .clp-tweaks-badge { box-sizing: border-box; max-width: 100%; padding: 3px 9px;
     border: 0; box-shadow: inset 0 0 0 1px currentColor; line-height: 17px;
     white-space: normal; overflow-wrap: anywhere; }
-  table.table-sites td .clp-tweaks-ok { padding: 0; box-shadow: none; font-size: inherit; line-height: inherit; }
+  table.table-sites td .clp-tweaks-ok { padding-left: 0; padding-right: 0; box-shadow: none; }
   table.table-sites td.clp-tweaks-actions { padding-top: 14px !important; }
 }
 /* A short second hostname line can share its height with Application at any phone

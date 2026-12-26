@@ -355,8 +355,8 @@ placeholder. A certificate that cannot be parsed keeps the panel's own name.
 Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
 
-A valid certificate is plain text like the cells beside it, 14px in the table so
-the column is no wider than the boxes. Only what may need a look has a box:
+A valid certificate is plain text, 13px and 23px high like the boxes, so a column
+of both lines up. Only what may need a look has a box:
 amber for a certificate that has expired or has under 14 days left, grey for a
 self-signed one or none.
 
@@ -466,7 +466,7 @@ A type too long for that spare space ends in an ellipsis and exposes its full
 value in the title. Resizing, changing column choices, and replacing the native
 type with the application name rerun only this placement choice.
 
-Application and boxed SSL badges use the same exact 17px line-height and 23px outer height.
+Application and SSL badges use the same exact 17px line-height and 23px outer height.
 On SSL badges the mobile edge is an inset stroke rather than a fractional
 rounded border, keeping all four sides the same visual weight without changing
 the badge's footprint. A timed SSL value remains one text label, including
