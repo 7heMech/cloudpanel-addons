@@ -370,9 +370,9 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
   }
   const [line, tip] = state.remote
     ? ["Installs MainWP Child, inactive, on each WordPress site that never had it.",
-      "Activate a site just before you add it in your Dashboard, because MainWP Child turns itself off when nothing connects. One removed in WordPress stays that way."]
+      "Activate a site just before you add it in your Dashboard, because MainWP Child turns itself off when nothing connects. One removed in WordPress stays that way. Multisite networks are skipped."]
     : ["Installs MainWP Child on each WordPress site and connects it to this Dashboard.",
-      "Checks every 15 minutes. A site on another Dashboard is moved to this one, and one you remove in the Dashboard is connected again. Site administrators cannot see or remove MainWP Child. Turning this off keeps the connections."];
+      "Checks every 15 minutes. A site on another Dashboard is moved to this one, and one you remove in the Dashboard is connected again. Multisite networks are skipped. Site administrators cannot see or remove MainWP Child. Turning this off keeps the connections."];
   return `
       <div class="wp-section">
         <div class="split-card">
@@ -469,7 +469,7 @@ function wpCronSection(data: WpDashboard): string {
       <div class="wp-section">
         <div class="split-card">
           <div>
-            ${heading("wp-cron", title, "Each site gets a job in its Cron Jobs tab, unless it has its own. Turning this off removes those jobs again.")}
+            ${heading("wp-cron", title, "Each site gets a job in its Cron Jobs tab, unless it has its own or is a multisite network. Turning this off removes those jobs again.")}
             <p class="hint">Runs each WordPress site's scheduled tasks every 5 minutes instead of on visits.</p>${status}
           </div>
           <label class="switch"><input id="wp-cron" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} onchange="setWpCron(this)"><span></span></label>
