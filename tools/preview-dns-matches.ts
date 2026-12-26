@@ -1,7 +1,7 @@
 /**
  * Design study for DNS profile matches, reachable only in the UI preview:
- * /addons/dns/?variant=today|1|2|3&view=connected|taken|near|dmarc|nothing, with &auto and &sites=60.
- * Zones are fictional; matches come from the real planner.
+ * /addons/dns/?variant=today|2&view=connected|taken|near|picked|dmarc|nothing, with &auto and &sites=60.
+ * Zones are fictional; matches come from the real planner. Picking rows follows the Addons page.
  */
 import type { DnsState } from "../addons/dns/action";
 import { dashboardView } from "../addons/dns/app/views";
@@ -16,7 +16,7 @@ import { plural } from "../lib/app-ui";
 const asset = (extension: string): Promise<string> => Bun.file(`${import.meta.dir}/preview-dns-matches.${extension}`).text();
 const [SCRIPT, STYLE] = await Promise.all([asset("client.js"), asset("css")]);
 
-type View = "connected" | "taken" | "near" | "dmarc" | "nothing";
+type View = "connected" | "taken" | "near" | "picked" | "dmarc" | "nothing";
 type Kind = "full" | "full-nodmarc" | "full-reject" | "full-hosted" | "web" | "newsletter" | "other-mail" | "covered"
   | "no-wildcard" | "no-ipv6" | "unproxied" | "old-mx" | "elsewhere" | "no-zone";
 type Dmarc = "missing" | "none" | "reject" | "hosted" | "inherited";
@@ -131,6 +131,13 @@ function fitSite(site: Site, zones: Map<string, DnsRecord[]>): Fit {
     const at = live.find((entry) => entry.type === "A" && entry.name === site.domain);
     return { ...base, dmarc, state: "none", note: at ? `Points to ${at.content}` : "" };
   }
+  // The Mail profile's DMARC switch adds a missing record, so such a site waits for a decision rather than being taken over.
+  if (mail.fit !== "none" && dmarc === "missing") {
+    const add: Change = { action: "create", subject: `TXT _dmarc.${site.domain}`, detail: "v=DMARC1; p=none" };
+    mail.label = [mail.label, "no DMARC record"].filter(Boolean).join(" and ");
+    mail.changes.push(add);
+    mail.fit = "near";
+  }
   const roles = [http, ...(mail.fit === "none" ? [] : [mail])];
   const near = roles.filter((role) => role.fit === "near");
   const mx = live.find((entry) => entry.type === "MX" && entry.name === site.domain);
@@ -148,136 +155,102 @@ function fitSite(site: Site, zones: Map<string, DnsRecord[]>): Fit {
   };
 }
 
-const RANK = { near: 0, match: 1, none: 2 };
-
 function button(label: string, onclick: string, className = "btn"): string {
   return `<button class="${className}" type="button" onclick="${esc(onclick)}">${esc(label)}</button>`;
 }
 
 const line = (text: string): string => (text ? `<span class="hint">${esc(text)}</span>` : "");
-const sentence = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
-
-function rowStatus(fit: Fit, variant: string): string {
-  if (fit.state === "match") return `<span class="dnsm-plain">Matches ${esc(fit.names)}</span>${line(fit.note)}`;
-  // The card above the list already asks about these.
-  if (fit.state === "near" && variant === "2") return '<span class="dnsm-plain">Near match</span>';
-  if (fit.state === "near" && variant === "3") return `<span class="dnsm-plain">Nearly matches ${esc(fit.nearProfile)}</span>`;
-  if (fit.state === "near") {
-    return `<span class="badge tone-warn">Near match</span><span class="hint">${esc(`${fit.nearProfile}, but ${fit.near}`)}.
-      <button class="dnsm-link" type="button" onclick="event.stopPropagation();dnsmCompare('${fit.domain}')">Compare</button></span>`;
-  }
-  return `<span class="dnsm-plain tone-muted">Not managed</span>${line(fit.note)}`;
-}
-
-/** The one line that says when DNS starts putting later edits back. */
-function startLine(automatic: boolean): string {
-  return automatic ? "From then on, DNS puts back later edits to these records."
-    : "Once DNS is Automatic, it puts back later edits to these records.";
-}
-
-function strip(fits: Fit[]): string {
-  const matches = fits.filter((fit) => fit.state === "match").length;
-  if (!matches) return "";
-  return `<div class="dnsm-strip"><span><strong>${plural(matches, "site")}</strong> already ${matches === 1 ? "matches" : "match"} your profiles.</span>${
-    button("Use matching profiles", "dnsmUseAll()", "btn btn-primary dnsm-use")}</div>`;
-}
+const pickBox = (className: string, domain: string, paint: string): string =>
+  `<input class="${className} visually-hidden" type="checkbox" autocomplete="off" value="${esc(domain)}" aria-label="Select ${esc(domain)}" onchange="${paint}">`;
 
 function takenNotice(count: number, automatic: boolean): string {
-  return `<div class="notice dnsm-taken"><div><strong>DNS took over ${plural(count, "site")}.</strong> Their records already matched, so nothing in Cloudflare changed.
-      <span class="hint">${automatic ? "Since 14:02 today, DNS puts back later edits to these records." : startLine(false)}</span></div>
-      <div class="actions">${button("Undo", "dnsmGo('nothing')")}${button("Keep", "this.closest('.notice').remove()")}</div></div>`;
+  return `<div class="notice dnsm-quiet dnsm-taken"><div><strong>DNS took over ${plural(count, "site")}.</strong> Their records already matched, so nothing in Cloudflare changed.
+      <span class="hint">${automatic ? "Since 14:02 today, DNS puts back later edits to these records." : "Once DNS is Automatic, it puts back later edits to these records."}</span></div>
+      <div class="actions">${button("Undo", "dnsmGo('nothing')")}${button("Dismiss", "this.closest('.notice').remove()")}</div></div>`;
 }
 
-function nearCard(fits: Fit[], open: boolean, automatic: boolean): string {
-  const near = fits.filter((fit) => fit.state === "near");
-  if (!near.length) return "";
-  return `<div class="card card-table"><div class="card-header"><div><h2>${plural(near.length, "site")} to decide</h2></div></div>
-    <div class="dnsm-list">${near.map((fit, index) => `<details class="dnsm-near"${open && index === near.findIndex((item) => item.near === "no wildcard record") ? " open" : ""}>
-      <summary><strong>${esc(fit.domain)}</strong><span class="dnsm-why">Nearly matches ${esc(fit.nearProfile)}: ${esc(fit.near)}</span></summary>
-      <div class="dnsm-near-body"><div data-changes="${esc(fit.domain)}"></div>
-        <p class="hint">${automatic ? `${esc(fit.names)} would write this now, and put back later edits.` : "Nothing is written until DNS is Automatic."}</p>
-        <div class="actions">${button("Leave as it is", "this.closest('details').remove()")}${button(`Use ${fit.names}`, "dnsmGo('taken')")}</div></div></details>`).join("")}</div></div>`;
-}
-
-interface Group { key: string; title: string; fits: Fit[]; state: Fit["state"] }
+interface Group { title: string; fits: Fit[] }
 
 function groupsOf(fits: Fit[]): Group[] {
   const groups = new Map<string, Group>();
   for (const fit of fits) {
-    const key = fit.state === "none" ? "none" : `${fit.state}:${fit.state === "near" ? `${fit.nearProfile}:${fit.near}` : fit.names}`;
-    const title = fit.state === "none" ? "No match" : fit.state === "near" ? `${fit.nearProfile}, but ${fit.near}` : fit.names;
-    const group = groups.get(key) ?? { key, title, fits: [], state: fit.state };
+    if (fit.state !== "near") continue;
+    const title = `${fit.nearProfile}, but ${fit.near}`;
+    const group = groups.get(title) ?? { title, fits: [] };
     group.fits.push(fit);
-    groups.set(key, group);
+    groups.set(title, group);
   }
-  const rank = { match: 0, near: 1, none: 2 };
-  return [...groups.values()].sort((a, b) => rank[a.state] - rank[b.state] || b.fits.length - a.fits.length);
+  return [...groups.values()].sort((a, b) => b.fits.length - a.fits.length);
 }
 
-function groupCard(fits: Fit[], automatic: boolean): string {
-  const groups = groupsOf(fits).filter((group) => group.state !== "none");
-  const total = fits.filter((fit) => fit.state === "match").length;
-  if (!groups.length) return "";
-  const names = (group: Group) => {
-    const shown = group.fits.slice(0, 2).map((fit) => fit.domain).join(", ");
-    return group.fits.length > 2 ? `${shown} and ${group.fits.length - 2} more` : shown;
-  };
-  const rows = groups.map((group) => {
-    const count = `<span class="dnsm-count${group.state === "near" ? " badge tone-warn" : ""}">${plural(group.fits.length, "site")}</span>`;
-    const pick = group.state === "match"
-      ? `<input type="checkbox" checked data-count="${group.fits.length}" onchange="dnsmPick()" aria-label="${esc(group.title)}, ${plural(group.fits.length, "site")}">` : "<span></span>";
-    const index = groups.indexOf(group);
-    return `<div class="dnsm-group">${pick}<details><summary><strong>${esc(group.title)}</strong><span class="hint">${esc(names(group))}</span></summary>
-        <ul>${group.fits.map((fit) => `<li>${esc(fit.domain)}${fit.note ? `<span class="hint">${esc(fit.note)}</span>` : ""}</li>`).join("")}</ul></details>
-      ${count}${group.state === "near" ? button("Compare", `dnsmCompareGroup(${index})`) : "<span></span>"}</div>`;
-  }).join("");
-  return `<div class="card card-table dnsm-groups"><div class="card-header"><div><h2>Sites to set up</h2>
-      <p class="hint">Choose which sites DNS manages. ${startLine(automatic)}</p></div>
-      ${total ? button(`Use for ${plural(total, "site")}`, "dnsmUseAll()", "btn btn-primary dnsm-use") : ""}</div>
-    <div class="dnsm-list">${rows}</div></div>`;
+const VERBS: Record<string, string> = { create: "Adds", update: "Changes", delete: "Removes" };
+
+/** What the profile would write, with `{domain}` for each site's own name. */
+function changeLines(fit: Fit): string {
+  return `<dl class="dnsm-changes">${fit.changes.map((change) => `<div><dt>${VERBS[change.action]}</dt>
+    <dd><span>${esc(change.subject.replace(fit.domain, "{domain}"))}</span> <span class="hint">${
+      esc(change.before ? `${change.before} to ${change.detail}` : change.detail).replaceAll(" · ", ", ")}</span></dd></div>`).join("")}</dl>`;
 }
 
-const DMARC_CHOICES: [string, string][] = [["", "Not managed"], ["none", "Monitor"], ["quarantine", "Quarantine"], ["reject", "Reject"]];
-
-function dmarcCell(fit: Fit, managed: boolean): string {
-  if (fit.dmarc === "inherited") return `<td data-label="DMARC" class="dns-role-cell dnsm-dmarc-cell"><span class="hint">From its zone</span></td>`;
-  if (fit.dmarc === "hosted") return `<td data-label="DMARC" class="dns-role-cell dnsm-dmarc-cell"><span class="hint">Hosted elsewhere</span></td>`;
-  const value = managed && fit.dmarc !== "missing" ? fit.dmarc : "";
-  return `<td data-label="DMARC" class="dns-role-cell dnsm-dmarc-cell"><select class="dns-role-select${value ? "" : " dns-role-default"}" aria-label="DMARC for ${esc(fit.domain)}">${
-    DMARC_CHOICES.map(([id, label]) => `<option value="${id}"${id === value ? " selected" : ""}>${label}</option>`).join("")}</select></td>`;
+/** One decision for every site that differs in the same way; picking some of its sites narrows it to them. */
+function decideCard(groups: Group[], openFirst: boolean, automatic: boolean): string {
+  const total = groups.reduce((count, group) => count + group.fits.length, 0);
+  if (!total) return "";
+  return `<div class="card card-table dnsm-decide"><div class="dnsm-head"><h2>To decide <span class="hint">${total}</span></h2></div>
+    ${groups.map((group, index) => {
+      const first = group.fits[0]!;
+      const adds = first.changes.every((change) => change.action === "create");
+      const names = group.fits.slice(0, 2).map((fit) => fit.domain).join(", ") + (group.fits.length > 2 ? ` and ${group.fits.length - 2} more` : "");
+      return `<details class="dnsm-group" name="dnsm-group"${openFirst && index === groups.findIndex((item) => item.title.endsWith("no wildcard record")) ? " open" : ""}>
+        <summary><span class="dnsm-title"><strong>${esc(group.title)}</strong><span class="hint">${esc(names)}</span></span><span class="dnsm-count">${plural(group.fits.length, "site")}</span></summary>
+        <div class="dnsm-body">${changeLines(first)}
+          <div class="dnsm-choices">
+            ${button(`Use ${first.names}`, "dnsmGo('taken')")}<span class="hint">${
+              adds ? "Adds" : "Changes"} ${plural(first.changes.length, "record")}${group.fits.length > 1 ? "<span data-each> for each site</span>" : ""} ${automatic ? "now" : "once DNS is Automatic"}.</span>
+            ${button("Keep as they are", "dnsmGo('taken')")}<span class="hint">Saves their records as a new profile. Nothing in Cloudflare changes.</span>
+            ${button("Leave unmanaged", "dnsmGo('taken')")}<span class="hint">DNS does not touch them.</span>
+          </div>
+          ${group.fits.length > 1 ? `<p class="hint dnsm-scope" role="status" data-all="For all ${group.fits.length} sites. Click a site to decide only for it.">For all ${group.fits.length} sites. Click a site to decide only for it.</p>
+          <ul class="dnsm-sites">${group.fits.map((fit) => `<li onclick="dnsmPickSite(event, this)">${pickBox("dnsm-pick", fit.domain, "dnsmPaintGroup(this.closest('details'))")}${esc(fit.domain)}</li>`).join("")}</ul>` : ""}
+        </div></details>`;
+    }).join("")}</div>`;
 }
 
-const DMARC_DEFAULT = `<span class="dnsm-default"><label class="hint" for="dnsm-default-dmarc">New sites DMARC</label><select id="dnsm-default-dmarc">${
-  DMARC_CHOICES.map(([id, label]) => `<option value="${id}">${label}</option>`).join("")}</select></span>`;
+/** The Addons page's head: what is picked stands at the right, where Add domain is otherwise. */
+function sitesHead(count: number, profiles: Profile[]): string {
+  const options = (role: Profile["role"], label: string, none: string) => `<option value="" selected>${label}: keep</option><option value="-">${label}: ${none}</option>${
+    profiles.filter((profile) => profile.role === role).map((profile) => `<option value="${esc(profile.id)}">${label}: ${esc(profile.name)}</option>`).join("")}`;
+  return `<div class="dnsm-head"><h2>Sites <span class="hint">${count}</span></h2>
+    <button class="btn dnsm-idle" type="button" onclick="dnsAddDomain()">Add domain</button>
+    <div class="dnsm-basket" hidden>
+      <span class="dnsm-picked" role="status"></span>
+      <button class="btn dnsm-ghost" type="button" data-pick-all onclick="selectAllSites(true)">Select all</button>
+      <button class="btn dnsm-ghost" type="button" onclick="dnsmClear()">Clear</button>
+      <span class="dnsm-act"><select id="bulk-http" aria-label="HTTP role for selected sites" onchange="dnsmReadyToAssign()">${options("http", "HTTP", "DNS-only")}</select>
+      <select id="bulk-mail" aria-label="Mail role for selected sites" onchange="dnsmReadyToAssign()">${options("mail", "Mail", "None")}</select>
+      <button class="btn btn-primary" id="assign-selected" type="button" disabled onclick="dnsAssignSelected()">Assign</button></span>
+    </div></div>`;
+}
 
 const DMARC_SECTION = `<div id="dnsm-dmarc-section"><h3 class="dns-section">DMARC</h3>
-  <label class="dns-switch-row"><span class="switch"><input type="checkbox" checked onchange="this.closest('#dnsm-dmarc-section').querySelector('.form-grid').hidden=!this.checked"><span></span></span><span><strong>Add DMARC where a domain has none</strong><span class="hint">A domain that already has one keeps it.</span></span></label>
+  <label class="dns-switch-row"><span class="switch"><input type="checkbox" checked onchange="this.closest('#dnsm-dmarc-section').querySelector('.form-grid').hidden=!this.checked"><span></span></span><span><strong>Add DMARC where a domain has none</strong><span class="hint">A domain that has one keeps it, also when you change this.</span></span></label>
   <div class="form-grid"><div class="form-field"><label for="dnsm-policy">Mail that fails the check</label><select id="dnsm-policy"><option>Is delivered, only reported (p=none)</option><option>Goes to spam (p=quarantine)</option><option>Is refused (p=reject)</option></select></div>
     <div class="form-field"><label for="dnsm-rua">Send reports to</label><input id="dnsm-rua" type="email" placeholder="dmarc@example.com" autocomplete="off"><div class="hint">Optional.</div></div></div></div>`;
-
-const DIALOG = `<dialog id="dnsm-dialog" class="dns-wide-dialog" aria-labelledby="dnsm-heading">
-  <div class="dialog-header"><h2 id="dnsm-heading"></h2></div><p id="dnsm-text"></p><div id="dnsm-body"></div>
-  <div class="actions dialog-actions" id="dnsm-actions"></div></dialog>`;
 
 /** The design study's page and what to run on load, or null when the URL asks for none. */
 export function dnsMatchesPreview(base: DnsState, url: URL): { html: string; opener: string } | null {
   const variant = url.searchParams.get("variant");
-  if (!variant || !["today", "1", "2", "3"].includes(variant)) return null;
+  if (variant !== "today" && variant !== "2") return null;
   const view = (url.searchParams.get("view") ?? "connected") as View;
   const automatic = url.searchParams.has("auto");
   const today = variant === "today";
-  const rowDmarc = variant === "1";
   const all = fleet(Number(url.searchParams.get("sites") ?? SITES.length))
     .filter((site) => view !== "nothing" || site.kind === "elsewhere" || site.kind === "no-zone");
   const zones = new Map(all.filter((site) => site.kind !== "covered" && site.kind !== "no-zone").map((site) => [site.domain, liveRecords(site)]));
   const fits = new Map(all.map((site) => [site.domain, fitSite(site, zones)]));
-  const taken = !today && (view === "taken" || view === "dmarc" || variant === "2");
-  const google = rowDmarc ? { ...GOOGLE, records: [...GOOGLE.records, ...DMARC.records] } : GOOGLE;
   const sites = all.map((site): DnsState["sites"][number] => {
     const fit = fits.get(site.domain)!;
-    const managed = taken && fit.state === "match";
-    // Only the two designs that keep DMARC in the Mail profile add a missing one with it.
-    const adds = managed && variant !== "2" && fit.mail && fit.dmarc === "missing";
+    const managed = !today && fit.state === "match";
     const zoneName = site.kind === "covered" ? site.domain.split(".").slice(1).join(".") : site.domain;
     return {
       domain: site.domain, type: site.type, httpRole: managed ? "site" : "dns-only",
@@ -285,70 +258,55 @@ export function dnsMatchesPreview(base: DnsState, url: URL): { html: string; ope
       plan: managed ? {
         domain: site.domain, httpProfileId: fit.http, mailProfileId: fit.mail, mode: automatic ? "enforce" : "report",
         zone: { id: "0".repeat(32), name: zoneName, status: "active", nameServers: [], account: "Example Agency", connection: "Agency", connectionId: "cf-1", provider: "cloudflare" },
-        changes: adds ? [{ action: "create", subject: `TXT _dmarc.${site.domain}`, detail: "v=DMARC1; p=none" }] : [], problems: [], zoneChoices: [], certificateNames: [],
+        changes: [], problems: [], zoneChoices: [], certificateNames: [],
       } : null,
     };
-  });
-  const order = (domain: string) => {
-    const plan = sites.find((site) => site.domain === domain)!.plan;
-    if (today) return 1;
-    if (plan) return plan.changes.length ? 0 : 1;
-    return variant === "1" ? RANK[fits.get(domain)!.state] : 1;
-  };
-  sites.sort((a, b) => order(a.domain) - order(b.domain) || a.domain.localeCompare(b.domain));
-  const profiles = (today ? [WEB, GOOGLE, DMARC] : [WEB, google]).map((profile) => ({
+  }).sort((a, b) => a.domain.localeCompare(b.domain));
+  const profiles = (today ? [WEB, GOOGLE, DMARC] : [WEB, GOOGLE]).map((profile) => ({
     ...profile, sites: sites.filter((site) => (profile.role === "http" ? site.httpProfileId : site.mailProfileId) === profile.id).length,
   }));
   const state: DnsState = {
     ...base, automatic, profiles, sites, connections: base.connections.slice(0, 1).map((connection) => ({ ...connection, zones: zones.size })),
     accounts: base.accounts.slice(0, 1), orphans: [], panelHost: null, customDomain: null, log: [], defaultHttpProfileId: null, defaultMailProfileId: null,
     mailcow: { ...base.mailcow, url: "", host: "", dkimSource: "", sharedMailbox: "", hasKey: false, linked: false, affectedSites: [] },
-    smtpRelays: [], presets: base.presets.filter((preset) => !preset.mailcow),
+    smtpRelays: [], presets: base.presets.filter((preset) => !preset.mailcow && (today || preset.id !== "dmarc")),
   };
   const html = dashboardView(state);
   if (today) return { html, opener: "" };
 
-  const fitList = [...fits.values()];
-  const open = fitList.filter((fit) => !sites.find((site) => site.domain === fit.domain)!.plan);
-  const count = fitList.length - open.length;
+  const taken = sites.filter((site) => site.plan).length;
+  const groups = groupsOf([...fits.values()]);
   let domain = "";
+  let managed = false;
   const rewriter = new HTMLRewriter()
     .on("#dns-mode-banner", { element(el) { el.setAttribute("class", "notice dns-mode-bar dnsm-quiet"); } })
-    .on("#dns-mode-banner .btn", { element(el) { if (!count) el.setAttribute("class", "btn"); } })
-    .on(".dns-site-card tr[data-domain]", { element(el) { domain = el.getAttribute("data-domain")!; } })
-    .on(".dns-site-card td.dns-status", {
-      element(el) {
-        const fit = fits.get(domain)!;
-        const managed = !open.includes(fit);
-        if (!managed) el.setInnerContent(rowStatus(fit, variant), { html: true });
-        else if (fit.dmarc === "missing" && fit.mail && variant !== "2") {
-          el.setInnerContent(`<span class="badge tone-warn">${automatic ? "1 change to make" : "1 difference"}</span>${line("Adds the missing DMARC")}`, { html: true });
-        } else el.setInnerContent('<span class="dnsm-plain">In sync</span>', { html: true });
-      },
-    });
-  if (variant === "1") rewriter.on(".dns-site-card .fleet-filter", { element(el) { el.before(strip(open), { html: true }); } });
-  if (variant === "2") {
-    rewriter.on("label[for=dns-default-mail]", { element(el) { el.before(DMARC_DEFAULT, { html: true }); } });
-    rewriter.on(".dns-site-card", { element(el) { el.before((count ? takenNotice(count, automatic) : "") + nearCard(open, view === "near", automatic), { html: true }); } })
-      .on('.dns-site-card th[data-sort="mail"]', { element(el) { el.after("<th>DMARC</th>", { html: true }); } })
-      .on(".dns-site-card td.dns-mail-cell", { element(el) { el.after(dmarcCell(fits.get(domain)!, !open.includes(fits.get(domain)!)), { html: true }); } })
-      .on('.dns-site-card th[data-sort="type"]', { element(el) { el.remove(); } })
-      .on(".dns-site-card td.type-cell", { element(el) { el.remove(); } });
-  }
-  if (variant === "3") {
-    rewriter.on(".dns-site-card", { element(el) { el.before(groupCard(open, automatic), { html: true }); } })
-      .on("#dns-mailcow-section", { element(el) { el.before(DMARC_SECTION, { html: true }); } });
-  }
-  if (view === "nothing") rewriter.on(".dns-site-card > .card-footer .hint", { element(el) { el.prepend("No unmanaged site matches a profile. "); } });
+    .on("#dns-mode-banner .btn", { element(el) { if (!taken) el.setAttribute("class", "btn"); } })
+    .on(".dns-site-card", { element(el) { el.before((taken ? takenNotice(taken, automatic) : "") + decideCard(groups, view === "near", automatic), { html: true }); } })
+    .on(".dns-site-card > .card-header", { element(el) { el.replace(sitesHead(sites.length, profiles), { html: true }); } })
+    .on(".dns-site-card th.site-select", { element(el) { el.remove(); } })
+    .on(".dns-site-card td.site-select", { element(el) { el.remove(); } })
+    .on(".dns-site-card tr[data-domain]", { element(el) {
+      domain = el.getAttribute("data-domain")!;
+      managed = Boolean(sites.find((site) => site.domain === domain)!.plan);
+    } })
+    .on(".dns-site-card td.site-cell", { element(el) { el.prepend(pickBox("site-checkbox", domain, "paintFleetSelection()"), { html: true }); } })
+    .on(".dns-site-card td.dns-status", { element(el) {
+      const fit = fits.get(domain)!;
+      el.setInnerContent(`<span class="dnsm-plain">${managed ? "In sync" : fit.state === "near" ? "To decide" : "Not managed"}</span>${managed || fit.state === "near" ? "" : line(fit.note)}`, { html: true });
+      // Without Details beside it, the text has that column too.
+      if (!managed) el.setAttribute("colspan", "2");
+    } })
+    .on(".dns-site-card td.action-cell", { element(el) { if (!managed) el.remove(); } })
+    .on("#dns-mailcow-section", { element(el) { el.before(DMARC_SECTION, { html: true }); } });
+  if (view === "nothing") rewriter.on(".dns-site-card > .card-footer .hint", { element(el) { el.prepend("No other site matches a profile. "); } });
 
-  const data = JSON.stringify({ variant, automatic, start: startLine(automatic), fits: fitList, groups: groupsOf(open) }).replaceAll("<", "\\u003c");
-  const openers: Partial<Record<string, string>> = {
-    "1:near": "dnsmCompare('glasshouse-studio.example')", "1:dmarc": "dnsEditProfile('google', 'mail')",
-    "3:near": "dnsmCompareGroup(dnsmData.groups.findIndex((group) => group.state === 'near'))", "3:dmarc": "dnsEditProfile('google', 'mail')",
+  const data = JSON.stringify({ dmarc: Object.fromEntries([...fits.values()].map((fit) => [fit.domain, fit.dmarc])) }).replaceAll("<", "\\u003c");
+  const openers: Partial<Record<View, string>> = {
+    dmarc: "dnsEditProfile('google', 'mail')",
+    picked: "dnsmPick(['alder-bakery.example', 'brightwater-yoga.example', 'dunmore-cycling.example'])",
   };
-  const ask = url.searchParams.has("ask-all") ? "dnsmUseAll()" : "";
   return {
-    html: `<style>${STYLE}</style>${rewriter.transform(html)}${DIALOG}<script>const dnsmData = ${data};\n${SCRIPT}</script>`,
-    opener: `dnsmReady();${ask || (openers[`${variant}:${view}`] ?? "")}`,
+    html: `<style>${STYLE}</style>${rewriter.transform(html)}<script>const dnsmData = ${data};\n${SCRIPT}</script>`,
+    opener: `dnsmReady();${openers[view] ?? ""}`,
   };
 }
