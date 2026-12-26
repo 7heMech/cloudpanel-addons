@@ -109,7 +109,7 @@ export function changeLogCardHtml(
 
 export function whenText(iso: string): string {
   const at = Date.parse(iso);
-  return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "—";
+  return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
 }
 
 /** Below this many sites the whole table fits on a screen, so it needs no search. */

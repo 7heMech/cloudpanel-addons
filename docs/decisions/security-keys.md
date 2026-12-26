@@ -31,6 +31,7 @@ Only synced passkeys are labelled; a key without a label stays on its device.
 
 A user's own card leaves out the key type, except to mark a synced passkey the
 panel no longer accepts, the one case where the type changes what a key can do.
+It names the address of a key added on another one, the same way as the list.
 Adding, listing and removing a key all answer with the same view of the account:
 its keys, whether it may add one, and whether synced passkeys are accepted.
 

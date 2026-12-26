@@ -114,7 +114,7 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
       </div>
       ${deployed ? `<div class="git-deployment">
         <div class="git-deployment-state">${job
-          ? `<span class="badge ${jobStateClass(job.state)}" id="job-state" data-running="${esc(stateLabel("running"))}">${esc(stateLabel(job.state))}</span>
+          ? `<span class="badge ${jobStateClass(job.state)}" id="job-state" data-running="${esc(stateLabel("running"))}" data-done="${esc(stateLabel("done"))}">${esc(stateLabel(job.state))}</span>
           <span class="hint" id="git-job-meta">${relativeTime(job.startedAt || job.createdAt)} · ${job.startedBy === "push" ? "push" : "manual"}</span>`
           : `<span class="hint">No deployment in the last ${JOB_RETENTION_DAYS} days</span>`}</div>
         ${deployButton}

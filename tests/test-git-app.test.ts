@@ -109,7 +109,7 @@ describe("Git pages", () => {
   test("one status card holds the checkout, the last deployment and Deploy now", () => {
     const html = siteView({ ...site, lastJob: job }, "log");
     const card = html.slice(html.indexOf('id="git-job-card"'), html.indexOf("git-settings"));
-    expect(card).toContain('<span class="badge state-failed" id="job-state" data-running="Deploying">Failed</span>');
+    expect(card).toContain('<span class="badge state-failed" id="job-state" data-running="Deploying" data-done="Deployed">Failed</span>');
     expect(card).toMatch(/4 minutes ago<\/time> · push/);
     expect(card).toContain('id="git-deploy"');
     expect(card).toContain('<pre id="job-log" data-empty="(no output yet)">log</pre>');
