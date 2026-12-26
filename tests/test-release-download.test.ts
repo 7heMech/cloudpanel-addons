@@ -60,7 +60,7 @@ test("formatBytes picks B, KB, or MB so tiny files never format as 0.0 MB", () =
 test("a download reports its start, progress about once a second, and final size once", async () => {
   expect(await download([0, 1500, 400, 500])).toEqual([
     "Downloading v2.0.0",
-    "Downloading v2.0.0: 2.0 of 4.0 MB",
+    "Downloading 2.0 of 4.0 MB",
     "Downloaded v2.0.0 (4.0 MB) (done)",
   ]);
 });
@@ -68,7 +68,7 @@ test("a download reports its start, progress about once a second, and final size
 test("a download of unknown size reports what has arrived", async () => {
   expect(await download([1000, 0, 0, 0], false)).toEqual([
     "Downloading v2.0.0",
-    "Downloading v2.0.0: 1.0 MB",
+    "Downloading 1.0 MB",
     "Downloaded v2.0.0 (4.0 MB) (done)",
   ]);
 });

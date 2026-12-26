@@ -265,11 +265,10 @@ export async function fetchRelease(
   options: { skipAttestation?: boolean; onProgress?: OnProgress; trustedRoot?: () => Promise<TrustedRoot> } = {},
 ): Promise<{ artifacts: FetchedArtifact[]; range: string | null }> {
   const { skipAttestation = false, onProgress = log.progress, trustedRoot = sigstoreTrustedRoot } = options;
-  const label = `Downloading ${rel.tag}`;
-  onProgress(label, false);
+  onProgress(`Downloading ${rel.tag}`, false);
   const smallest = (name: string) => rel.assets.has(packedName(name)) ? packedName(name) : name;
   const startBinaries = () => {
-    for (const name of names) if (rel.assets.has(smallest(name))) void start(rel, smallest(name), (progress) => onProgress(`${label}: ${progress}`, false));
+    for (const name of names) if (rel.assets.has(smallest(name))) void start(rel, smallest(name), (progress) => onProgress(`Downloading ${progress}`, false));
   };
   startBinaries();
   for (const name of [SUMS_ASSET, CLOUDPANEL_RANGE_ASSET, ...skipAttestation ? [] : [BUNDLES_ASSET]]) if (rel.assets.has(name)) void start(rel, name);

@@ -224,7 +224,7 @@ describe("the manager's job record", () => {
           onStep?.("Updating v2.1.3 to v2.5.0");
           onProgress?.("Downloading v2.5.0", false);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
-          onProgress?.("Downloading v2.5.0: 9.1 of 21.7 MB", false);
+          onProgress?.("Downloading 9.1 of 21.7 MB", false);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
           onProgress?.("Downloaded v2.5.0 (21.7 MB)", true);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
@@ -233,10 +233,10 @@ describe("the manager's job record", () => {
       expect(code).toBe(0);
       expect(stepsSeen).toEqual([
         "Downloading v2.5.0",
-        "Downloading v2.5.0: 9.1 of 21.7 MB",
+        "Downloading 9.1 of 21.7 MB",
         "Downloaded v2.5.0 (21.7 MB)",
       ]);
-      expect(logged.filter((line) => line.includes("Downloading v2.5.0"))).toHaveLength(0);
+      expect(logged.filter((line) => line.includes("Downloading "))).toHaveLength(0);
       expect(logged.some((line) => line.includes("Downloaded v2.5.0 (21.7 MB)"))).toBe(true);
     } finally {
       console.log = originalLog;
