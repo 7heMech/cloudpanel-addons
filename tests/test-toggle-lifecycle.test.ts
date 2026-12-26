@@ -278,14 +278,14 @@ test("disable says what stays before taking anything away, and only when there i
 });
 
 test("enabling an addon marks its earlier release notes read, and only its own", () => {
-  // Updated from 2.1.3: DNS and Git changed in 2.2.0, and Git is on already.
+  // Updated from 2.1.3: DNS and Git changed in 2.5.0, and Git is on already.
   const root = fixture({ provisioned: true, enabled: ["git"] });
   const manager = join(root, "state", "manager");
   // Not writable by others, or the lock sets the folder aside.
   mkdirSync(manager, { recursive: true, mode: 0o755 });
   writeFileSync(join(manager, "news-since"), "2.1.3\n");
   const seen = (): string[] => existsSync(join(manager, "news-seen.json")) ? JSON.parse(readFileSync(join(manager, "news-seen.json"), "utf8")) : [];
-  const enable = (addon: string) => toggle([{ verb: "enable", addon }], { root, version: "2.2.0" });
+  const enable = (addon: string) => toggle([{ verb: "enable", addon }], { root, version: "2.5.0" });
 
   // Enabling what is on already is a repair, and its notes are news to someone.
   expect(enable("git").error).toBeUndefined();
@@ -299,7 +299,7 @@ test("enabling an addon marks its earlier release notes read, and only its own",
   expect(failed.warnings.join("\n")).toContain("dns: could not mark its earlier release notes as read");
   rmSync(join(manager, "news-seen.json"), { recursive: true });
 
-  expect(toggle([{ verb: "disable", addon: "dns" }, { verb: "enable", addon: "dns" }], { root, version: "2.2.0" }).error).toBeUndefined();
+  expect(toggle([{ verb: "disable", addon: "dns" }, { verb: "enable", addon: "dns" }], { root, version: "2.5.0" }).error).toBeUndefined();
   expect(seen().length).toBeGreaterThan(0);
   expect(seen().every((key) => key.startsWith("dns@"))).toBe(true);
 }, 30_000);
@@ -309,7 +309,7 @@ test("an addon whose activation fails stays on with its earlier release notes re
   const manager = join(root, "state", "manager");
   mkdirSync(manager, { recursive: true, mode: 0o755 });
   writeFileSync(join(manager, "news-since"), "2.1.3\n");
-  const run = toggle([{ verb: "enable", addon: "dns" }], { root, version: "2.2.0", failing: ["activate:dns"] });
+  const run = toggle([{ verb: "enable", addon: "dns" }], { root, version: "2.5.0", failing: ["activate:dns"] });
   expect(run.error).toBe("dns did not activate");
   expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
   expect(readFileSync(join(manager, "news-seen.json"), "utf8")).toContain('"dns@');

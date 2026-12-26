@@ -220,8 +220,8 @@ describe("the manager's job record", () => {
       const code = await runManagerJob(id, {
         ...NOOP_OPS,
         update: async (_beforeManagerRestart, onStep, onProgress) => {
-          onStep?.("installing clp-addons v2.2.0");
-          onStep?.("fetching checksums for v2.2.0");
+          onStep?.("installing clp-addons v2.5.0");
+          onStep?.("fetching checksums for v2.5.0");
           onProgress?.("downloading clp-addons-linux-arm64", false);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
           onProgress?.("downloading clp-addons-linux-arm64: 42% (25.1 of 59.4 MB)", false);
@@ -468,14 +468,14 @@ describe("opened badges", () => {
   test("add up across releases, newest first, and an unread New covers them", () => {
     const original = ADDONS.dns!;
     try {
-      ADDONS.dns = { ...original, added: "2.0.0", changed: [{ in: "2.1.0", note: "First." }, { in: "2.2.0", note: "Second." }] };
+      ADDONS.dns = { ...original, added: "2.0.0", changed: [{ in: "2.1.0", note: "First." }, { in: "2.5.0", note: "Second." }] };
       const first = noteKey("dns", "2.1.0", "First.");
-      const second = noteKey("dns", "2.2.0", "Second.");
-      expect(addonNews("dns", "2.2.0-rc.1", "2.0.0")).toEqual({ kind: "changed", keys: [second, first], notes: ["Second.", "First."] });
-      expect(addonNews("dns", "2.2.0", "2.0.0", [second])).toEqual({ kind: "changed", keys: [first], notes: ["First."] });
-      expect(addonNews("dns", "2.2.0", "1.5.2")?.kind).toBe("new");
-      expect(addonNews("dns", "2.2.0", "1.5.2")?.keys).toEqual(["dns@2.0.0", first, second]);
-      expect(addonNews("dns", "2.2.0", "1.5.2", ["dns@2.0.0", first, second])).toBeNull();
+      const second = noteKey("dns", "2.5.0", "Second.");
+      expect(addonNews("dns", "2.5.0-rc.1", "2.0.0")).toEqual({ kind: "changed", keys: [second, first], notes: ["Second.", "First."] });
+      expect(addonNews("dns", "2.5.0", "2.0.0", [second])).toEqual({ kind: "changed", keys: [first], notes: ["First."] });
+      expect(addonNews("dns", "2.5.0", "1.5.2")?.kind).toBe("new");
+      expect(addonNews("dns", "2.5.0", "1.5.2")?.keys).toEqual(["dns@2.0.0", first, second]);
+      expect(addonNews("dns", "2.5.0", "1.5.2", ["dns@2.0.0", first, second])).toBeNull();
     } finally {
       ADDONS.dns = original;
     }
@@ -484,11 +484,11 @@ describe("opened badges", () => {
   test("show a note a later rc adds to a release whose earlier notes were read", () => {
     const original = ADDONS.dns!;
     try {
-      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.2.0", note: "First." }] };
-      const read = addonNews("dns", "2.2.0-rc.2", "2.1.0")!.keys;
-      expect(addonNews("dns", "2.2.0-rc.2", "2.1.0", read)).toBeNull();
-      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.2.0", note: "Second." }, { in: "2.2.0", note: "First." }] };
-      expect(addonNews("dns", "2.2.0-rc.3", "2.1.0", read)).toEqual({ kind: "changed", keys: [noteKey("dns", "2.2.0", "Second.")], notes: ["Second."] });
+      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.5.0", note: "First." }] };
+      const read = addonNews("dns", "2.5.0-rc.2", "2.1.0")!.keys;
+      expect(addonNews("dns", "2.5.0-rc.2", "2.1.0", read)).toBeNull();
+      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.5.0", note: "Second." }, { in: "2.5.0", note: "First." }] };
+      expect(addonNews("dns", "2.5.0-rc.3", "2.1.0", read)).toEqual({ kind: "changed", keys: [noteKey("dns", "2.5.0", "Second.")], notes: ["Second."] });
     } finally {
       ADDONS.dns = original;
     }

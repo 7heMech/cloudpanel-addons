@@ -42,9 +42,9 @@ Maintenance, and Staging appear as site tabs inside CloudPanel's
 ### Release notices
 
 An addon's `added` release and `changed` entries name the stable release they
-ship in, such as `2.2.0`, never an rc. A notice is pending when its release is
+ship in, such as `2.5.0`, never an rc. A notice is pending when its release is
 newer than tracking start and at most the installed release's stable line, so
-`2.2.0-rc.3` shows `2.2.0` notices. Unread `added` marks an addon New and
+`2.5.0-rc.3` shows `2.5.0` notices. Unread `added` marks an addon New and
 covers `changed`; unread `changed` entries list one operator-facing line each,
 newest first. Only System Tweaks sets `recommended`, shown while it is
 disabled.
@@ -702,12 +702,15 @@ administrator who has opened only CloudPanel's pages lacks.
 - **A link out of Setup** carries `clp-setup=<step>`, or `enable:<step>` when it
   leads to the addon the step needs. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
-  Setup survives CloudPanel's reload after a save and new tabs work too. On
+  Setup survives CloudPanel's reload after a save and new tabs work too. It also
+  stays on CloudPanel's pages below that path, such as a backup provider's form. On
   arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
   card holding the Custom Domain or Remote Backup field, or Account → Security's
   card; a missing target leaves only the bar. Back to Setup or close clears it.
   While Setup is off the guide shows no bar. The loader holds the bar's height
   as page padding from the first paint and the bar fades in, so nothing jumps.
+  CloudPanel pins its own footer to the bottom of its pages, over the bar, so
+  the loader hides that footer until the bar is closed.
 
 Both steps are saved together, in one `POST /addons/api/setup` with the second
 step's answer, so a reload or a closed tab in between has answered neither and
