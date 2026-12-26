@@ -165,10 +165,17 @@ export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), pr
           ${style}${menuClass}
           <div class="clp-tweaks-toolbar" id="clp-tweaks-toolbar"${toolbarHidden}>
             <input type="search" id="clp-tweaks-search" class="form-control" placeholder="Search sites" aria-label="Search sites">
-            <select id="clp-tweaks-type" class="form-select" aria-label="Filter by application">
+            <button type="button" class="form-control clp-tweaks-options" id="clp-tweaks-options"
+              aria-expanded="false" aria-controls="clp-tweaks-panel" aria-label="Filter, sort and columns">
+              <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor"
+                stroke-width="1.6" stroke-linecap="round"><path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="6" cy="11.5" r="1.8"/></svg>
+            </button>
+            <div class="clp-tweaks-panel" id="clp-tweaks-panel" hidden>
+            <label data-label="Application"><select id="clp-tweaks-type" class="form-select" aria-label="Filter by application">
               <option value="">All applications</option>
-            </select>
-            <div class="clp-tweaks-columns" id="clp-tweaks-columns"${toolbarHidden}>
+            </select></label>
+            <label data-label="Sort by" class="clp-tweaks-sort"><select id="clp-tweaks-sort" class="form-select" aria-label="Sort by"></select></label>
+            <div class="clp-tweaks-columns" data-label="Columns" id="clp-tweaks-columns"${toolbarHidden}>
               <button type="button" class="form-control clp-tweaks-columns-button" id="clp-tweaks-columns-button"
                 aria-haspopup="true" aria-expanded="false">Columns<span class="clp-tweaks-columns-count" id="clp-tweaks-columns-count"></span></button>
               <div class="clp-tweaks-columns-menu" id="clp-tweaks-columns-menu" role="group" aria-label="Columns" hidden></div>
@@ -179,6 +186,7 @@ export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), pr
                 stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg>
             </button>
             <a class="form-control clp-tweaks-redirects" id="clp-tweaks-redirects" hidden></a>
+            </div>
             <span class="clp-tweaks-summary" id="clp-tweaks-summary" role="status"></span>
           </div>
           <script>${SITES_SCRIPT.split("ADDON_URL").join(url)

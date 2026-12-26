@@ -1497,7 +1497,7 @@ function panelPhpPreviewStatus(url: URL): PanelPhpStatus {
  * the widest the page gets: `?off` is the state an operator lands on after
  * enabling the addon, `?unmeasured` is the gap before the first sweep,
  * `?measuring` draws a measurement part-way through, and `?nocards` keeps the
- * table on a narrow screen, `?nomenu` the row's links. `?custom-logos` shows uploaded header logos and
+ * table on a narrow screen, `?nomenu` the row's links, and `?notable` leaves the Sites table enhancement off. `?custom-logos` shows uploaded header logos and
  * their Reset buttons beside empty mobile/login slots. Two of the sites are
  * Redirects' stand-ins; `?site-manager` is the reply a non-administrator gets.
  */
@@ -1526,7 +1526,7 @@ function panelTweaksPreviewBase(url: URL): PanelTweaksState {
   return {
     measuring: panelTweaksMeasurement ? panelTweaksPreviewTick(panelTweaksMeasurement) : null,
     tweaks: {
-      deviceTheme: on, sitesTable: on, sitesMobile: on && !url.searchParams.has("nocards"),
+      deviceTheme: on, sitesTable: on && !url.searchParams.has("notable"), sitesMobile: on && !url.searchParams.has("nocards"),
       actionMenu: on && !url.searchParams.has("nomenu"), panelMobile: on, currentPage: on, diskUsage: on, autoSsl: on, branding: on,
     },
     diskMeasuredAt: measured ? at : "",

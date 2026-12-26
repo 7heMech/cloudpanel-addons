@@ -211,14 +211,128 @@ test("a phone's desktop mode keeps the desktop table", () => {
   expect(sites({ sitesMobile: false })).not.toContain("clientWidth > screen.width");
 });
 
-test("the narrow-screen layout needs no data and no class the script adds", () => {
+// What a browser is given for each layout: the base sheet and, on a phone, the
+// two it switches off for desktop mode.
+const sheetsOf = (snippet: string) => ({
+  base: /<style>([\s\S]*?)<\/style>/.exec(snippet)![1]!.replace(/\s+/g, " "),
+  narrow: [...snippet.matchAll(/<style data-clp-tweaks-narrow>([\s\S]*?)<\/style>/g)].map((sheet) => sheet[1]).join(" ").replace(/\s+/g, " "),
+});
+
+test("on a phone every column has its own place, and one that says nothing alone is named", () => {
   const snippet = sites({ sitesMobile: true });
-  // Details always use the full card width, while Application can use either a fitting
-  // hostname row or the spare end of a detail heading.
-  expect(snippet).toContain("hostWidth + tagWidth + 4 <= domain.clientWidth");
-  expect(snippet).toContain("lines.length === 2 && lines[1].right + 4 <= domainRect.right - tagWidth");
-  expect(snippet).toContain("if (visible.length > 1)");
-  expect(snippet).toContain('tag.classList.add("clp-tweaks-type-in-empty-field")');
+  const { narrow } = sheetsOf(snippet);
+  const keys = [...snippet.matchAll(/\{ key: "(\w+)", label:/g)].map((column) => column[1]!);
+  expect(keys).toHaveLength(8);
+  const places = keys.map((key) => {
+    const place = new RegExp(`td\\[data-col="${key}"\\] \\{ grid-column: span (\\d+); order: (\\d+)`).exec(narrow);
+    return { key, span: Number(place?.[1]), order: Number(place?.[2]) };
+  }).sort((a, b) => a.order - b.order);
+  expect(new Set(places.map((place) => place.order)).size).toBe(8);
+  // A 360px phone has 24 units, and all eight fill three lines of them.
+  const lines: number[] = [0];
+  for (const { span } of places) {
+    if (lines.at(-1)! + span > 24) lines.push(0);
+    lines[lines.length - 1]! += span;
+  }
+  expect(lines).toEqual([24, 22, 24]);
+  expect(narrow).toContain('[data-col="user"]:before { content: "User "; }');
+  expect(narrow).toContain('[data-col="created"]:before { content: "Created "; }');
+  expect(narrow).toContain('.clp-tweaks-switch:before { content: attr(data-label) " on";');
+  expect(narrow).toContain('.clp-tweaks-switch.clp-tweaks-muted:before { content: attr(data-label) " off";');
+  expect(narrow).toContain('td[data-value="0"] > .clp-tweaks-badge:before { content: "No certificate";');
+});
+
+test("the phone's controls are only in the phone's sheets, so desktop mode keeps the toolbar", () => {
+  const { base, narrow } = sheetsOf(sites({ sitesMobile: true, actionMenu: true }));
+  expect(base).toContain(".clp-tweaks-options, .clp-tweaks-sort, .clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: none; }");
+  expect(base).toContain(".clp-tweaks-panel { display: contents !important; }");
+  expect(base).toContain(".clp-tweaks-panel > label:not(.clp-tweaks-sort) { display: contents; }");
+  // As heavy as the base sheet's, or the filter would lose its box on a phone.
+  expect(narrow).toContain(".clp-tweaks-panel > label[data-label] { display: block;");
+  expect(narrow).toContain(".clp-tweaks-panel[hidden] { display: none !important; }");
+  expect(narrow).toContain("a.clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: block; }");
+  expect(sheetsOf(sites({ sitesMobile: false })).narrow).toBe("");
+});
+
+test("with the row menu off, the links stay in the row above the tap that opens the site", () => {
+  const { narrow } = sheetsOf(sites({ sitesMobile: true, actionMenu: false }));
+  expect(narrow).toContain("td.clp-tweaks-domain > a:after { content: \"\"; position: absolute; inset: 0; }");
+  expect(narrow).toMatch(/td\.clp-tweaks-actions \{ position: relative; z-index: 1; grid-column: 1 \/ -1;/);
+  expect(narrow).not.toContain("html.clp-tweaks-menu");
+  expect(sheetsOf(sites({ sitesMobile: true, actionMenu: true })).narrow).toContain("html.clp-tweaks-menu table.table-sites td.clp-tweaks-actions { position: absolute;");
+});
+
+test("a row's certificates link is among its actions, for the site in that row", () => {
+  const label = (on: boolean) => {
+    const added: Record<string, unknown>[] = [];
+    const cell = (text = "") => ({
+      textContent: text, classList: { add: () => {} }, setAttribute: () => {},
+      appendChild: (child: Record<string, unknown>) => { added.push(child); },
+    });
+    const heads = ["Domain", "Site User", "App", "Action"].map(cell);
+    new Function("table", "document", "COLUMNS_ON", "rows", `var appHeading; ${snippetFunction(sites(), "headings")}
+      ${snippetFunction(sites(), "certificatesUrl")} ${snippetFunction(sites(), "labelNativeCells")} labelNativeCells(rows);`)(
+      { querySelectorAll: () => heads }, { createElement: () => ({}) }, on, [{ domain: "shop.example.com", el: { children: heads.map(() => cell()) } }]);
+    return added;
+  };
+  expect(label(true)).toEqual([{ className: "clp-tweaks-ssl-tab", href: "/site/shop.example.com/certificates", textContent: "SSL/TLS" }]);
+  expect(label(false)).toEqual([]);
+});
+
+test("the options button opens its panel, and a tap outside or Escape closes it", () => {
+  type Handler = (event: Record<string, unknown>) => void;
+  const page: Record<string, Handler> = {};
+  const inside = {};
+  let press: Handler = () => {};
+  let focused = 0;
+  const attributes: Record<string, string> = {};
+  const button = {
+    setAttribute: (name: string, value: string) => { attributes[name] = value; },
+    addEventListener: (_name: string, run: Handler) => { press = run; }, focus: () => { focused++; },
+  };
+  const menu = { hidden: true, contains: (node: unknown) => node === inside };
+  const doc = { activeElement: null as unknown, addEventListener: (name: string, run: Handler) => { page[name] = run; } };
+  new Function("document", "button", "menu", `${snippetFunction(sites(), "popover")}\npopover(button, menu);`)(doc, button, menu);
+  const tap = () => press({ preventDefault() {}, stopPropagation() {} });
+  tap();
+  expect([menu.hidden, attributes["aria-expanded"]]).toEqual([false, "true"]);
+  page.click!({ target: inside });
+  expect(menu.hidden).toBe(false);
+  page.click!({ target: {} });
+  expect([menu.hidden, attributes["aria-expanded"], focused]).toEqual([true, "false", 0]);
+  tap();
+  doc.activeElement = inside;
+  page.keydown!({ key: "Escape" });
+  expect([menu.hidden, focused]).toEqual([true, 1]);
+});
+
+test("a phone sorts from a list, each choice the way round its name says", () => {
+  const head = (key: string, text: string, numeric = false) => ({
+    textContent: text, tabIndex: 0, classList: { contains: () => true, add: () => {}, remove: () => {} },
+    getAttribute: (name: string) => name === "data-col" ? key || null : null, hasAttribute: () => numeric,
+    setAttribute: () => {}, removeAttribute: () => {}, addEventListener: () => {},
+  });
+  const heads = [head("", "Domain"), head("ssl", "SSL", true), head("disk", "Disk", true), head("", "Action")];
+  const row = (domain: string, ssl: string, disk: string) => {
+    const cells = [{ hasAttribute: () => false, textContent: domain }, ...[ssl, disk].map((value) => ({ hasAttribute: () => true, getAttribute: () => value }))];
+    return { domain, el: { domain, children: cells } };
+  };
+  const rows = [row("a.example.com", "100042", "5"), row("b.example.com", "0", "900"), row("c.example.com", "100005", "70")];
+  let order: string[] = [];
+  let choose = () => {};
+  const listed: { text: string; value: string }[] = [];
+  const sorter = { value: "0", add: (option: { text: string; value: string }) => { listed.push(option); }, addEventListener: (_name: string, run: () => void) => { choose = run; } };
+  new Function("table", "tbody", "document", "Option", "rows", `var resort; ${snippetFunction(sites(), "sortKey")}
+    ${snippetFunction(sites(), "makeSortable")} makeSortable(rows);`)(
+    { querySelectorAll: () => heads }, { appendChild: (el: { domain: string }) => { order.push(el.domain[0]!); } }, { getElementById: () => sorter },
+    class { constructor(public text: string, public value: string) {} }, rows);
+  expect(listed.map((option) => option.text)).toEqual(["Domain", "SSL expiry", "Largest disk"]);
+  const pick = (value: string) => { order = []; sorter.value = value; choose(); return order.join(""); };
+  expect(pick("1")).toBe("bca");
+  expect(pick("2")).toBe("bca");
+  expect(pick("0")).toBe("abc");
+  // Choosing the same one again does not turn it round, as a heading does.
+  expect(pick("0")).toBe("abc");
 });
 
 // Which columns a screen has room for is a question about the screen, so the
@@ -269,45 +383,6 @@ test("a page rendered before the switch moved follows the reply's switch", () =>
   run.follow(true);
   expect(run.state().chosen).toEqual({ user: false });
   expect(run.state().css).toBe('table.table-sites [data-col="user"] { display: none !important; }\n');
-});
-
-test("the type labels are measured in one go between two rounds of writes, and not at all on a wide screen", () => {
-  const steps: string[] = [];
-  const element = (extra: Record<string, unknown> = {}) => ({
-    classList: { add: () => { steps.push("write"); }, remove: () => { steps.push("reset"); } }, ...extra,
-  });
-  const row = () => {
-    const rects = (width: number) => { steps.push("measure"); return { width, right: width }; };
-    const tag = element({ textContent: "PHP", title: "", getBoundingClientRect: () => rects(30) });
-    const host = element();
-    const group = element({ children: [] });
-    const domain = element({
-      clientWidth: 400, insertBefore: () => {}, getBoundingClientRect: () => rects(400),
-      querySelector: (name: string) => name === "a" ? host : name.endsWith("mobile-type") ? tag : group,
-    });
-    return { el: { querySelector: () => domain }, placed: undefined as boolean | undefined };
-  };
-  let narrow = false;
-  const placeTypes = new Function("narrowNow", "document", "window", `${snippetFunction(sites(), "placeTypes")}\nreturn placeTypes;`)(
-    () => narrow,
-    { createRange: () => ({ selectNodeContents: () => {}, getClientRects: () => { steps.push("measure"); return [{ width: 100, right: 100 }]; } }) },
-    { getComputedStyle: () => ({ display: "block" }) },
-  ) as (rows: unknown[]) => void;
-  const rows = [row(), row(), row()];
-  placeTypes(rows);
-  expect(steps).toEqual([]);
-
-  narrow = true;
-  placeTypes(rows);
-  expect(steps.join(" ").replace(/\b(\w+)(?: \1)+\b/g, "$1")).toBe("reset measure write");
-  // Widening puts each label back once, without measuring.
-  narrow = false;
-  steps.length = 0;
-  placeTypes(rows);
-  expect(new Set(steps)).toEqual(new Set(["reset"]));
-  steps.length = 0;
-  placeTypes(rows);
-  expect(steps).toEqual([]);
 });
 
 test("a site tab's streamed table is named once a frame, and only its new cells", () => {
@@ -606,9 +681,8 @@ test("a menu-only action is hidden by its own addon and shown by the menu", () =
   expect(lists.map((list) => [list.className, list.items.map((item) => item.name)]))
     .toEqual([[ROW_MENU_CLASS, ["delete", "manage", "added", "rare"]]]);
 
-  // A filtered-out row is a block or a flex item in the card layout, which
-  // ignores what the hidden attribute would otherwise do on its own.
-  expect(sites({ sitesMobile: true })).toContain("table.table-sites tr[hidden]");
+  // A row laid out as a grid would ignore the hidden attribute.
+  expect(sheetsOf(sites({ sitesMobile: true })).narrow).toContain("table.table-sites tr:not([hidden]) { position: relative; display: grid;");
 });
 
 // Both of CloudPanel's headers open with the same tag, and neither may stop an
