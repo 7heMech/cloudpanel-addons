@@ -7,7 +7,7 @@
  * custom domain alone (per-hostname origin pulls), after an Access sign-in.
  * See "Panel access" in docs/decisions/firewall.md.
  */
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { X509Certificate, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { failAction } from "../../lib/action";
@@ -44,6 +44,9 @@ const GATE_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps", "access
 /** What checking and deleting it needs. */
 const KEEP_PERMISSIONS: PermissionName[] = ["originPulls", "accessApps"];
 /** Names the Access objects the gate owns, so a run that lost its state finds them again; one pair per hostname in an account. */
+const CERT_NAME = "clp-addons panel gate";
+/** Cloudflare's states of an origin-pull certificate, or its use, that is on its way out. */
+const GONE = /^(?:pending_deletion|deleted|deletion_timed_out)$/;
 const markerFor = (hostname: string) => `CloudPanel ${hostname} (clp-addons panel gate)`;
 const PANEL_ROLES = ["ROLE_ADMIN", "ROLE_SITE_MANAGER", "ROLE_USER"];
 const EMAIL_RE = /^[^\s@"<>]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}$/;
@@ -368,7 +371,7 @@ function generateCertificate(paths: GatePaths, options: GateOptions): { cert: st
   if (!generated.ok || !key) failAction(`openssl could not make the origin-pull key: ${(generated.stderr || "no key in its output").trim()}`);
   writeSecret(keyPath(paths), key.endsWith("\n") ? key : `${key}\n`);
   const signed = run(paths.openssl, [
-    "req", "-x509", "-new", "-key", keyPath(paths), "-days", String(CERT_DAYS), "-subj", "/CN=clp-addons panel gate",
+    "req", "-x509", "-new", "-key", keyPath(paths), "-days", String(CERT_DAYS), "-subj", `/CN=${CERT_NAME}`,
     "-addext", "basicConstraints=critical,CA:FALSE", "-addext", "keyUsage=critical,digitalSignature", "-addext", "extendedKeyUsage=clientAuth",
   ]);
   const cert = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----\n?/.exec(signed.stdout)?.[0];
@@ -1060,6 +1063,15 @@ export async function setPanelGate(
   return withNginxLocks(paths, "panel gate", () => switchGate(paths, level, confirm, seen, followers, options));
 }
 
+/** Whether someone else's certificate is in use for the hostname. One of the addon's own can be left when a gate's state was lost, or one Cloudflare no longer has. */
+async function foreignCertificate(api: CloudflareApi, zoneId: string, hostname: string, ownId: string | undefined): Promise<boolean> {
+  const auth = await api.hostnameAuth(zoneId, hostname);
+  if (!auth?.certId || auth.enabled === null || auth.certId === ownId || GONE.test(auth.status) || GONE.test(auth.certStatus)) return false;
+  const found = (await api.hostnameCertificates(zoneId)).find((entry) => entry.id === auth.certId);
+  if (!found) return false;
+  try { return new X509Certificate(found.certificate).subject !== `CN=${CERT_NAME}`; } catch { return true; }
+}
+
 async function switchGate(
   paths: GatePaths, level: PanelLevel, confirm: string | null, seen: PanelSeen | null, followers: PanelFollowers, options: GateOptions,
 ): Promise<GateReply> {
@@ -1072,6 +1084,10 @@ async function switchGate(
   if (found.problems.length) failAction(`Cloudflare Access cannot be turned on yet. ${found.problems.join(" ")}`);
   const hostname = found.hostname!;
   if (current === "domain" && state.domain !== hostname) refuseWithoutStepUp(options);
+  const { api, zone } = found.found!;
+  if (await foreignCertificate(api, zone.id, hostname, state.certId)) {
+    failAction(`${hostname} already has an origin-pull certificate of its own in Cloudflare, which Cloudflare Access would replace. Remove it from the hostname first, if nothing else needs it.`);
+  }
   const review = accessReview(state, hostname, found.emails, found.notes, followers);
   if (confirm !== review.digest) return { review };
   if (state.leftover) {
@@ -1239,6 +1255,7 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
     const app = state.appId ? await api.accessApp(state.accountId!, state.appId) : null;
     if (!app) drift.push(`The Access application for ${state.hostname} is missing, so Cloudflare asks no one to sign in.`);
     else if (app.domain !== state.hostname || !app.policies.includes(state.policyId ?? "")) drift.push(`The Access application for ${state.hostname} was changed in Cloudflare.`);
+    else if (app.policies.length > 1) drift.push(`The Access application for ${state.hostname} has another policy beside the one that lists the panel users, so others may get past Cloudflare Access.`);
     const policy = state.policyId ? await api.accessPolicy(state.accountId!, state.policyId) : null;
     if (!policy) drift.push("The Access policy that lists the panel users is missing.");
     else {

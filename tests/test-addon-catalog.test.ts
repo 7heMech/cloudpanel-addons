@@ -8,6 +8,7 @@ import { dashboardUrlFor } from "../cli/addons";
 import { CLI_ACTION_LOADERS, CLI_ADDON_NAMES, CLI_ADDON_USAGE, CLI_COMMAND_SPECS, type CliAddonName } from "../cli/addon-dispatch";
 import { runNewSiteWork } from "../cli/addon-hooks";
 import { CLI_ARTIFACT, cliArtifactForArch } from "../lib/paths";
+import { compareSemver } from "../lib/semver";
 
 const REPO = join(import.meta.dir, "..");
 
@@ -192,6 +193,16 @@ test("notices name the stable release they ship in, never an rc", () => {
     for (const release of [spec.added, ...(spec.changed ?? []).map((change) => change.in)]) {
       if (release !== undefined) expect(release, name).toMatch(/^\d+\.\d+\.\d+$/);
     }
+  }
+});
+
+test("an addon has one short sentence for a whole release, and for 2.5.0 the only one", () => {
+  for (const name of ADDON_NAMES) {
+    const recent = ADDONS[name]!.changed ?? [];
+    // Who comes from 2.0 reads one sentence too, not one for each release between.
+    for (const change of recent) expect(compareSemver(change.in, "2.5.0"), name).toBeGreaterThanOrEqual(0);
+    expect(new Set(recent.map((change) => change.in)).size, name).toBe(recent.length);
+    for (const { note } of recent) expect(note.length, `${name}: ${note}`).toBeLessThanOrEqual(130);
   }
 });
 

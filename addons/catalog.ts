@@ -53,6 +53,12 @@ const ADDON_SPECS: AddonSpec[] = Object.values(ADDONS);
 
 export const ADDON_NAMES: string[] = Object.keys(ADDONS);
 
+/** A list of addons from a request: known names, each once, at least one. */
+export function addonList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.length || new Set(value).size !== value.length) return null;
+  return value.every((name): name is string => typeof name === "string" && ADDON_NAMES.includes(name)) ? value : null;
+}
+
 export function addonEnabled(spec: AddonSpec): boolean {
   return existsSync(spec.configFile);
 }
@@ -79,6 +85,13 @@ function pendingChanges(spec: AddonSpec, version: string, since: string): { key:
 
 function addedPending(spec: AddonSpec, version: string, since: string): boolean {
   return spec.added !== undefined && compareSemver(spec.added, since) > 0 && compareSemver(spec.added, releaseLine(version)) <= 0;
+}
+
+/** Whether `version` is on the minor release the addon came in, as 2.5.3 is for one added in 2.5.0. */
+export function addedInThisMinor(name: string, version: string): boolean {
+  const minor = (release: string) => releaseLine(release).split(".").slice(0, 2).join(".");
+  const added = ADDONS[name]?.added;
+  return added !== undefined && minor(added) === minor(version);
 }
 
 /** Notices count from the release after `since` through the stable line `version` is on, so every rc of a release shows its notes. */

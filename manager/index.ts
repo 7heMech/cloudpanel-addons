@@ -3,7 +3,7 @@ import { callGatewayAction, streamGatewayAction, type ActionResult } from "../li
 import { panelUpdateParts } from "../lib/panel-nav";
 import { panelSessionId } from "../lib/sso-auth";
 import { isTerminalJobState, jobEventStream, type JobWatcher } from "../lib/job-stream";
-import { ADDON_NAMES } from "../addons/catalog";
+import { ADDON_NAMES, addonList } from "../addons/catalog";
 import { JOB_ID_RE } from "../lib/job-store";
 import type { ManagerJobView } from "./action";
 import type { CliUpdateInfo } from "../lib/update-check";
@@ -139,6 +139,9 @@ function staleGuide(body: Record<string, unknown>, user: string): Response | nul
   if (body.user !== user) return jsonResponse({ ok: false, error: "This page opened for another administrator. Reload it." }, 409);
   return null;
 }
+
+const EXPECTED_ADDONS = "expected addons: known names, each once";
+const addonArgs = (names: string[]) => names.map((name) => `--addon=${name}`);
 
 const RETURN_ID_RE = /^[A-Za-z0-9:_-]{1,80}$/;
 
@@ -293,6 +296,17 @@ export async function handleManagerRoute(
     return jsonResponse({ ok: true, data: update && { ...update, ...panel } });
   }
 
+  const several = path.match(/^\/api\/addons\/(enable|disable)$/);
+  if (several && req.method === "POST") {
+    const body = await readMutation(req, 4096);
+    if (body instanceof Response) return body;
+    const names = addonList(body.addons);
+    if (!names) return jsonResponse({ ok: false, error: EXPECTED_ADDONS }, 400);
+    const result = await managerAction(several[1] === "enable" ? "enable" : "disable", addonArgs(names));
+    clearQuiet();
+    return jsonResponse(result, result.ok ? 200 : 400);
+  }
+
   const addonRoute = path.match(/^\/api\/addons\/([^/]+)\/(enable|disable)$/);
   if (addonRoute && req.method === "POST") {
     const denied = guardMutation(req);
@@ -305,16 +319,15 @@ export async function handleManagerRoute(
     return jsonResponse(result, result.ok ? 200 : 400);
   }
 
-  const newsRoute = path.match(/^\/api\/addons(?:\/([^/]+))?\/news-seen$/);
-  if (newsRoute && req.method === "POST") {
-    const denied = guardMutation(req);
-    if (denied) return denied;
-    const name = newsRoute[1] === undefined ? "" : safeDecodePathSegment(newsRoute[1]);
-    if (name !== "" && (!name || !ADDON_NAMES.includes(name))) return jsonResponse({ ok: false, error: "unknown addon" }, 404);
+  if (path === "/api/addons/news-seen" && req.method === "POST") {
+    const body = await readMutation(req, 4096);
+    if (body instanceof Response) return body;
+    const names = addonList(body.addons);
+    if (!names) return jsonResponse({ ok: false, error: EXPECTED_ADDONS }, 400);
     // Read for every administrator, so nobody's kept badge still counts it. Dropped
     // before root answers too: the addon's page that opens meanwhile asks for the badge.
     clearQuiet();
-    const result = await managerAction("mark-news-seen", name ? [`--addon=${name}`] : []);
+    const result = await managerAction("mark-news-seen", addonArgs(names));
     clearQuiet();
     return jsonResponse(result, result.ok ? 200 : 400);
   }

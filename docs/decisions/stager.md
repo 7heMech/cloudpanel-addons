@@ -183,7 +183,8 @@ one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
 gigabytes, so the staging copy's is left out, and the live site's is moved
 onto the new root after the switch: the cost is a rename rather than a second
-copy, and a moment without it costs images. A staging copy in which one of these
+copy, and a moment without it costs images. What the site gets there in
+that moment is merged in. A staging copy in which one of these
 paths lies behind a link that leads out of it, as a shared `wp-content` does, is
 refused: clearing it there would delete the live site's own. What is kept is the
 real place, once, whatever links lead to it, and it goes to the real place in the

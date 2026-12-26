@@ -1,0 +1,96 @@
+#clp-content > :is(.addon-find, .alert, .notice, .card) { margin-bottom: 20px; }
+
+.addon-group [hidden] { display: none; }
+.addon-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  height: 56px; padding: 0 24px; border-bottom: 1px solid var(--border); border-radius: 4px 4px 0 0; background: var(--panel); }
+.addon-head h2 { margin: 0; font-size: 16px; white-space: nowrap; }
+#job-failure:focus, .addon-head h2:focus { outline: 0; }
+:is(.is-disabling, .has-picked) > .addon-head [data-read-all] { display: none; }
+.addon-group:is(.has-picked, .is-disabling, :has([data-manager-job-status])) > .addon-head { position: sticky; top: 0; z-index: 5; }
+.addon-basket { --pad: 16px; display: flex; align-items: center; gap: 4px; }
+.addon-basket .btn { padding: 6px var(--pad); white-space: nowrap; }
+.addon-picked { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.addon-basket .addon-quiet:not(:hover, :focus-visible), html.dark .addon-basket .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
+.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet:not([data-read-all]) { margin-right: calc(-1px - var(--pad)); }
+.addon-basket [data-read-all]:not(:hover, :focus-visible) { color: var(--muted); }
+.addon-group:has([data-manager-job-status]) .addon-basket { display: none; }
+.is-away.has-picked .addon-basket { position: fixed; right: 16px; bottom: calc(var(--addons-bottom, 0px) + 16px); z-index: 980;
+  padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
+
+/* At its end the page's last line is not under them. */
+body:has(.is-away.has-picked) .clp-addon-footer { padding-bottom: 84px; }
+
+.addon-progress { display: flex; align-items: center; gap: 16px; font-size: 14px; white-space: nowrap; }
+.addon-progress summary { color: var(--muted); cursor: pointer; }
+.addon-progress pre { position: absolute; top: calc(100% + 1px); right: -1px; width: min(640px, calc(100% + 2px)); max-height: 260px; margin: 0; border-radius: 0 0 4px 4px; }
+
+.addon-group { padding: 0; }
+.addon-item { position: relative; display: grid; grid-template-columns: 232px minmax(0, 1fr) auto; align-items: start; gap: 0 24px; padding: 12px 24px;
+  border-top: 1px solid var(--row-border); scroll-margin-top: 76px; outline-offset: -2px; }
+.addon-item:nth-child(1 of :not([hidden])) { border-top: 0; }
+.addon-item .addon-name { grid-row: 1; display: flex; align-items: center; gap: 8px; margin: 0; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 22px; }
+.addon-item .addon-name a { color: inherit; text-decoration: none; outline: 0; }
+.addon-badge { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; background: none;
+  color: var(--muted); font-family: inherit; font-size: 11px; font-weight: 500; line-height: 16px; }
+.addon-badge.tone-info { color: var(--info); }
+button.addon-badge { position: relative; z-index: 2; cursor: pointer; }
+/* As large as a finger needs. */
+button.addon-badge::before { content: ""; position: absolute; inset: -13px -8px; }
+button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--muted); color: var(--text); }
+.addon-notes { position: relative; z-index: 1; grid-column: 2 / -1; font-size: 14px; line-height: 22px; }
+.addon-notes p { margin: 4px 0 0; }
+/* The link or the checkbox lies over the whole row. */
+.addon-item .addon-name a::after { content: ""; position: absolute; inset: 0; }
+.addon-item .addon-pick { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.addon-lock { position: relative; z-index: 2; }
+
+.addon-item .addon-text { grid-column: 2; grid-row: 1; margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
+.addon-slot { grid-area: 1 / -2; display: flex; align-items: center; justify-content: flex-end; min-width: 18px; height: 22px; }
+.addon-go { flex: none; margin-right: -4px; color: var(--muted); }
+.is-disabling .addon-go { display: none; }
+.addon-lock { padding: 0; border: 0; background: none; color: var(--muted); font-size: 14px; cursor: not-allowed; }
+.addon-state:not(.state-failed) ~ * { display: none; }
+.addon-state.state-failed + .addon-go { margin-left: 10px; }
+.addon-state.state-done { padding: 0; border: 0; background: none; font-size: 14px; font-weight: 400; }
+
+.is-off .addon-name, .is-disabling .addon-name { color: var(--muted); }
+.addon-item:has(.addon-pick:checked, .addon-state) .addon-name { color: var(--text); }
+/* On the tint the usual grey is too faint. */
+.addon-item:has(.addon-pick:checked) { --muted: color-mix(in srgb, var(--text) 45%, gray); background: rgb(38 125 221 / 10%); }
+@media (hover: hover) {
+  .addon-item:has(.addon-name a:hover, .addon-pick:hover):not(:has(.addon-pick:checked)) { background: rgb(127 143 153 / 9%); }
+  .addon-item:has(.addon-name a:hover) .addon-go { color: var(--text); }
+}
+.addon-item:has(.addon-name a:focus-visible, .addon-pick:focus-visible) { outline: 2px solid var(--accent); }
+.addon-pick:disabled { cursor: default; }
+@media (forced-colors: active) {
+  .addon-item:has(.addon-pick:checked) { border-left: 6px solid Highlight; }
+}
+
+
+@media (max-width: 900px) {
+  .addon-item { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
+  .addon-item .addon-text { grid-column: 1; grid-row: 2; }
+  .addon-notes { grid-column: 1 / -1; }
+}
+@media (min-width: 576px) {
+  .addon-basket { flex: 1; justify-content: flex-end; }
+  .addon-basket [data-read-all] { --pad: 8px; margin: 0 auto 0 -4px; }
+}
+/* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
+@media (max-width: 575px) {
+  .addon-head, .addon-item { padding-left: 16px; padding-right: 16px; }
+  .addon-item .addon-text { grid-column: 1 / -1; }
+  .is-on .addon-text { display: none; }
+  /* No room for both. */
+  [data-group="enable"] [data-read-all] { margin-right: calc(-1px - var(--pad)); }
+  .addon-group:not(.has-picked, .is-disabling) > .addon-head:has([data-read-all]) .addon-picked { display: none; }
+  .addon-basket { --pad: 12px; }
+  .is-away.has-picked .addon-basket { left: 12px; right: 12px; justify-content: flex-end; }
+}
+@media (max-width: 350px) {
+  .addon-head { gap: 8px; }
+  .addon-basket { --pad: 8px; gap: 0; }
+  .addon-group:not(.has-picked, .is-disabling) > .addon-head:has([data-read-all]) { gap: 4px; .addon-basket { --pad: 5px; } }
+  .addon-picked { margin-right: 2px; }
+}

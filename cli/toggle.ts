@@ -118,10 +118,12 @@ function provisionAddon(spec: AddonSpec, before: AddonSpec[], specs: AddonSpec[]
   applyToggleUnits(changes);
 }
 
-export async function applyDisable(name: string): Promise<void> {
+/** `check` throws to refuse, once no other operation can change what it looks at. */
+export async function applyDisable(name: string, check?: () => void): Promise<void> {
   requireRoot("disable");
   const spec = resolveAddon(name);
   withOperationLockSync(`disable ${spec.name}`, () => {
+    check?.();
     if (!addonEnabled(spec)) return log.ok(`${spec.name} is already disabled`);
     disableAddon(spec);
   });

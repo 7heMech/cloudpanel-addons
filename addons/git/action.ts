@@ -331,7 +331,10 @@ export function validateRemote(value: unknown): string {
  * refused leaves nothing broken by going wherever it is read.
  */
 function withoutPassword(text: string): string {
-  return text.replace(/(ssh:\/\/)([^\s/@:]*?)(?:(?::|%3a)[^\s/@]*)?@/gi, (_, scheme: string, user: string) => user ? `${scheme}${user}@` : scheme);
+  return text.replace(/(ssh:\/\/)([^\s/@]*)@/gi, (_, scheme: string, login: string) => {
+    const user = login.split(/:|%3a/i, 1)[0];
+    return user ? `${scheme}${user}@` : scheme;
+  });
 }
 
 /** A job as it leaves root: logs written before passwords were refused name the URL too. */
