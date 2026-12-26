@@ -131,9 +131,10 @@ before marking the certificate job done. Failed attempts retry after 15 minutes,
 Redirects starts in Ask first mode. Until the operator connects Cloudflare or
 adds a redirect, the page renders a focused first-run card without absent
 Cloudflare controls. Once configured, the page uses `.section-shell` with
-Redirects, Settings, and Activity sections. From six redirects on, the list has
-a search over domains and targets, and its columns sort, Status by what needs
-attention first. It ends its page, so phones show it whole.
+Redirects, Settings, and Activity sections. From six redirects on, the card's
+header has a search over domains and targets; phones put it under the buttons.
+The columns sort, Status by what needs attention first. The list ends its page,
+so phones show it whole.
 
 A row shows only what differs or needs something. Under the target it names a
 status other than 301, or a path or query string that is dropped; under the

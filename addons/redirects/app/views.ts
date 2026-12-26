@@ -124,11 +124,11 @@ function redirectsCard(state: RedirectsState, now: number): string {
   const tools = `<div class="redir-tools">${hasCf ? '<button class="btn" type="button" onclick="redirFind(this)">Find redirects in Cloudflare</button>' : ""}
     <button class="btn btn-primary" type="button" onclick="redirEdit('')">Add redirect</button></div>`;
   const footer = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
+  const search = fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" });
   return `<div class="card card-table"><div class="card-header"><div><h2>Redirects</h2>
-      <p class="hint">Mail for these domains is set in DNS.</p></div>${tools}</div>
+      <p class="hint">Mail for these domains is set in DNS.</p></div>${search}${tools}</div>
     ${state.redirects.length
-      ? `${fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" })}
-        <div class="table-scroll"><table class="fleet-table redir-table"><thead><tr>
+      ? `<div class="table-scroll"><table class="fleet-table redir-table"><thead><tr>
           <th data-sort="domain">Domain</th><th data-sort="target">Redirects to</th><th data-sort="served">Served by</th><th data-sort="status">Status</th><th class="action-cell"></th>
         </tr></thead><tbody>${state.redirects.map((redirect) => redirectRow(redirect, state)).join("")}</tbody></table></div>
         <div class="empty" id="fleet-none" hidden>No redirect matches.</div>`
