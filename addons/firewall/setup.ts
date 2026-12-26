@@ -93,7 +93,7 @@ export const FIREWALL_SETUP: SetupStep[] = [
   },
   {
     id: "cloudflare-edge", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",
-    why: "Sets zone-wide SSL/TLS mode, Always Use HTTPS, Full SSL rules and WAF skip IPs once so new Cloudflare zones inherit them automatically.",
+    why: "Sets zone-wide SSL/TLS mode, Always Use HTTPS, Full SSL rules and WAF skip IPs once for the Cloudflare zones of your sites, new ones too.",
     check: (options) => edgeSetupCheck(options?.edge as EdgeOptions | undefined),
   },
   {

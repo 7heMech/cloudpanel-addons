@@ -132,6 +132,15 @@ runtime control lives in `addons/firewall/edge.ts`.
 
 ### Settings and rules
 
+They apply only to the zones that hold a domain of this server: a CloudPanel
+site, CloudPanel's own domain, or a domain Redirects forwards (`serverDomains`).
+A token's other zones are neither shown nor changed, as they may
+belong to other servers. Of nested zones the longest one that fits a domain
+counts, and the longest active one too while that is pending. A zone whose last
+site is gone keeps its settings and rules, and Firewall forgets it. An
+unreadable panel database fails the check, and with no domain at all, as while
+a panel is restored, nothing is forgotten.
+
 `EdgeDefaults` manages five zone-wide controls:
 
 - **SSL/TLS mode**: `off`, `flexible`, `full`, `strict`, or `null` to ignore,
@@ -247,10 +256,12 @@ see [DNS](dns.md) for the shared Connect Cloudflare dialog.
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
 `cloudflare.lock` with full rollback on failure, moves legacy `zone` blocks
 from `dns/policy.json` into `firewall/cloudflare-edge.json` without importing
-`addons/dns`. The options always arrive unapproved with a `migrationNote`,
-which raises an Action needed item until an administrator approves them: DNS
-wrote them only to the zones of its own sites, and Firewall applies them to
-every zone the tokens reach. The note also names disagreements across profiles,
+`addons/dns`. The options arrive approved where DNS already kept every zone
+Firewall will at the same ones: DNS on and Automatic with Cloudflare connected,
+one set of options across the profiles in use, no review waiting, and every
+zone with a domain of this server under a profile (`dnsKeptZones`). Otherwise
+they arrive unapproved with a `migrationNote`, which raises an Action needed
+item until an administrator approves them, and zones keep what they have. The note also names disagreements across profiles,
 including unmanaged beside set values or distinct WAF skip lists after IPv6
 compression; combined skip lists over 20 IPs, `MAX_SKIP_IPS`, refuse migration
 cleanly. Where DNS was applying them (enabled and Automatic with Cloudflare
