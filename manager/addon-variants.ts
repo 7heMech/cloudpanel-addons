@@ -1,12 +1,15 @@
-// Preview-only layouts of the Addons page, for choosing one. `?variant=1..3` in
-// tools/preview-ui.ts picks them; the manager never does.
+// Preview-only layouts of the Addons page, for choosing one: `?variant=tiles`
+// and `?variant=list` in tools/preview-ui.ts pick them; the manager never does.
 import { esc } from "../lib/app-http";
 import type { AddonNews } from "../lib/addon-definition";
+import type { EnableNotice } from "../lib/addon-changes";
+import type { ManagerJobView } from "./action";
 
 import VARIANTS_CSS from "./addon-variants.css" with { type: "text" };
 import VARIANTS_JS from "./addon-variants.client.js" with { type: "text" };
 
-export type AddonsVariant = 1 | 2 | 3;
+export const ADDONS_VARIANTS = ["tiles", "list"] as const;
+export type AddonsVariant = typeof ADDONS_VARIANTS[number];
 
 export type AddonFacts = {
   name: string;
@@ -17,26 +20,33 @@ export type AddonFacts = {
   /** Its page, only while it is enabled. */
   href: string | null;
   locked: boolean;
+  /** How root unlocks it. */
+  unlock: string;
   notice: AddonNews | null;
   /** The article's id and data attributes, which the page's script reads. */
   rowAttrs: string;
-  enableAttrs: string;
-  disableAttrs: string;
-  lockedAttrs: string;
-  jobHtml: string;
+  /** Null while it is enabled. */
+  enabling: EnableNotice | null;
+  disabling: string[];
 };
+
+/** A job for several addons, which the manager's own job runner does not have yet. */
+export type AddonProgress = { name: string; title: string; state: "queued" | "running" | "done" | "failed"; error: string };
+export type SeveralJob = ManagerJobView & { addons?: AddonProgress[] };
 
 export const addonsVariantCss = VARIANTS_CSS;
 export const addonsVariantJs = VARIANTS_JS;
 
 const CHEVRON = '<svg class="addon-go" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 3l5 5-5 5"/></svg>';
 
-const NEW_BADGE = ' <span class="badge addon-news">New</span>';
-const RECOMMENDED_BADGE = '<span class="badge tone-info">Recommended</span>';
+const STATES: Record<string, Record<string, string>> = {
+  enable: { queued: "Waiting", running: "Enabling", done: "Enabled", failed: "Failed" },
+  disable: { queued: "Waiting", running: "Disabling", done: "Disabled", failed: "Failed" },
+};
 
-const nameHtml = (addon: AddonFacts): string => addon.href
-  ? `<a href="${esc(addon.href)}">${esc(addon.title)}</a>`
-  : esc(addon.title);
+const jobAddons = (job: SeveralJob | null): AddonProgress[] =>
+  !job || job.kind === "update" ? [] : job.addons
+    ?? [{ name: job.addon, title: job.addon, state: job.state as AddonProgress["state"], error: job.error }];
 
 const notesList = (notes: string[]): string => `<ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>`;
 
@@ -48,90 +58,84 @@ function changesHtml(addon: AddonFacts): string {
   return `<details class="addon-changed" id="addon-changes-${esc(addon.name)}"><summary>${notes.length} changes</summary>${notesList(notes)}</details>`;
 }
 
-const enableButton = (addon: AddonFacts): string =>
-  `<button class="btn" type="button"${addon.enableAttrs} aria-label="Enable ${esc(addon.title)}">Enable</button>`;
-
-const disableControl = (addon: AddonFacts): string => addon.locked
-  ? `<button class="btn addon-locked" type="button" aria-disabled="true"${addon.lockedAttrs} aria-label="${esc(addon.title)} is locked by root">Locked</button>`
-  : `<button class="btn" type="button"${addon.disableAttrs} aria-label="Disable ${esc(addon.title)}">Disable</button>`;
-
-const row = (addon: AddonFacts, body: string): string =>
-  `<article class="addon-row ${addon.enabled ? "is-on" : "is-off"}"${addon.rowAttrs}>${body}${addon.jobHtml}</article>`;
-
-const heading = (title: string, addons: AddonFacts[], action = ""): string =>
-  `<header class="addon-list-head"><h2>${title} <span class="hint">${addons.length}</span></h2>${action}</header>`;
-
-function directory(on: AddonFacts[], off: AddonFacts[]): string {
-  const line = (addon: AddonFacts) => row(addon, `
-    <h3 class="addon-name">${nameHtml(addon)}${addon.notice?.kind === "new" ? NEW_BADGE : ""}</h3>
-    <div class="addon-text"><p>${esc(addon.description)}</p>${changesHtml(addon)}</div>
-    <div class="addon-actions">${addon.enabled
-      ? `${addon.href ? CHEVRON : ""}<span class="addon-off">${disableControl(addon)}</span>`
-      : `${addon.recommended ? RECOMMENDED_BADGE : ""}${enableButton(addon)}`}</div>`);
-  const mode = '<button class="btn" type="button" data-disable-mode onclick="disableMode()">Disable an addon</button>';
-  return (on.length ? `<section class="card addon-list" id="addons-on">${heading("Enabled", on, mode)}${on.map(line).join("")}</section>` : "")
-    + (off.length ? `<section class="card addon-list">${heading("Available", off)}${off.map(line).join("")}</section>` : "");
+/** The checkbox lies unseen over the whole item, as on Setup's guides, and the box beside the name shows it. */
+function pickHtml(addon: AddonFacts, checked: boolean, busy: boolean): string {
+  const asks = addon.enabled ? { lines: addon.disabling } : addon.enabling;
+  return `<input class="addon-pick" type="checkbox" autocomplete="off" value="${esc(addon.name)}" data-title="${esc(addon.title)}" data-asks="${esc(JSON.stringify(asks))}"
+      aria-label="${addon.enabled ? "Disable" : "Enable"} ${esc(addon.title)}" aria-describedby="addon-about-${esc(addon.name)}"${checked ? " checked" : ""}${busy ? " disabled" : ""}${addon.enabled ? " hidden" : ""}>`;
 }
 
-function tiles(on: AddonFacts[], off: AddonFacts[], readAll: string): string {
-  const tile = (addon: AddonFacts) => row(addon, `
-    <h3 class="addon-name">${nameHtml(addon)}${addon.notice?.kind === "new" ? NEW_BADGE : ""}${!addon.enabled && addon.recommended ? ` ${RECOMMENDED_BADGE}` : ""}</h3>
-    <div class="addon-actions">${addon.enabled ? (addon.href ? CHEVRON : "") : enableButton(addon)}</div>
-    <p class="addon-text">${esc(addon.description)}</p>`);
+function itemHtml(addon: AddonFacts, variant: AddonsVariant, job: SeveralJob | null): string {
+  const progress = jobAddons(job).find((item) => item.name === addon.name);
+  const shown = progress && (job!.state !== "done") && (progress.state === "failed" || job!.state !== "failed") ? progress : null;
+  const failed = shown?.state === "failed" && !addon.enabled;
+  const lockButton = `<button class="addon-lock" type="button" aria-disabled="true" hidden data-unlock="${esc(addon.unlock)}" title="${esc(addon.unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(addon.title)} is locked by root">Locked</button>`;
+  return `<article class="addon-row addon-item ${addon.enabled ? "is-on" : "is-off"}"${addon.rowAttrs}>
+    ${addon.enabled && addon.locked ? "" : pickHtml(addon, failed, job?.state === "running" || job?.state === "queued")}
+    <h3 class="addon-name">${addon.href ? `<a href="${esc(addon.href)}">${esc(addon.title)}</a>` : esc(addon.title)}${
+      addon.notice?.kind === "new" ? ' <span class="badge addon-news">New</span>' : ""}${
+      !addon.enabled && addon.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}</h3>
+    <div class="addon-slot">${shown ? `<span class="badge addon-state state-${shown.state}">${STATES[job!.kind]![shown.state]}</span>` : ""}${
+      addon.enabled ? (addon.href ? CHEVRON : "") + (addon.locked ? lockButton : "") : ""}<span class="addon-box" aria-hidden="true"></span></div>
+    <div class="addon-text"><p id="addon-about-${esc(addon.name)}">${esc(addon.description)}</p>${variant === "list" ? changesHtml(addon) : ""}</div>
+  </article>`;
+}
+
+/** Beside a group's name: what is picked, or how far its job is. */
+function groupHtml(kind: "enable" | "disable", addons: AddonFacts[], variant: AddonsVariant, job: SeveralJob | null): string {
+  if (!addons.length) return "";
+  const live = job && (job.state === "queued" || job.state === "running") && job.kind === kind ? jobAddons(job) : null;
+  const at = live ? Math.min(live.length, live.filter((item) => item.state === "done" || item.state === "failed").length + 1) : 0;
+  const text = !live ? "" : live.length > 1 ? `${STATES[kind]!.running} ${at} of ${live.length}` : STATES[kind]!.running!;
+  return `<form class="card addon-list addon-group" data-group="${kind}" onsubmit="changePicked(event, this)">
+    <header class="addon-list-head" data-manager-job-card="">
+      <h2>${kind === "enable" ? "Available" : "Enabled"} <span class="hint">${addons.length}</span></h2>
+      <div class="addon-basket">
+        ${kind === "disable" ? `<button class="btn addon-quiet" type="button" data-disable-mode${job?.state === "running" || job?.state === "queued" ? " disabled" : ""} onclick="disableMode(true)">Disable addons</button>` : ""}
+        <button class="btn addon-quiet" type="button" data-clear hidden onclick="${kind === "disable" ? "disableMode(false)" : "clearPicked(this.form)"}">${kind === "disable" ? "Cancel" : "Clear"}</button>
+        <button class="btn ${kind === "disable" ? "btn-danger" : "btn-primary"}" type="submit" data-apply hidden></button>
+        <span class="visually-hidden" role="status" data-picked></span>
+      </div>
+      <div class="addon-progress"${live ? " data-manager-job-status" : ""}${live ? "" : " hidden"}>
+        <span role="status" data-progress>${esc(text)}</span>
+        <details data-output><summary>Output</summary><pre${live ? ' id="job-log"' : ""}>(no output yet)</pre></details>
+      </div>
+    </header>
+    <div class="addon-items">${addons.map((addon) => itemHtml(addon, variant, job)).join("")}</div>
+  </form>`;
+}
+
+function digestHtml(on: AddonFacts[], readAll: string): string {
   const changed = on.filter((addon) => addon.notice?.notes.length);
-  const news = changed.length
-    ? `<section class="card addon-digest" id="addon-digest"><details id="addon-digest-notes"><summary><strong>What changed</strong> <span class="addon-digest-names">${changed
-      .map((addon) => `<span data-digest="${esc(addon.name)}">${esc(addon.title)}</span>`).join("")}</span></summary>${changed
-      .map((addon) => `<div data-digest="${esc(addon.name)}"><h3>${esc(addon.title)}</h3>${notesList(addon.notice!.notes)}</div>`).join("")}</details>${readAll}</section>`
-    : "";
-  const grid = (title: string, addons: AddonFacts[]) => addons.length
-    ? `<section class="card addon-list">${heading(title, addons)}<div class="addon-tiles">${addons.map(tile).join("")}</div></section>` : "";
-  return news + grid("Enabled", on) + grid("Available", off);
+  if (!changed.length) return "";
+  return `<section class="card addon-digest" id="addon-digest"><details id="addon-digest-notes"><summary><strong>What changed</strong> <span class="addon-digest-names">${changed
+    .map((addon) => `<span data-digest="${esc(addon.name)}">${esc(addon.title)}</span>`).join("")}</span></summary>${changed
+    .map((addon) => `<div data-digest="${esc(addon.name)}"><h3>${esc(addon.title)}</h3>${notesList(addon.notice!.notes)}</div>`).join("")}</details>${readAll}</section>`;
 }
 
-function switches(on: AddonFacts[], off: AddonFacts[]): string {
-  const line = (addon: AddonFacts) => {
-    const attrs = !addon.enabled ? addon.enableAttrs : addon.locked ? ` aria-disabled="true"${addon.lockedAttrs}` : addon.disableAttrs;
-    return row(addon, `
-    <label class="switch"><input type="checkbox" role="switch" data-addon-switch${addon.enabled ? " checked" : ""}${attrs} aria-label="${esc(addon.title)}${addon.enabled && addon.locked ? ", locked by root" : ""}"><span></span></label>
-    <div class="addon-text">
-      <h2 class="addon-name">${nameHtml(addon)}${addon.notice?.kind === "new" ? NEW_BADGE : ""}${!addon.enabled && addon.recommended ? ` ${RECOMMENDED_BADGE}` : ""}${addon.enabled && addon.locked ? ' <span class="hint">Locked by root</span>' : ""}</h2>
-      <p>${esc(addon.description)}</p>${changesHtml(addon)}
-    </div>
-    ${addon.href ? `<div class="addon-actions">${CHEVRON}</div>` : ""}`);
-  };
-  const byTitle = (addons: AddonFacts[]) => [...addons]
-    .sort((a, b) => Number(!a.enabled && b.recommended) - Number(!a.enabled && a.recommended) || a.title.localeCompare(b.title));
-  const all = [...byTitle(on), ...byTitle(off)];
-  return all.length ? `<section class="card addon-list">${all.map(line).join("")}</section>` : "";
-}
-
-/** Variant 2 has Mark all read beside the changes, when it has any to show. */
+/** The tiles have Mark all read beside the changes, when there are any to show. */
 export const readAllBesideChanges = (variant: AddonsVariant | undefined, addons: AddonFacts[]): boolean =>
-  variant === 2 && addons.some((addon) => addon.enabled && addon.notice?.notes.length);
+  variant === "tiles" && addons.some((addon) => addon.enabled && addon.notice?.notes.length);
 
-export function addonsVariantHtml(variant: AddonsVariant, addons: AddonFacts[], readAll: string): string {
-  const on = addons.filter((addon) => addon.enabled);
-  const off = addons.filter((addon) => !addon.enabled);
-  return `<div class="addons-v${variant}">${variant === 1 ? directory(on, off) : variant === 2 ? tiles(on, off, readAll) : switches(on, off)}</div>`;
+export function addonsVariantHtml(variant: AddonsVariant, addons: AddonFacts[], readAll: string, job: SeveralJob | null): string {
+  // Nothing changes its place before the whole job has ended.
+  const live = job && (job.state === "queued" || job.state === "running") ? jobAddons(job).map((item) => item.name) : [];
+  const group = (addon: AddonFacts) => live.includes(addon.name) ? job!.kind === "disable" : addon.enabled;
+  const facts = addons.map((addon) => live.includes(addon.name) && group(addon) !== addon.enabled ? { ...addon, enabled: group(addon), href: null } : addon)
+    .sort((a, b) => Number(!b.enabled && b.recommended) - Number(!a.enabled && a.recommended) || a.title.localeCompare(b.title));
+  const on = facts.filter((addon) => addon.enabled);
+  const off = facts.filter((addon) => !addon.enabled);
+  return `<div class="addons-${variant}">${variant === "tiles" ? digestHtml(on, readAll) : ""}${groupHtml("disable", on, variant, job)}${groupHtml("enable", off, variant, job)}</div>`;
 }
 
-/** Variant 2 keeps Disable at the end of the addon's own page. */
-export function addonPageEnd(addon: AddonFacts): string {
-  const control = addon.locked
-    ? `<button class="btn" type="button" aria-disabled="true"${addon.lockedAttrs}>Locked by root</button>`
-    : `<button class="btn" type="button" data-disable-here="${esc(addon.name)}" data-title="${esc(addon.title)}"${addon.disableAttrs.replace(/ onclick="[^"]*"/, "")}>Disable ${esc(addon.title)}</button>`;
-  return `<div class="addon-page-end">${control}</div><style>.addon-page-end { margin-top: 30px; } .addon-page-end [aria-disabled] { color: var(--muted); cursor: not-allowed; }</style>`;
+/** What a job for several came to, on top of the page until it is dismissed. */
+export function severalOutcomeHtml(job: SeveralJob | null): string | null {
+  if (!job?.addons || job.state !== "failed") return null;
+  const names = (state: string) => job.addons!.filter((item) => item.state === state);
+  const done = names("done").map((item) => item.title);
+  return `<div class="alert" id="job-failure" data-job="${esc(job.id)}">
+  ${names("failed").map((item) => `<p><strong><a href="#addon-${esc(item.name)}">${esc(item.title)}</a> was not ${job.kind}d.</strong> ${esc(item.error)}</p>`).join("")}
+  ${done.length ? `<p>${esc(done.join(" and "))} ${done.length > 1 ? "are" : "is"} ${job.kind === "enable" ? "on" : "off"}.</p>` : ""}
+  <button class="btn" type="button" onclick="dismissFailure('${esc(job.id)}')">Dismiss</button>
+</div>`;
 }
-
-export const ADDON_PAGE_END_JS = `
-document.querySelector('[data-disable-here]')?.addEventListener('click', async (event) => {
-  const { disableHere, title, disable } = event.currentTarget.dataset;
-  if (!await confirmAction({
-    title: 'Disable ' + title + '?', text: 'It stops appearing in CloudPanel and its pages stop answering.',
-    details: JSON.parse(disable), confirmLabel: 'Disable', danger: true,
-  })) return;
-  const response = await fetch('/addons/api/addons/' + disableHere + '/disable', { method: 'POST', headers: { 'X-CLP-Addons-CSRF': csrf() } });
-  if (response.ok) location.href = '/addons/?variant=2#addon-' + disableHere;
-  else notify('The addon was not disabled.', 'error');
-});`;

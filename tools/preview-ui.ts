@@ -1,7 +1,7 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { ADDON_PAGE_END_JS, type AddonsVariant, addonPageEnd } from "../manager/addon-variants";
-import { accessPage, accessPreviewPage, addonFacts, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
+import { ADDONS_VARIANTS, type AddonProgress, type AddonsVariant, type SeveralJob } from "../manager/addon-variants";
+import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView } from "../manager/action";
 import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
@@ -1393,17 +1393,55 @@ function panelCertPreviewStatus(kind: string | null): SystemTweaksState["panelCe
   };
 }
 
-/** `?variant=1..3` on the Addons page shows a layout to choose from. */
+/** `?variant=tiles|list` on the Addons page shows a layout to choose from. */
 function previewAddonsVariant(url: URL): AddonsVariant | undefined {
-  return ([1, 2, 3] as const).find((variant) => String(variant) === url.searchParams.get("variant"));
+  return ADDONS_VARIANTS.find((variant) => variant === url.searchParams.get("variant"));
 }
 
-/** The end of an addon's own page in variant 2, whose list links carry the query. */
-function previewAddonPageEnd(html: string, url: URL): string {
-  const name = /^\/addons\/([a-z-]+)\/?$/.exec(url.pathname)?.[1];
-  if (!name || previewAddonsVariant(url) !== 2) return html;
-  const addon = addonFacts(name, true, null, null, (id) => id === "system-tweaks" ? previewLock(url) : "unlocked", () => true);
-  return addon ? html.replace("</main>", () => `${addonPageEnd(addon)}</main>`).replace("</body>", () => `<script>${ADDON_PAGE_END_JS}</script></body>`) : html;
+/** Turned down for its reason by `?fail=instatic`, as an addon whose service did not start is. */
+let previewAddonFails: string | null = null;
+let previewSeveralJob: SeveralJob | null = null;
+
+function severalJob(id: string, kind: string, states: [name: string, state: AddonProgress["state"]][]): SeveralJob {
+  return {
+    id, kind, addon: "", state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
+    addons: states.map(([name, state]) => ({ name, state, title: ADDONS[name]!.title, error: "" })),
+  };
+}
+
+/** One addon after another; `?state=several` on the page stands still for a picture. */
+function severalPreviewStream(job: SeveralJob): Response {
+  let timer: ReturnType<typeof setTimeout>;
+  const stream = new ReadableStream({
+    start(controller) {
+      const lines: string[] = [];
+      const send = () => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ job, log: lines.join("\n") })}\n\n`));
+      const step = () => {
+        const now = job.addons!.find((item) => item.state === "running");
+        if (now) {
+          const fails = now.name === previewAddonFails;
+          now.state = fails ? "failed" : "done";
+          if (fails) now.error = "Docker did not start: docker.service failed with exit code 1.";
+          else previewEnabled = [...(previewEnabled ?? []).filter((name) => name !== now.name), ...(job.kind === "enable" ? [now.name] : [])];
+          lines.push(`${now.name} ${fails ? "failed" : `${job.kind}d`}`);
+        }
+        const next = job.addons!.find((item) => item.state === "queued");
+        if (next) next.state = "running";
+        else {
+          const failed = job.addons!.filter((item) => item.state === "failed");
+          job.state = failed.length ? "failed" : "done";
+          job.error = failed.map((item) => item.error).join(" ");
+        }
+        send();
+        if (next) timer = setTimeout(step, 700);
+        else controller.close();
+      };
+      send();
+      if (!job.id.endsWith("-000000")) timer = setTimeout(step, 700);
+    },
+    cancel() { clearTimeout(timer); },
+  });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
 }
 
 function previewLock(url: URL): LockState {
@@ -2618,7 +2656,7 @@ async function repaintPreviewMutation(req: Request, url: URL): Promise<Response 
     ?? instaticPreviewMutation(path, body)
     ?? phpPreviewMutation(path, source, body)
     ?? systemTweaksPreviewMutation(path, source, body)
-    ?? managerPreviewMutation(path, source);
+    ?? managerPreviewMutation(path, source, body);
 }
 
 function gitPreviewMutation(req: Request, path: string, source: URL, body: Record<string, any>): Response | null {
@@ -2963,7 +3001,16 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   });
 }
 
-function managerPreviewMutation(path: string, source: URL): Response | null {
+function managerPreviewMutation(path: string, source: URL, body: Record<string, any>): Response | null {
+  const several = /^\/addons\/api\/addons\/(enable|disable)$/.exec(path);
+  if (several) {
+    previewEnabled ??= initialPreviewEnabled(source.searchParams);
+    const names = (Array.isArray(body.addons) ? body.addons : []).filter((name: unknown): name is string => typeof name === "string" && ADDONS[name] !== undefined);
+    if (!names.length) return Response.json({ ok: false, error: "expected addons" }, { status: 400 });
+    previewSeveralJob = severalJob("20261021T120000Z-" + (++previewJobNumber).toString(16).padStart(6, "0"), several[1]!,
+      names.map((name, index) => [name, index ? "queued" : "running"]));
+    return Response.json({ ok: true, data: { jobId: previewSeveralJob.id, job: previewSeveralJob } });
+  }
   if (path === "/addons/api/update") {
     previewManagerJob = {
       id: "20261021T120000Z-" + (++previewJobNumber).toString(16).padStart(6, "0"), addon: "",
@@ -3209,6 +3256,7 @@ const server = Bun.serve({
     }
     const fragment = previewFragmentResponse(path, url);
     if (fragment) return fragment;
+    if (path.startsWith("/addons/api/jobs/") && previewSeveralJob && path.includes(previewSeveralJob.id)) return severalPreviewStream(previewSeveralJob);
     if (path.startsWith("/addons/api/jobs/") && previewManagerJob) {
       const mgrJob = previewManagerJob;
       return finishedPreviewStream(mgrJob, "Addon updated", () => {
@@ -3347,8 +3395,13 @@ const server = Bun.serve({
         createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "2026-09-10T09:30:09Z",
         warnings: ["The Cloudflare Tunnel for panel.example.com keeps running as clp-addons-panel-tunnel.service; to remove it, enable Firewall and remove it under Panel access."],
       } : null;
+      previewAddonFails = url.searchParams.get("fail");
+      if (state === "several") {
+        previewSeveralJob = severalJob("20260910T093000Z-000000", "enable", [["redirects", "done"], ["smtp", "running"], ["wp-tools", "queued"]]);
+        enabledSet.add("redirects");
+      } else if (previewSeveralJob?.id.endsWith("-000000")) previewSeveralJob = null;
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
-        available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob ?? previewManagerJob, csrf: "preview-csrf-token",
+        available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob ?? previewSeveralJob ?? previewManagerJob, csrf: "preview-csrf-token",
         variant: previewAddonsVariant(url),
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
@@ -3361,8 +3414,7 @@ const server = Bun.serve({
       });
       const openDialogParam = url.searchParams.get("confirm");
       const openDialog = openDialogParam ? catalogNames.find((name) => name === openDialogParam) : undefined;
-      const themed = previewTheme(await page.text(), url);
-      const body = previewAddonsVariant(url) === 2 ? themed.replace(/(<h3 class="addon-name"><a href="[^"]+)"/g, '$1?variant=2"') : themed;
+      const body = previewTheme(await page.text(), url);
       if (!openDialog) return new Response(body, { headers: page.headers });
       return htmlReply(body.replace("</body>",
         `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" hidden></div>`
@@ -3547,7 +3599,7 @@ const server = Bun.serve({
     } else if (path === "/addons/stager/api/jobs/preview-job") {
       return Response.json({ ok: true, data: { job: { ...currentJob, state: "running", result: null }, log: logs } });
     } else return new Response("Not found", { status: 404 });
-    const reply = htmlReply(previewAddonPageEnd(previewTheme(html, url), url));
+    const reply = htmlReply(previewTheme(html, url));
     // The page's own policy, so the plugin search's icons load only as they would on a box.
     if (path.startsWith("/addons/wp-tools")) reply.headers.set("Content-Security-Policy", WP_TOOLS_PAGE_CSP);
     return reply;
