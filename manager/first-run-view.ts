@@ -105,7 +105,7 @@ function updatePage(view: SetupView, entries: UpdateEntry[], version: string, fi
     body: `${actions ? `<ul class="guide-list guide-actions" aria-label="Action needed">${actions}</ul>${moreActions > 0 ? `<p class="guide-note">And ${moreActions} more in Setup.</p>` : ""}` : ""}
       <ul class="guide-list">${shown.map(entryRow).join("")}</ul>
       ${moreEntries > 0 ? `<p class="guide-note">And ${moreEntries} more on the <a href="/addons/">Addons page</a>.</p>` : ""}
-      <p class="guide-note">You can read the latest of these again on the <a href="/addons/update#release-changes">Updates page</a>.</p>
+      <p class="guide-note">You can see the changelog again on the <a href="/addons/update#release-changes">Updates page</a>.</p>
       ${first ? `<p class="guide-note"><a href="${SETUP_PATH}">Setup</a> has step-by-step guides, such as securing this server. None starts by itself.</p>` : ""}`,
     foot: `${setupShows(view) ? `<a class="btn" href="${SETUP_PATH}">Open Setup</a>` : ""}<button class="btn btn-primary" type="button" data-guide-finish>Got it</button>`,
   };
