@@ -136,10 +136,13 @@ They apply only to the zones that hold a domain of this server: a CloudPanel
 site, CloudPanel's own domain, or a domain Redirects forwards (`serverDomains`).
 A token's other zones are neither shown nor changed, as they may
 belong to other servers. Of nested zones the longest one that fits a domain
-counts, and the longest active one too while that is pending. A zone whose last
-site is gone keeps its settings and rules, and Firewall forgets it. An
-unreadable panel database fails the check, and with no domain at all, as while
-a panel is restored, nothing is forgotten.
+counts, and the longest active one too while that is pending; one last seen
+through a connection that cannot be read now still counts, so its domains never
+fall to the zone above. A zone whose last site is gone keeps its settings and
+rules and leaves the list. Its rules move to `leftRules`, so they are cleaned up
+if it gets a site again after they were turned off. An unreadable panel database
+fails the check, and with no domain at all, as while a panel is restored, the
+list and the tracking stay as they are.
 
 `EdgeDefaults` manages five zone-wide controls:
 
@@ -254,23 +257,24 @@ see [DNS](dns.md) for the shared Connect Cloudflare dialog.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
-`cloudflare.lock` with full rollback on failure, moves legacy `zone` blocks
-from `dns/policy.json` into `firewall/cloudflare-edge.json` without importing
-`addons/dns`. The options arrive approved where DNS already kept every zone
-Firewall will at the same ones: DNS on and Automatic with Cloudflare connected,
-one set of options across the profiles in use, no review waiting, and every
-zone with a domain of this server under a profile (`dnsKeptZones`). Otherwise
-they arrive unapproved with a `migrationNote`, which raises an Action needed
-item until an administrator approves them, and zones keep what they have. The note also names disagreements across profiles,
-including unmanaged beside set values or distinct WAF skip lists after IPv6
-compression; combined skip lists over 20 IPs, `MAX_SKIP_IPS`, refuse migration
-cleanly. Where DNS was applying them (enabled and Automatic with Cloudflare
-connected), migration enables Firewall with `autoEnableNewSites: false` and
-`visitor-ip.json` off if absent, so the note is seen and live Nginx stays
-unchanged. Each Firewall migration removes its source last, after enabling
-Firewall and carrying root's lock, so one killed partway runs again in full.
-If migration fails during `cli/repair.ts`, repair skips DNS's
-hook and DNS preserves legacy `zone` blocks until migration completes.
+`cloudflare.lock` with full rollback on failure, moves legacy `zone` blocks from
+`dns/policy.json` into `firewall/cloudflare-edge.json` without importing
+`addons/dns`. The options arrive approved where DNS was keeping them: on and
+Automatic with Cloudflare connected, and one set of options across the profiles
+in use. Domains DNS did not write for, without a profile or waiting for a
+review, are kept in `askFirst`: a zone that holds only those shows as Needs
+review until it is confirmed once. Otherwise the options arrive unapproved with
+a `migrationNote`, which raises an Action needed item until an administrator
+approves them, and zones keep what they have. The note also names disagreements
+across profiles, including unmanaged beside set values or distinct WAF skip
+lists after IPv6 compression; combined skip lists over 20 IPs, `MAX_SKIP_IPS`,
+refuse migration cleanly. Where DNS was applying them (enabled and Automatic
+with Cloudflare connected), migration enables Firewall with `autoEnableNewSites:
+false` and `visitor-ip.json` off if absent, so the note is seen and live Nginx
+stays unchanged. Each Firewall migration removes its source last, after enabling
+Firewall and carrying root's lock, so one killed partway runs again in full. If
+migration fails during `cli/repair.ts`, repair skips DNS's hook and DNS
+preserves legacy `zone` blocks until migration completes.
 
 ## Panel access
 

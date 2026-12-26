@@ -4,7 +4,6 @@ import { addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { getDomain } from "tldts";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import {
   edgeDefaultsDigest, hasActiveEdgeDefaults, MAX_SKIP_IPS, SSL_LABELS, SSL_MODES, type EdgeDefaults, type SslMode,
@@ -285,22 +284,17 @@ function legacyProfilesWithZone(policy: Record<string, unknown> | null): Record<
     Boolean(entry) && typeof entry === "object" && !Array.isArray(entry) && Object.hasOwn(entry, "zone"));
 }
 
-/**
- * Whether DNS already kept the zones of all `domains`, with none waiting for a
- * review. Its files do not name the zone of a domain without a profile, so one
- * under the same registrable domain as one with a profile counts as its zone.
- */
-function dnsKeptZones(policy: Record<string, unknown>, domains: () => string[]): boolean {
-  if (Array.isArray(policy.held) && policy.held.length) return false;
+/** The `domains` DNS did not write for: without a profile, or waiting for a review. Null when they cannot be read. */
+function notKeptByDns(policy: Record<string, unknown>, domains: () => string[]): string[] | null {
+  const held = new Set(Array.isArray(policy.held) ? policy.held : []);
   const assignments = Object.entries(policy.assignments && typeof policy.assignments === "object" ? policy.assignments : {});
   const redirects = (Array.isArray(policy.redirects) ? policy.redirects : [])
     .map((entry): [string, unknown] => [String(entry?.source), entry?.profileId]);
-  const registrable = (domain: string) => getDomain(domain, { allowPrivateDomains: false }) ?? domain;
-  const kept = new Set([...assignments, ...redirects].filter(([, profile]) => profile).map(([domain]) => registrable(domain)));
+  const kept = new Set([...assignments, ...redirects].filter(([domain, profile]) => profile && !held.has(domain)).map(([domain]) => domain));
   try {
-    return [...domains(), ...redirects.map(([source]) => source)].every((domain) => kept.has(registrable(domain)));
+    return [...new Set([...domains(), ...redirects.map(([source]) => source)])].filter((domain) => !kept.has(domain));
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -326,9 +320,9 @@ export function cloudflareEdgeMigrationPending(paths: Partial<CloudflareEdgeMigr
  * - If relevant profiles disagree on SSL/TLS mode or Always Use HTTPS, leaves
  *   the disagreeing setting unset (`null`) and says so in
  *   the migration note. Different WAF skip lists keep their union, with a note.
- * - Approved only where DNS already kept every zone Firewall will at exactly
- *   these: on and Automatic, one set of options, no review waiting, and every
- *   zone with a site under a profile. Otherwise an administrator approves them.
+ * - Approved where DNS was on and Automatic with one set of options. A zone
+ *   that holds only domains DNS did not write for is noted to ask first.
+ *   Otherwise an administrator approves them.
  * - Where DNS was applying them and Firewall was disabled, enables Firewall so
  *   the note is seen, with `autoEnableNewSites: false` and visitor IPs off
  *   (unless already configured) so upgrading changes no Nginx files.
@@ -438,9 +432,9 @@ export function migrateCloudflareEdgeFromDns(
   } catch { /* ignore unreadable store */ }
   const hasCloudflare = sharedConnections > 0 || (Array.isArray(parsed.connections) && parsed.connections.length > 0);
   const applying = parsed.automatic === true && existsSync(p.dnsConfig) && hasCloudflare && inUse;
-  const approved = applying && !notes.length && parsed.version === 1
-    && zoneObjects.every((zone) => Boolean(zone.acmeFullSsl) === acmeFullSsl && Boolean(zone.webmailFullSsl) === webmailFullSsl)
-    && dnsKeptZones(parsed, p.domains);
+  const askFirst = notKeptByDns(parsed, p.domains);
+  const approved = applying && askFirst !== null && !notes.length && parsed.version === 1
+    && zoneObjects.every((zone) => Boolean(zone.acmeFullSsl) === acmeFullSsl && Boolean(zone.webmailFullSsl) === webmailFullSsl);
   const migrationNote = inUse && !approved
     ? [...notes, "DNS applied these only to sites with a profile. Firewall applies them to the zones of all your sites, so it changes nothing until you approve them."].join(" ")
     : null;
@@ -480,6 +474,7 @@ export function migrateCloudflareEdgeFromDns(
         knownZones: [],
         zoneChoices: {},
         migrationNote,
+        ...(approved && askFirst.length ? { askFirst } : {}),
       }, null, 2)}\n`, { mode: 0o600, owner: { uid: p.rootUid, gid: process.getgid?.() ?? 0 }, createParent: true });
     }
 
