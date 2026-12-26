@@ -520,8 +520,8 @@ in place. A mutation observer follows the surrounding page's theme class, so a
 theme change reaches the frame without reloading either document.
 
 The wrapper keeps CloudPanel's horizontal page padding on a desktop. On phones
-the outer preview card has no layout box: its heading, description and
-borderless frame share the page gutters. The width controls disappear, and the
+the outer preview card has no layout box: its heading and borderless frame
+share the page gutters. The width controls disappear, and the
 frame fills the available width. The embedded page drops its own horizontal
 padding so the gutter is applied once. The Phone button on a desktop marks the
 narrow frame as a simulation and keeps a small inner gutter around the panel

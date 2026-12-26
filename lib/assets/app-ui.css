@@ -222,7 +222,7 @@ td a:hover { color: var(--accent); }
 .tone-ok, .state-done, .state-live { color: var(--ok); }
 .tone-info, .state-running { color: var(--info); }
 .tone-warn, .state-uncovered { color: var(--warn); }
-.tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance, .state-deleted { color: var(--bad); }
+.tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
 /* A site table's column repeats its normal state on every row, so there it is
    plain text, as tall as the box, and the boxes left are the rows to look at. */
@@ -554,6 +554,10 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 @media (max-width: 1200px) {
   th, td { padding: 18px 20px; }
 }
+@media (min-width: 1020px) and (max-width: 1200px) {
+  :is(th, td):where(:first-child) { padding-left: 32px; }
+  :is(th, td):where(:last-child) { padding-right: 32px; }
+}
 /* Beside the menu of sections a table has 200px less, so only the card's edges
    keep that padding. No more specific than th and td, as an addon may set its own. */
 @media (min-width: 1240px) {
@@ -602,7 +606,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   main { padding: 20px 12px 30px; }
   .clp-addon-tabs { padding: 0 5px; margin-bottom: 24px; }
   /* To the edge of the screen, so an entry cut off there says the row goes on. */
-  .section-nav { margin-right: -12px; }
+  .section-nav { margin-right: -12px; padding-right: 12px; }
   .section-link { padding: 9px 12px; }
   .page-heading { flex-wrap: wrap; }
   .page-heading h1 { font-size: 26px; }
