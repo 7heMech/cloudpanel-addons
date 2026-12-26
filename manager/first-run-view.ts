@@ -130,7 +130,7 @@ export function firstRunHtml(view: SetupView, release: string, user = ""): strin
 export function returnBarHtml(view: SetupView, id: string): string {
   const step = SETUP_GUIDES.flatMap((guide) => guideItems(view, guide)).find((item) => item.id === id || enableKey(item.id) === id);
   const title = id.startsWith("action:") ? view.actions.find((item) => actionKey(item.id) === id)?.title : step?.title;
-  const note = step?.addon && id !== step.id ? `Once ${step.addon.title} is on, go back to this step.`
+  const note = step?.addon && id !== step.id ? step.addon.enabled ? `${step.addon.title} is on. Go back to finish this step.` : `Once ${step.addon.title} is on, go back to this step.`
     : step?.manual ? "Mark it as done when you go back." : "Setup checks it again when you go back.";
   return `<div class="guide-bar" role="region" aria-label="Back to Setup">
     <div class="guide-bar-inner">

@@ -264,6 +264,10 @@ describe("the badge without a reload", () => {
     tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.2.0", "ops") } });
     await tab.api.setupRefresh!(null, true);
     expect(running()!.textContent).toContain("Enabling system-tweaks");
+    // A failed one keeps its card, whose log says why.
+    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.2.0", "ops") } });
+    await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "failed", error: "no space left" });
+    expect(running()).not.toBeNull();
     const after = view([step("login-jails", "done"), step("updates")]);
     tab.answer({ ok: true, data: { badge: badge({ steps: 1 }), html: setupPanelHtml(after, "2.2.0", "ops") } });
     await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "done" });
