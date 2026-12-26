@@ -237,7 +237,8 @@ problem. So nothing is written, in either mode; Automatic then keeps the records
 as they were. Every other site is only offered its profile under To decide:
 
 - one that comes near, also once its records match later;
-- one made after a provider was connected, which follows the New sites defaults;
+- one made after a provider was first connected, also while none is, which
+  follows the New sites defaults;
 - in an install with a policy or a check from before `takeover.json`, whether or
   not a provider is connected, every site there, since nothing told a site set
   to None from one nobody had looked at;
@@ -248,8 +249,10 @@ whose last role was cleared, by assigning None, deleting a profile or Undo, each
 given None while it had none, and each left with **Leave unmanaged**. Those are
 never offered or taken over again until given a role. All of this holds for a
 site by its CloudPanel ID: one made again under a deleted site's name is a new
-site, and Undo leaves its roles alone. The file is separate from the policy, so
-what a check learns leaves an open review valid.
+site, and Undo leaves its roles alone. As a restore can change every ID too, such
+a site is only offered its profile. One left unmanaged is remembered while a read
+of the panel database lacks it. The file is separate from the policy, so what a
+check learns leaves an open review valid.
 
 A site stays open, neither offered nor passed over, while its zone cannot be
 read, is pending, is in no connection, or is in more than one; its row says

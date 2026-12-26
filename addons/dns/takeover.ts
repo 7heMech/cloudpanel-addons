@@ -30,8 +30,10 @@ export interface SiteFit {
 
 /** Kept apart from the policy, so learning about a site never makes an open review stale. */
 export interface Decisions {
-  /** The sites there when a provider was connected, and those looked at since; any other is made later. */
-  sites: number[];
+  /** Whether DNS ever had a provider or was used before this file: any site not listed yet is then made later. */
+  connected: boolean;
+  /** The CloudPanel ID behind each name looked at, also of a site left unmanaged that the last read lacked. */
+  sites: Record<string, number>;
   /** Sites left with no role on purpose: never offered a profile, never taken over. */
   unmanaged: string[];
   /** Sites DNS never takes over by itself: those it has compared, and those that had a role. */
@@ -45,7 +47,8 @@ export function parseDecisions(value: unknown): Decisions {
   const list = (entry: unknown) => Array.isArray(entry) ? [...new Set(entry.filter((item): item is string => typeof item === "string"))] : [];
   const taken = raw.taken as Decisions["taken"] | undefined;
   return {
-    sites: Array.isArray(raw.sites) ? raw.sites.filter((id): id is number => typeof id === "number") : [],
+    connected: raw.connected === true,
+    sites: Object.fromEntries(Object.entries(raw.sites ?? {}).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
     unmanaged: list(raw.unmanaged), offered: list(raw.offered),
     taken: taken && typeof taken.at === "string" && taken.sites && typeof taken.sites === "object" ? taken : null,
   };

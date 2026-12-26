@@ -659,7 +659,7 @@ class Action {
   // -------------------------------------------------------------------------
 
   private decisions(): Decisions {
-    return this.files.decisions() ?? { sites: [], unmanaged: [], offered: [], taken: null };
+    return this.files.decisions() ?? { connected: false, sites: {}, unmanaged: [], offered: [], taken: null };
   }
 
   /**
@@ -674,17 +674,21 @@ class Action {
     const used = saved !== null || this.files.usedBefore();
     // An empty read is a panel database being restored, not every site deleted.
     if (used && !panel.length) return;
-    const decisions = saved ?? { ...this.decisions(), offered: used ? panel.map((site) => site.domain) : [] };
     const { connections, powerdns } = this.files.policy();
-    const known = new Set(decisions.sites);
-    const current = new Map(panel.map((site) => [site.domain, !saved || known.has(site.id)]));
+    const decisions = saved ?? { ...this.decisions(), connected: used, offered: used ? panel.map((site) => site.domain) : [] };
+    const connected = decisions.connected || connections.length + (powerdns?.length ?? 0) > 0;
+    const sites = Object.fromEntries(panel.map((site) => [site.domain, site.id]));
     // Nothing decided about a deleted site holds for a new one with its name.
-    const same = (domain: string) => current.get(domain) === true;
-    // Until a provider is connected, every site there is one to compare on connecting.
-    const later = connections.length + (powerdns?.length ?? 0) > 0 ? [...current.keys()].filter((domain) => !same(domain)) : [];
+    const same = (domain: string) => domain in sites && (!saved || saved.sites[domain] === sites[domain]);
+    // One read may lack a site for a moment, so a site left unmanaged is remembered with its ID.
+    const unmanaged = decisions.unmanaged.filter((domain) => !(domain in sites) || same(domain));
+    // Until a provider is connected, every site there is one to compare on connecting, unless its name was decided on.
+    const decided = new Set([...decisions.unmanaged, ...decisions.offered]);
+    const later = Object.keys(sites).filter((domain) => !same(domain) && (connected || decided.has(domain)));
     const taken = Object.entries(decisions.taken?.sites ?? {}).filter(([domain]) => same(domain));
     const next: Decisions = {
-      sites: panel.map((site) => site.id), unmanaged: decisions.unmanaged.filter(same), offered: [...decisions.offered.filter(same), ...later],
+      connected, sites: { ...Object.fromEntries(unmanaged.map((domain) => [domain, decisions.sites[domain]!])), ...sites },
+      unmanaged, offered: [...decisions.offered.filter(same), ...later],
       taken: taken.length ? { at: decisions.taken!.at, sites: Object.fromEntries(taken) } : null,
     };
     if (JSON.stringify(next) !== JSON.stringify(saved)) this.files.saveDecisions(next);

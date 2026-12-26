@@ -68,6 +68,8 @@ function setup(domains: string[]) {
   return env;
 }
 
+type Env = ReturnType<typeof setup>;
+
 const google = (zone: string) => [
   { type: "MX", name: zone, content: "smtp.google.com", priority: 1 },
   { type: "TXT", name: zone, content: "v=spf1 include:_spf.google.com ~all" },
@@ -188,6 +190,33 @@ describe("sites that already match when a provider is connected", () => {
     await env.act("check");
     env.sites.push({ ...birch, id: 12 });
     expect(view(await env.act("check"), "birch.example")).toMatchObject({ httpProfileId: null, fit: { state: "match" } });
+  });
+
+  test.each([
+    ["other ids after a restore, once connected", true, (env: Env) => { env.sites.forEach((entry, index) => { env.sites[index] = { ...entry, id: entry.id + 50 }; }); }, true],
+    ["other ids after a restore, never connected", false, (env: Env) => { env.sites.forEach((entry, index) => { env.sites[index] = { ...entry, id: entry.id + 50 }; }); }, true],
+    ["a read without it, once connected", true, (env: Env) => env.sites.splice(0, 1), false],
+    ["a read without it, never connected", false, (env: Env) => env.sites.splice(0, 1), false],
+    ["a new name, once connected", true, (env: Env) => { env.sites[0] = { ...env.sites[0]!, domain: "renamed.example" }; }, true],
+  ])("a site left unmanaged is not taken over on connecting after %s", async (_name, before, change, asked) => {
+    const env = setup(["alder.example", "birch.example"]);
+    for (const zone of ["alder.example", "birch.example", "renamed.example"]) env.web(zone);
+    if (before) {
+      const { connections } = await env.connect();
+      await env.act("undo-takeover", {});
+      await env.act("remove-connection", { id: connections[0]!.id });
+    } else await env.act("assign", { domains: ["alder.example", "birch.example"], httpProfileId: null, mailProfileId: null });
+    const alder = env.sites[0]!;
+    change(env);
+    await env.act("check");
+    if (!env.sites.some((entry) => entry.id === alder.id || entry.domain === alder.domain)) env.sites.unshift(alder);
+    await env.connect();
+    const state = await env.act("check");
+    expect(state.taken).toBeNull();
+    const { domain } = env.sites[0]!;
+    expect(roles(state, domain)).toEqual([null, null]);
+    expect(view(state, domain).fit?.state).toBe(asked ? "match" : undefined);
+    expect(env.cf.writes()).toEqual([]);
   });
 
   test("a site that had a role is not taken over again when an older release cleared it", async () => {
