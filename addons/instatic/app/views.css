@@ -2,7 +2,7 @@
 @import "../../../lib/assets/fleet-row-selection.css";
 
 .instatic-table td[data-label] > :is(.badge, a):has(+ :is(.badge, a)) { margin-right: 4px; }
-.instatic-table .state-log { font-size: 14px; color: var(--primary); }
+.instatic-table .state-log { font-size: 14px; color: var(--info); text-decoration: underline; text-underline-offset: 3px; }
 .instatic-table td[data-label] > span.hint { display: inline; margin: 0 4px 0 2px; }
 .state-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .instatic-table .hint.tone-bad { color: var(--bad); }
