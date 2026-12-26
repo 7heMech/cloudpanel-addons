@@ -23,7 +23,8 @@
 #smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
 #smtp-grants-dialog > form > p.hint, #smtp-test-dialog > form > p.hint { margin:0 0 20px; }
 :is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
-.smtp-site-table .mono,.smtp-profile-table .mono { overflow-wrap:anywhere; }
+.smtp-site-table .smtp-problem { color:var(--warn); }
+.smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }
 .smtp-site-table .action-cell .actions { justify-content:flex-end; }
 /* Tables, not cards: a hostname breaks only when it cannot fit its column, and
    a row holding two of them keeps CloudPanel's gutter only at its edges. */
@@ -31,7 +32,9 @@
   .smtp-site-table .site-cell,.smtp-profile-table .wide-cell { overflow-wrap:break-word; }
   :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
   :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
+  .smtp-site-table .site-cell .smtp-grants { white-space:normal; }
   .smtp-site-table td select { min-width:240px; }
+  .smtp-site-table td.wide-cell { min-width:174px; }
   .smtp-profile-table .action-cell .actions { justify-content:flex-end; }
 }
 /* The narrow desktop, and the wide one with the menu of sections beside the table. */
