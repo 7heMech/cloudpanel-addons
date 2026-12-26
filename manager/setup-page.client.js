@@ -542,38 +542,6 @@ async function setupToggleUsageSharing(input) {
   input.disabled = false;
 }
 
-async function setupEnableAddon(addon, target) {
-  target.disabled = true;
-  try {
-    const reply = await setupFetch('/addons/api/addons/' + encodeURIComponent(addon) + '/enable', '{}');
-    const id = reply.data && reply.data.jobId;
-    if (!id) throw new Error('the manager did not start a job');
-    const existing = reply.data.existing === true;
-    const running = existing ? reply.data.job : null;
-    const title = existing && running && typeof describeManagerJob === 'function'
-      ? describeManagerJob(running)
-      : 'Enabling ' + addon;
-    const holder = target.closest('[data-manager-job-card]');
-    if (holder && typeof showJob === 'function' && typeof watchJob === 'function') {
-      showJob(title, holder);
-      watchJob(id, holder, async function (job) {
-        if (job.state === 'failed') {
-          notify(job.error || ('Enabling ' + addon + ' failed.'), 'error');
-          target.disabled = false;
-          return;
-        }
-        notify('Enabled ' + (job.addon || addon) + '.', 'ok');
-        await setupRefresh(null, true, target);
-      });
-    } else {
-      await setupRefresh(null, true, target);
-    }
-  } catch (error) {
-    target.disabled = false;
-    notify(error.message, 'error');
-  }
-}
-
 async function setupHandleClick(event) {
   const guide = event.target.closest && event.target.closest('[data-setup-guide]');
   const jump = event.target.closest && event.target.closest('[data-setup-jump]');
@@ -617,11 +585,6 @@ async function setupHandleClick(event) {
   const share = event.target.closest && event.target.closest('[data-setup-share]');
   if (share) {
     setupAnswerUsageSharing(share);
-    return;
-  }
-  const enable = event.target.closest && event.target.closest('[data-setup-enable]');
-  if (enable) {
-    setupEnableAddon(enable.dataset.setupEnable, enable);
     return;
   }
   const again = event.target.closest && event.target.closest('[data-setup-guide-again]');

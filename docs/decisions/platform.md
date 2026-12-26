@@ -555,8 +555,12 @@ refusal, because they keep certificate renewals working, and Block forged
 visitor IPs, because a forged address gets around the refusal.
 
 - **Starting** a guide adds it to that administrator's `guides` and enables
-  nothing: a step whose addon is off has its own Enable button. Several can be
-  started.
+  nothing. Several can be started.
+- **A step whose addon is off** has Enable in Addons, a link to the addon's
+  highlighted row on the Addons page. Enabling turns on the whole addon, not
+  only that step, so it is asked in one place, with what it changes. The bar
+  there leads back to the step, and Setup shows a job that is still running
+  above the guides.
 - **A guide ends** when no step in it is open, which includes locked steps
   behind a skipped one, or on Stop guide. The web server sees the first and
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
@@ -571,7 +575,7 @@ visitor IPs, because a forged address gets around the refusal.
   switched to the mail service: a site on Don't handle is stored like one nobody
   has decided on. They have Mark as done, kept in `marked` for that
   administrator, once their addon is on. While it is off the mark is kept but
-  does not count, and the bar back from such a step says to mark it.
+  does not count. The bar back from the step's own page says to mark it.
 
 After an action the page is drawn anew and the keyboard focus goes to what
 stands in the control's place: after Skip or Mark as done the guide's next open
@@ -619,8 +623,8 @@ notice about the viewer's own account is shown in their own words.
 Every check re-runs from local state, so a done step can go back to `todo`
 without undoing skips. `setup.json` in the manager's state directory keeps each
 administrator's `guides`, `skipped`, `marked` and `firstRun`; reading it drops
-anything else. Disabled addons offer inline Enable buttons unless marked
-`whileOff`; with `whileOff: "na"`, only not applying counts while off.
+anything else. A step whose addon is off is open with a link to enable it,
+unless marked `whileOff`; with `whileOff: "na"`, only not applying counts while off.
 `/addons/setup` also provides inline flows for one-click hardening toggles,
 panel hostname setup, and origin-aware passkey checks. When accessed through an
 external HTTPS reverse proxy or tunnel without a CloudPanel custom domain,
@@ -687,7 +691,8 @@ administrator who has opened only CloudPanel's pages lacks.
   steps, the summary is the second in place of the guides, with a line that
   links to them in Setup, and both open only on addon pages. A later summary
   opens on CloudPanel's pages too.
-- **A link out of Setup** carries `clp-setup=<step>`. The loader strips it and
+- **A link out of Setup** carries `clp-setup=<step>`, or `enable:<step>` when it
+  leads to the addon the step needs. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
   Setup survives CloudPanel's reload after a save and new tabs work too. On
   arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the

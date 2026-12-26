@@ -20,7 +20,7 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
     "If fail2ban is installed, it starts. Five failed logins within an hour at CloudPanel's custom domain then block that address from HTTPS on every site for an hour.",
   ],
   disabling: [
-    "Its protections are taken off, the automatic updates it set up stop, and CloudPanel goes back to its own PHP version. MySQL on this server only ends when MySQL next restarts.",
+    "Its protections are taken off, the automatic updates it set up stop, and CloudPanel goes back to its own PHP version. If you limited MySQL to this server, that lasts until MySQL next restarts.",
     "The PHP upload-progress fix stays on, or comes back if you switched it off. The port 8443 certificate, fail2ban and backups already compressed stay too.",
   ],
   recommended: true,
