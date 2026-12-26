@@ -99,7 +99,7 @@ describe("the header of an addon page", () => {
     const css = APP_UI_CSS.replace(/\s+/g, " ");
     const nav = [...css.matchAll(/\.clp-addon-primary-nav \{[^}]*?\bgap: ([^;]+);/g)].map((match) => match[1]);
     expect(nav).toEqual(["14.45px", "0"]);
-    expect(css).toMatch(/@media \(width >= 941px\) \{ \.clp-addon-primary-link \{ padding-top: 1px; \}/);
+    expect(css).toMatch(/@media \(width >= 761px\) \{ \.clp-addon-primary-link \{ padding-top: 1px; \}/);
   });
 });
 

@@ -429,11 +429,12 @@ staleness comparisons never mistake corrupt data for fresh data.
 The shell in `lib/app-ui.ts` mirrors CloudPanel's header, navigation, theme
 toggle, Admin Area link, and account menu. Its logo and icons are inline SVGs
 so navigation never blinks while loading an image; the avatar is generic
-because the manager never receives the panel user's gravatar. Below 940px the
-header matches Panel Tweaks' two-row phone layout. From 941 to 1199px, or to
-1279px with the root terminal shown, the tools drop their labels so the root
-terminal fits on one row; the update notice takes a row of its own below
-1440px, or 1600px with the root terminal.
+because the manager never receives the panel user's gravatar. Up to 760px the
+header matches Panel Tweaks' two-row phone layout. From 761 to 1199px, or to
+1279px with the root terminal shown, the tools drop their labels so everything
+fits on one row, and Panel Tweaks does the same to CloudPanel's own header; the
+update notice takes a row of its own below 1440px, or 1600px with the root
+terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
 switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
