@@ -131,7 +131,7 @@ p.nc-connect-status { margin: 16px 0 0; }
 .fw-edge-skip-field { max-width: 520px; }
 .fw-edge-skip-field textarea { width: 100%; font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
 .fw-edge-form-actions { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); flex-wrap: wrap; }
-.fw-edge-zone-table td .hint { display: block; margin-top: 2px; }
+.fw-edge-zone-table td .hint, .fw-edge-log-table td .hint { display: block; margin-top: 2px; }
 .fw-edge-clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .fw-edge-choice { max-width: 240px; }
 .fw-edge-log-details > summary { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
@@ -158,6 +158,7 @@ p.nc-connect-status { margin: 16px 0 0; }
   #fw-edge-card > .card-header { flex-wrap: wrap; }
   .fw-edge-zone-table td.site-cell { flex: 1 1 100%; width: 100%; }
   .fw-edge-zone-table td[data-label="Status"], .fw-edge-zone-table td[data-label="Current edge"] { flex: 1 1 100%; width: 100%; }
+  .fw-edge-clamp { -webkit-line-clamp: none; }
   .fw-edge-choice { max-width: 100%; width: 100%; }
   .fw-edge-log-time { width: auto; }
 }

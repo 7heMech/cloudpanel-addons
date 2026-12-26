@@ -79,7 +79,7 @@ function roleDefaultsPanel(view: AccessAdminView): string {
       <td class="wide-cell access-addon-cell">
         <div class="access-addon-head">
           <strong>${esc(meta.title)}</strong>
-          ${enabled ? '<span class="badge tone-ok">Enabled</span>' : '<span class="badge">Disabled</span>'}
+          ${enabled ? "" : '<span class="badge">Disabled</span>'}
         </div>
         <p class="access-addon-summary">${esc(meta.summary)}</p>
         <details class="access-actions-detail" id="access-actions-${addon}" ontoggle="syncAccessDetailsToggle()">
