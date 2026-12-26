@@ -1227,7 +1227,8 @@ function previewTheme(html: string, url: URL): string {
  * blocked addresses, and ?nodomain no custom domain. ?db=open|unknown|local|pending
  * picks where MySQL listens (firewalled by default), ?dbremote shows a client
  * connected from elsewhere and ?dbroot root's default password. ?locked shows
- * root's lock, and ?locked=damaged a lock file that cannot be trusted.
+ * root's lock, and ?locked=damaged a lock file that cannot be trusted. ?drift
+ * and ?drift=off show a server that disagrees with its switches.
  */
 function databasePreviewState(url: URL): Exclude<SystemTweaksState["database"], { error: string }> {
   const db = url.searchParams.get("db");
@@ -1264,8 +1265,36 @@ function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimits
   };
 }
 
+/** ?drift is a server that disagrees with its switches or cannot be read, and =off the same with them off. */
+function systemTweaksPreviewDrift(state: SystemTweaksState, enabled: boolean): SystemTweaksState {
+  const wrong = { enabled, active: false, leftover: true as const };
+  return {
+    ...state,
+    updates: { ...state.updates, installed: true, enabled: false, managed: true, overriddenBy: "99local" },
+    panelPhp: { ...panelPhpPreviewStatus(new URL("http://preview/?off")), wanted: "8.4", failure: { php: "8.4", release: "8.4.25-1", at: new Date(Date.now() - 7_200_000).toISOString(), error: "the login page answered 502; the previous configuration was put back" } },
+    uploadProgress: { guard: enabled, fpms: state.uploadProgress.fpms.map((row, index) => index ? { ...row, poolsOn: [], setBy: "clp-addons" } : { ...row, setBy: "default", enabled: true }) },
+    realIp: { blockForged: enabled, trustsAnyAddress: true, problem: "refusing /etc/nginx/nginx.conf: it is writable by others" },
+    phpMyAdmin: { ...wrong, problem: "" },
+    panelCert: { ...panelCertPreviewStatus("shared"), replace: enabled },
+    vhostGuard: { ...state.vhostGuard, ...wrong, stored: { error: "the panel database is not readable" } },
+    phpPools: { ...wrong, problem: "" },
+    fileManagerGuard: { ...wrong, ...(enabled && { outdated: true as const }) },
+    clpctlGuard: { enabled, active: false, applicable: true, wrapper: "ours", reason: "the saved copy of CloudPanel's original wrapper is missing or unrecognised" },
+    telemetry: { enabled, agent: true, blocked: false, problem: "systemd-run failed" },
+    motd: { enabled, script: false, banner: false },
+    loginJails: { ...(state.loginJails as Exclude<SystemTweaksState["loginJails"], { error: string }>), panel: enabled, ssh: enabled, jailsUnknown: "fail2ban did not say which jails it runs: Failed to access socket path" },
+    backupCompression: { ...state.backupCompression, enabled, supported: false, active: false, problem: "CloudPanel's code for running tar has changed; compression is paused" },
+  };
+}
+
 function systemTweaksPreviewState(url: URL): SystemTweaksState {
   if (systemTweaksPreview) return systemTweaksPreview;
+  const drift = url.searchParams.get("drift");
+  if (drift !== null) {
+    const plain = new URL(url);
+    plain.searchParams.delete("drift");
+    return systemTweaksPreviewDrift(systemTweaksPreviewState(plain), drift !== "off");
+  }
   const mode = url.searchParams.get("updates") ?? "outside";
   const scheduleParam = url.searchParams.get("schedule");
   const schedule: UpdateSchedule = validUpdateSchedule(scheduleParam) ? scheduleParam : "hourly";

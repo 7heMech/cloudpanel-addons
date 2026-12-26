@@ -19,6 +19,7 @@ import { failAction } from "../../lib/action";
 import { commandOutput } from "../../lib/command";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { SYSTEMD_DIR } from "../../lib/paths";
+import { present } from "../../lib/trusted-file";
 import { aptInstall, installedVersion, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { INSTALL_DEADLINE_MS } from "./limits";
 import { tweak } from "./tweak";
@@ -125,6 +126,12 @@ export interface UpdatesStatus {
   distro: { id: string; codename: string };
   /** System Tweaks' drop-in is in place. */
   managed: boolean;
+  /** On in the settings, but its files are missing or differ from them. */
+  stale?: true;
+  /** Off in the settings, but some of its files are still there. */
+  leftover?: true;
+  /** Why apt's configuration could not be read; `enabled` is then false. */
+  configUnknown?: string;
   /** unattended-upgrades will actually run. */
   enabled: boolean;
   /** The file that turns it on when System Tweaks does not, such as `20auto-upgrades`. */
@@ -546,7 +553,7 @@ function switchState(ctx: Context) {
   const timers = timersEnabled(ctx);
   const enabled = version !== "" && periodic !== "" && periodic !== "0"
     && scalar(config, "APT::Periodic::Enable") !== "0" && timers === "enabled";
-  return { version, config, timers, enabled };
+  return { version, config, timers, enabled, configUnknown: dump.ok ? "" : commandOutput(dump) || "apt-config dump failed" };
 }
 
 /** Only whether updates are on, without the slow reading of the package lists. */
@@ -555,9 +562,16 @@ export function updatesSwitch(options: UpdatesOptions = {}): Pick<UpdatesStatus,
   return { installed: version !== "", enabled };
 }
 
-export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
+function filesDiffer(ctx: Context, settings: UpdateSettings, distroId: string, arch: UpdatesOptions["arch"]): boolean {
+  if (!settings.enabled) return [ctx.paths.dropIn, ...TIMERS.map((timer) => timerDropInPath(ctx, timer))].some(present);
+  return readOptional(ctx.paths.dropIn) !== dropInFor(settings, distroId, arch)
+    || TIMERS.some((timer) => readOptional(timerDropInPath(ctx, timer)) !== timerDropInFor(timer, settings.schedule));
+}
+
+/** `settings` also compares the files with what they ask for. */
+export function updatesStatus(options: UpdatesOptions = {}, settings?: UpdateSettings): UpdatesStatus {
   const ctx = contextOf(options);
-  const { version, config, timers, enabled } = switchState(ctx);
+  const { version, config, timers, enabled, configUnknown } = switchState(ctx);
   const distro = distroOf(ctx);
   const sources = periodicSources(ctx);
   const policy = ctx.run("apt-cache", ["policy"]);
@@ -567,7 +581,10 @@ export function updatesStatus(options: UpdatesOptions = {}): UpdatesStatus {
     version,
     distro,
     managed: managed(ctx),
+    ...(settings && version !== "" && filesDiffer(ctx, settings, distro.id, options.arch)
+      && (settings.enabled ? { stale: true as const } : { leftover: true as const })),
     enabled,
+    ...(configUnknown && { configUnknown }),
     outsideSource: sources.outside,
     overriddenBy: sources.overriddenBy,
     listsUpdated: lists !== "" && lists !== "0",
@@ -751,7 +768,7 @@ export const UPDATES_TWEAK = tweak<Settings, Options, { updates: UpdatesStatus; 
       settings.enabledTimers = stored.enabledTimers.filter((timer): timer is string => TIMERS.includes(timer));
     }
   },
-  state: ({ options, settings }) => ({ updates: updatesStatus(options.updates), settings: settings.updates }),
+  state: ({ options, settings }) => ({ updates: updatesStatus(options.updates, settings.updates), settings: settings.updates }),
   verbs: {
     async "set-updates"(ctx) {
       const body = await ctx.body();
