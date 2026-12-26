@@ -114,7 +114,7 @@ p.nc-connect-status { margin: 16px 0 0; }
   .dns-access-cols:not(.dns-access-section) { display: none; }
 }
 .fw-edge-header-actions .btn, #fw-edge-zones-card > .card-header .btn, #fw-cf-card > .card-header > .btn { white-space: nowrap; }
-.fw-edge-title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.fw-edge-title-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 10px; }
 .fw-edge-title-row h2 { margin: 0; }
 .card-header p.fw-edge-status-hint { margin: 6px 0 0; }
 .fw-edge-header-actions, #fw-edge-zones-card > .card-header .actions { flex-shrink: 0; flex-wrap: nowrap; }
