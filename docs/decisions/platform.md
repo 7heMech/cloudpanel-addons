@@ -59,11 +59,13 @@ Read state is shared per server in `manager/news-seen.json` via the
 `mark-news-seen` verb, keyed as `<addon>@<release>` for New and
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
-obsolete ones. On the Addons page an enabled addon with unread notes has a small
-badge with their number beside its name, or New, and pressing it opens them
-under the row. That marks them read for every administrator, through a guarded
-POST that names the addon; opening the page or the addon does not, a link to the
-notes themselves, as in an update's pop-up, does. Read notes stay until the page
+obsolete ones. On the Addons page a **What changed** card above the list holds
+the unread notes of all enabled addons, folded to one line that names them. An
+addon with some has a small badge with their number beside its name, or New,
+which opens the card at that addon. Opening the card marks them all read for
+every administrator, through a guarded POST that names the addons; opening the
+page or an addon does not, a link to one addon's notes, as in an update's
+pop-up, does. Read notes stay until the page
 is left or drawn anew, as it is when a job ends. A new addon without notes is
 read by opening it. Enabling an addon that was off, in the panel or with
 `clp-addons`, also marks its notices read, and only its own: what changed before

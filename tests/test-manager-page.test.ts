@@ -332,19 +332,19 @@ describe("acting on a card", () => {
     expect([prevented, clicks]).toEqual([1, 1]);
   });
 
-  test("a link to an addon's notes opens them, and only those are read", async () => {
+  test("a link to an addon's notes opens them at that addon, and a link to the addon does not", async () => {
     const html = await indexPage(["dns", "git"], null, { version: "2.5.0", since: "2.1.3" }).text();
     const tab = addonsPage(html);
     expect(tab.read).toEqual([]);
-    const pressed: (string | null)[] = [];
-    const click = spyOn(El.prototype, "click").mockImplementation(function (this: El) { pressed.push(this.getAttribute("aria-controls")); });
-    addonsPage(html, { hash: "#addon-git" });
-    expect(pressed).toEqual([]);
+    const focused: string[] = [];
+    const focus = spyOn(El.prototype, "focus").mockImplementation(function (this: El) { focused.push(this.id); });
+    expect(addonsPage(html, { hash: "#addon-git" }).read).toEqual([]);
+    expect(focused).toEqual([]);
     addonsPage(html, { hash: "#addon-notes-git" });
-    expect(pressed).toEqual(["notes-of-git"]);
+    expect(focused).toEqual(["notes-of-git"]);
     // The browser would jump to it once the script has placed the row.
     expect(html).not.toContain('id="addon-notes-');
-    click.mockRestore();
+    focus.mockRestore();
   });
 
   test("a failed manager job reports in the page, not through alert()", async () => {
