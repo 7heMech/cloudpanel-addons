@@ -1,6 +1,7 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
+import { ADDON_PAGE_END_JS, type AddonsVariant, addonPageEnd } from "../manager/addon-variants";
+import { accessPage, accessPreviewPage, addonFacts, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView } from "../manager/action";
 import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
@@ -1390,6 +1391,19 @@ function panelCertPreviewStatus(kind: string | null): SystemTweaksState["panelCe
     expires: "2029-01-12T11:13:22.000Z", fingerprint: "B3:8F:1F:49:FF:E3:47:F6:85:15:A5:BF:F8:89:A6:B6:B5:C8:34:4A:1C:89:4D:E6:1F:03:8A:C6:A5:7D:99:5D",
     ...(kind === "domain" ? { customDomain: "panel.example.com" } : {}),
   };
+}
+
+/** `?variant=1..3` on the Addons page shows a layout to choose from. */
+function previewAddonsVariant(url: URL): AddonsVariant | undefined {
+  return ([1, 2, 3] as const).find((variant) => String(variant) === url.searchParams.get("variant"));
+}
+
+/** The end of an addon's own page in variant 2, whose list links carry the query. */
+function previewAddonPageEnd(html: string, url: URL): string {
+  const name = /^\/addons\/([a-z-]+)\/?$/.exec(url.pathname)?.[1];
+  if (!name || previewAddonsVariant(url) !== 2) return html;
+  const addon = addonFacts(name, true, null, null, (id) => id === "system-tweaks" ? previewLock(url) : "unlocked", () => true);
+  return addon ? html.replace("</main>", () => `${addonPageEnd(addon)}</main>`).replace("</body>", () => `<script>${ADDON_PAGE_END_JS}</script></body>`) : html;
 }
 
 function previewLock(url: URL): LockState {
@@ -3334,7 +3348,8 @@ const server = Bun.serve({
         warnings: ["The Cloudflare Tunnel for panel.example.com keeps running as clp-addons-panel-tunnel.service; to remove it, enable Firewall and remove it under Panel access."],
       } : null;
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
-        available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
+        available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob ?? previewManagerJob, csrf: "preview-csrf-token",
+        variant: previewAddonsVariant(url),
         version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
         unitInstalled: () => url.searchParams.has("docker"),
@@ -3346,7 +3361,8 @@ const server = Bun.serve({
       });
       const openDialogParam = url.searchParams.get("confirm");
       const openDialog = openDialogParam ? catalogNames.find((name) => name === openDialogParam) : undefined;
-      const body = previewTheme(await page.text(), url);
+      const themed = previewTheme(await page.text(), url);
+      const body = previewAddonsVariant(url) === 2 ? themed.replace(/(<h3 class="addon-name"><a href="[^"]+)"/g, '$1?variant=2"') : themed;
       if (!openDialog) return new Response(body, { headers: page.headers });
       return htmlReply(body.replace("</body>",
         `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" hidden></div>`
@@ -3531,7 +3547,7 @@ const server = Bun.serve({
     } else if (path === "/addons/stager/api/jobs/preview-job") {
       return Response.json({ ok: true, data: { job: { ...currentJob, state: "running", result: null }, log: logs } });
     } else return new Response("Not found", { status: 404 });
-    const reply = htmlReply(previewTheme(html, url));
+    const reply = htmlReply(previewAddonPageEnd(previewTheme(html, url), url));
     // The page's own policy, so the plugin search's icons load only as they would on a box.
     if (path.startsWith("/addons/wp-tools")) reply.headers.set("Content-Security-Policy", WP_TOOLS_PAGE_CSP);
     return reply;

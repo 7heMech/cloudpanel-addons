@@ -1,0 +1,95 @@
+[class^="addons-v"] .addon-row { position: relative; align-items: start; gap: 0; }
+[class^="addons-v"] .addon-name { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
+[class^="addons-v"] .addon-name a { color: inherit; text-decoration: none; }
+[class^="addons-v"] .addon-name a::after { content: ""; position: absolute; inset: 0; }
+[class^="addons-v"] .addon-name .badge { margin-left: 6px; vertical-align: 1px; }
+[class^="addons-v"] .addon-name .hint { margin-left: 6px; font-weight: 400; }
+[class^="addons-v"] :is(.addon-text p, p.addon-text) { margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
+[class^="addons-v"] .addon-row:has(.addon-name a:hover) { background: rgb(127 143 153 / 9%); }
+[class^="addons-v"] .addon-row:has(.addon-name a:active) { background: rgb(127 143 153 / 16%); }
+[class^="addons-v"] .addon-row:has(.addon-name a:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+[class^="addons-v"] .addon-name a:focus-visible { outline: 0; }
+.addon-go { flex: none; color: var(--muted); }
+.addon-row:has(.addon-name a:is(:hover, :focus-visible)) .addon-go { color: var(--text); }
+/* Over the row's link: what is pressed, opened or copied by itself. */
+[class^="addons-v"] .addon-row :is(.addon-changed, .btn, .switch, .manager-job-status) { position: relative; z-index: 1; }
+[class^="addons-v"] .addon-actions { position: static; z-index: auto; align-items: center; justify-content: flex-end; gap: 12px; min-height: 22px; }
+[class^="addons-v"] .addon-changed { margin: 4px 0 0; padding: 0; font-size: 14px; width: fit-content; }
+[class^="addons-v"] .addon-text p.addon-changed { color: var(--text); }
+[class^="addons-v"] .addon-changed summary { color: var(--text); cursor: pointer; }
+[class^="addons-v"] .addon-changed summary:hover { color: var(--accent); }
+[class^="addons-v"] .addon-changed ul { margin: 4px 0 2px; padding-left: 18px; }
+[class^="addons-v"] .addon-row:has(> [data-manager-job-status]) .addon-actions { visibility: hidden; }
+[class^="addons-v"] .addon-row .manager-job-status { margin-top: 12px; padding-top: 12px; }
+[class^="addons-v"] .manager-job-status strong { font-size: 14px; }
+.addon-list-head { display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  min-height: 57px; padding: 8px 24px; border-bottom: 1px solid var(--border); }
+.addon-list-head h2 { margin: 0; font-size: 16px; }
+.addon-list-head .hint { margin-left: 4px; font-weight: 400; }
+
+/* 1: a directory, with a mode for disabling */
+.addons-v1 .addon-row { grid-template-columns: 190px minmax(0, 1fr) auto; column-gap: 24px; padding: 15px 24px; }
+.addons-v1 .is-off { padding-top: 8px; padding-bottom: 8px; }
+.addons-v1 .is-off :is(.addon-name, .addon-text) { padding: 8px 0; }
+.addons-v1 .addon-row .manager-job-status { grid-column: 2 / -1; margin: 0 0 8px; }
+.addons-v1 .addon-off { display: none; }
+.addons-v1 .is-disabling .addon-off { display: block; margin: -8px 0; }
+.addons-v1 .is-disabling .addon-go { display: none; }
+.addons-v1 .is-disabling .addon-name a::after { content: none; }
+.addons-v1 .is-disabling .addon-row:has(.addon-name a:hover) { background: none; }
+.addons-v1 .is-disabling .addon-name a:hover { color: var(--accent); }
+
+/* 2: tiles */
+.addons-v2 .addon-list { overflow: clip; }
+.addon-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 -1px -1px 0; }
+.addons-v2 .addon-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; gap: 4px 12px; padding: 16px 20px 18px 24px;
+  border: solid var(--row-border); border-width: 0 1px 1px 0; }
+.addons-v2 .addon-text { grid-column: 1 / -1; }
+.addons-v2 .is-off { row-gap: 9px; }
+.addons-v2 .addon-row .btn { margin: -5px 0; padding: 4px 14px; }
+.addons-v2 .addon-row .manager-job-status { margin-top: 8px; }
+.addon-digest { position: relative; padding: 0; }
+.addon-digest > .btn { position: absolute; top: 9px; right: 24px; padding: 5px 14px; }
+.addon-digest summary { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; padding: 14px 170px 14px 24px; font-size: 14px; cursor: pointer; }
+.addon-digest summary::before { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 1.8px 1.8px 0; transform: rotate(-45deg); }
+.addon-digest details[open] summary::before { transform: translateY(-2px) rotate(45deg); }
+.addon-digest summary:hover strong { color: var(--accent); }
+.addon-digest-names { color: var(--muted); }
+.addon-digest-names > span + span::before { content: ", "; }
+.addon-digest details > div { padding: 12px 24px 14px; border-top: 1px solid var(--row-border); }
+.addon-digest h3 { margin: 0; font-size: 14px; }
+.addon-digest ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 14px; }
+
+/* 3: one list of switches */
+.addons-v3 .addon-row { grid-template-columns: auto minmax(0, 1fr) auto; column-gap: 20px; padding: 13px 24px; }
+.addons-v3 :is(.switch, .addon-actions) { margin-top: 10px; }
+.addons-v3 .addon-actions { height: 24px; }
+.addons-v3 .switch { width: 44px; height: 24px; }
+.addons-v3 .switch span::after { width: 18px; height: 18px; }
+.addons-v3 .switch input:checked + span::after { transform: translateX(20px); }
+/* A finger's reach around the switch, so a near miss does not open the page. */
+.addons-v3 .switch::before { content: ""; position: absolute; inset: -13px -12px; }
+.addons-v3 .switch input[aria-disabled] { cursor: not-allowed; }
+.addons-v3 .switch input[aria-disabled] + span { opacity: .5; }
+.addons-v3 .is-off .addon-name { color: var(--muted); }
+.addons-v3 .addon-row .manager-job-status { grid-column: 2 / -1; }
+
+@media (max-width: 900px) {
+  .addon-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .addons-v1 .addon-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .addons-v1 .addon-name, .addons-v1 .addon-text { grid-column: 1; }
+  .addons-v1 .addon-actions { grid-column: 2; grid-row: 1 / span 2; align-self: center; flex-direction: column; align-items: flex-end; gap: 6px; }
+  .addons-v1 .is-off .addon-name { padding-bottom: 0; }
+  .addons-v1 .is-off .addon-text { padding-top: 0; }
+  .addons-v1 .addon-row .manager-job-status { grid-column: 1 / -1; }
+}
+@media (max-width: 575px) {
+  .addon-tiles { grid-template-columns: minmax(0, 1fr); }
+  .addon-list-head, [class^="addons-v"] .addon-row, .addon-digest summary, .addon-digest details > div { padding-left: 16px; padding-right: 16px; }
+  .addons-v2 .addon-row .btn { margin: -8px 0 0; padding: 8px 16px; }
+  .addon-digest summary { padding-right: 150px; }
+  .addon-digest > .btn { right: 16px; }
+  .addon-digest-names { flex: 0 0 calc(100% + 134px); margin-right: -134px; padding-top: 8px; }
+  .addons-v3 .addon-row { column-gap: 16px; }
+  .addons-v3 :is(.switch, .addon-actions) { margin-top: -1px; }
+}

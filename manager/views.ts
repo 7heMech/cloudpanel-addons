@@ -15,6 +15,7 @@ import type { AccessAdminView, ManagerJobView } from "./action";
 import { setupOff, type SetupView, type ViewerBadge } from "./setup";
 import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
+import { type AddonFacts, type AddonsVariant, addonsVariantCss, addonsVariantHtml, addonsVariantJs, readAllBesideChanges } from "./addon-variants";
 import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -26,13 +27,10 @@ import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
 import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
-function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState, installed: (unit: string) => boolean): string {
+export function addonFacts(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState, installed: (unit: string) => boolean): AddonFacts | null {
   const spec = ADDONS[name];
-  if (!spec) return "";
+  if (!spec) return null;
   const title = spec.title ?? spec.name;
-  const href = addonHandler(spec.name) !== undefined ? `${mountPath(spec.name)}/` : null;
-  const addonJob = live && live.addon === spec.name ? live : null;
-  const heading = enabled && href ? `<a href="${esc(href)}">${esc(title)}</a>` : esc(title);
   const lock = locks(spec.name);
   // A lock refuses only disabling: enabling a locked addon adds its protection.
   // Focusable rather than disabled, so a keyboard or a tap can show how to unlock it.
@@ -41,25 +39,40 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
     : `Root runs clp-addons unlock ${spec.name} on the server to unlock.`;
   const enabling = enabled ? null : enableNotice(spec, { lock, installed });
   const asks = enabling?.lines.length ? ` data-enable="${esc(JSON.stringify({ title, ...enabling }))}"` : "";
-  const toggle = !enabled
-    ? `<button class="btn" type="button"${asks} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
-    : lock !== "unlocked"
-      ? `<button class="btn addon-quiet addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
-      : `<button class="btn addon-quiet" type="button" data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
-  const actions = enabled && href
+  return {
+    name: spec.name, title, description: spec.description ?? "", enabled, recommended: spec.recommended === true,
+    href: enabled && addonHandler(spec.name) !== undefined ? `${mountPath(spec.name)}/` : null,
+    locked: lock !== "unlocked",
+    notice,
+    // Opening the addon from this row reads its notice for every administrator.
+    rowAttrs: ` id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}"`,
+    enableAttrs: `${asks} onclick="enableAddon('${escJs(spec.name)}', this)"`,
+    disableAttrs: ` data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)"`,
+    lockedAttrs: ` title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')"`,
+    jobHtml: live && live.addon === spec.name ? managerJobStatus(live) : "",
+  };
+}
+
+function addonRow(addon: AddonFacts): string {
+  const { title, href, notice } = addon;
+  const toggle = !addon.enabled
+    ? `<button class="btn" type="button"${addon.enableAttrs} aria-label="Enable ${esc(title)}">Enable</button>`
+    : addon.locked
+      ? `<button class="btn addon-quiet addon-locked" type="button" aria-disabled="true"${addon.lockedAttrs} aria-label="${esc(title)} is locked by root">Locked</button>`
+      : `<button class="btn addon-quiet" type="button"${addon.disableAttrs} aria-label="Disable ${esc(title)}">Disable</button>`;
+  const actions = href
     ? `<a class="btn" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
       ${toggle}`
     : toggle;
-  // Opening the addon from this row reads its notice for every administrator.
-  return `<article class="addon-row" id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
+  return `<article class="addon-row"${addon.rowAttrs}>
   <div class="addon-about">
-    <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
+    <h3>${href ? `<a href="${esc(href)}">${esc(title)}</a>` : esc(title)}${!addon.enabled && addon.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
       : notice?.kind === "changed" ? ' <span class="badge addon-news">Changed</span>' : ""}</h3>
-    ${spec.description ? `<p>${esc(spec.description)}</p>` : ""}${notice?.notes.length
+    ${addon.description ? `<p>${esc(addon.description)}</p>` : ""}${notice?.notes.length
       ? `<ul class="addon-changed">${notice.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
   </div>
   <div class="addon-actions">${actions}</div>
-  ${addonJob ? managerJobStatus(addonJob) : ""}
+  ${addon.jobHtml}
 </article>`;
 }
 
@@ -156,7 +169,7 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null; variant?: AddonsVariant } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
@@ -166,27 +179,30 @@ export function indexPage(
   const unitInstalled = options.unitInstalled ?? serviceInstalled;
   const live = liveManagerJob(options.job ?? null);
   let unread = false;
-  const rows = (names: string[], on: boolean) => names.map((name) => {
+  const facts = (names: string[], on: boolean) => names.map((name) => {
     const found = addonNews(name, version, since, seen);
     // What changed in an addon that is off concerns nobody; that it exists may.
     const notice = on ? found : found?.kind === "new" ? { ...found, notes: [] } : null;
     if (notice) unread = true;
-    return addonRow(name, on, live, notice, locks, unitInstalled);
-  }).join("");
-  const list = (title: string, names: string[], on: boolean) =>
-    `<section class="card addon-list"><h2>${title} <span class="hint">${names.length}</span></h2>${rows(names, on)}</section>`;
+    return addonFacts(name, on, live, notice, locks, unitInstalled);
+  }).filter((addon) => addon !== null);
+  const on = facts(enabled, true);
+  const off = facts(available, false);
+  const list = (title: string, addons: AddonFacts[]) =>
+    `<section class="card addon-list"><h2>${title} <span class="hint">${addons.length}</span></h2>${addons.map(addonRow).join("")}</section>`;
 
   const liveKey = live ? managerJobKey(live) : null;
   const claimed = liveKey && (enabled.includes(liveKey) || available.includes(liveKey)) ? liveKey : null;
   const enabledHtml = enabled.length
-    ? list("Enabled", enabled, true)
+    ? options.variant ? "" : list("Enabled", on)
     : `<div class="card empty">${available.length
       ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
       : "No addons are currently available."}</div>`;
-  const availableHtml = available.length ? list("Available", available, false) : "";
   const readAll = unread ? `<button class="btn" type="button" data-news-all onclick="readAllNews(this)">Mark all read</button>` : "";
+  const availableHtml = options.variant ? addonsVariantHtml(options.variant, [...on, ...off], readAll)
+    : available.length ? list("Available", off) : "";
   const search = enabled.length + available.length > 0
-    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${readAll}</div>`
+    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${readAllBesideChanges(options.variant, on) ? "" : readAll}</div>`
     : "";
   const content = '<h1 class="visually-hidden">Addons</h1>' +
     managerJobOutcome(options.job ?? null) +
@@ -197,7 +213,8 @@ export function indexPage(
     availableHtml +
     (search ? '<div class="card empty" id="addon-none" hidden>No addon matches.</div>' : "");
 
-  return managerPage("CloudPanel Addons", content, update, options);
+  return managerPage("CloudPanel Addons", content, update, options.variant
+    ? { ...options, extraCss: addonsVariantCss, extraScript: addonsVariantJs } : options);
 }
 
 /** What the installed release changed, read or not, so a note opened once can be found again. */
