@@ -215,6 +215,26 @@ export function panelMobileSnippet(on: boolean, adminArea = false): string {
   return `<style>${PANEL_HEADER_STYLE}${NEW_SITE_STYLE}${ENABLE_MFA_STYLE}${SITE_TABLES_STYLE}</style><script>${SITE_TABLES_SCRIPT}</script>`;
 }
 
+/**
+ * CloudPanel draws every header link alike: all grey, or all white in the dark
+ * theme. `href` is the current one's, or "" on a page that is under neither.
+ */
+export function currentPageStyle(href: string): string {
+  const link = ".header .nav-link-container > a";
+  return `<style>html.dark body ${link}:not(.clp-root-shell-nav):not(:hover) { color: var(--clp-text-secondary); }
+          body ${link}[href="${href}"]:not(:hover) { color: #212529; }
+          html.dark body ${link}[href="${href}"]:not(.clp-root-shell-nav):not(:hover) { color: var(--clp-text); }</style>`;
+}
+
+/** Only for the frontend's header; the Admin Area's has no such links. */
+export function currentPageSnippet(on: boolean): string {
+  if (!on) return "";
+  return `
+          {% set clp_addons_route = app.request.attributes.get('_route')|default('') %}
+          {% set clp_addons_page = clp_addons_route == 'clp_dashboard' ? path('clp_dashboard') : (clp_addons_route starts with 'clp_site' ? path('clp_sites') : '') %}
+          ${currentPageStyle("{{ clp_addons_page }}")}`;
+}
+
 /** Both headers carry the same opening tag; only Admin gets the sidebar rules. */
 const HEADER_TEMPLATES = [TEMPLATES.header, TEMPLATES.adminHeader];
 
@@ -249,7 +269,10 @@ export const PANEL_TWEAKS_TARGETS: AddonTarget[] = [
     // CloudPanel's headers and neither depends on what is in them.
     anchorBefore: '<header class="header d-flex">',
     required: false,
-    snippet: () => panelMobileSnippet(storedTweaks().panelMobile, index === 1),
+    snippet: () => {
+      const { panelMobile, currentPage } = storedTweaks();
+      return panelMobileSnippet(panelMobile, index === 1) + currentPageSnippet(currentPage && index === 0);
+    },
   })),
   ...brandingTargets(),
 ];

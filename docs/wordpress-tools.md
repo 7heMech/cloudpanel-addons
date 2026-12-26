@@ -142,7 +142,7 @@ on, connects them at once.
 
 With automation off, a site is connected only when you choose it: **Connect** on
 its row, or tick several and choose **Connect selected to MainWP**, or **Connect
-all unconnected**. These also move a Child from another Dashboard. Sites already
+all unconnected**; both show while a site is left to connect. These also move a Child from another Dashboard. Sites already
 connected are left as they are. **Retry** repeats a failed connection. The
 Dashboard's own site and multisite networks are left alone.
 
