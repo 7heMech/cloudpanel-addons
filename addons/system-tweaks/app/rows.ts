@@ -1,5 +1,4 @@
 // The pieces a tweak's row on the page is made of; each tweak module renders its own row with them.
-import { createHash } from "node:crypto";
 import { esc } from "../../../lib/app-http";
 import { badgeHtml, settingRowHtml, type SettingRow } from "../../../lib/app-ui";
 import { commandHtml, commandsHtml, RUN_REPAIR } from "../../../lib/notices";
@@ -47,7 +46,7 @@ export function statusLine(status: Status): string {
 }
 
 export function reasonFold(why: string): string {
-  return why ? fold(`why-${createHash("sha256").update(why).digest("hex").slice(0, 8)}`, "Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
+  return why ? fold(`why-${why.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 120)}`, "Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
 }
 
 export function unknown(why: string, text = "Could not check whether this is in place."): Explained {
