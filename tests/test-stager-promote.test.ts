@@ -1077,7 +1077,7 @@ function mockClone(overrides: Partial<JobView> = {}): JobView {
     finishedAt: "2026-09-16T09:05:00Z",
     result: {
       siteType: "php", siteUser: "stg", phpVersion: "8.3", vhostTemplate: "WordPress",
-      vhostCarried: true, vhostCarriedBy: "template", database: null, instatic: null, notes: [],
+      vhostCarried: true, database: null, instatic: null, notes: [],
     },
     ...overrides,
   };
@@ -1167,7 +1167,7 @@ describe("the promote route", () => {
     const instaticClone = mockClone({
       result: {
         siteType: "reverse-proxy", siteUser: "stg", phpVersion: "", vhostTemplate: "Generic",
-        vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+        vhostCarried: true, database: null,
         instatic: { port: 39001, tag: "1.2.3", email: "admin@stg.example.test", password: "" }, notes: [],
       },
     });
@@ -1232,7 +1232,7 @@ describe("the promote pages", () => {
     const html = promoteView(mockClone({
       result: {
         siteType: "reverse-proxy", siteUser: "stg", phpVersion: "", vhostTemplate: "Generic",
-        vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+        vhostCarried: true, database: null,
         instatic: { port: 39001, tag: "1.2.3", email: "admin@stg.example.test", password: "" }, notes: [],
       },
     }));

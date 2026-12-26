@@ -455,7 +455,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .split-card p { margin: 0; }
 .split-card .hint { margin-top: 4px; }
 .split-card > :last-child { flex-shrink: 0; }
-/* An addon's own sections, a level below the strip above: a menu beside the
+/* An addon's own sections, a level below the header's menu: a menu beside the
    content, and under 1240px, where the tables need the room, the same entries
    in a row that scrolls. The chosen one is tinted in both, never underlined. */
 .section-nav { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 20px; scrollbar-width: none; }

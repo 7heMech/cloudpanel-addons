@@ -753,7 +753,7 @@ const job: JobView = {
   createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:02Z", finishedAt: "2026-09-10T09:32:10Z",
   result: {
     siteType: "php", siteUser: "staging", phpVersion: "8.2", vhostTemplate: "WordPress",
-    vhostCarried: true, vhostCarriedBy: "template", instatic: null,
+    vhostCarried: true, instatic: null,
     database: { source: "example", name: "staging", user: "staging", password: "preview-only-password" },
     notes: ["The source site's files and database were copied successfully."],
   },
@@ -762,7 +762,7 @@ const stagerInstaticJob: JobView = {
   ...job, source: "pages.example.com", target: "stg.pages.example.com",
   result: {
     siteType: "reverse-proxy", siteUser: "stg-pages", phpVersion: "", vhostTemplate: "Generic",
-    vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+    vhostCarried: true, database: null,
     instatic: { port: 39001, tag: "0.0.18", email: "admin@stg.pages.example.com", password: "preview-only-password" },
     notes: [
       "Publish stg.pages.example.com once in its own admin before using it. Until then /_instatic/assets/* answers 404.",
@@ -2501,6 +2501,7 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, ...ask ? { status: "differs" as const, current: "mail.example.net · priority 10 · TTL 300" } : { status: "ok" as const } },
+      ...url.searchParams.has("extra") ? [{ type: "A", name: `old.${domain}`, content: "198.51.100.7", ttl: 300, proxied: false, priority: null, status: "extra" as const }] : [],
     ],
     verificationTxt: [
       { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },

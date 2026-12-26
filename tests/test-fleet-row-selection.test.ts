@@ -166,3 +166,29 @@ test("only a row a click can tick is selectable and focusable, also while busy h
   paint(rows);
   expect(rows[5]!.attributes).toEqual({ "aria-selected": "false", tabindex: "0" });
 });
+
+test("a search while a request is running does not switch the bulk buttons back on", () => {
+  const el = (over: Record<string, unknown> = {}) => ({ textContent: "", dataset: {} as Record<string, string>, disabled: false, checked: false, hidden: false, ...over });
+  const box = el({ checked: true, disabled: true, dataset: { clpHeld: "0" } });
+  const bulk = el({ disabled: true, dataset: { clpHeld: "0" } });
+  const all = el({ disabled: true, dataset: { clpHeld: "0" } });
+  const find = el({ value: "shop" });
+  const note = el();
+  const byId: Record<string, unknown> = { "site-selection": note, "select-all-btn": all, "fleet-find": find };
+  const row = {
+    hidden: false, dataset: { domain: "shop.test" }, setAttribute() {}, removeAttribute() {}, toggleAttribute() {},
+    hasAttribute: () => false, querySelector: () => box,
+  };
+  const root = {
+    getElementById: (id: string) => byId[id] ?? null, querySelector: () => null,
+    querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? [row] : sel === "[data-needs-selection]" ? [bulk] : [],
+  };
+  const window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
+  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet };`)(root, window, String);
+  expect([bulk.disabled, all.disabled]).toEqual([true, true]);
+  expect(note.textContent).toBe("1 of 1 selected");
+  (find as { value?: string }).value = "blog";
+  client.filterFleet();
+  // What they go back to when the request ends: nothing is ticked or listed any more.
+  expect([bulk.disabled, bulk.dataset.clpHeld, all.disabled, all.dataset.clpHeld]).toEqual([true, "1", true, "1"]);
+});

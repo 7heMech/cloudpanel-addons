@@ -23,7 +23,7 @@ function recordBadge(status: SiteDnsRecordRow["status"]): string {
   if (status === "ok") return badgeHtml("In sync", "ok");
   if (status === "missing") return badgeHtml("Missing", "warn");
   if (status === "differs") return badgeHtml("Differs", "warn");
-  return badgeHtml("Extra", "plain");
+  return badgeHtml("Extra", "warn");
 }
 
 function statusTone(tone: SiteDnsDetail["status"]["tone"]): BadgeTone {
