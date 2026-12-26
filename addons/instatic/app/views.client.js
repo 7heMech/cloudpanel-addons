@@ -50,13 +50,15 @@ async function showLogs(domain, port) {
     ? 'The container answers on 127.0.0.1:' + port + '.'
     : '';
   const pre = document.getElementById('logs-body');
-  pre.textContent = 'Loading\u2026';
+  pre.textContent = '';
+  pre.dataset.empty = 'Loading\u2026';
   document.getElementById('logs-dialog').showModal();
   try {
     const body = await call('/api/instances/' + encodeURIComponent(domain) + '/logs');
-    pre.textContent = (body && body.data && body.data.logs) || '(no output)';
+    pre.dataset.empty = '(no output)';
+    pre.textContent = (body && body.data && body.data.logs) || '';
   } catch (e) {
-    pre.textContent = 'Could not fetch logs: ' + e.message;
+    pre.dataset.empty = 'Could not fetch logs: ' + e.message;
   }
 }
 

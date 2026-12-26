@@ -10,6 +10,7 @@ import {
 } from "../../../lib/app-ui";
 import { siteTypeLabel } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
+import { copyBlock, jobLogBlock } from "../../../lib/notices";
 import {
   JOB_RETENTION_DAYS, MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
 } from "../action";
@@ -122,7 +123,7 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
       ${job?.error ? `<div class="alert" id="git-job-error">${esc(job.error)}</div>` : ""}
       ${job ? `<details id="git-output" class="git-output"${job.state === "failed" ? " open" : ""}>
         <summary>Deployment output</summary>
-        <pre id="job-log">${esc(log || "(no output yet)")}</pre>
+        ${jobLogBlock(log)}
       </details>` : ""}
       ${job && !finished && !preview ? `<div id="job-watch" data-job="${esc(job.id)}" hidden></div>` : ""}
     </div>`;
@@ -225,11 +226,10 @@ function deployKeySection(site: GitSiteStatus, open: boolean, options: GitSiteVi
           site.publicKey
             ? `<p class="hint">Add this public key to your repository's deploy keys. The private key stays on this server.</p>
         <div class="key-block">
-          <pre id="git-public-key">${esc(site.publicKey)}</pre>
-          <div class="actions">
-            <button class="btn" type="button"${preview ? " disabled" : " onclick=\"copyText('git-public-key', 'Deploy key')\""}>Copy key</button>
-            ${canWrite ? `<button class="btn btn-danger" type="button"${preview ? " disabled" : ` onclick="generateGitKey('${esc(site.domain)}', true)"`}>Replace key</button>` : ""}
-          </div>
+          ${copyBlock(site.publicKey, "Deploy key", { id: "git-public-key", disabled: preview })}
+          ${canWrite ? `<div class="actions">
+            <button class="btn btn-danger" type="button"${preview ? " disabled" : ` onclick="generateGitKey('${esc(site.domain)}', true)"`}>Replace key</button>
+          </div>` : ""}
         </div>`
             : canWrite
               ? `<p class="hint">Generate a key, then add its public half to your repository before deploying.</p>
@@ -294,9 +294,8 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
       <p class="hint">Deploys pushes to <strong>${esc(branch)}</strong>.</p>
       <div class="git-hook-label">Webhook URL</div>
       <div class="key-block">
-        <pre id="git-webhook-url" data-path="${esc(path)}">${esc(path)}</pre>
+        ${copyBlock(path, "Webhook URL", { id: "git-webhook-url", attributes: `data-path="${esc(path)}"` })}
         <div class="actions">
-          <button class="btn" type="button" onclick="copyText('git-webhook-url', 'Webhook URL')">Copy URL</button>
           <button class="btn btn-danger" type="button" onclick="rotateGitWebhook('${esc(site.domain)}')">Rotate URL</button>
         </div>
       </div>
@@ -305,8 +304,7 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
       <details id="git-webhook-providers" class="disclosure git-webhook-setup">
         <summary>Other providers &amp; CI</summary>
         <p class="hint">Send a POST request to deploy the configured branch from your CI job or another service.</p>
-        <pre class="hook-curl mono" id="git-webhook-curl">curl -X POST ${esc(path)}</pre>
-        <button class="btn" type="button" onclick="copyText('git-webhook-curl', 'Command')">Copy command</button>
+        ${copyBlock(`curl -X POST ${path}`, "Command", { id: "git-webhook-curl" })}
       </details>
     </details>`;
 }

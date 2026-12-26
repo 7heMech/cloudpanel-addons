@@ -10,6 +10,7 @@ import {
   sectionShellHtml, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { copyChip, jobLogBlock } from "../../../lib/notices";
 
 const BASE = mountPath("stager");
 import { expandTarget, promoteBlocked, type CopyMailView, type JobResult, type JobView, type PromoteResult, type SiteSummary } from "./service";
@@ -455,7 +456,7 @@ export function jobView(
         <dl class="kv">
           <dt>Name</dt><dd>${esc(result.database.name)}</dd>
           <dt>User</dt><dd>${esc(result.database.user)}</dd>
-          <dt>Password</dt><dd>${result.database.password ? esc(result.database.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
+          <dt>Password</dt><dd>${result.database.password ? copyChip(result.database.password, "Password") : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
           <dt>Copied from</dt><dd>${esc(result.database.source)}</dd>
         </dl>
         <p class="hint">Already in the copy's configuration file. CloudPanel cannot show this password, and this
@@ -493,7 +494,7 @@ export function jobView(
           <dt>Port</dt><dd>127.0.0.1:${esc(String(result.instatic.port))}</dd>
           <dt>Version</dt><dd>${esc(result.instatic.tag)}</dd>
           <dt>Owner</dt><dd>${esc(result.instatic.email)}</dd>
-          <dt>Password</dt><dd>${result.instatic.password ? esc(result.instatic.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
+          <dt>Password</dt><dd>${result.instatic.password ? copyChip(result.instatic.password, "Password") : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
         </dl>
         <p class="hint">Nothing else shows this password, and this record is deleted after 14 days. The
           source's users and secrets were not copied.</p>
@@ -522,9 +523,9 @@ export function jobView(
     ? `<div class="card">
         <div class="card-header"><h2>What was kept to go back</h2></div>
         <dl class="kv">
-          ${promoted.previousRoot ? `<dt>Replaced files</dt><dd class="mono">${esc(promoted.previousRoot)}</dd>` : ""}
-          ${promoted.databaseBackup ? `<dt>Database dump</dt><dd class="mono">${esc(promoted.databaseBackup)}</dd>` : ""}
-          ${promoted.contentBackup ? `<dt>Content export</dt><dd class="mono">${esc(promoted.contentBackup)}</dd>` : ""}
+          ${promoted.previousRoot ? `<dt>Replaced files</dt><dd>${copyChip(promoted.previousRoot, "Path")}</dd>` : ""}
+          ${promoted.databaseBackup ? `<dt>Database dump</dt><dd>${copyChip(promoted.databaseBackup, "Path")}</dd>` : ""}
+          ${promoted.contentBackup ? `<dt>Content export</dt><dd>${copyChip(promoted.contentBackup, "Path")}</dd>` : ""}
         </dl>
         <p class="hint">Deleted with this record after 14 days.${uploadsMoved
           ? " The live site's uploads moved to its new files, so the replaced files do not include them."
@@ -566,7 +567,7 @@ export function jobView(
     ${credentials}
     <div class="card">
       <div class="card-header"><h2>Log</h2></div>
-      <pre id="job-log">${esc(logText || "(no output yet)")}</pre>
+      ${jobLogBlock(logText)}
     </div>
     ${finished ? "" : `<div id="job-watch" data-job="${esc(job.id)}" hidden></div>`}`;
 }

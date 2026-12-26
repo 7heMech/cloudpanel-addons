@@ -9,6 +9,7 @@ import {
   plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
 
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
@@ -214,7 +215,7 @@ ${instances.length === 0 ? "" : MAIL_HINT}
 <dialog id="logs-dialog" aria-labelledby="logs-title">
   <div class="dialog-header"><h2 id="logs-title"></h2></div>
   <p class="hint logs-port" id="logs-port-info"></p>
-  <pre id="logs-body"></pre>
+  ${copyBlock("", "Log", { id: "logs-body", log: true, empty: "Loading\u2026" })}
   <div class="actions dialog-actions">
     <button class="btn" onclick="document.getElementById('logs-dialog').close()">Close</button>
   </div>
@@ -223,9 +224,7 @@ ${instances.length === 0 ? "" : MAIL_HINT}
 ${canWrite ? `<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
   <div class="dialog-header"><h2 id="snapshot-title">Snapshot created</h2></div>
   <p class="hint">The site's database and files were saved to:</p>
-  <div class="snapshot-box">
-    <div class="mono snapshot-path" id="snapshot-path"></div>
-  </div>
+  <div class="snapshot-box">${copyBlock("", "Path", { id: "snapshot-path" })}</div>
   <p class="hint">Only the five most recent snapshots are kept.</p>
   <div class="actions dialog-actions">
     <button class="btn btn-primary" onclick="document.getElementById('snapshot-dialog').close()">Done</button>
@@ -298,7 +297,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
       <dl class="kv job-timing">
         <dt>Version</dt><dd>${esc(job.tag)}</dd>
         ${archives ? "" : `<dt>Port</dt><dd class="mono">127.0.0.1:${esc(String(job.port))}</dd>`}
-        ${job.archive ? `<dt>Archive</dt><dd class="mono">${esc(job.archive)}</dd>` : ""}
+        ${job.archive ? `<dt>Archive</dt><dd>${copyChip(job.archive, "Path")}</dd>` : ""}
         ${done && kind === "create" ? `<dt>Certificate</dt><dd>${esc(certificateText(job))}</dd>` : ""}
         <dt>Started</dt><dd>${esc(whenText(job.startedAt || job.createdAt))}</dd>
         ${job.finishedAt ? `<dt>Finished</dt><dd>${esc(whenText(job.finishedAt))}</dd>` : ""}
@@ -307,7 +306,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
     </div>
     <div class="card">
       <div class="card-header"><h2>Log</h2></div>
-      <pre id="job-log">${esc(logText || "(no output yet)")}</pre>
+      ${jobLogBlock(logText)}
     </div>
     ${finished ? "" : `<div id="job-watch" data-job="${esc(job.id)}" hidden></div>`}`;
 }
