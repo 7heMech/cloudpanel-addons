@@ -46,11 +46,15 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    via an HTTP profile such as **Web**, or **DNS-only** with no web records)
    with an independent Mail role (**None**, **Mailcow**, **Google Workspace**,
    **DMARC**, or any custom Mail profile). Each row is a record every assigned
-   domain gets; **TTL and apex only** shows the less common columns. A DMARC row
-   is added only where a domain has none: a domain keeps its own policy, report
-   address, or CNAME to a hosted service. Editing the row changes no record
-   already published; change those at your DNS provider. A subdomain without its
-   own record follows its parent domain's, so tick **Apex only** to leave it so. When no
+   domain gets; **TTL and apex only** shows the less common columns. Under
+   **DMARC** a Mail profile sets what happens to mail that fails the check and,
+   optionally, where reports go. It is added only where a domain has none: a
+   domain keeps its own policy, report address, or CNAME to a hosted service,
+   also when you change the profile. Turn on **Also replace DMARC that domains
+   already have** to have DNS set it on every domain of the profile and put back
+   later edits. Before Automatic writes it, the review lists first each domain
+   whose DMARC gets weaker or leaves its host. **Edit as a record** shows the
+   rest, such as `sp=`, **TTL** and **Apex only**. When no
    Cloudflare connection is configured, the Proxy column stays hidden; when both
    Cloudflare and PowerDNS are connected, proxy settings apply only to
    Cloudflare zones. Zone-wide Cloudflare SSL/TLS, Always Use HTTPS, Full SSL

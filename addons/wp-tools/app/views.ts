@@ -1,7 +1,7 @@
 import { esc } from "../../../lib/app-http";
 import {
   ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_PROGRESS_JS, fleetFilterHtml,
-  jobProgressHtml, sectionShellHtml, type SectionTab,
+  jobProgressHtml, sectionShellHtml, titleTipHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { WpJobView, WpSiteView } from "../action";
@@ -149,13 +149,7 @@ function jobLine(job: WpJobView | null): string {
           <div class="wp-job"><div>${jobProgressHtml(job, JOB_TITLES[job.task], false, "You can leave this page.")}</div></div>` : "";
 }
 
-/** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
-function heading(id: string, title: string, tip = ""): string {
-  if (!tip) return `<h3>${title}</h3>`;
-  // Kept on the title's last word, so it never starts a line of its own.
-  const cut = title.lastIndexOf(" ") + 1;
-  return `<h3>${title.slice(0, cut)}<span class="wp-tip">${title.slice(cut)}<button type="button" aria-label="About ${title}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span></span></h3>`;
-}
+const heading = (id: string, title: string, tip = ""): string => `<h3>${titleTipHtml(id, title, tip)}</h3>`;
 
 function batchToolbar(data: WpDashboard, count: number): string {
   const busy = data.jobs.mainwp ? " disabled" : "";

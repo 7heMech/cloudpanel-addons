@@ -33,10 +33,11 @@ import {
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
+import { dmarcSection } from "./dmarc";
 import { MailcowApi } from "./mailcow";
 import {
   composeProfiles, connectionId, hostname, isMailcowLinked, legacyProfileZones, parseAccountRef, parseMailcow, parsePolicy, parsePowerDnsConnection, parseProfile,
-  parseSecrets, profileEffect, profileId, providerId, secretText, ipAddress, EMPTY_MAILCOW, MAX_CONNECTIONS,
+  parseSecrets, profileEffect, profileId, providerId, secretText, ipAddress, EMPTY_MAILCOW, MAX_CONNECTIONS, withDmarcFields,
   MAX_DOMAINS, MAX_PROFILES, type HttpRole, type MailcowSettings, type Policy, type PowerDnsConnection, type Profile, type ProfileRole, type Secrets,
 } from "./model";
 import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
@@ -190,7 +191,8 @@ export type DnsConnectionView = Omit<ConnectionReport, "token" | "refused" | "zo
 export interface DnsState {
   automatic: boolean;
   createIn: Policy["createIn"];
-  profiles: (Profile & { sites: number })[];
+  /** `dmarc` is the row the editor shows as fields, for a Mail profile that has one. */
+  profiles: (Profile & { sites: number; dmarc: ReturnType<typeof dmarcSection> })[];
   defaultHttpProfileId: string | null;
   defaultMailProfileId: string | null;
   sites: SiteView[];
@@ -806,6 +808,7 @@ class Action {
       createIn: policy.createIn,
       profiles: policy.profiles.map((profile) => ({
         ...profile,
+        dmarc: profile.role === "mail" ? dmarcSection(profile.records) : null,
         sites: Object.entries(policy.assignments).filter(([domain, assigned]) =>
           domains.has(domain) && (profile.role === "http" ? assigned.http : assigned.mail) === profile.id).length,
       })),
@@ -1915,6 +1918,7 @@ class Action {
     });
     const changes = plans.reduce((count, plan) => count + plan.changes.filter((change) => change.action !== "note").length, 0);
     const turningOn = !before.automatic;
+    const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.reply({
       notice,
       review: {
@@ -1924,11 +1928,12 @@ class Action {
           ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
           : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
             ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
-            : ", and kept from then on"}. Records at names a profile does not write are left alone.`,
-        sites: plans,
+            : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
+            ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
+        sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
         blocked,
         confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
-        danger: plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
+        danger: warned.length > 0 || plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
       },
     });
   }
@@ -2431,7 +2436,9 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     for (let n = 2; !existing && taken.has(id); n++) id = `${nameSlug(String(body.name), "the profile name", 36)}-${n}`;
     if (!existing && policy.profiles.length >= MAX_PROFILES) failAction(`At most ${MAX_PROFILES} profiles can be created; delete an unused profile first`);
     const role = existing?.role ?? body.role;
-    const profile = parseProfile({ ...body, id, ...(role !== undefined ? { role } : {}) });
+    if (body.dmarcFields != null && role !== "mail") failAction("only a Mail profile has DMARC settings");
+    const records = body.dmarcFields == null ? body.records : withDmarcFields(body.records, body.dmarcFields);
+    const profile = parseProfile({ ...body, records, id, ...(role !== undefined ? { role } : {}) });
     action.checkProfile(profile);
     if (existing) next.profiles = next.profiles.map((candidate) => candidate.id === id ? profile : candidate);
     else next.profiles.push(profile);

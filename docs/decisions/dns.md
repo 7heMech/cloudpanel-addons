@@ -107,7 +107,7 @@ Ownership comes from rendered names and record kinds, never record comments:
 
 - `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
   whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF or DKIM. Generic `TXT` values are ensured without touching
+  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
   siblings such as verification records.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
@@ -132,19 +132,37 @@ pulls affected managed subdomains into the same review. A site with a Mail role
 only has no address of its own to write, so when its mail records end the
 wildcard that gave it one, the plan says so in a note.
 
-**DMARC is only added.** A DMARC row, a `v=DMARC1` `TXT` or a `CNAME` at a
-`_dmarc` name, writes only where the name has none. Any published `v=DMARC1`
-`TXT`, several at one name included, and a `CNAME` or `NS` that hands `_dmarc`
-to a hosted service stay as they are in every mode and are no difference, so a
-profile never weakens a policy or drops a report address. Any other row at a
-name with such a `CNAME` stops the site with a problem, as the two cannot share
-it. On PowerDNS another `TXT` at the name sets the TTL they share. Editing the row
-leaves published records alone, those DNS added included: `managed.json` tracks
-records equal to the profile's whoever made them, and PowerDNS keeps no
-comments, so nothing tells DNS's own apart. The profile list and editor say so.
-A record equal to the row is tracked like any other, stays tracked while
-unchanged after the row is edited, and is offered with a deleted site's
-records; one that differed from the start, or was edited since, never is.
+**DMARC is added, or replaced where the profile says so.** A DMARC row, a
+`v=DMARC1` `TXT` or a `CNAME` at a `_dmarc` name, by default writes only where
+the name has none. Any published `v=DMARC1` `TXT`, several at one name
+included, and a `CNAME` or `NS` that hands `_dmarc` to a hosted service stay as
+they are in every mode and are no difference, so a profile never weakens a
+policy or drops a report address unasked. Any other row at a name with such a
+`CNAME` stops the site with a problem, as the two cannot share it. On PowerDNS
+another `TXT` at the name sets the TTL they share. Editing the row leaves
+published records alone, those DNS added included: `managed.json` tracks records
+equal to the profile's whoever made them, and PowerDNS keeps no comments, so
+nothing tells DNS's own apart. A record equal to the row is tracked like any
+other, stays tracked while unchanged after the row is edited, and is offered with
+a deleted site's records; one that differed from the start, or was edited since,
+never is.
+
+A Mail profile with `replaceDmarc` makes DNS the authority: its row owns every
+DMARC record at its name, hosted `CNAME` and `NS` records included, and later
+edits are put back like any other managed record's. A value that differs only in
+spacing or tag order is left as written. The planner compares the levels (`p`,
+then `sp`, then `pct`) and puts a warning on each change that weakens one or
+takes it from a host, whose level cannot be read. The change shows it in Details
+and in the review that saving, assigning and turning on Automatic already need,
+which lists those sites first; a new site with DMARC of its own is held for
+review. An HTTP profile has no such option, and its DMARC row gives way to a
+replacing Mail profile's.
+
+The editor shows a Mail profile's one DMARC `TXT` row as a level and a report
+address, not among the records. The server edits that row in place, so other
+tags, further report addresses, TTL and **Apex only** stay as written. A `CNAME`,
+several rows, or a value without a known level stays among the records. A new
+row is **Apex only**, so a subdomain follows its parent domain.
 
 **SPF merging.** SPF follows RFC 7208: existing senders, order, `all` or
 `redirect=` ending, and modifiers stay intact while missing profile senders

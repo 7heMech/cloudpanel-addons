@@ -46,6 +46,7 @@ import type { SmtpState } from "../addons/smtp/action";
 import { dashboardView as dnsDashboardView, layout as dnsLayout } from "../addons/dns/app/views";
 import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
+import { dmarcSection } from "../addons/dns/dmarc";
 import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
 import { dashboardView as redirectsDashboardView, layout as redirectsLayout } from "../addons/redirects/app/views";
@@ -185,6 +186,9 @@ function dnsPreviewState(url: URL): DnsState {
   const mixedProviders = !setup && providerMode === "mixed";
   const mode = automatic ? "enforce" as const : "report" as const;
   const [web, google, dmarc] = dnsSeededPolicy().profiles;
+  google!.records.push({ ...dmarc!.records[0]!, content: "v=DMARC1; p=none; sp=reject; rua=mailto:dmarc@example.com,mailto:agency@example.net" });
+  dmarc!.records[0]!.content = "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com";
+  dmarc!.replaceDmarc = true;
   const baseProfiles = mailcowUnlinked ? [web!, google!, dmarc!] : [web!, dnsMailcowProfile(), google!, dmarc!];
   const zone = (name: string, status = "active", provider: "cloudflare" | "powerdns" = powerdnsOnly ? "powerdns" : "cloudflare") =>
     cfPreviewZone(name, status, provider);
@@ -248,6 +252,8 @@ function dnsPreviewState(url: URL): DnsState {
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
       { action: "create", subject: "AAAA shop.example.com", detail: "2001:db8::10 · proxied" },
       { action: "delete", subject: "CNAME shop.example.com", detail: "shops.myshopify.com · DNS only" },
+      { action: "update", subject: "TXT _dmarc.shop.example.com", detail: "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com", before: "v=DMARC1; p=reject",
+        warning: "Weaker DMARC: reject to quarantine" },
     ] })),
     dnsSite("new-client.example.org", "wordpress", "web", null, plan("new-client.example.org", { zone: zone("example.org", "pending", altProvider) }), {
       ssl: mixedProviders ? null : "Waiting for DNS: Zone example.org is pending; set its nameservers at the registrar",
@@ -286,6 +292,7 @@ function dnsPreviewState(url: URL): DnsState {
   ];
   const profiles = baseProfiles.map((profile) => ({
     ...profile,
+    dmarc: profile.role === "mail" ? dmarcSection(profile.records) : null,
     sites: sites.filter((site) => (profile.role === "http" ? site.httpProfileId : site.mailProfileId) === profile.id).length,
   }));
   const affectedSites = mailcowRemoved ? sites.filter((site) => site.mailProfileId === "mailcow").map((site) => site.domain) : [];
@@ -388,10 +395,12 @@ const REDIRECTS_PREVIEW_FOUND: RedirectsFound = {
 };
 
 function dnsPreviewReview(state: DnsState): DnsReview {
-  const sites = state.sites.filter((site) => site.plan).map((site) => ({ ...site.plan!, problems: [], zoneChoices: [] }));
+  const plans = state.sites.filter((site) => site.plan).map((site) => ({ ...site.plan!, problems: [], zoneChoices: [] }));
+  const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
+  const sites = [...warned, ...plans.filter((plan) => !warned.includes(plan))];
   return {
     token: "preview", title: "Turn on Automatic",
-    text: "8 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone.",
+    text: "9 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone. DMARC gets weaker or leaves its host on 1 site, listed first.",
     sites, blocked: false, confirmLabel: "Apply and turn on Automatic", danger: true,
   };
 }

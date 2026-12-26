@@ -150,7 +150,7 @@ describe("connecting Cloudflare", () => {
     const env = setup();
     const state = await env.act("list");
     expect(state.profiles.map((profile) => profile.name)).toEqual(["Web", "Google Workspace", "DMARC"]);
-    expect(state.presets.map((preset) => preset.id)).toEqual(["web", "google", "dmarc"]);
+    expect(state.presets.map((preset) => preset.id)).toEqual(["web", "google"]);
     expect(state.automatic).toBe(false);
     expect(state.connections).toEqual([]);
     expect(env.cf.calls).toEqual([]);
@@ -2148,9 +2148,86 @@ describe("a domain keeps the DMARC it has", () => {
   test("the page says so on a profile with a DMARC row, and only there", async () => {
     const env = setup();
     await env.connect();
-    const html = dashboardContent(await env.act("list"));
-    const row = (id: string) => html.slice(html.indexOf(`data-profile="${id}"`)).split("</tr>")[0]!;
-    expect(row("dmarc")).toContain("Adds DMARC only where a domain has none");
+    const state = await env.act("list");
+    const row = (id: string, from = state) => {
+      const html = dashboardContent(from);
+      return html.slice(html.indexOf(`data-profile="${id}"`)).split("</tr>")[0]!;
+    };
+    expect(row("dmarc")).toContain("DMARC p=none, added where a domain has none");
     expect(row("google")).not.toContain("DMARC");
+    const profile = state.profiles.find((candidate) => candidate.id === "dmarc")!;
+    expect(row("dmarc", await env.act("save-profile", { ...profile, replaceDmarc: true }))).toContain("DMARC p=none, replaces what a domain has");
+  });
+});
+
+describe("a profile that replaces the DMARC domains have", () => {
+  const STRICT = "v=DMARC1; p=reject; rua=mailto:reports@example.com";
+  const dmarcOf = (env: ReturnType<typeof setup>, name = "_dmarc.example.com") =>
+    env.cf.recordsOf("example.com").filter((record) => record.name === name).map((record) => `${record.type} ${String(record.content).replace(/^"|"$/g, "")}`).sort();
+  const save = async (env: ReturnType<typeof setup>, body: object) => {
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "dmarc")!;
+    return env.act("save-profile", { ...profile, ...body });
+  };
+
+  test("shows a weaker level before Automatic writes it, then keeps to its own", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: STRICT, ttl: 300, proxied: false });
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    await env.automatic();
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+
+    const { review } = await save(env, { replaceDmarc: true });
+    expect(env.cf.writes()).toEqual([]);
+    expect(review).toMatchObject({ danger: true, sites: [{ domain: "example.com", changes: [
+      { action: "update", subject: "TXT _dmarc.example.com", detail: "v=DMARC1; p=none", before: `${STRICT} · TTL 300`, warning: "Weaker DMARC: reject to none" },
+    ] }] });
+    expect(review!.text).toContain("DMARC gets weaker or leaves its host on 1 site, listed first.");
+    await env.act("confirm", { token: review!.token });
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+
+    env.cf.recordsOf("example.com").find((record) => record.name === "_dmarc.example.com")!.content = STRICT;
+    await env.act("check");
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+
+    // Off again, the domain keeps what it has by then.
+    const off = await save(env, { replaceDmarc: false });
+    expect(off.review!.sites.flatMap((plan) => plan.changes)).toEqual([]);
+    await env.act("confirm", { token: off.review!.token });
+    env.cf.recordsOf("example.com").find((record) => record.name === "_dmarc.example.com")!.content = STRICT;
+    await env.act("check");
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+  });
+
+  test("in Ask first writes nothing, and turning Automatic on shows what leaves its host", async () => {
+    const env = setup();
+    env.sites.push({ ...env.sites[0]!, id: 3, domain: "blog.example.com" });
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
+    await env.connect();
+    await env.act("assign", { domains: ["blog.example.com"], httpProfileId: "web" });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    const saved = await save(env, { records: [], dmarcFields: { policy: "reject", reports: "dmarc@{domain}", row: null, index: null }, replaceDmarc: true });
+    expect(saved.review).toBeUndefined();
+    expect(saved.sites.find((candidate) => candidate.domain === "example.com")!.plan!.changes.map((change) => change.action)).toEqual(["delete", "create"]);
+    const { review } = await env.act("set-automatic", { automatic: true });
+    expect(env.cf.writes()).toEqual([]);
+    expect(review!.sites[0]).toMatchObject({ domain: "example.com", changes: [{ action: "delete", warning: expect.stringContaining("example.com.dmarc-host.example") }, { action: "create" }] });
+    await env.act("confirm", { token: review!.token });
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=reject; rua=mailto:dmarc@example.com"]);
+  });
+
+  test("a new site with DMARC of its own waits for a review", async () => {
+    const env = setup();
+    await env.connect();
+    await save(env, { records: [{ type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", ttl: 1 }], replaceDmarc: true });
+    await env.act("set-default", { mailProfileId: "dmarc" });
+    await env.automatic();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.fresh.example.com", content: STRICT, ttl: 1 });
+    env.sites.push(site(11, "fresh.example.com", { createdAt: env.clock.now }));
+    await env.act("sync-sites");
+    await env.act("check");
+    expect(dmarcOf(env, "_dmarc.fresh.example.com")).toEqual([`TXT ${STRICT}`]);
+    expect((await env.act("list")).sites.find((candidate) => candidate.domain === "fresh.example.com")!.plan)
+      .toMatchObject({ held: true, changes: [{ waits: true, warning: "Weaker DMARC: reject to none" }] });
   });
 });

@@ -19,6 +19,7 @@ import { type ApiFetch, ProviderError } from "../../lib/provider-http";
 import { failAction } from "../../lib/action";
 import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
+import { dmarcLoss, isDmarcRow, isPublishedDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
 import { PowerDnsProvider } from "./powerdns";
 import {
@@ -907,9 +908,12 @@ export class DnsRun {
   private recordChange(op: RecordOp, diff?: Diff, proxy = true): Change {
     const subject = `${op.record.type} ${op.record.name}`;
     const opts = { proxy };
-    if (op.action === "update") return { action: "update", subject, detail: describeRecord(op.record, opts), before: describeRecord(op.current!, opts) };
+    const replacing = op.current && isPublishedDmarc(op.current) ? diff?.wanted.find((record) => record.name === op.current!.name && isDmarcRow(record)) : undefined;
+    const loss = replacing ? dmarcLoss(op.current!, replacing) : null;
+    const warning = loss ? { warning: loss } : {};
+    if (op.action === "update") return { action: "update", subject, detail: describeRecord(op.record, opts), before: describeRecord(op.current!, opts), ...warning };
     const covered = op.action === "delete" ? diff?.covered[op.record.name] : undefined;
-    return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts) };
+    return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts), ...warning };
   }
 
   private markClashes(plans: SitePlan[]): void {

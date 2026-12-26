@@ -6,13 +6,14 @@
  * an address row owns that address type and any CNAME, a CNAME owns the whole
  * name, and a TXT row owns only TXT of its own kind (SPF, DKIM or DMARC), so a
  * verification TXT beside an SPF record is never touched. A DMARC row only adds
- * a missing record: a name keeps the DMARC it has. Names no row renders are
- * never read for changes at all.
+ * a missing record, unless its profile replaces the DMARC a name has. Names no
+ * row renders are never read for changes at all.
  */
 import { isIP } from "node:net";
 import {
   dnsName, wildcardBlockerLayered, wildcardSource, wildcardSourceLayered, ZoneRecordIndex, type RecordLayer,
 } from "../../lib/dns-name";
+import { isDmarcRow, isDmarcValue, isPublishedDmarc, sameDmarc } from "./dmarc";
 import { PROXIABLE, type Profile, type RecordTemplate } from "./model";
 import {
   normalizeRecordForProvider, type DnsRecord, type ProviderCapabilities, type RecordOp, type RecordWrite,
@@ -52,10 +53,11 @@ export interface Rendered {
   /** Names intentionally left untouched, such as a panel hostname behind a Cloudflare Tunnel, still protected from orphan cleanup. */
   skippedNames: string[];
   problems: string[];
+  /** The profile's DMARC also takes the place of what a name already has. */
+  replaceDmarc?: true;
 }
 
 const DKIM_RE = /^v=DKIM1(?:;|\s|$)/i;
-const DMARC_RE = /^v\s*=\s*DMARC1(?:;|\s|$)/i;
 const PLACEHOLDER_RE = /\{([^{}]+)\}/g;
 const MULTI_DOT_RE = /\.{2,}/g;
 const EDGE_DOT_RE = /^\.|\.$/g;
@@ -71,22 +73,10 @@ function txtKind(value: string): TxtKind {
     if (first === 118 || first === 86) {
       if (isSpf(value)) return "spf";
       if (DKIM_RE.test(value)) return "dkim";
-      if (DMARC_RE.test(value)) return "dmarc";
+      if (isDmarcValue(value)) return "dmarc";
     }
   }
   return "other";
-}
-
-const DMARC_NAME_RE = /(?:^|\.)_dmarc\./i;
-
-/** Whether a row gives its name a DMARC policy: as TXT, or as a CNAME to a service that hosts it. */
-export function isDmarcRow(row: { type: string; name: string; content: string }): boolean {
-  return row.type === "TXT" ? DMARC_RE.test(row.content.trim()) : row.type === "CNAME" && DMARC_NAME_RE.test(row.name);
-}
-
-/** Whether a published record is its name's DMARC, NS records that hand the name to a service included. */
-function isPublishedDmarc(record: Pick<DnsRecord, "type" | "name" | "content">): boolean {
-  return isDmarcRow(record) || (record.type === "NS" && DMARC_NAME_RE.test(record.name));
 }
 
 function subdomainPart(domain: string, zone: string): string {
@@ -176,7 +166,7 @@ function rowClaims(type: string, name: string, content: string): Claim {
  * here and merged with what is published once the zone has been read.
  */
 export function renderProfile(profile: Profile, vars: SiteVars, skipNames?: ReadonlySet<string>): Rendered {
-  const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], skippedNames: [], problems: [] };
+  const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], skippedNames: [], problems: [], ...profile.replaceDmarc && { replaceDmarc: true as const } };
   const sub = subdomainPart(vars.domain, vars.zone);
   const zoneSuffix = `.${vars.zone}`;
   const rows = profile.records;
@@ -370,7 +360,7 @@ export interface Diff {
   ops: RecordOp[];
   /** Records this site already has exactly as wanted, kept for the orphan inventory. */
   matched: DnsRecord[];
-  /** The DMARC a name already had, which the profile's own never replaces. */
+  /** The DMARC a name already had and keeps. */
   kept: DnsRecord[];
   /** The records wanted once SPF is merged, for comparing sites and reporting. */
   wanted: RecordWrite[];
@@ -458,7 +448,9 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   const dmarcRows = rendered.records.filter(isDmarcRow);
   const kept: DnsRecord[] = [];
   const keptNames = new Set<string>();
-  for (const name of new Set(dmarcRows.map((row) => row.name))) {
+  const dmarcNames = new Set(dmarcRows.map((row) => row.name));
+  const replacedDmarc = rendered.replaceDmarc ? dmarcNames : new Set<string>();
+  if (!rendered.replaceDmarc) for (const name of dmarcNames) {
     const existing = (publishedByName.get(name) ?? []).filter(isPublishedDmarc);
     if (!existing.length) continue;
     keptNames.add(name);
@@ -479,7 +471,10 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     if (yields(record)) continue;
     if (!wantedHasWildcards && record.name.startsWith("*.")) wantedHasWildcards = true;
     if (record.type !== "TXT" || !isSpf(record.content)) {
-      diff.wanted.push(record);
+      const same = record.type === "TXT" && replacedDmarc.has(record.name) && isDmarcRow(record)
+        ? publishedByName.get(record.name)?.find((current) => current.type === "TXT" && isDmarcRow(current) && sameDmarc(current.content, record.content))
+        : undefined;
+      diff.wanted.push(same ? { ...record, content: same.content } : record);
       continue;
     }
     const atName = publishedByName.get(record.name);
@@ -579,8 +574,9 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     const claimsAtName = claimsByName.get(name)!;
     for (let j = 0; j < atName.length; j++) {
       const current = atName[j]!;
-      if (!claimedBy(current, claimsAtName)) continue;
-      if (current.type === "CNAME" && isPublishedDmarc(current)) {
+      const handedOff = current.type === "NS" && replacedDmarc.has(name);
+      if (!handedOff && !claimedBy(current, claimsAtName)) continue;
+      if (current.type === "CNAME" && !replacedDmarc.has(name) && isPublishedDmarc(current)) {
         diff.problems.push(`${name} has a CNAME to a hosted DMARC service, which cannot share its name with other records`);
         continue;
       }
@@ -593,7 +589,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   const used = new Set<DnsRecord>();
   for (let i = 0; i < pool.length; i++) {
     const current = pool[i]!;
-    if (PROTECTED.has(current.type)) {
+    if (PROTECTED.has(current.type) && !replacedDmarc.has(current.name)) {
       used.add(current);
       diff.problems.push(`${current.name} has ${current.type} records, which this addon does not replace`);
     }
@@ -601,6 +597,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   // Below the zone's own apex, NS records hand a name to other nameservers, and records written here would never be seen.
   if (delegations !== null) {
     for (const name of delegations) {
+      if (replacedDmarc.has(name)) continue;
       const suffix = `.${name}`;
       if (claimedNames.some((claimName) => (claimName === name || claimName.endsWith(suffix)) && claimsByName.get(claimName)!.length > 0)) {
         diff.problems.push(`${name} is delegated to other nameservers by NS records`);

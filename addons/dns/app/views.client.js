@@ -1,5 +1,8 @@
 let dnsState = JSON.parse(CLP_ROOT.getElementById('dns-state')?.textContent || '{}');
 let dnsRowsState = [];
+/** The profile's DMARC row while its section shows it as fields, and where it goes back. */
+let dnsDmarcRow = null;
+let dnsDmarcIndex = null;
 let dnsLastField = null;
 let dnsReviewToken = '';
 let dnsSiteShown = '';
@@ -98,15 +101,40 @@ function dnsRenderRows() {
     tr.addEventListener('focusin', function (event) { if (event.target.matches('input[type="text"], input:not([type])')) dnsLastField = event.target; });
     body.appendChild(tr);
   });
-  CLP_ROOT.getElementById('dns-empty-rows').hidden = dnsRowsState.length > 0;
-  dnsPaintDmarcNote();
+  dnsPaintDmarc();
 }
 
-/** The same test as `isDmarcRow` in records.ts, for rows still being typed. */
-function dnsPaintDmarcNote() {
-  CLP_ROOT.getElementById('dns-dmarc-note').hidden = !dnsRowsState.some(function (row) {
+/** The same test as `isDmarcRow` in dmarc.ts, for rows still being typed. */
+function dnsHasDmarcRow() {
+  return dnsRowsState.some(function (row) {
     return row.type === 'TXT' ? /^\s*v\s*=\s*DMARC1(?:;|\s|$)/i.test(row.content) : row.type === 'CNAME' && /(?:^|\.)_dmarc\./i.test(row.name);
   });
+}
+
+function dnsPaintDmarc() {
+  const form = CLP_ROOT.getElementById('dns-profile-form');
+  const mail = form.elements.namedItem('role').value === 'mail';
+  const typed = dnsHasDmarcRow();
+  const on = !typed && form.elements.namedItem('dmarc').checked;
+  CLP_ROOT.getElementById('dns-dmarc-note').hidden = mail || !typed;
+  CLP_ROOT.getElementById('dns-dmarc-section').hidden = !mail;
+  CLP_ROOT.getElementById('dns-dmarc-typed').hidden = !typed;
+  CLP_ROOT.getElementById('dns-dmarc-fields').hidden = typed;
+  CLP_ROOT.getElementById('dns-dmarc-grid').hidden = !on;
+  CLP_ROOT.getElementById('dns-dmarc-kept').hidden = !on || !dnsDmarcRow;
+  CLP_ROOT.getElementById('dns-dmarc-replace').hidden = !typed && !on;
+  const empty = CLP_ROOT.getElementById('dns-empty-rows');
+  empty.hidden = dnsRowsState.length > 0;
+  empty.textContent = mail && on ? 'Only DMARC, set below.' : 'No records yet. Add one, or start from a preset.';
+}
+
+/** Puts the row among the records, for what its fields do not show. */
+function dnsDmarcAsRecord() {
+  const index = Math.min(dnsDmarcIndex, dnsRowsState.length);
+  dnsRowsState.splice(index, 0, dnsDmarcRow);
+  dnsDmarcRow = null;
+  dnsRenderRows();
+  CLP_ROOT.querySelectorAll('#dns-rows tr')[index].querySelector('[data-field="content"]').focus();
 }
 
 function dnsRowChanged(index, target, settled) {
@@ -126,7 +154,7 @@ function dnsRowChanged(index, target, settled) {
   }
   // Only what changes which fields apply redraws the rows, so typing keeps its focus.
   if (settled && (key === 'type' || key === 'proxied')) dnsRenderRows();
-  else dnsPaintDmarcNote();
+  else dnsPaintDmarc();
 }
 
 function dnsAddRow() {
@@ -188,6 +216,16 @@ function dnsEditProfile(id, role) {
   }).join('');
   presetSelect.hidden = matchingPresets.length === 0;
   dnsRowsState = profile ? profile.records.map(function (record) { return Object.assign({}, record); }) : [];
+  const dmarc = profile && profile.dmarc;
+  dnsDmarcIndex = dmarc ? dmarc.index : null;
+  dnsDmarcRow = dmarc ? dnsRowsState.splice(dmarc.index, 1)[0] : null;
+  form.elements.namedItem('dmarc').checked = Boolean(dmarc);
+  form.elements.namedItem('replaceDmarc').checked = Boolean(profile && profile.replaceDmarc);
+  if (dmarc) {
+    form.elements.namedItem('dmarcPolicy').value = dmarc.policy;
+    form.elements.namedItem('dmarcReports').value = dmarc.reports;
+    CLP_ROOT.querySelector('#dns-dmarc-kept span').textContent = dmarc.kept.length ? 'Also set, and kept: ' + dmarc.kept.join('; ') + '.' : '';
+  }
   dnsLastField = null;
   CLP_ROOT.getElementById('dns-advanced').checked = false;
   dnsSyncProfileSections();
@@ -214,12 +252,16 @@ function dnsSaveProfile(event) {
   const form = event.currentTarget;
   const value = function (name) { return form.elements.namedItem(name).value; };
   const role = value('role') || 'http';
+  const typed = dnsHasDmarcRow();
+  const dmarc = role === 'mail' && !typed && form.elements.namedItem('dmarc').checked;
   dnsPost('/api/profiles', {
     id: value('id') || null,
     role: role,
     name: value('name'),
     records: dnsRowsState,
     mailcow: role === 'mail' && form.elements.namedItem('mailcow').checked,
+    dmarcFields: dmarc ? { policy: value('dmarcPolicy'), reports: value('dmarcReports'), row: dnsDmarcRow, index: dnsDmarcIndex } : null,
+    replaceDmarc: role === 'mail' && (dmarc || typed) && form.elements.namedItem('replaceDmarc').checked,
   }, CLP_ROOT.getElementById('dns-profile-dialog'));
 }
 

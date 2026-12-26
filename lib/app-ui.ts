@@ -66,6 +66,14 @@ export function checkedAgo(iso: string | null, now: number): string {
   return hours < 48 ? `Checked ${plural(hours, "hour")} ago` : `Checked ${new Date(iso).toISOString().slice(0, 10)}`;
 }
 
+/** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
+export function titleTipHtml(id: string, title: string, tip = ""): string {
+  if (!tip) return title;
+  // Kept on the title's last word, so it never starts a line of its own.
+  const cut = title.lastIndexOf(" ") + 1;
+  return `${title.slice(0, cut)}<span class="tip">${title.slice(cut)}<button type="button" aria-label="About ${title}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span></span>`;
+}
+
 export function formFieldHtml(id: string, label: string, control: string, hint = "", full = false): string {
   return `<div class="form-field${full ? " form-field-full" : ""}"><label for="${id}">${label}</label>${control}${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
 }
