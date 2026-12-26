@@ -58,7 +58,7 @@ import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
 import { headerTarget, panelUpdateParts, siteLayoutTarget } from "../lib/panel-nav";
-import { sitesBlock } from "../addons/panel-tweaks/inject/targets";
+import { currentPageStyle, sitesBlock } from "../addons/panel-tweaks/inject/targets";
 import { previewPage as panelTweaksPreviewPage } from "../addons/panel-tweaks/app/preview";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MENU_ONLY_CLASS } from "../lib/row-actions";
@@ -1492,7 +1492,7 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
     measuring: panelTweaksMeasurement ? panelTweaksPreviewTick(panelTweaksMeasurement) : null,
     tweaks: {
       deviceTheme: on, sitesTable: on, sitesMobile: on && !url.searchParams.has("nocards"),
-      actionMenu: on, panelMobile: on, diskUsage: on, autoSsl: on, branding: on,
+      actionMenu: on, panelMobile: on, currentPage: on, diskUsage: on, autoSsl: on, branding: on,
     },
     diskMeasuredAt: measured ? at : "",
     sites: url.searchParams.has("empty") ? [] : [
@@ -1782,6 +1782,11 @@ function withPanelHeader(html: string): string {
     <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
   </div>
 </header>`);
+}
+
+/** Panel Tweaks' mark on the header link of the page being read; none on an account page. */
+function withCurrentPage(html: string, href = ""): string {
+  return html.replace("<header", `${currentPageStyle(href)}\n<header`);
 }
 
 /** Admin → Settings, down to the Custom Domain card a Setup link points at. */
@@ -3130,11 +3135,11 @@ const server = Bun.serve({
       const page = path.endsWith("/installed")
         ? panelNewSiteDoneStub(url.searchParams.get("site_new_word_press[domainName]") ?? url.searchParams.get("domain") ?? "", dark)
         : panelNewSiteStub(url, dark);
-      return htmlReply(page, true);
+      return htmlReply(withCurrentPage(withPanelHeader(page), "/sites"), true);
     }
     if (path === "/login" || path === "/security") {
       const dark = url.searchParams.has("dark");
-      return htmlReply(path === "/login" ? panelLoginStub(dark) : withPanelHeader(panelSecurityStub(dark)));
+      return htmlReply(path === "/login" ? panelLoginStub(dark) : withCurrentPage(withPanelHeader(panelSecurityStub(dark))));
     }
     if (path === "/addons/security-keys/api/keys") {
       const ref = refererUrl(req, url);
