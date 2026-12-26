@@ -328,6 +328,26 @@ describe("sites that already match when a provider is connected", () => {
     expect(roles(state, "shop.alder.example")).toEqual(["web", null]);
   });
 
+  test.each([
+    ["A", "198.51.100.4"], ["AAAA", "2001:db8:ffff::4"], ["CNAME", "deadbeef.cfargotunnel.com"],
+  ])("a site whose own %s points elsewhere is left alone though its wildcard points here", async (type, content) => {
+    const env = setup(["alder.example", "deep.birch.example", "cedar.example"]);
+    const own = (name: string) => (record: Record<string, unknown>) => record.name === name;
+    env.web("alder.example", [{ type, name: "alder.example", content, proxied: true }, ...google("alder.example")], own("alder.example"));
+    env.web("birch.example", [
+      { type, name: "deep.birch.example", content, proxied: true }, { type: "A", name: "*.deep.birch.example", content: "203.0.113.10", proxied: true },
+    ]);
+    // One address here and one missing is still served here.
+    env.web("cedar.example", [], (record) => record.name === "cedar.example" && record.type === "AAAA");
+    await env.connect();
+    const state = await env.act("check");
+    for (const domain of ["alder.example", "deep.birch.example"]) {
+      expect(view(state, domain)).toMatchObject({ httpProfileId: null, mailProfileId: null, fit: { state: "none", http: null, mail: null, changes: [], note: `Points to ${content}` } });
+    }
+    expect(view(state, "cedar.example").fit).toMatchObject({ state: "near", http: "web" });
+    expect(state.taken).toBeNull();
+  });
+
   test("Undo leaves a role given by hand, also when it is the one DNS gave", async () => {
     const env = setup(["alder.example", "birch.example"]);
     for (const zone of ["alder.example", "birch.example"]) env.web(zone);

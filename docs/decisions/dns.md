@@ -228,9 +228,10 @@ Each full check compares every site with no role with the profiles, by planning
 each profile against the site's zone. A profile fits when nothing would change,
 and comes near when some of its own records are there. DMARC and an SPF record
 that names no sender are on many servers' domains, so they never count alone. A
-site whose web records fit no HTTP profile is served elsewhere and left alone,
-whatever its mail. A zone's wildcard counts as a subdomain's address, unless the
-subdomain has a record of its own that points elsewhere.
+site whose web records fit no HTTP profile, or whose own A, AAAA or CNAME points
+elsewhere, is served elsewhere and left alone, whatever its mail and its
+wildcard. A zone's wildcard counts as the address of a name with no such record
+of its own.
 
 DNS gives a site its roles by itself only the first time it reads the site's
 zone, and only once a full plan for it, Mailcow included, has no change and no

@@ -27,7 +27,7 @@ import {
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, wildcardSource, ZoneRecordIndex,
+  canonical, claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, wildcardSource, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
 import { best, judge, rowsAsPublished, type Comparison, type SiteFit } from "./takeover";
@@ -611,13 +611,17 @@ export class DnsRun {
     const rendered = render(rows.records);
     const diff = diffRecords(rendered, state.records, { publishedIndex: this.publishedIndexFor(state) });
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, zoneDmarc(resolved.ref.zone.name, state.records!)));
-    // A record of its own that points elsewhere is what serves a name, not the wildcard.
-    const covered = Object.keys(diff.covered).filter((name) => {
-      const own = (this.publishedIndexFor(state).byName.get(name) ?? []).filter((record) => WEB_TYPES.has(record.type));
-      return !own.length || own.some((record) => rendered.records.some((row) => row.name === name && row.type === record.type && row.content === record.content));
-    });
+    // Records of its own are what serve a name, whatever a wildcard says.
+    const elsewhere = (name: string) => {
+      const web = (records: readonly RecordWrite[]) => records.filter((record) => record.name === name && WEB_TYPES.has(record.type));
+      const own = web(this.publishedIndexFor(state).byName.get(name) ?? []);
+      const wanted = web(rendered.records);
+      return own.length > 0 && wanted.length > 0
+        && !own.some((record) => wanted.some((row) => row.type === record.type && canonical(row.type, row.content) === canonical(record.type, record.content)));
+    };
     return {
-      ...judge(profile, diff.matched, covered.length, diff.ops, diff.problems, changes),
+      ...judge(profile, diff.matched, Object.keys(diff.covered).filter((name) => !elsewhere(name)).length, diff.ops, diff.problems, changes),
+      ...elsewhere(domain) && { state: "none" as const, difference: "" },
       ops: diff.ops, render: (records) => render(records).records, autoTtl: provider.capabilities.autoTtl ? 1 : provider.defaultTtl,
     };
   }
