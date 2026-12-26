@@ -45,7 +45,9 @@ function disableMode(on) {
   pickedIn(group).forEach((box) => { box.checked = false; });
   paintPicked(group);
   if (!on) findAddons();
-  group.querySelector(on ? '.addon-pick, .addon-lock' : '[data-disable-mode]').focus({ preventScroll: true });
+  // Not in a row the search hides.
+  const row = '.addon-item:not([hidden]) ';
+  group.querySelector(on ? row + '.addon-pick, ' + row + '.addon-lock' : '[data-disable-mode]').focus({ preventScroll: true });
 }
 
 /** One question for all of them, about only those that change something at once. */
@@ -142,7 +144,14 @@ function addonsRepainted(job) {
     CLP_ROOT.querySelectorAll('.addon-group').forEach(paintPicked);
   }
   findAddons();
-  (job && job.addons || []).filter((addon) => addon.state === 'done').forEach((addon) => ringAddon(addon.name));
+  if (!job || !job.addons) return;
+  job.addons.filter((addon) => addon.state === 'done').forEach((addon) => ringAddon(addon.name));
+  // What had the focus went with the old page; anything that kept it keeps it.
+  if (CLP_ROOT.activeElement && CLP_ROOT.activeElement !== document.body) return;
+  const group = addonGroup(job.kind === 'enable' ? 'disable' : 'enable') || addonGroup(job.kind);
+  const target = CLP_ROOT.getElementById('job-failure') || group.querySelector('h2');
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
 }
 
 /** The job ended but the page could not be drawn anew, so it goes on as it is, without what the job already switched. */

@@ -107,7 +107,7 @@ describe("acting on a card", () => {
   });
 
   /** The Addons page with its own scripts; `answer` is what the manager says to a click, and `next` the page after the job. */
-  const addonsPage = (html: string, options: { accept?: boolean; answer?: (names: string[]) => unknown; next?: () => string | null; hash?: string } = {}) => {
+  const addonsPage = (html: string, options: { accept?: boolean; answer?: (names: string[]) => unknown; next?: () => string | null; hash?: string; keeps?: string } = {}) => {
     const { page: tab, document } = newPage();
     const main = (source: string) => source.slice(source.indexOf("<main>"), source.indexOf("</main>"));
     tab.body.innerHTML = main(html);
@@ -134,6 +134,7 @@ describe("acting on a card", () => {
         repaints++;
         const next = options.next?.();
         if (next) tab.body.innerHTML = main(next);
+        if (options.keeps) document.getElementById(options.keeps)!.focus();
         return next !== null;
       },
       announce: (text: string) => { said.push(text); }, fetch: async (_url: string, init: { body: string }) => { read.push(...JSON.parse(init.body).addons); return { ok: true }; },
@@ -239,6 +240,19 @@ describe("acting on a card", () => {
     expect(tab.item("stager").querySelector(".addon-pick")!.checked).toBe(true);
     expect(tab.notices).toEqual([]);
     expect(tab.said).toEqual([`Stager was not enabled. ${error} Maintenance Mode is on.`]);
+    expect(tab.tab.active.id).toBe("job-failure");
+  });
+
+  test("after a job the focus is on the group the addons went to, unless something kept it", async () => {
+    for (const keeps of [undefined, "addon-find"]) {
+      const after = await listed(true, undefined, {}, ["stager"]);
+      const tab = addonsPage(await listed(true), { next: () => after, keeps });
+      await tab.press("enable", "stager");
+      const job = jobOf("enable", ["stager"], { state: "done" });
+      job.addons![0]!.state = "done";
+      await tab.watched[0]!.done(job);
+      expect(tab.tab.active.id || tab.tab.active.textContent).toBe(keeps ?? "Enabled 1");
+    }
   });
 
   test("a job whose page cannot be drawn anew gives the buttons back, without what it already switched", async () => {
@@ -297,6 +311,13 @@ describe("acting on a card", () => {
     expect(name.getAttribute("href")).toBe("/addons/system-tweaks/");
   });
 
+  test("Disable addons goes to the first row the search shows", async () => {
+    const tab = addonsPage(await listed(true, undefined, {}, ["maintenance", "stager"]));
+    tab.item("maintenance").hidden = true;
+    tab.disableMode(true);
+    expect(tab.tab.active.value).toBe("stager");
+  });
+
   test("Enter on a row that is not picked picks it, and starts nothing", async () => {
     const tab = addonsPage(await listed(true));
     const box = tab.item("stager").querySelector(".addon-pick")!;
@@ -320,7 +341,9 @@ describe("acting on a card", () => {
     addonsPage(html, { hash: "#addon-git" });
     expect(pressed).toEqual([]);
     addonsPage(html, { hash: "#addon-notes-git" });
-    expect(pressed).toEqual(["addon-notes-git"]);
+    expect(pressed).toEqual(["notes-of-git"]);
+    // The browser would jump to it once the script has placed the row.
+    expect(html).not.toContain('id="addon-notes-');
     click.mockRestore();
   });
 

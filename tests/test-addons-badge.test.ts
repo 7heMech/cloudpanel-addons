@@ -196,7 +196,7 @@ describe("the badge without a reload", () => {
     const tab = await openAddons();
     expect(tab.state().link).toBe("dot");
     expect(marked(tab)).toEqual([]);
-    const notes = (name: string) => tab.page.body.querySelector(`#addon-notes-${name}`)!;
+    const notes = (name: string) => tab.page.body.querySelector(`#notes-of-${name}`)!;
     // Its notes were not seen, so opening the addon leaves them unread.
     await press(tab, "git");
     expect(marked(tab)).toEqual([]);

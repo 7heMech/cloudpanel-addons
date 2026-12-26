@@ -56,7 +56,7 @@ function noticeBadge(addon: AddonFacts, place: ChangesPlace): string {
   const isNew = addon.notice?.kind === "new";
   const count = plural(notesOf(addon).length, "change");
   if (!notesOf(addon).length) return isNew ? '<span class="addon-badge addon-news">New</span>' : "";
-  const does = place === "a" ? `aria-expanded="false" aria-controls="addon-notes-${esc(addon.name)}" onclick="toggleNotes(this)"` : 'onclick="openChanges(this)"';
+  const does = place === "a" ? `aria-expanded="false" aria-controls="notes-of-${esc(addon.name)}" onclick="toggleNotes(this)"` : 'onclick="openChanges(this)"';
   return `<button class="addon-badge" type="button" data-notes aria-label="${isNew ? "New: " : ""}${count} in ${esc(addon.title)}" ${does}>${isNew ? "New" : count}</button>`;
 }
 
@@ -74,7 +74,7 @@ function itemHtml(addon: AddonFacts, job: ManagerJobView | null, place: ChangesP
       noticeBadge(addon, place)}${!addon.enabled && addon.recommended ? '<span class="addon-badge tone-info">Recommended</span>' : ""}</h3>
     <div class="addon-slot">${shown ? `<span class="badge addon-state state-${shown}">${STATES[job!.kind]![shown]}</span>` : ""}${addon.href ? CHEVRON : ""}${lock}</div>
     <p class="addon-text" id="addon-about-${esc(addon.name)}">${esc(addon.description)}</p>${place === "a" && notesOf(addon).length ? `
-    <ul class="release-notes addon-notes" id="addon-notes-${esc(addon.name)}" hidden>${notesOf(addon).map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
+    <ul class="release-notes addon-notes" id="notes-of-${esc(addon.name)}" hidden>${notesOf(addon).map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
   </article>`;
 }
 

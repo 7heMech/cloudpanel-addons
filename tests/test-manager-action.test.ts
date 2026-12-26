@@ -763,15 +763,15 @@ describe("the manager index", () => {
       expect(html).toContain(`data-news="${noteKey("stager", "2.0.0", STAGER_NOTE)}"`);
       // New without notes has nothing to open.
       expect(html).toContain('<span class="addon-badge addon-news">New</span>');
-      expect(html).toContain('aria-label="1 change in Stager" aria-expanded="false" aria-controls="addon-notes-stager" onclick="toggleNotes(this)">1 change</button>');
-      expect(html).toMatch(new RegExp(`<ul class="release-notes addon-notes" id="addon-notes-stager" hidden><li>${STAGER_NOTE}</li></ul>`));
+      expect(html).toContain('aria-label="1 change in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">1 change</button>');
+      expect(html).toMatch(new RegExp(`<ul class="release-notes addon-notes" id="notes-of-stager" hidden><li>${STAGER_NOTE}</li></ul>`));
       expect(html).not.toContain('id="addon-changes"');
 
       const card = await render(["dns", "stager"], null, { version, since: "1.5.2", changesCard: { css: "", script: "" } });
       expect(card).toContain('<section class="card release-changes addon-changes" id="addon-changes">');
       expect(card).toContain('<span data-changed="stager">Stager</span>');
       expect(card).toContain('aria-label="1 change in Stager" onclick="openChanges(this)">1 change</button>');
-      expect(card).not.toContain('id="addon-notes-stager"');
+      expect(card).not.toContain('id="notes-of-stager"');
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
     for (const since of ["2.0.0", "2.0.1"]) {
@@ -789,6 +789,16 @@ describe("the manager index", () => {
       for (const gone of [" data-notes ", 'data-changed="stager"', 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
       const added = await render([], null, { available: ["dns"], ...options });
       expect(added).toContain('<span class="addon-badge addon-news">New</span>');
+    }
+  });
+
+  test("New on an addon that is off ends with the next minor release, and on one that is on when it is read", async () => {
+    const shown = async (version: string, enabled: string[] = []) =>
+      (await render(enabled, null, { available: enabled.length ? [] : ["dns"], version, since: "1.5.2" })).includes(">New</span>");
+    for (const version of ["2.0.0-rc.1", "2.0.0", "v2.0.7", "2.0.8-rc.2"]) expect(await shown(version), version).toBe(true);
+    for (const version of ["2.1.0-rc.1", "2.1.0", "2.10.0", "3.0.0"]) {
+      expect(await shown(version), version).toBe(false);
+      expect(await shown(version, ["dns"]), version).toBe(true);
     }
   });
 

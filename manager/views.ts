@@ -1,6 +1,6 @@
 // The Addons page: the card list, the update page, and the job card a
 // mutation leaves behind.
-import { ADDONS, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
+import { ADDONS, addedInThisMinor, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, jobStateLabel, plural, renderLayout } from "../lib/app-ui";
@@ -160,8 +160,8 @@ export function indexPage(
   const job = options.job ?? null;
   const facts = (names: string[], on: boolean) => names.map((name) => {
     const found = addonNews(name, version, since, seen);
-    // What changed in an addon that is off concerns nobody; that it exists may.
-    const notice = on ? found : found?.kind === "new" ? { ...found, notes: [] } : null;
+    // What changed in an addon that is off concerns nobody; that it exists may, until the next minor release.
+    const notice = on ? found : found?.kind === "new" && addedInThisMinor(name, version) ? { ...found, notes: [] } : null;
     return addonFacts(name, on, notice, locks, unitInstalled);
   }).filter((addon) => addon !== null);
   const on = facts(enabled, true);

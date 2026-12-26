@@ -63,14 +63,15 @@ obsolete ones. On the Addons page an enabled addon with unread notes has a small
 badge with their number beside its name, or New, and pressing it opens them
 under the row. That marks them read for every administrator, through a guarded
 POST that names the addon; opening the page or the addon does not, a link to the
-notes themselves, as in an update's pop-up, does, and the notes stay until the
-page is left. A new addon without notes is read by opening it.
-Enabling an addon that was off, in the panel or with `clp-addons`, also marks
-its notices read, and only its own: what changed before it was in use here
-is no news. If that fails, the enable only warns. An addon an update enables by
-itself keeps its notices unread, since they say why it is on. A new addon's
-unread `changed` notes are listed too. An addon that is off shows New at most,
-never notes, and only enabled addons' notices light [the Addons
+notes themselves, as in an update's pop-up, does. Read notes stay until the page
+is left or drawn anew, as it is when a job ends. A new addon without notes is
+read by opening it. Enabling an addon that was off, in the panel or with
+`clp-addons`, also marks its notices read, and only its own: what changed before
+it was in use here is no news. If that fails, the enable only warns. An addon an
+update enables by itself keeps its notices unread, since they say why it is on. A
+new addon's unread `changed` notes are listed too. An addon that is off shows New
+at most, never notes, and only on the minor release it came in, so one added in
+2.5.0 is new until 2.6.0. Only enabled addons' notices light [the Addons
 badge](#setup-checklist).
 
 The Updates page lists every notice of the newest release that has any, up to
