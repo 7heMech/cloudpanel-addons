@@ -4,6 +4,7 @@
 .card-header > .btn { flex-shrink:0; white-space:nowrap; }
 .fleet-table .hint { display:block; }
 .dns-status .badge:has(+ .hint) { margin-bottom:4px; }
+.dns-status > .tone-muted { font-size:14px; }
 .hint.inline { display:inline; margin-left:6px; }
 .dns-setup-actions { justify-content:flex-end; flex-wrap:wrap; }
 .dns-connection-actions { flex-shrink:0; flex-wrap:wrap; }
@@ -132,11 +133,14 @@ p.dns-dialog-note { margin:20px 0 0; }
   .dns-site-card:not(:has(tr[aria-selected="true"])) .bulk-assign { display:none; }
 }
 @media (max-width:940px) {
-  .fleet-table.dns-site-table td.dns-status { flex:1 1 calc(100% - 120px); }
+  .fleet-table.dns-site-table td.dns-status { flex:0 0 100%; order:1; }
   .dns-status .dns-clamp { -webkit-line-clamp:4; }
-  .fleet-table.dns-site-table td.dns-http-cell { flex:1 1 110px; order:1; }
-  .fleet-table.dns-site-table td.dns-mail-cell { flex:1 1 150px; order:1; }
-  .fleet-table.dns-site-table td.action-cell:has(.btn) { flex:0 0 auto; align-self:center; }
+  .fleet-table.dns-site-table td.dns-http-cell { flex:1 1 110px; order:2; }
+  .fleet-table.dns-site-table td.dns-mail-cell { flex:1 1 150px; order:2; }
+  /* Details stands beside the label and badge without a line or a column of its own, so the reason below has the card's width. */
+  .fleet-table.dns-site-table td.action-cell:has(.btn) { flex:0 0 100%; height:0; text-align:right; position:relative; }
+  .fleet-table.dns-site-table tr:has(.action-cell .btn) td.dns-status { margin-top:-14px; }
+  .dns-site-table tr:has(.action-cell .btn) .dns-status .badge { max-width:calc(100% - 108px); }
   .fleet-table.dns-profile-table td.site-cell { flex:1 1 calc(100% - 220px); }
   .fleet-table.dns-profile-table .dns-card-sites { display:inline; color:var(--muted); font-weight:400; }
   .fleet-table.dns-profile-table td.action-cell { flex:0 0 auto; order:-1; }
