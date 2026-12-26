@@ -584,7 +584,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   const defaultsCard = `
     <div class="card hz-card" id="fw-edge-card">
       <div class="card-header">
-        <div><div class="fw-edge-title-row"><h2>Cloudflare edge defaults</h2>${edge.approved ? `<span class="hint">Approved${edge.approvedAt ? ` ${formatUtcShort(edge.approvedAt)}` : ""}</span>` : badgeHtml("Not approved", "warn")}</div>${headerStatus}</div>
+        <div><div class="fw-edge-title-row"><h2>Cloudflare edge defaults</h2>${edge.approved ? `<span class="hint">Approved${edge.approvedAt ? ` ${esc(formatUtcShort(edge.approvedAt))}` : ""}</span>` : badgeHtml("Not approved", "warn")}</div>${headerStatus}</div>
         ${headerActions}
       </div>
       ${migrationBanner}
