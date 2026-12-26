@@ -286,6 +286,13 @@ describe("the panel hostname", () => {
     const state = await env.act("list");
     expect(state.panelHost!.plan!.wildcard).toBe("*.example.com");
     expect(dashboardContent(state)).toContain("via *.example.com");
+    // The card has no Details, so it names what manages the hostname, with the connection once there are several.
+    const second = { ...state.connections[0]!, id: "cf-2", label: "Second" };
+    const card = (view: typeof state) => dashboardContent(view).split('<div class="dns-panel-host-status">')[1]!.split("</div>")[0]!;
+    const connection = state.panelHost!.plan!.zone!.connection;
+    expect(card(state)).toBe('<span class="badge tone-ok">In sync</span><span class="hint">*.example.com</span>');
+    expect(card({ ...state, connections: [...state.connections, second] })).toContain(`>*.example.com · ${connection}</span>`);
+    expect(card({ ...saved, connections: [...saved.connections, second] })).toContain(`>example.com · ${connection}</span>`);
     expect(state.log.filter((line) => line.cause === "Panel certificate" && line.action === "delete").map((line) => line.detail)).toEqual(
       expect.arrayContaining([expect.stringContaining("covered by *.example.com")]),
     );

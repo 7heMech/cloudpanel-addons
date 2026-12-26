@@ -533,6 +533,13 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
   expect(memoryCard(memory, [stock])).toContain("63 GB of it is 1 site on CloudPanel&#x27;s 250 workers: give it a category in <a href=\"#sites\">PHP sites</a>.");
   expect(memoryCard(memory, [drifted])).toContain("put it back in its category in <a href=\"#sites\">PHP sites</a>.");
   expect(memoryCard(memory, [stock, drifted])).toContain("2 sites on CloudPanel&#x27;s 250 workers: give them a category, or put them back in theirs, in <a href=\"#sites\">PHP sites</a>.");
+  // A pool edited by hand is not on CloudPanel's workers, so it must not hide the category to lower.
+  const edited = { ...drifted, current: { ...STOCK_PROFILE, maxChildren: 6 } };
+  const standard = { ...site, categoryId: "standard", categoryName: "Standard", memoryLimitMb: 4096 };
+  expect(memoryCard(memory, [edited, standard])).toContain("Lower Standard&#x27;s worker limit");
+  expect(memoryCard(memory, [edited, standard])).not.toContain("250 workers");
+  const loose = { ...site, current: { ...STOCK_PROFILE, maxChildren: 100 } };
+  expect(memoryCard(memory, [loose])).toContain("Give the sites without a category one in <a href=\"#sites\">PHP sites</a>.");
   // Services that alone take more than RAM are over by their whole deficit, PHP or not.
   const crowded = { ...memory, varnishMb: memory.plan.ramMb };
   expect(memoryCard(crowded, [])).toContain(">4.5 GB over</span>");

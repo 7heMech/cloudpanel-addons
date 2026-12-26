@@ -182,7 +182,7 @@ async function assignSelected() {
   }
   const id = picker.value === 'none' ? null : picker.value;
   const label = picker.options[picker.selectedIndex].textContent;
-  const moving = rows.filter(function (row) { return (row.dataset.categoryId || '') !== (id || ''); });
+  const moving = rows.filter(function (row) { return (row.dataset.categoryId || '') !== (id || '') || row.dataset.drifted === 'true'; });
   if (!moving.length) {
     notify('Those sites are already there; nothing to change.', 'ok');
     return;

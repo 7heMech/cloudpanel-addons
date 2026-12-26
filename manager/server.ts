@@ -54,7 +54,7 @@ function candidateMountedAddons(path: string): string[] {
   return spec.handler && addonEnabled(spec) ? [name] : [];
 }
 
-/** Asked only when an administrator's page draws its tabs, and like every addon's own check a look for its config file. */
+/** Asked only when an administrator's page draws the header's menu, and like every addon's own check a look for its config file. */
 const delegatableAddonOn = (): boolean => DELEGATABLE_ADDONS.some((name) => addonEnabled(ADDONS[name]!));
 
 export async function handleRequest(req: Request, server: Server<unknown>): Promise<Response> {

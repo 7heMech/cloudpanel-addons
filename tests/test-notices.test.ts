@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { commandHtml, commandsHtml, taskNotice } from "../lib/notices";
+import { commandHtml, commandsHtml, copyBlock, copyChip, jobLogBlock, taskNotice } from "../lib/notices";
 
 test("commands named in plain text become ones to copy, and the rest is escaped", () => {
   const html = commandsHtml("<b> changed; run clp-addons repair --rebaseline, then dpkg -l cloudpanel. The clp-addons lines stay.");
@@ -28,4 +28,14 @@ test("a notice says what is wrong, what to do, then gives the command, escaped",
   expect(at).not.toContain(-1);
   expect(html).toContain("&lt;x&gt;");
   expect(taskNotice({ title: "Only this" })).not.toContain("<p>");
+});
+
+test("a block and a chip say what they copy, and an empty log is left truly empty", () => {
+  const block = copyBlock("https://<x>", "Webhook URL", { id: "url", attributes: 'data-path="/a"' });
+  expect(block).toContain('<pre id="url" data-path="/a">https://&lt;x&gt;</pre><button');
+  expect(block).toContain("copyText(this.previousElementSibling, 'Webhook URL')");
+  expect(block).toContain('title="Copy webhook URL"');
+  expect(copyBlock("key", "Deploy key", { disabled: true })).not.toContain("onclick");
+  expect(copyChip("/a/b", "Path")).toContain('aria-label="Copy path /a/b"');
+  expect(jobLogBlock("")).toContain('<pre id="job-log" data-empty="(no output yet)"></pre>');
 });

@@ -32,8 +32,7 @@ async function snapshotFinished(domain, job) {
   if (job.state !== 'done') return notify('Snapshot of ' + domain + ' failed: ' + (job.error || job.step), 'error');
   const path = job.archive || '';
   if (CLP_ROOT.querySelector('dialog[open]')) return notify('Snapshot of ' + domain + ' saved to ' + path, 'ok');
-  document.getElementById('snapshot-title').textContent = 'Snapshot created \u2014 ' + domain;
-  document.getElementById('snapshot-file').textContent = path.split('/').pop();
+  document.getElementById('snapshot-title').textContent = 'Snapshot of ' + domain + ' created';
   document.getElementById('snapshot-path').textContent = path;
   document.getElementById('snapshot-dialog').showModal();
 }
@@ -46,18 +45,20 @@ function paintWorking(reply) {
 }
 
 async function showLogs(domain, port) {
-  document.getElementById('logs-title').textContent = 'Logs \u2014 ' + domain;
+  document.getElementById('logs-title').textContent = 'Logs of ' + domain;
   document.getElementById('logs-port-info').textContent = port
-    ? 'Container listens on internal port 3001, mapped from host 127.0.0.1:' + port + ' for CloudPanel reverse proxy.'
+    ? 'The container answers on 127.0.0.1:' + port + '.'
     : '';
   const pre = document.getElementById('logs-body');
-  pre.textContent = 'Loading\u2026';
+  pre.textContent = '';
+  pre.dataset.empty = 'Loading\u2026';
   document.getElementById('logs-dialog').showModal();
   try {
     const body = await call('/api/instances/' + encodeURIComponent(domain) + '/logs');
-    pre.textContent = (body && body.data && body.data.logs) || '(no output)';
+    pre.dataset.empty = '(no output)';
+    pre.textContent = (body && body.data && body.data.logs) || '';
   } catch (e) {
-    pre.textContent = 'Could not fetch logs: ' + e.message;
+    pre.dataset.empty = 'Could not fetch logs: ' + e.message;
   }
 }
 

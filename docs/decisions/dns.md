@@ -147,6 +147,11 @@ Connect PowerDNS setup card. Once connected, `.section-shell` splits the page
 into Sites, Profiles, Mailcow, Settings, and Activity, with deep links opening
 their owning section.
 
+In the Sites and Mailcow tables a status has a second line only when it needs
+something: a problem, nameservers to set, or a certificate that waits. Details
+names the zone, its connection and a wildcard that covers the site. CloudPanel's
+domain has no Details, so its card names them.
+
 One global switch controls writing across all profiles and zones. DNS starts in
 Ask first, reading providers and reporting waiting changes without writing.
 Automatic enforces plans, deletes conflicting records at owned names, and
@@ -187,7 +192,7 @@ DNS reads Redirects' state through `lib/redirect-domains.ts`, without importing
 Redirects and whether or not it is enabled:
 
 - **Row warning.** Rows matching a redirect source or its served hosts show a
-  "Redirected in Redirects" badge and link; DNS still plans them normally.
+  "Redirected" badge that links to Redirects; DNS still plans them normally.
 - **Stand-ins at the edge.** Blank static stand-in sites adopt the default HTTP
   role only, never the default Mail role. While Redirects serves the redirect
   at Cloudflare's edge, determined by `readEdgeSources` from Redirects'
