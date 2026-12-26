@@ -214,16 +214,20 @@ describe("the badge without a reload", () => {
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
   });
 
-  test("goes at once with Mark all read, which is there only while several are unread", async () => {
+  test("goes at once with Mark all read, which each group has while it has something unread", async () => {
     const tab = await openAddons();
     const all = () => tab.page.body.querySelector("[data-read-all]");
-    expect(all()).not.toBeNull();
-    tab.api.readAll!();
+    expect(tab.page.body.querySelectorAll("[data-read-all]")).toHaveLength(1);
+    tab.api.readAll!(all()!.closest(".addon-group"));
     await settle();
     expect(marked(tab)).toEqual([["dns", "git"]]);
     expect(tab.page.body.querySelector("[data-notes]")).toBeNull();
     expect([all(), tab.state().link]).toEqual([null, null]);
-    expect(await indexPage(["git"], null, { version: "2.5.0", since: "2.1.3" }).text()).not.toContain(" data-read-all ");
+    const groups = async (enabled: string[], available: string[]) =>
+      (await indexPage(enabled, null, { available, version: "2.5.0", since: "2.1.3" }).text()).split('<form class="card addon-group" data-group="').slice(1).map((group) => [group.split('"')[0], group.includes(" data-read-all ")]);
+    // An addon that is off has only New.
+    expect(await groups(["git"], ["redirects", "stager"])).toEqual([["disable", true], ["enable", true]]);
+    expect(await groups(["git"], ["stager"])).toEqual([["disable", true], ["enable", false]]);
   });
 
   test("stays when the server did not take it", async () => {

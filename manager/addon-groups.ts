@@ -84,10 +84,10 @@ function groupHtml(kind: "enable" | "disable", addons: AddonFacts[], job: Manage
   const hint = disabling ? "Select to disable" : "Select the ones you want";
   return `<form class="card addon-group" data-group="${kind}" onsubmit="changePicked(event, this)">
     <header class="addon-head" data-manager-job-card="">
-      <h2>${disabling ? "Enabled" : "Available"} <span class="hint">${addons.length}</span></h2>
+      <div class="addon-title"><h2>${disabling ? "Enabled" : "Available"} <span class="hint">${addons.length}</span></h2>${
+        addons.some((addon) => addon.notice) ? '<button class="addon-read-all" type="button" data-read-all onclick="readAll(this.form)">Mark all read</button>' : ""}</div>
       <div class="addon-basket">
         <span class="addon-picked" id="addon-picked-${kind}" role="status" data-picked data-hint="${hint}">${disabling || running ? "" : hint}</span>
-        ${disabling && addons.filter((addon) => addon.notice).length > 1 ? '<button class="btn addon-quiet" type="button" data-read-all onclick="readAll()">Mark all read</button>' : ""}
         ${disabling ? `<button class="btn addon-quiet" type="button" data-disable-mode${running ? " disabled" : ""} onclick="disableMode(true)">Disable addons</button>` : ""}
         <button class="btn addon-quiet" type="button" data-clear hidden onclick="${disabling ? "disableMode(false)" : "clearPicked(this.form)"}">${disabling ? "Cancel" : "Clear"}</button>
         <button class="btn ${disabling ? "btn-danger" : "btn-primary"}" type="submit" data-apply aria-describedby="addon-picked-${kind}" hidden>${disabling ? "Disable" : "Enable"}</button>

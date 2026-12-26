@@ -232,7 +232,7 @@ function toggleNotes(button) {
   }
 }
 
-const readAll = () => markNewsRead(Array.from(CLP_ROOT.querySelectorAll('.is-on[data-news]')));
+const readAll = (group) => markNewsRead(Array.from(group.querySelectorAll('[data-news]')));
 
 function findAddons() {
   const find = CLP_ROOT.getElementById('addon-find');

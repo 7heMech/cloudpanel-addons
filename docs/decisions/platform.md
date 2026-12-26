@@ -65,8 +65,9 @@ obsolete ones. On the Addons page an enabled addon with unread notes has a small
 Updated badge beside its name, or New, and pressing it opens them under the row;
 pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
 POST that names the addon; opening the page or the addon does not, a link to the
-notes themselves, as in an update's pop-up, does. While two or more are unread,
-**Mark all read** beside Disable addons marks those of every enabled addon. Read notes stay until the page
+notes themselves, as in an update's pop-up, does. **Mark all
+read** beside Enabled or Available marks everything unread in that group, which
+is also the only way to be rid of New on an addon that is off. Read notes stay until the page
 is left or drawn anew, as it is when a job ends. A new addon without notes is
 read by opening it. Enabling an addon that was off, in the panel or with
 `clp-addons`, also marks its notices read, and only its own: what changed before

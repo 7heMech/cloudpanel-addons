@@ -162,11 +162,14 @@ function markNewsRead(items) {
       if (closed && CLP_ROOT.activeElement === closed) item.querySelector('.addon-name a').focus({ preventScroll: true });
       item.querySelectorAll('.addon-news, [data-notes][aria-expanded="false"]').forEach((badge) => badge.remove());
     });
-    const all = CLP_ROOT.querySelector('[data-read-all]');
-    if (all && CLP_ROOT.querySelectorAll('.is-on[data-news]').length < 2) {
-      if (CLP_ROOT.activeElement === all) CLP_ROOT.querySelector('[data-disable-mode]').focus({ preventScroll: true });
+    CLP_ROOT.querySelectorAll('[data-read-all]').forEach((all) => {
+      if (all.closest('.addon-group').querySelector('[data-news]')) return;
+      if (CLP_ROOT.activeElement === all) {
+        all.previousElementSibling.tabIndex = -1;
+        all.previousElementSibling.focus({ preventScroll: true });
+      }
       all.remove();
-    }
+    });
     showBadge();
   }).catch(() => {});
 }
