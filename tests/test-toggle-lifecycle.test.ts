@@ -430,7 +430,7 @@ test("a watcher that could not be enabled without a reload is enabled the plain 
   ]);
 });
 
-test("starting the platform enables every unit in one call, then restarts them with the auth helper first", () => {
+test("starting the platform enables every unit in one call, then restarts them in one", () => {
   const run = toggle([{ verb: "start" }], { enabled: ["firewall", "wp-tools"] });
   expect(run.error).toBeUndefined();
   const units = [
@@ -438,11 +438,10 @@ test("starting the platform enables every unit in one call, then restarts them w
     "clp-addons-new-sites.path", "clp-addons-certificates.path", "clp-addons-firewall.path",
   ];
   const calls = run.calls.map(([cmd, args]) => [cmd === "systemctl" ? "" : cmd, ...args].join(" ").trim());
-  expect(calls.slice(0, 10)).toEqual([
-    `enable ${units.join(" ")}`,
-    ...units.slice(0, 2).map((unit) => `restart ${unit}`), "beforeManagerRestart", ...units.slice(2).map((unit) => `restart ${unit}`),
+  expect(calls.slice(0, 4)).toEqual([
+    `is-enabled ${units.join(" ")}`, `enable ${units.join(" ")}`, "beforeManagerRestart", `restart ${units.join(" ")}`,
   ]);
-  expect(calls.slice(10).some((call) => /^(enable|restart)/.test(call))).toBe(false);
+  expect(calls.slice(4).some((call) => /^(enable|restart)/.test(call))).toBe(false);
 });
 
 test("WP Tools brings the certificate watcher with it, and takes it away again", () => {

@@ -18,7 +18,7 @@ function usage(): void {
   clp-addons
   clp-addons enable <addon>...
   clp-addons disable <addon>...
-  clp-addons update [--version=vX.Y.Z] [--allow-prerelease] [--skip-attestation]
+  clp-addons update [--version=vX.Y.Z] [--allow-prerelease] [--skip-attestation] [--verbose]
   clp-addons repair [<addon>] [--quiet] [--anchors-only] [--rebaseline]
   clp-addons status
   clp-addons setup on|off

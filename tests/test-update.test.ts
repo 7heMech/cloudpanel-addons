@@ -14,13 +14,13 @@ afterAll(() => nodeFs.rmSync(lockDir, { recursive: true, force: true }));
 mock.module("../lib/paths", () => ({ ...realPaths, LOCK_DIR: lockDir, CONFFILES_RELEASED_FLAG: join(lockDir, "conffiles-released") }));
 
 const calls: string[] = [];
-const fetchVerifiedCalls: { names: string[]; options?: { quiet?: boolean; sums?: Map<string, string> } }[] = [];
 mock.module("../lib/php-guard", () => ({ reconcilePhpGuard: () => calls.push("reconcilePhpGuard") }));
 let hasInstalledAddon = true;
 let artifactsAvailable = false;
 let artifactTampered = false;
 let resolvedReleaseTag = "v1.2.3";
 let handoffFailure = false;
+let handoffExit = 0;
 let manifestWriteFailure = false;
 let previousIsSecure = true;
 let keepAsideFailure = false;
@@ -56,12 +56,17 @@ function installedOnBox(binary: boolean, manifest = binary): void {
 }
 function resetState(): void {
   calls.length = 0;
-  fetchVerifiedCalls.length = 0;
   hasInstalledAddon = true;
   artifactsAvailable = false;
   artifactTampered = false;
   resolvedReleaseTag = "v1.2.3";
+  handoffExit = 0;
   handoffFailure = false;
+  resolveFailure = "";
+  verificationFailure = "";
+  handoffReport = null;
+  restartFails = false;
+  restoreFails = false;
   manifestWriteFailure = false;
   previousIsSecure = true;
   keepAsideFailure = false;
@@ -95,7 +100,12 @@ const originalLinkSync = nodeFs.linkSync;
 const originalCopyFileSync = nodeFs.copyFileSync;
 const originalRenameSync = nodeFs.renameSync;
 class TestFatal extends Error {}
-let releasePacked: string | null = null;
+let resolveFailure = "";
+let verificationFailure = "";
+/** What the installed copy leaves for the outgoing process. */
+let handoffReport: { warnings: string[]; error?: string } | null = null;
+let restartFails = false;
+let restoreFails = false;
 
 mock.module("node:fs", () => ({
   ...nodeFs,
@@ -132,6 +142,7 @@ mock.module("node:fs", () => ({
     const source = String(from);
     const target = String(to);
     if (!tracked.has(source) && !tracked.has(target)) return originalRenameSync(from, to);
+    if (restoreFails && source.endsWith(".rollback")) throw new Error("disk full");
     calls.push(`rename:${source}->${target}`);
     present.delete(source);
     present.add(target);
@@ -194,32 +205,17 @@ mock.module("../lib/cloudpanel-version", () => ({
   panelVersion: () => installedPanel,
   readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
 }));
-const { unpackArtifacts } = await import("../cli/release");
 mock.module("../cli/release", () => ({
   resolveRelease: async () => {
     calls.push("resolveRelease");
-    return { tag: resolvedReleaseTag, assets: new Map<string, string>([...(releaseRange === null ? [] : [["cloudpanel.json", "url"] as const]), ...(releasePacked ? [[`${CLI_ARTIFACT}.gz`, "url"] as const] : [])]) };
+    if (resolveFailure) throw new Error(resolveFailure);
+    return { tag: resolvedReleaseTag, assets: new Map<string, string>() };
   },
-  fetchVerified: async (
-    _release: unknown,
-    names: string[] = [],
-    _onStep?: unknown,
-    _onProgress?: unknown,
-    options?: { quiet?: boolean; sums?: Map<string, string> },
-  ) => {
-    fetchVerifiedCalls.push({ names, options });
-    calls.push(`fetchVerified${names.includes("cloudpanel.json") ? ":cloudpanel.json" : ""}`);
-    if (names[0]?.endsWith(".gz")) {
-      options!.sums!.set(CLI_ARTIFACT, releasePacked!);
-      return names.map((name) => ({ name, bytes: Buffer.from(Bun.gzipSync(Buffer.from("plain binary"))) }));
-    }
-    return names.map((name) => ({ name, bytes: Buffer.from(name === "cloudpanel.json" ? releaseRange ?? "" : name, "utf-8") }));
+  fetchRelease: async (_release: unknown, names: string[], options: { skipAttestation?: boolean }) => {
+    calls.push(options.skipAttestation ? "fetchRelease:unattested" : "fetchRelease");
+    if (verificationFailure) throw new Error(verificationFailure);
+    return { artifacts: names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") })), range: releaseRange };
   },
-  verifyAttestation: async (_release: unknown, artifacts: { name: string }[]) => {
-    calls.push(`verifyAttestation:${artifacts.map((artifact) => artifact.name).join(",")}`);
-    calls.push("verifyAttestation");
-  },
-  unpackArtifacts,
   loadLocal: (_dir: string, names: string[]) => {
     calls.push("loadLocal");
     return names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") }));
@@ -251,6 +247,7 @@ mock.module("../cli/provision", () => ({
   },
   stopUnits: record("stopUnits"),
   unitActive: () => managerUnitState,
+  managerState: async () => managerUnitState,
   unitPid: () => null,
   writeConfig: (spec: { name: string }) => calls.push(`writeConfig:${spec.name}`),
 }));
@@ -291,13 +288,16 @@ mock.module("../lib/log", () => ({
 const __realCommand = await import("../lib/command");
 mock.module("../lib/command", () => ({
   ...__realCommand,
-  run: (cmd: string, args: string[]) => {
+  run: (cmd: string, args: string[], options?: { env?: Record<string, string> }) => {
     calls.push(`run:${cmd} ${args.join(" ")}`);
+    if (handoffReport) nodeFs.writeFileSync(options!.env!.CLP_ADDONS_UPDATE_REPORT!, JSON.stringify(handoffReport));
+    if (handoffExit && cmd === CLI_BIN && args[0] === "update") throw new __realCommand.CommandError(`Command failed: ${cmd}`, handoffExit, "", "");
     if (handoffFailure && cmd === CLI_BIN && args[0] === "update") throw new Error("target handoff failed");
     return "";
   },
   tryRun: (cmd: string, args: string[]) => {
     calls.push(`tryRun:${cmd} ${args.join(" ")}`);
+    if (restartFails && args[0] === "restart") return { ok: false, out: "unit not found" };
     return { ok: true, out: "" };
   },
 }));
@@ -326,8 +326,7 @@ test("enable turns bundled addons on with no release checks or gh, even when all
     hasInstalledAddon = enabled;
     await applyEnable("stager");
     expect(calls).not.toContain("resolveRelease");
-    expect(calls).not.toContain("fetchVerified");
-    expect(calls).not.toContain("verifyAttestation");
+    expect(calls).not.toContain("fetchRelease");
     expect(calls).not.toContain("loadLocal");
     expect(calls).not.toContain(`writeAtomic:${CLI_BIN}`);
     for (const name of ["ensureDirs", "ensureAuthHelperReady", "writeConfig:stager", "installUnits", "startUnits", "reconcile", "reconcileNginxProxy"]) {
@@ -340,7 +339,7 @@ test("bootstrap local artifacts are checked without invoking the remote verifier
   await cmdInstall(["stager", "--local=/tmp/bootstrap"]);
   expect(calls).toContain("loadLocal");
   expect(calls).not.toContain("resolveRelease");
-  expect(calls).not.toContain("verifyAttestation");
+  expect(calls).not.toContain("fetchRelease");
   expect(calls).toContain(`writeAtomic:${CLI_BIN}`);
   expect(calls).toContain("startUnits");
 });
@@ -410,8 +409,7 @@ test.each([
 test("an update hands provisioning to the installed target binary", async () => {
   await cmdUpdate(["--version=v1.2.3"]);
 
-  expect(calls).toContain("fetchVerified");
-  expect(calls).toContain("verifyAttestation");
+  expect(calls).toContain("fetchRelease");
   expect(calls).toContain(handoffCall("v1.2.3", "--version=v1.2.3"));
   expect(calls.indexOf(handoffCall("v1.2.3", "--version=v1.2.3"))).toBeGreaterThan(calls.indexOf(`writeAtomic:${CLI_BIN}`));
   expect(calls).not.toContain("reconcile");
@@ -424,7 +422,7 @@ test("an update names the release tag it installs", async () => {
 
   await cmdUpdate([], { onStep: (step) => steps.push(step) });
 
-  expect(steps).toContain("installing clp-addons v1.3.0");
+  expect(steps).toEqual(["Looking for the latest release", "Updating v1.2.3 to v1.3.0"]);
 });
 
 test("the update handoff pins a latest release to the version it installed", async () => {
@@ -442,7 +440,7 @@ test("a failed target-binary handoff rolls back without outgoing-process provisi
   handoffFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back; the box is running clp-addons 1.2.3");
+    await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back. Run clp-addons repair");
   } finally {
     handoffFailure = false;
   }
@@ -454,7 +452,8 @@ test("a failed target-binary handoff rolls back without outgoing-process provisi
   // other leaves the box claiming a version it is not running.
   expect(calls).toContain(`rename:${CLI_BIN}.rollback->${CLI_BIN}`);
   expect(calls).toContain(`rename:${ARTIFACT_MANIFEST_PATH}.rollback->${ARTIFACT_MANIFEST_PATH}`);
-  expect(calls).toContain("tryRun:systemctl restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service");
+  const restart = calls.indexOf("tryRun:systemctl restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service");
+  expect(calls[restart - 1]).toBe("tryRun:systemctl reset-failed clp-addons-auth.socket clp-addons-auth.service clp-addons.service");
   expect(present.has(CLI_BIN)).toBe(true);
   expect(present.has(ARTIFACT_MANIFEST_PATH)).toBe(true);
 });
@@ -474,7 +473,7 @@ test("the operation lock is released when the update fails", async () => {
   handoffFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back");
+    await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back");
   } finally {
     handoffFailure = false;
   }
@@ -500,7 +499,7 @@ test("an update with no earlier binary says so rather than pretending to roll ba
   installedOnBox(false);
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("no usable earlier binary was kept");
+    await expect(cmdUpdate([])).rejects.toThrow("There is no usable copy of v1.2.3 to put back");
   } finally {
     handoffFailure = false;
   }
@@ -513,7 +512,7 @@ test("a replacement that fails part-way rolls back as far as the handoff does", 
   manifestWriteFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back; the box is running clp-addons 1.2.3");
+    await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back. Run clp-addons repair");
   } finally {
     manifestWriteFailure = false;
   }
@@ -531,7 +530,7 @@ test("a kept-aside binary that is not root-owned and unwritable is not restored"
   previousIsSecure = false;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("no usable earlier binary was kept");
+    await expect(cmdUpdate([])).rejects.toThrow("There is no usable copy of v1.2.3 to put back");
   } finally {
     handoffFailure = false;
     previousIsSecure = true;
@@ -549,7 +548,7 @@ test.each([
   previousChecksum = checksum;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back");
+    await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back");
   } finally {
     handoffFailure = false;
     previousChecksum = null;
@@ -566,7 +565,7 @@ test("an update that cannot keep the running binary aside never starts", async (
   keepAsideFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("could not keep the running binary aside, so the update was not started");
+    await expect(cmdUpdate([])).rejects.toThrow("could not keep a copy of v1.2.3 to go back to, so the update was not started");
   } finally {
     keepAsideFailure = false;
   }
@@ -582,7 +581,7 @@ test("a handoff that leaves the manager down rolls back too", async () => {
   resolvedReleaseTag = "v1.3.0";
   managerUnitState = "failed";
 
-  await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back; the box is running clp-addons 1.2.3");
+  await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back. Run clp-addons repair");
 
   expect(calls).toContain(handoffCall("v1.3.0"));
   expect(calls).toContain(`rename:${CLI_BIN}.rollback->${CLI_BIN}`);
@@ -614,7 +613,7 @@ test("a handoff whose installed files do not match asks GitHub again and reinsta
   await cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"]);
 
   expect(calls).toContain("resolveRelease");
-  expect(calls.some((call) => call.startsWith("fetchVerified"))).toBe(true);
+  expect(calls).toContain("fetchRelease");
 });
 
 test("a handoff from a parent that names no earlier version still asks GitHub", async () => {
@@ -666,7 +665,7 @@ test("the handed-off target binary finalizes all provisioning before restarting 
   expect(calls).toContain("writeConfig:instatic");
   expect(calls).toContain("writeConfig:stager");
   expect(calls.some((call) => call.startsWith(`run:${CLI_BIN} update`))).toBe(false);
-  expect(calls).toContain("log.ok:clp-addons updated from 1.1.0 to 1.2.3");
+  expect(calls).toContain("log.ok:Updated from v1.1.0 to v1.2.3");
   // The Addons page badges start after the release this update replaced.
   expect(calls).toContain(`writeAtomic:${NEWS_SINCE_FILE}`);
   expect(calls.indexOf("startUnits")).toBeGreaterThan(calls.indexOf("reconcile"));
@@ -720,8 +719,7 @@ test("an up-to-date update says so and changes nothing, with or without addons",
 
     await cmdUpdate(["--version=v1.2.3"]);
 
-    expect(calls).not.toContain("fetchVerified");
-    expect(calls).not.toContain("verifyAttestation");
+    expect(calls).not.toContain("fetchRelease");
     expect(calls.some((call) => call.startsWith(`run:${CLI_BIN} update`))).toBe(false);
     expect(calls).not.toContain("reconcile");
     expect(calls).not.toContain("startUnits");
@@ -736,11 +734,10 @@ test("updating from a fully disabled state still hands off to the target binary"
 
   await cmdUpdate(["--version=v1.3.0"]);
 
-  expect(calls).toContain("fetchVerified");
-  expect(calls).toContain("verifyAttestation");
+  expect(calls).toContain("fetchRelease");
   expect(calls).toContain(handoffCall("v1.3.0", "--version=v1.3.0"));
   expect(calls.filter((c) => c.startsWith("writeConfig:"))).toHaveLength(0);
-  expect(calls.some((call) => call.startsWith("log.ok:clp-addons updated"))).toBe(false);
+  expect(calls.some((call) => call.startsWith("log.ok:Updated"))).toBe(false);
 });
 
 test("a same-version update repairs a changed installed artifact", async () => {
@@ -749,8 +746,7 @@ test("a same-version update repairs a changed installed artifact", async () => {
 
   await cmdUpdate(["--version=v1.2.3"]);
 
-  expect(calls).toContain("fetchVerified");
-  expect(calls).toContain("verifyAttestation");
+  expect(calls).toContain("fetchRelease");
   expect(calls).toContain(handoffCall("v1.2.3", "--version=v1.2.3"));
 });
 
@@ -760,7 +756,7 @@ test("without --version an update never moves to an older version than the one i
 
   await cmdUpdate([]);
 
-  expect(calls).not.toContain("fetchVerified");
+  expect(calls).not.toContain("fetchRelease");
   expect(calls.some((call) => call.startsWith(`run:${CLI_BIN} update`))).toBe(false);
   expect(calls).toContain("log.ok:clp-addons 1.2.3 is up to date; the newest published release is 1.2.2");
 });
@@ -769,20 +765,17 @@ test("an update to a release whose minimum CloudPanel is newer than the installe
   releaseRange = '{"min":"2.6.0","max":"2.6.2"}';
   resolvedReleaseTag = "v1.3.0";
   await cmdUpdate([]);
-  expect(calls).toContain("fetchVerified:cloudpanel.json");
   expect(calls).toContain(
     "log.warn:clp-addons 1.3.0 supports CloudPanel 2.6.0 to 2.6.2; this server runs 2.5.4-3+clp-bookworm; updating CloudPanel with clp-update is recommended",
   );
-  expect(calls).toContain(`verifyAttestation:cloudpanel.json,${CLI_ARTIFACT}`);
   expect(calls).toContain(handoffCall("v1.3.0"));
 });
 
-test("an update to a release checked only against older CloudPanel warns and installs, attesting the range with the binary", async () => {
+test("an update to a release checked only against older CloudPanel warns and installs", async () => {
   releaseRange = '{"min":"2.5.0","max":"2.5.3"}';
   resolvedReleaseTag = "v1.3.0";
   await cmdUpdate([]);
   expect(calls.some((call) => call.startsWith("log.warn:clp-addons 1.3.0 was checked against CloudPanel 2.5.0 to 2.5.3"))).toBe(true);
-  expect(calls).toContain(`verifyAttestation:cloudpanel.json,${CLI_ARTIFACT}`);
   expect(calls).toContain(handoffCall("v1.3.0"));
 });
 
@@ -798,8 +791,8 @@ test("an update cannot tell the CloudPanel version mid-upgrade, so it warns rath
 test("a release without a range, from before ranges, updates as before", async () => {
   resolvedReleaseTag = "v1.3.0";
   await cmdUpdate([]);
-  expect(calls).not.toContain("fetchVerified:cloudpanel.json");
-  expect(calls).toContain(`verifyAttestation:${CLI_ARTIFACT}`);
+  expect(calls.some((call) => call.startsWith("log.warn:"))).toBe(false);
+  expect(calls).toContain(handoffCall("v1.3.0"));
 });
 
 test("a malformed range only warns, and the update goes on", async () => {
@@ -810,19 +803,6 @@ test("a malformed range only warns, and the update goes on", async () => {
   expect(calls).toContain(handoffCall("v1.3.0"));
 });
 
-test("an update fetches cloudpanel.json quietly and shares one checksum cache with the binary", async () => {
-  releaseRange = '{"min":"2.5.0","max":"2.5.4"}';
-  resolvedReleaseTag = "v1.3.0";
-  await cmdUpdate([]);
-  expect(fetchVerifiedCalls).toHaveLength(2);
-  expect(fetchVerifiedCalls[0]!.names).toEqual(["cloudpanel.json"]);
-  expect(fetchVerifiedCalls[0]!.options?.quiet).toBe(true);
-  expect(fetchVerifiedCalls[0]!.options?.sums).toBeInstanceOf(Map);
-  expect(fetchVerifiedCalls[1]!.names).toEqual([CLI_ARTIFACT]);
-  expect(fetchVerifiedCalls[1]!.options?.quiet).toBeUndefined();
-  expect(fetchVerifiedCalls[1]!.options?.sums).toBe(fetchVerifiedCalls[0]!.options?.sums);
-});
-
 test("install warns on a CloudPanel outside the release's range but installs", async () => {
   installedPanel = "2.6.1-1+clp-bookworm";
   await cmdInstall(["--local=/tmp/clp-addons-artifacts"]);
@@ -830,20 +810,68 @@ test("install warns on a CloudPanel outside the release's range but installs", a
   expect(calls).toContain("loadLocal");
 });
 
-test("an update takes the packed binary, attests it and installs what it holds", async () => {
+test("a release that fails its checks is never written, and the message says nothing changed", async () => {
   resolvedReleaseTag = "v1.3.0";
-  releaseRange = '{"min":"2.5.0","max":"2.5.4"}';
-  releasePacked = Bun.CryptoHasher.hash("sha256", "plain binary", "hex");
+  verificationFailure = "provenance verification failed for clp-addons-linux-x64: bad signature";
+  await expect(cmdUpdate([])).rejects.toThrow(`${verificationFailure}.\nNothing was changed: v1.2.3 is still installed`);
+  expect(calls.some((call) => /^(writeAtomic|link|copy|rename|run):/.test(call))).toBe(false);
+
+  resolveFailure = "could not reach github.com or clp.7he.dev";
+  await expect(cmdUpdate([])).rejects.toThrow("Nothing was changed: v1.2.3 is still installed");
+
+  // The installed copy runs after the files were replaced.
+  const installed = await cmdUpdate(["--version=v1.3.0", "--no-self-update"]).catch((error: Error) => error.message);
+  expect(installed).toBe(resolveFailure);
+});
+
+test("only --skip-attestation skips the provenance check", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  await cmdUpdate([]);
+  expect(calls).toContain("fetchRelease");
+  await cmdUpdate(["--skip-attestation"]);
+  expect(calls).toContain("fetchRelease:unattested");
+});
+
+test("a failed handoff says what stopped the new release, and hands its warnings on", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  handoffFailure = true;
+  handoffReport = { warnings: ["stager: not ready"], error: "the Addons manager did not start (clp-addons.service is failed)" };
+  let warnings: string[] = [];
+  await expect(__realLog.collectWarnings(() => cmdUpdate([]), (found) => { warnings = found; })).rejects.toThrow(
+    "v1.3.0 could not be installed: the Addons manager did not start (clp-addons.service is failed). v1.2.3 is back. Run clp-addons repair on the server to undo",
+  );
+  expect(warnings).toEqual(["stager: not ready"]);
+  restartFails = true;
+  await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back, but its services did not restart (unit not found).");
+  restoreFails = true;
+  await expect(cmdUpdate([])).rejects.toThrow("(clp-addons.service is failed). v1.2.3 could not be put back: disk full. Run clp-addons repair");
+});
+
+test("a release from before the report only says that its setup failed", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  handoffExit = 1;
+  await expect(cmdUpdate([])).rejects.toThrow("v1.3.0 could not be installed: its own setup failed. v1.2.3 is back.");
+});
+
+test("a successful update says from what to what and how long it took, and keeps the new release's warnings", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  handoffReport = { warnings: ["check this"] };
+  let warnings: string[] = [];
+  const line = await __realLog.collectWarnings(() => cmdUpdate([]), (found) => { warnings = found; });
+  expect(line).toBe("Updated from v1.2.3 to v1.3.0 in 1 s");
+  expect(warnings).toEqual(["check this"]);
+});
+
+test("the installed copy leaves its warnings and its error for the outgoing process", async () => {
+  artifactsAvailable = true;
+  managerUnitState = "failed";
+  const file = join(lockDir, "report.json");
+  process.env.CLP_ADDONS_UPDATE_REPORT = file;
   try {
-    await cmdUpdate([]);
-    expect(fetchVerifiedCalls.at(-1)!.names).toEqual([`${CLI_ARTIFACT}.gz`]);
-    expect(calls).toContain(`verifyAttestation:cloudpanel.json,${CLI_ARTIFACT}.gz`);
-    expect(calls).toContain(handoffCall("v1.3.0"));
-    calls.length = 0;
-    releasePacked = "0".repeat(64);
-    await expect(cmdUpdate([])).rejects.toThrow();
-    expect(calls.some((call) => call.startsWith("link:"))).toBe(false);
+    await expect(cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"])).rejects.toThrow("did not come up");
   } finally {
-    releasePacked = null;
+    delete process.env.CLP_ADDONS_UPDATE_REPORT;
   }
+  expect(JSON.parse(originalReadFileSync(file, "utf-8"))).toEqual({ warnings: [], error: "the Addons manager did not come up (clp-addons.service is failed)" });
+  expect(calls.some((call) => call.startsWith("log.ok:Updated"))).toBe(false);
 });

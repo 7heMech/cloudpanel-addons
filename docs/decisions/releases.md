@@ -236,10 +236,9 @@ page that changed
 
 `tools/build.ts` writes the same range to `dist/cloudpanel.json`, which the tag
 workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with it.
-`install` reads the range from the binary itself; `update` reads the asset
-before downloading the binary, so it can warn about the release it is about to
-install rather than the one running. The asset is checksummed when it is read
-and its provenance is checked with the binary's before anything is installed.
+`install` reads the range from the binary itself; `update` reads the asset, so it
+can warn about the release it is about to install rather than the one running.
+The asset's checksum and provenance are checked with the binary's before it is read.
 A malformed range and a release from before the asset skip the warning. A
 CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
 own warning naming why: dpkg has not finished installing it, does not list it,
@@ -286,19 +285,22 @@ Installs and updates download from GitHub first, so GitHub's download counts
 stay whole. When GitHub cannot answer, they use the clp.7he.dev Worker's copy
 at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
 `lib/paths.ts`): when it is unreachable, as from an IPv6-only server since
-GitHub has no IPv6, or answers `403`, `429` or `5xx`. A `404` is an answer and
+GitHub has no IPv6, or answers `403`, `429` or `5xx`. An update also gives up on a
+GitHub whose API has not answered, or whose download has not begun, after fifteen seconds. A `404` is an answer and
 is not retried.
 
 - `install.sh` falls back when the checksum or binary download cannot be
   answered or does not match; a `404` stops it. For `latest` it reads the tag from `/releases/latest`.
 - `resolveRelease` in `cli/release.ts` falls back when GitHub's API cannot
   answer. It takes the tag from `/releases/latest` (with
-  `?channel=prerelease` when pre-releases are allowed) or `--version`, and
-  takes the release's files from what its `SHA256SUMS` lists, plus
-  `attestations.jsonl` and `SHA256SUMS.sig` where the Worker has them, so a
-  release signed with the offline key and never on GitHub can still install.
-- Each download from a GitHub release URL that cannot be answered is fetched
-  again from the Worker.
+  `?channel=prerelease` when pre-releases are allowed) or `--version`, and asks
+  the Worker for every file a release can have. One the Worker lacks answers
+  `404`, so a release signed with the offline key and never on GitHub can still
+  install, and so can one from before the `.gz` or the CloudPanel range.
+- A download from a GitHub release URL that cannot be answered is fetched again
+  from the Worker, and so is every later file of that update without asking
+  GitHub first. It is said once, as a step and not a warning, since it is normal
+  on an IPv6-only server.
 - The daily check asks `/releases/latest` when both `/check` and GitHub's API
   fail.
 
@@ -339,9 +341,10 @@ there.
 
 Each server asks once per UTC day. `clp-addons repair --quiet`, which
 `clp-addons-reconcile.timer` runs as root every fifteen minutes, calls
-`runDailyCheck` in `lib/update-check.ts`; so do `install` and the updated
-binary's half of `update`, which ask at once because the saved answer is for
-another version. The answer goes to `/var/lib/clp-addons/update-check.json`,
+`runDailyCheck` in `lib/update-check.ts`; so does `install`. An update starts that
+repair as it ends, which asks at once because the saved answer is for another
+version; the update does not wait for it, as the notice is gone once the
+installed version is the saved one. The answer goes to `/var/lib/clp-addons/update-check.json`,
 root-owned `0644`, which the manager (user `clp-addons`) reads through the state
 directory's group and the menu reads as root. Neither touches the network, so
 a page view never waits on it and each server makes one counted request a day.
@@ -426,6 +429,17 @@ when an update waits, so other pages do not carry them. The template and the
 manager can be of different versions for a moment: without that part of the
 answer the header shows no notice, and an older header ignores it.
 
+The files of a release and Sigstore's keys download side by side, and
+`fetchRelease` returns nothing before every checksum and the provenance hold, so
+only verified bytes reach the disk.
+
+The output is for an administrator: one line per stage, and a count instead of a
+line per template block. `--verbose`, or `clp-addons repair` afterwards, names each
+block. Warnings and errors are always whole. The page shows a job's warnings and
+error after its output is gone, so the installed copy leaves its own in a file
+the outgoing process names (`CLP_ADDONS_UPDATE_REPORT`); a release from before
+that file only says that its setup failed.
+
 The installed binary and helper checksums are recorded in a root-owned
 manifest. An update to the version already installed whose checksums all still
 match says so and changes nothing; re-applying the panel side is `repair`'s job.
@@ -435,7 +449,9 @@ The binary being replaced is hard-linked aside under `/usr/local/libexec` with
 its manifest. The outgoing process outlives the one it hands off to, so it is
 what restores both, restarts the services and names the version the box is left
 running when the replacement fails part-way, the handoff exits non-zero, or the
-manager unit does not come back. The kept-aside binary is checked for being a
+manager unit does not come back. The new binary exits non-zero unless the manager
+answers on its socket within 30 seconds: systemd calls it active before its first
+line has run. The kept-aside binary is checked for being a
 root-owned, non-group-writable executable at the moment it is restored rather
 than trusted for having been written there. Its manifest's checksum is compared
 and a disagreement is reported, not refused: the manifest is rewritten only by
@@ -455,7 +471,8 @@ converges them.
 After replacement, the outgoing process performs no provisioning. It re-runs
 the same update command through the installed binary with an internal flag that
 bounds the handoff. That process generates configuration, units and panel
-integrations from its own definitions, then restarts services last. It does not
+integrations from its own definitions, then restarts services last, in one
+`systemctl` call. It does not
 ask GitHub for the release again when the installed files already match the
 version it was handed: the outgoing process resolved and verified it, and a
 rate limit or a network blip there would roll the whole update back. Re-entering
@@ -468,8 +485,8 @@ disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
-a new release. The manager job records `restarting background services`
-immediately before the manager service is restarted. The browser treats the
+a new release. The manager job records `Restarting the Addons services`
+immediately before it hands over to the new binary. The browser treats the
 expected SSE disconnect as a reconnecting state, waits for `/addons/health` to
 recover (a Stager, Instatic or Git job page waits for its addon's own
 `/health`, the only addon pages that follow a job this way), and then resumes from the on-disk job record. That probe is behind the

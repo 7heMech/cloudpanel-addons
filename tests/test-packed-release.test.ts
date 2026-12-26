@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { fetchVerified, unpackArtifacts, verifyAttestation } from "../cli/release";
-import { packedName } from "../lib/paths";
+import { fetchRelease, unpackArtifacts, verifyAttestation } from "../cli/release";
 
 const NAME = "clp-addons-linux-x64";
 const plain = Buffer.concat([Buffer.from("\x7fELF"), Buffer.alloc(3_000_000, "clp addons ")]);
@@ -24,13 +23,11 @@ function serve(files: Record<string, Uint8Array<ArrayBuffer> | string>): string[
 
 test("a gzipped binary downloads, verifies and becomes the file the manifest names", async () => {
   const asked = serve({ SHA256SUMS: SUMS, [`${NAME}.gz`]: new Uint8Array(packed) });
-  const sums = new Map<string, string>();
   const rel = release("SHA256SUMS", NAME, `${NAME}.gz`);
-  const fetched = await fetchVerified(rel, [packedName(NAME)], () => {}, () => {}, { sums });
-  const [binary] = unpackArtifacts(rel, fetched, [NAME], sums);
+  const { artifacts: [binary] } = await fetchRelease(rel, [NAME], { skipAttestation: true, onProgress: () => {} });
   expect(binary!.name).toBe(NAME);
   expect(binary!.bytes.equals(plain)).toBe(true);
-  expect(asked).toEqual(["SHA256SUMS", `${NAME}.gz`]);
+  expect(asked.sort()).toEqual(["SHA256SUMS", `${NAME}.gz`]);
 });
 
 test("a gzipped binary that holds other bytes, is cut short or has no plain checksum is refused", () => {
