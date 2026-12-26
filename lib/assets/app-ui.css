@@ -14,6 +14,7 @@
   --ok: #23774b; --info: #0078d4; --warn: #936319; --bad: #bc3636;
   --shadow: 0 2px 4px rgb(157 161 164 / 19%);
   --header-shadow: 0 2px 2px rgb(237 237 237 / 50%);
+  --scrollbar: #868d96;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 html.dark {
@@ -25,9 +26,16 @@ html.dark {
   --input-bg: #20242c; --input-border: #a8b3cf33; --readonly-bg: #0e1217;
   --button-bg: #21262d; --button-text: #c9d1d9; --button-border: #a8b3cf33; --button-hover: #1c1f26;
   --ok: #81c9a0; --info: #7ab8f0; --warn: #e5bc76; --bad: #ef9999;
-  --shadow: none; --header-shadow: none;
+  --shadow: none; --header-shadow: none; --scrollbar: #717985;
 }
 * { box-sizing: border-box; }
+/* The page keeps the scrollbar's room, so the header stays put between a page
+   that scrolls and one that does not. */
+html { scrollbar-gutter: stable; }
+@media (forced-colors: none) {
+  * { scrollbar-width: thin; }
+  :root { scrollbar-color: var(--scrollbar) transparent; }
+}
 body { margin: 0; min-height: 100vh; display: flex; flex-direction: column;
   background: var(--bg); color: var(--text); font-family: var(--clp-addon-font-family);
   font-size: 16px; line-height: 1.5; }
@@ -99,6 +107,8 @@ html.dark #theme-switch .sun { display: inline; }
    label carries the panel's space before it: shaped apart from the words, the
    space rounds on its own and the cell comes out a sixty-fourth wider, enough
    to move its divider a pixel. */
+/* CloudPanel's row is 75px with its border, which the cells are drawn over. */
+@media (min-width: 961px) { .clp-addon-header-inner { margin-bottom: -1px; } }
 @media (min-width: 761px) {
   .clp-addon-primary-link { padding-top: 1px; }
   .clp-addon-tool { display: block; line-height: 75px; }
@@ -250,7 +260,7 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 .actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .form-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 30px; }
 .form-actions > .btn:only-child { margin-left: auto; }
-.form-page { max-width: 770px; margin: 0 auto; }
+.form-page { max-width: 776px; margin: 0 auto; }
 .form-page > .page-heading { justify-content: center; text-align: center; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .form-field { min-width: 0; }
@@ -340,7 +350,8 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .task-notice pre { color: var(--text); }
 .task-notice > .copy-block, .task-notice-action { margin-top: 10px; }
 .card .task-notice { margin: 12px 0 0; padding: 12px 16px; }
-.copy-block > .copy-button { position: absolute; top: 4px; right: 4px; padding: 6px 9px; }
+/* As far from the top as from the bottom of a block of one line. */
+.copy-block > .copy-button { position: absolute; top: 6px; right: 6px; padding: 6px 9px; }
 /* Clear of the log's own scrollbar. */
 .copy-log > .copy-button { top: 9px; right: 20px; }
 /* A narrow log wraps, or its first line ends under the button. */

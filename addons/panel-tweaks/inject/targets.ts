@@ -21,6 +21,7 @@ import SITES_SCRIPT_SOURCE from "./sites.client.js" with { type: "text" };
 import { SELECT_WIDTH_JS } from "../../../lib/select-width";
 import ADMIN_MOBILE_STYLE from "./admin-mobile.css" with { type: "text" };
 import HEADER_STYLE from "./header.css" with { type: "text" };
+import LAYOUT_STYLE from "./layout.css" with { type: "text" };
 import NEW_SITE_STYLE from "./new-site-pages.css" with { type: "text" };
 import ENABLE_MFA_STYLE from "./enable-mfa.css" with { type: "text" };
 import DESKTOP_SITE_JS from "./desktop-site.client.js" with { type: "text" };
@@ -279,7 +280,7 @@ export const PANEL_TWEAKS_TARGETS: AddonTarget[] = [
     required: false,
     snippet: () => {
       const { panelMobile, currentPage } = storedTweaks();
-      return panelMobileSnippet(panelMobile, index === 1) + currentPageSnippet(currentPage && index === 0);
+      return `<style>${LAYOUT_STYLE}</style>` + panelMobileSnippet(panelMobile, index === 1) + currentPageSnippet(currentPage && index === 0);
     },
   })),
   ...brandingTargets(),

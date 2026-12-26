@@ -67,7 +67,7 @@ import {
 } from "./new-sites";
 
 import {
-  GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LEGACY_GUARD, LEGACY_SIGN_IN, LEGACY_SIGN_IN_LOADER, LOADER_FILE, MODULE_DIR, SECRET_FILE, SIGN_IN_FILE,
+  GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LEGACY_GUARD, LEGACY_SIGN_IN, LOADER_FILE, MODULE_DIR, SECRET_FILE, SIGN_IN_FILE,
 } from "./hosting-tools";
 import { basicAuthBlocks, basicAuthRewritable, withBasicAuthBypass, type reloadNginx } from "./basic-auth";
 import { readWpCronState, saveWpCronState, syncWpCron, wpCronActive, type WpCronResult, type WpCronRun, type WpCronState } from "./wp-cron";
@@ -75,7 +75,7 @@ import { queueAddonPass } from "../../lib/job-store";
 import { stdio } from "../../lib/stdio";
 
 type WpToolsVerb =
-  "sites" | "sign-in" | "site-kind" | "remove" | "sync" | "varnish-settings" | "varnish-install" | "varnish-sync" | "domain-link-settings"
+  "sites" | "sign-in" | "site-kind" | "sync" | "varnish-settings" | "varnish-install" | "varnish-sync" | "domain-link-settings"
   | "wp-cron-settings";
 export type { WpJobs, WpJobView } from "./jobs";
 
@@ -104,8 +104,6 @@ export const WORDPRESS_APPLICATIONS = ["WordPress", "WooCommerce"];
 export interface WpSiteView {
   domain: string;
   user: string;
-  /** Whether the sign-in helper is in the site right now. */
-  helper: boolean;
   varnishCache: boolean;
   varnishPlugin: VarnishSiteRecord | null;
 }
@@ -437,7 +435,6 @@ function wordpressSites(paths: WpToolsActionPaths, state: WpVarnishState): WpSit
     .map((site) => ({
       domain: site.row.domain_name,
       user: site.row.user,
-      helper: [SIGN_IN_FILE, LEGACY_SIGN_IN_LOADER].some((file) => existsSync(join(site.root, file))),
       varnishCache: site.varnishCache,
       varnishPlugin: state.sites[site.row.domain_name] ?? null,
     }));
@@ -939,7 +936,7 @@ interface ParsedAction {
 function parseAction(argv: string[], options: WpToolsActionOptions): ParsedAction {
   const [rawVerb, ...rest] = argv;
   const verbs: WpToolsVerb[] = [
-    "sites", "sign-in", "site-kind", "remove", "sync", "varnish-settings", "varnish-install", "varnish-sync", "domain-link-settings",
+    "sites", "sign-in", "site-kind", "sync", "varnish-settings", "varnish-install", "varnish-sync", "domain-link-settings",
     "wp-cron-settings",
   ];
   const verb = verbs.find((known) => known === rawVerb);
@@ -1707,15 +1704,6 @@ export async function executeWpToolsAction(
     if (asUser && !mayManageSite(paths, asUser, domain)) failAction("that site is not yours to sign in to");
     const site = resolvedSites(paths).find((candidate) => candidate.row.domain_name === domain);
     return { wordpress: Boolean(site && isWordPress(site.root)) };
-  }
-  // Both writing paths take the sign-in lock: a sign-in that ran while the
-  // addon was being withdrawn would put a loader back into a site it had just
-  // left. Remove takes the MainWP lock first, matching withdrawal's lock order,
-  // so it cannot remove the shared loader while a MainWP pass writes a guard.
-  if (verb === "remove") {
-    return withFileLock(paths.mainwpLockFile, 15, "a MainWP change is still running", () =>
-      withFileLock(paths.lockFile, 30, "a WordPress sign-in change is still running", async () =>
-        removeWpLogin(paths)));
   }
   // An administrator's request arrives without a name and is not narrowed;
   // every other session names itself and is held to the sites CloudPanel shows

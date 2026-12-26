@@ -42,9 +42,9 @@ Maintenance, and Staging appear as site tabs inside CloudPanel's
 ### Release notices
 
 An addon's `added` release and `changed` entries name the stable release they
-ship in, such as `2.2.0`, never an rc. A notice is pending when its release is
+ship in, such as `2.5.0`, never an rc. A notice is pending when its release is
 newer than tracking start and at most the installed release's stable line, so
-`2.2.0-rc.3` shows `2.2.0` notices. Unread `added` marks an addon New and
+`2.5.0-rc.3` shows `2.5.0` notices. Unread `added` marks an addon New and
 covers `changed`; unread `changed` entries list one operator-facing line each,
 newest first. Only System Tweaks sets `recommended`, shown while it is
 disabled.
@@ -209,6 +209,9 @@ Cloudflare Tunnel left running, or a port that could not be opened again.
 A managed unit file is rewritten if its content differs or if the path is not a
 plain `0644` file, catching symlinks or group-writable files for units that run
 as root. `systemctl daemon-reload` runs only when a managed definition changed.
+Watchers an addon adds are enabled with `--no-reload` before it: enabled after
+it, they would have systemd on Ubuntu 24.04 and Debian 13 warn that every unit on
+the server changed on disk until the next reload.
 Templates are reconciled only for addons declaring injection targets, and the
 Twig cache is purged only when markup changes. Panel identity is written when
 the enabled set becomes non-empty and removed when empty.
@@ -272,9 +275,10 @@ for its optional narrow-screen phone layout.
 
 Each patched file has a baseline record under `/var/lib/clp-addons` via
 `lib/baseline.ts` storing its unmarked text, SHA-256, path, and owning package
-version: `cloudpanel` for panel files, or `dpkg-query -S` for
-`global_settings`. If a file's unmarked text still matches, repair patches it
-again and updates the recorded version.
+version: `cloudpanel` for panel files, or the package that owns
+`global_settings`: `nginx-common` when dpkg's file list for it names the file and
+no diversion does, otherwise what `dpkg-query -S` answers. If a file's unmarked
+text still matches, repair patches it again and updates the recorded version.
 
 A changed file is re-baselined and patched only when every condition holds:
 
@@ -469,6 +473,11 @@ Key layout patterns:
   runs this menu and the account's, and `busy` leaves both usable while a job
   has the page's other buttons switched off. At 400px and below the Root link in
   that row is its mark alone, which leaves the badge room from 345px up.
+- **A page that does not move sideways.** `app-ui.css` reserves the scrollbar's
+  room on every page and draws all scrollbars thin and in the theme's colours;
+  Panel Tweaks does the same on CloudPanel's pages. A tool window has no page
+  scrollbar and keeps no room for one. `main` and `.form-page` have the widths
+  of CloudPanel's content and of its new-site forms.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a
@@ -700,12 +709,15 @@ administrator who has opened only CloudPanel's pages lacks.
 - **A link out of Setup** carries `clp-setup=<step>`, or `enable:<step>` when it
   leads to the addon the step needs. The loader strips it and
   keeps the step in `sessionStorage` for that tab and path, so the bar back to
-  Setup survives CloudPanel's reload after a save and new tabs work too. On
+  Setup survives CloudPanel's reload after a save and new tabs work too. It also
+  stays on CloudPanel's pages below that path, such as a backup provider's form. On
   arrival it scrolls to and pulses the `#id` target, or on CloudPanel's pages the
   card holding the Custom Domain or Remote Backup field, or Account → Security's
   card; a missing target leaves only the bar. Back to Setup or close clears it.
   While Setup is off the guide shows no bar. The loader holds the bar's height
   as page padding from the first paint and the bar fades in, so nothing jumps.
+  CloudPanel pins its own footer to the bottom of its pages, over the bar, so
+  the loader hides that footer until the bar is closed.
 
 Both steps are saved together, in one `POST /addons/api/setup` with the second
 step's answer, so a reload or a closed tab in between has answered neither and

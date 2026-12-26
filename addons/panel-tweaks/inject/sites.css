@@ -1,9 +1,5 @@
 
-/* CloudPanel nests a second .container-fluid.container-limited-width inside
-   layout.html.twig's own wrapper on Sites, shaving 24px off the width, and
-   .sites-container adds 10px of top padding that pushes the heading below
-   Dashboard's. Drop both so Sites matches Dashboard and Addons. */
-body .container-limited-width > .container-limited-width { padding-left: 0; padding-right: 0; }
+/* 10px that push the heading below Dashboard's and Addons'. */
 body .sites-container { padding-top: 0; }
 
 /* The check a chosen column or option is marked with, as a mask painted in

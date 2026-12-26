@@ -119,7 +119,11 @@ describe("Git pages", () => {
 
   test("a site never deployed says what is left to do; one whose job record has expired is not called undeployed", () => {
     expect(siteView(site, "")).toContain("Add the deploy key below to your repository, then select Deploy now.");
-    expect(siteView({ ...site, publicKey: "" }, "")).toContain("Generate the deploy key below, add it to your repository, then select Deploy now.");
+    const keyless = siteView({ ...site, publicKey: "" }, "");
+    expect(keyless).toContain("Generate the deploy key below, add it to your repository, then select Deploy now.");
+    // Generating the key is the step to take, so Deploy now is not the solid button.
+    expect(keyless).toContain('<button class="btn" id="git-deploy"');
+    expect(siteView(site, "")).toContain('<button class="btn btn-primary" id="git-deploy"');
     expect(siteView(site, "")).toContain('id="git-deploy"');
     for (const state of ["queued", "running"]) {
       const first = siteView({ ...site, lastJob: { ...job, state } }, "");

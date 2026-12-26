@@ -872,8 +872,23 @@ export function installUnits(specs: AddonSpec[]): UnitChanges {
     cron,
     systemd: manager || reconcileChanged || newSites !== null || certificates !== null || firewall !== null || authWrites.some(Boolean),
   };
-  if (changes.systemd) run("systemctl", ["daemon-reload"]);
+  if (changes.systemd) {
+    const added = addedWatchers(changes);
+    // Before the reload: enabled after it, Ubuntu 24.04 and Debian 13 warn that every
+    // unit on the server changed on disk until the next one.
+    const enabled = added.length === 0 || tryRun("systemctl", ["enable", "--no-reload", ...added]).ok;
+    run("systemctl", ["daemon-reload"]);
+    if (!enabled) run("systemctl", ["enable", ...added]);
+  }
   return changes;
+}
+
+function addedWatchers(changes: UnitChanges): string[] {
+  return [
+    ...changes.newSites === "added" ? [NEW_SITES_PATH] : [],
+    ...changes.certificates === "added" ? [CERTIFICATES_PATH] : [],
+    ...changes.firewall === "added" ? [FIREWALL_PATH] : [],
+  ];
 }
 
 /**
@@ -886,18 +901,7 @@ export function installUnits(specs: AddonSpec[]): UnitChanges {
  * it serves is read per request.
  */
 export function applyToggleUnits(changes: UnitChanges): void {
-  if (changes.newSites === "added") {
-    run("systemctl", ["enable", NEW_SITES_PATH]);
-    run("systemctl", ["restart", NEW_SITES_PATH]);
-  }
-  if (changes.certificates === "added") {
-    run("systemctl", ["enable", CERTIFICATES_PATH]);
-    run("systemctl", ["restart", CERTIFICATES_PATH]);
-  }
-  if (changes.firewall === "added") {
-    run("systemctl", ["enable", FIREWALL_PATH]);
-    run("systemctl", ["restart", FIREWALL_PATH]);
-  }
+  for (const unit of addedWatchers(changes)) run("systemctl", ["restart", unit]);
 }
 
 /**
@@ -922,23 +926,15 @@ interface StartUnitsOptions {
 }
 
 export function startUnits(options: StartUnitsOptions = {}): void {
+  const watchers = [NEW_SITES_PATH, CERTIFICATES_PATH, FIREWALL_PATH].filter((path) => existsSync(`${SYSTEMD_DIR}/${path}`));
+  // In one call, as each one reloads systemd.
+  run("systemctl", ["enable", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers]);
   // Before the manager: without it every authenticated request fails closed.
-  run("systemctl", ["enable", AUTH_SOCKET_UNIT]);
   run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
-  run("systemctl", ["enable", AUTH_SERVICE_UNIT]);
   run("systemctl", ["restart", AUTH_SERVICE_UNIT]);
-  run("systemctl", ["enable", MANAGER_UNIT]);
   options.beforeManagerRestart?.();
   run("systemctl", ["restart", MANAGER_UNIT]);
-  run("systemctl", ["enable", RECONCILE_TIMER]);
-  run("systemctl", ["restart", RECONCILE_TIMER]);
-  run("systemctl", ["enable", RECONCILE_PATH]);
-  run("systemctl", ["restart", RECONCILE_PATH]);
-  for (const path of [NEW_SITES_PATH, CERTIFICATES_PATH, FIREWALL_PATH]) {
-    if (!existsSync(`${SYSTEMD_DIR}/${path}`)) continue;
-    run("systemctl", ["enable", path]);
-    run("systemctl", ["restart", path]);
-  }
+  for (const unit of [RECONCILE_TIMER, RECONCILE_PATH, ...watchers]) run("systemctl", ["restart", unit]);
   ensureTimerArmed(RECONCILE_TIMER);
 }
 

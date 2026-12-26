@@ -154,7 +154,7 @@ function panelHostContext(): { panelHost: string | null; connected: boolean } {
 export const DNS_SETUP: SetupStep[] = [
   {
     id: "dns-connection", title: "Connect DNS", href: `${PAGE}#dns-connection`,
-    why: "Connect Cloudflare or PowerDNS once so DNS can manage site records, wildcards and CloudPanel's own domain automatically. Skip it if you manage DNS elsewhere.",
+    why: "Lets DNS add and update records in Cloudflare or PowerDNS for you, for your sites and CloudPanel's own domain. Skip it to add them yourself.",
     check: () => connectionCheck(dnsState()),
   },
   {
