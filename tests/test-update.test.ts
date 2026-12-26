@@ -209,7 +209,6 @@ mock.module("../cli/release", () => ({
   fetchVerified: async (
     _release: unknown,
     names: string[] = [],
-    _onStep?: unknown,
     _onProgress?: unknown,
     options?: { quiet?: boolean; sums?: Map<string, string> },
   ) => {
@@ -458,7 +457,7 @@ test("a failed target-binary handoff rolls back without outgoing-process provisi
   handoffFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("Update to v1.3.0 failed: target handoff failed. Restored v1.2.3 (previous binary and manifest).");
+    await expect(cmdUpdate([])).rejects.toThrow("target handoff failed. Restored v1.2.3 (previous binary and manifest).");
   } finally {
     handoffFailure = false;
   }
@@ -529,7 +528,7 @@ test("a replacement that fails part-way rolls back as far as the handoff does", 
   manifestWriteFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("Update to v1.3.0 failed: manifest write failed. Restored v1.2.3 (previous binary and manifest).");
+    await expect(cmdUpdate([])).rejects.toThrow("manifest write failed. Restored v1.2.3 (previous binary and manifest).");
   } finally {
     manifestWriteFailure = false;
   }
@@ -869,7 +868,7 @@ test("a failed verification never writes the binary or starts a handoff", async 
   resolvedReleaseTag = "v1.3.0";
   verifyFailure = "provenance verification failed for clp-addons-linux-x64: forged signature";
   await expect(cmdUpdate([])).rejects.toThrow(
-    "Update to v1.3.0 failed: provenance verification failed for clp-addons-linux-x64: forged signature. Nothing was installed; v1.2.3 is still running.",
+    "provenance verification failed for clp-addons-linux-x64: forged signature. Nothing was installed; v1.2.3 is still running.",
   );
   expect(calls.some((call) => call.startsWith("link:"))).toBe(false);
   expect(calls).not.toContain(`writeAtomic:${CLI_BIN}`);
@@ -912,7 +911,7 @@ test("rollback message names what failed, confirms the old version is back, and 
     } catch (error) {
       message = error instanceof Error ? error.message : String(error);
     }
-    expect(message).toContain("Update to v1.3.0 failed: target handoff failed.");
+    expect(message).toContain("target handoff failed.");
     expect(message).toContain("Restored v1.2.3 (previous binary and manifest).");
     expect(message).toContain("Run 'clp-addons repair'");
     expect(message).toContain("journalctl -u clp-addons.service");

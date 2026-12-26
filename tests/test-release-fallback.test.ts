@@ -77,15 +77,15 @@ test("GitHub's 404 for a tag is an answer, not a reason to ask the Worker", asyn
 test("a GitHub download that fails comes from the Worker, checked against the same SHA256SUMS", async () => {
   const requests = serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : worker(url));
   const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`]]) };
-  const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], () => {}, () => {});
+  const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], () => {});
   expect(artifact!.bytes.equals(binary)).toBe(true);
   expect(requests).toEqual([`${GITHUB}/v2.2.0/SHA256SUMS`, `${GITHUB}/v2.2.0/clp-addons-linux-x64`, `${WORKER}/v2.2.0/clp-addons-linux-x64`]);
 
   serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : new Response("tampered"));
-  await expect(fetchVerified({ ...release }, ["clp-addons-linux-x64"], () => {}, () => {})).rejects.toThrow("checksum mismatch");
+  await expect(fetchVerified({ ...release }, ["clp-addons-linux-x64"], () => {})).rejects.toThrow("checksum mismatch");
 });
 
-test("once GitHub fails to answer, the rest of the update skips GitHub and warns once", async () => {
+test("once GitHub fails to answer, the rest of the update skips GitHub and says so once", async () => {
   const cp = Buffer.from('{"min":"2.5.4","max":"2.5.4"}\n');
   const cpSum = Bun.CryptoHasher.hash("sha256", cp, "hex");
   const binSum = Bun.CryptoHasher.hash("sha256", binary, "hex");
@@ -96,9 +96,9 @@ test("once GitHub fails to answer, the rest of the update skips GitHub and warns
     if (url.endsWith("/cloudpanel.json")) return new Response(cp);
     return new Response(binary);
   });
-  const warnings: string[] = [];
-  const origWarn = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args.join(" "));
+  const lines: string[] = [];
+  const origLog = console.log;
+  console.log = (...args: unknown[]) => lines.push(args.join(" "));
   try {
     const rel = {
       tag: "v2.2.0",
@@ -110,16 +110,16 @@ test("once GitHub fails to answer, the rest of the update skips GitHub and warns
     };
     const sums = new Map<string, string>();
     // First call triggers fallback on GitHub.
-    const [range] = await fetchVerified(rel, ["cloudpanel.json"], () => {}, () => {}, { quiet: true, sums });
+    const [range] = await fetchVerified(rel, ["cloudpanel.json"], () => {}, { quiet: true, sums });
     expect(range!.bytes.equals(cp)).toBe(true);
     // Second call on the same release must go straight to the Worker without touching GitHub.
-    const [bin] = await fetchVerified(rel, ["clp-addons-linux-x64"], () => {}, () => {}, { sums });
+    const [bin] = await fetchVerified(rel, ["clp-addons-linux-x64"], () => {}, { sums });
     expect(bin!.bytes.equals(binary)).toBe(true);
     expect(requests.filter((u) => u === `${GITHUB}/v2.2.0/clp-addons-linux-x64`)).toEqual([]);
     expect(requests).toContain(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
-    expect(warnings.filter((w) => w.includes("GitHub did not answer"))).toHaveLength(1);
+    expect(lines.filter((w) => w.includes("GitHub did not answer"))).toHaveLength(1);
   } finally {
-    console.warn = origWarn;
+    console.log = origLog;
   }
 });
 
@@ -127,7 +127,7 @@ test("fallback resolveRelease caches SHA256SUMS so fetchVerified never downloads
   const requests = serve((url) => url.startsWith(API) ? unreachable() : worker(url));
   const rel = await resolveRelease();
   const sums = new Map<string, string>();
-  const [bin] = await fetchVerified(rel, ["clp-addons-linux-x64"], () => {}, () => {}, { sums });
+  const [bin] = await fetchVerified(rel, ["clp-addons-linux-x64"], () => {}, { sums });
   expect(bin!.bytes.equals(binary)).toBe(true);
   expect(requests.filter((u) => u.endsWith("/SHA256SUMS"))).toHaveLength(1);
 });
@@ -141,7 +141,7 @@ test("a body that fails after HTTP 200 falls back, dropping the partial data", a
   const release = { tag: "v2.2.0", assets: new Map([["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`], ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`]]) };
   for (const onProgress of [undefined, () => {}]) {
     const requests = serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : broken()) : worker(url));
-    const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], () => {}, onProgress);
+    const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], onProgress);
     expect(artifact!.bytes.equals(binary)).toBe(true);
     expect(requests.at(-1)).toBe(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
   }

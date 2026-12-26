@@ -103,7 +103,7 @@ function managerJobOutcome(job: ManagerJobView | null, on: ReadonlySet<string> |
   const names = titleList(job.addons?.map((addon) => addon.title) ?? []);
   const heading = failed && job.addons?.length ? switchOutcomeHtml(job, describeJob(job), on, page) : failed
     ? `<p><strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}</p>`
-    : `<p><strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(names)}, but check this:</strong></p>`;
+    : `<p><strong>${job.kind === "update" ? "Updated" : `${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(names)}`}, but check this:</strong></p>`;
   if (!heading && !warnings.length) return "";
   return `<div class="${failed ? "alert" : "notice"}" id="job-failure" data-job="${esc(job.id)}">
   ${heading}

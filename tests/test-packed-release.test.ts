@@ -26,7 +26,7 @@ test("a gzipped binary downloads, verifies and becomes the file the manifest nam
   const asked = serve({ SHA256SUMS: SUMS, [`${NAME}.gz`]: new Uint8Array(packed) });
   const sums = new Map<string, string>();
   const rel = release("SHA256SUMS", NAME, `${NAME}.gz`);
-  const fetched = await fetchVerified(rel, [packedName(NAME)], () => {}, () => {}, { sums });
+  const fetched = await fetchVerified(rel, [packedName(NAME)], () => {}, { sums });
   const [binary] = unpackArtifacts(rel, fetched, [NAME], sums);
   expect(binary!.name).toBe(NAME);
   expect(binary!.bytes.equals(plain)).toBe(true);

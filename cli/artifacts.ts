@@ -180,22 +180,21 @@ export function installArtifacts(artifacts: FetchedArtifact[], tag: string): voi
  * it is the only process still able to act when the new one will not start,
  * fails part-way through provisioning, or leaves the services down.
  */
-export function rollbackUpdate(previousVersion: string, reason: string, targetVersion?: string): never {
-  const label = targetVersion ? `Update to v${targetVersion} failed` : "Update failed";
+export function rollbackUpdate(previousVersion: string, reason: string): never {
   // Started by the update or its timer, a repair of the new version waits for
   // this process's lock and would move state forward again under the old one.
   const stopped = tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
   if (!stopped.ok) log.warn(`${RECONCILE_SERVICE} could not be stopped: ${stopped.out}`);
   if (!restorePreviousArtifacts()) {
     fatal(
-      `${label}: ${reason}. No usable earlier binary was kept, so the updated binary is still installed. ` +
+      `${reason}. No usable earlier binary was kept, so the updated binary is still installed. ` +
       `Run 'clp-addons repair' and check 'systemctl status ${MANAGER_UNIT}'.`,
     );
   }
   const restart = tryRun("systemctl", ["restart", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT]);
   if (!restart.ok) log.err(`Could not restart background services: ${restart.out}`);
   fatal(
-    `${label}: ${reason}. Restored v${previousVersion} (previous binary and manifest). ` +
+    `${reason}. Restored v${previousVersion} (previous binary and manifest). ` +
     `Run 'clp-addons repair' to reconcile anything the update already wrote, and check 'journalctl -u ${MANAGER_UNIT}' for details.`,
   );
 }

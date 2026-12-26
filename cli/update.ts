@@ -210,18 +210,18 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
       preloadVerification(release, skipAttestation, undefined, verbose);
       const [range, fetched] = await Promise.all([
         release.assets.has(CLOUDPANEL_RANGE_ASSET)
-          ? fetchVerified(release, [CLOUDPANEL_RANGE_ASSET], step, progress, { quiet: true, sums, verbose })
+          ? fetchVerified(release, [CLOUDPANEL_RANGE_ASSET], progress, { quiet: true, sums, verbose })
           : Promise.resolve([] as FetchedArtifact[]),
-        fetchVerified(release, wanted, step, progress, { sums, verbose }),
+        fetchVerified(release, wanted, progress, { sums, verbose }),
       ]);
       warnPanelRange(release.tag, target, range);
-      if (!skipAttestation) progress?.("Checking release signature", false);
+      if (!skipAttestation) progress("Checking release signature", false);
       await verifyAttestation(release, [...range, ...fetched], skipAttestation, undefined, undefined, { verbose });
       step(`Installing ${release.tag}`);
       artifacts = unpackArtifacts(release, fetched, names, sums);
     } catch (error) {
       fatal(
-        `Update to ${release.tag} failed: ${errorMessage(error)}. ` +
+        `${errorMessage(error)}. ` +
         `Nothing was installed; v${current} is still running. Try again or run 'clp-addons update --verbose' for details.`,
       );
     }
@@ -262,7 +262,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
       }
       if (failure) {
         restoreNewsSince();
-        rollbackUpdate(current, failure, target);
+        rollbackUpdate(current, failure);
       }
       return;
     }

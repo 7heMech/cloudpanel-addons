@@ -23,19 +23,21 @@ export interface ResolvedRelease {
   assets: Map<string, string>;
 }
 
+interface ReleaseSums {
+  bytes: Buffer;
+  digests: Map<string, string>;
+}
+
 interface ReleaseSession {
   useFallback: boolean;
   warnedFallback: boolean;
-  sumsBytes?: Buffer;
-  /** Sums already fetched during fallbackRelease for this fresh ResolvedRelease. */
-  fallbackSums?: Map<string, string>;
+  sums?: Promise<ReleaseSums>;
   bundlesPromise?: Promise<{ bytes: Buffer } | { error: unknown }>;
   rootLoader?: () => Promise<TrustedRoot>;
   rootPromise?: Promise<{ root: TrustedRoot } | { error: string }>;
 }
 
 const sessions = new WeakMap<ResolvedRelease, ReleaseSession>();
-const sharedSums = new WeakMap<Map<string, string>, Promise<Map<string, string>>>();
 
 function sessionOf(rel: ResolvedRelease): ReleaseSession {
   let session = sessions.get(rel);
@@ -155,7 +157,7 @@ async function download(
       session.useFallback = true;
       if (!session.warnedFallback) {
         session.warnedFallback = true;
-        log.warn("GitHub did not answer; using clp.7he.dev instead");
+        log.step("GitHub did not answer; using clp.7he.dev instead");
       }
     } else {
       log.warn(`GitHub did not answer; downloading ${fallback}`);
@@ -215,7 +217,7 @@ async function fallbackRelease(
   requested: string | undefined,
   allowPrerelease: boolean,
   verbose = false,
-): Promise<{ release: GithubRelease; sumsBytes: Buffer; sums: Map<string, string> }> {
+): Promise<{ release: GithubRelease; sums: ReleaseSums }> {
   let tag = requested;
   if (!tag) {
     const response = await get(`${RELEASE_FALLBACK}/latest${allowPrerelease ? "?channel=prerelease" : ""}`);
@@ -228,11 +230,10 @@ async function fallbackRelease(
     download(`${RELEASE_FALLBACK}/${tag}/SHA256SUMS`, undefined, undefined, verbose),
     ...[BUNDLES_ASSET, SIGNATURE_ASSET].map(async (name) => (await get(`${RELEASE_FALLBACK}/${tag}/${name}`, "HEAD"))?.ok ? [name] : []),
   ]);
-  const sums = parseSums(sumsFile.bytes.toString("utf-8"));
-  const names = [...sums.keys()];
+  const digests = parseSums(sumsFile.bytes.toString("utf-8"));
+  const names = [...digests.keys()];
   return {
-    sumsBytes: sumsFile.bytes,
-    sums,
+    sums: { bytes: sumsFile.bytes, digests },
     release: {
       tag_name: tag,
       draft: false,
@@ -247,9 +248,9 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   if (requested === "latest") requested = undefined;
   if (requested && !VERSION_TAG_RE.test(requested)) fatal(`'${requested}' is not a release tag; expected something like v1.0.0`);
   let release = await githubRelease(requested, allowPrerelease);
-  let fallback: { release: GithubRelease; sumsBytes: Buffer; sums: Map<string, string> } | null = null;
+  let fallback: Awaited<ReturnType<typeof fallbackRelease>> | null = null;
   if (!release) {
-    log.warn("GitHub did not answer; using clp.7he.dev instead");
+    log.step("GitHub did not answer; using clp.7he.dev instead");
     fallback = await fallbackRelease(requested, allowPrerelease, verbose);
     release = fallback.release;
   }
@@ -268,8 +269,7 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
     const session = sessionOf(resolved);
     session.useFallback = true;
     session.warnedFallback = true;
-    session.sumsBytes = fallback.sumsBytes;
-    session.fallbackSums = fallback.sums;
+    session.sums = Promise.resolve(fallback.sums);
   }
   return resolved;
 }
@@ -293,45 +293,23 @@ export interface FetchedArtifact {
 export interface FetchVerifiedOptions {
   /** Skip download progress and verbose checksum output for small metadata files. */
   quiet?: boolean;
-  /** Parsed SHA256SUMS cache reused across calls for the same release. */
+  /** Filled with what SHA256SUMS lists. */
   sums?: Map<string, string>;
   /** Print per-file URLs and checksum details. */
   verbose?: boolean;
 }
 
-function fillSums(target: Map<string, string> | undefined, source: Map<string, string>): Map<string, string> {
-  if (!target) return source;
-  for (const [name, digest] of source) target.set(name, digest);
-  return target;
-}
-
-async function ensureSums(
-  rel: ResolvedRelease,
-  externalSums?: Map<string, string>,
-  verbose = false,
-): Promise<Map<string, string>> {
+/** SHA256SUMS, fetched once per release. */
+function releaseSums(rel: ResolvedRelease, verbose = false): Promise<ReleaseSums> {
   const session = sessionOf(rel);
-  if (session.fallbackSums) return fillSums(externalSums, session.fallbackSums);
-  if (externalSums && externalSums.size > 0) return externalSums;
-  if (externalSums) {
-    const existing = sharedSums.get(externalSums);
-    if (existing) return existing;
-  }
-  const url = rel.assets.get("SHA256SUMS");
-  if (!url) fatal(`release ${rel.tag} has no SHA256SUMS asset`);
-  const promise = download(url, undefined, session, verbose).then(({ bytes }) => {
-    session.sumsBytes = bytes;
-    return fillSums(externalSums, parseSums(bytes.toString("utf-8")));
-  });
-  if (externalSums) sharedSums.set(externalSums, promise);
-  return promise;
+  return session.sums ??= download(rel.assets.get("SHA256SUMS")!, undefined, session, verbose)
+    .then(({ bytes }) => ({ bytes, digests: parseSums(bytes.toString("utf-8")) }));
 }
 
 /** Downloads `names` in parallel with SHA256SUMS, hashes while streaming, and checks every byte against SHA256SUMS. */
 export async function fetchVerified(
   rel: ResolvedRelease,
   names: string[],
-  _onStep = log.step,
   onProgress: OnProgress = log.progress,
   options: FetchVerifiedOptions = {},
 ): Promise<FetchedArtifact[]> {
@@ -342,7 +320,7 @@ export async function fetchVerified(
     return { name, url };
   });
 
-  const sumsPromise = ensureSums(rel, options.sums, options.verbose);
+  const sumsTask = releaseSums(rel, options.verbose);
   const downloads = targets.map(async ({ name, url }) => {
     if (options.quiet) {
       const result = await download(url, undefined, session, options.verbose);
@@ -358,7 +336,8 @@ export async function fetchVerified(
     return { name, ...result };
   });
 
-  const [sums, files] = await Promise.all([sumsPromise, Promise.all(downloads)]);
+  const [{ digests: sums }, files] = await Promise.all([sumsTask, Promise.all(downloads)]);
+  for (const [name, digest] of sums) options.sums?.set(name, digest);
   const artifacts: FetchedArtifact[] = [];
   for (const file of files) {
     const expected = sums.get(file.name);
@@ -464,12 +443,7 @@ export async function verifyAttestation(
   if (!signatureUrl) fatal(unavailable);
   log.warn(`Could not check GitHub provenance (${unavailable}); checking the release signature instead`);
   const [sumsBytes, sigFile] = await Promise.all([
-    session.sumsBytes
-      ? Promise.resolve(session.sumsBytes)
-      : download(rel.assets.get("SHA256SUMS")!, undefined, session, options.verbose).then(({ bytes }) => {
-        session.sumsBytes = bytes;
-        return bytes;
-      }),
+    releaseSums(rel, options.verbose).then(({ bytes }) => bytes),
     download(signatureUrl, undefined, session, options.verbose),
   ]);
   const signature = sigFile.bytes.toString("utf-8");

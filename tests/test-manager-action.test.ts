@@ -911,6 +911,9 @@ describe("the manager index", () => {
     expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
     expect(await render(["instatic"], null, { job: { ...job, warnings: [] } })).not.toContain('id="job-failure"');
 
+    const updated = await render(["instatic"], null, { job: { ...job, kind: "update", addons: [], warnings: ["Nginx needs a look."] } });
+    expect(updated).toContain("<strong>Updated, but check this:</strong>");
+
     // Under a failure's reason too.
     const failed = await render(["instatic", "firewall"], null, { job: { ...job, state: "failed", error: "Nginx refused it",
       addons: [progress("firewall", "failed", { error: "Nginx refused it", enabled: true })], warnings: ["Port 8443 may still be closed"] } });

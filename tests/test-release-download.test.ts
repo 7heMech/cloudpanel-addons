@@ -40,12 +40,10 @@ async function download(gapsMs: number[], sized = true) {
     }, { highWaterMark: 0 });
     return new Response(body, sized ? { headers: { "content-length": String(bytes.length) } } : {});
   }) as unknown as typeof fetch;
-  const steps: string[] = [];
   const progress: string[] = [];
-  const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], (step) => steps.push(step),
+  const [artifact] = await fetchVerified({ ...release }, ["clp-addons-linux-x64"],
     (line, done) => progress.push(`${line}${done ? " (done)" : ""}`));
   expect(artifact!.bytes.equals(Buffer.from(bytes))).toBe(true);
-  expect(steps).toEqual([]);
   return progress;
 }
 
@@ -89,7 +87,7 @@ test("a small download formats progress in B or KB instead of 0.0 of 0.0 MB", as
       return new Response(bytes, { headers: { "content-length": String(bytes.length) } });
     }) as unknown as typeof fetch;
     const progress: string[] = [];
-    await fetchVerified(release, ["clp-addons-linux-x64"], () => {},
+    await fetchVerified({ ...release }, ["clp-addons-linux-x64"],
       (line, done) => progress.push(`${line}${done ? " (done)" : ""}`));
     expect(progress).toEqual(["Downloading v2.0.0", sized, expected]);
     expect(progress.some((line) => line.includes("0.0 of 0.0 MB"))).toBe(false);
@@ -113,16 +111,16 @@ test("sharing a checksum cache fetches SHA256SUMS once and quiet metadata skips 
     return new Response(binBytes, { headers: { "content-length": String(binBytes.length) } });
   }) as unknown as typeof fetch;
 
-  const steps: string[] = [];
   const progress: string[] = [];
   const sums = new Map<string, string>();
+  const shared = { ...release };
   const [range] = await fetchVerified(
-    release, ["cloudpanel.json"], (step) => steps.push(step),
+    shared, ["cloudpanel.json"],
     (line, done) => progress.push(`${line}${done ? " (done)" : ""}`),
     { quiet: true, sums },
   );
   const [binary] = await fetchVerified(
-    release, ["clp-addons-linux-x64"], (step) => steps.push(step),
+    shared, ["clp-addons-linux-x64"],
     (line, done) => progress.push(`${line}${done ? " (done)" : ""}`),
     { sums },
   );
@@ -134,7 +132,6 @@ test("sharing a checksum cache fetches SHA256SUMS once and quiet metadata skips 
     "https://example.invalid/cloudpanel.json",
     "https://example.invalid/bin",
   ]);
-  expect(steps).toEqual([]);
   expect(progress).toEqual([
     "Downloading v2.0.0",
     `Downloading v2.0.0 (${binBytes.length} B)`,
@@ -149,7 +146,7 @@ test("quiet metadata download still rejects a checksum mismatch", async () => {
   }) as unknown as typeof fetch;
 
   await expect(
-    fetchVerified(release, ["cloudpanel.json"], () => {}, () => {}, { quiet: true, sums: new Map() }),
+    fetchVerified({ ...release }, ["cloudpanel.json"], () => {}, { quiet: true, sums: new Map() }),
   ).rejects.toThrow("checksum mismatch for cloudpanel.json");
 });
 
@@ -278,8 +275,8 @@ test("parallel fetchVerified and preloadVerification start SHA256SUMS, range, bi
   const sums = new Map<string, string>();
   preloadVerification(rel, false, loadRoot);
   const [range, bin] = await Promise.all([
-    fetchVerified(rel, ["cloudpanel.json"], () => {}, () => {}, { quiet: true, sums }),
-    fetchVerified(rel, ["install.sh"], () => {}, () => {}, { sums }),
+    fetchVerified(rel, ["cloudpanel.json"], () => {}, { quiet: true, sums }),
+    fetchVerified(rel, ["install.sh"], () => {}, { sums }),
   ]);
   await verifyAttestation(rel, bin, false, loadRoot);
 
