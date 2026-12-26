@@ -3,14 +3,13 @@
 .update-page > .update-now + .card { border-radius: 0 0 4px 4px; }
 
 .update-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 20px 24px; }
-.update-head h2 { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 12px; margin: 0; font-size: 22px; font-weight: 600; line-height: 38px; white-space: nowrap; }
+.update-head h2 { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0; font-size: 22px; font-weight: 600; line-height: 38px; white-space: nowrap; }
 .update-from { color: var(--muted); font-weight: 400; }
-.update-to { display: flex; align-items: center; gap: 12px; }
+.update-to { display: flex; align-items: center; gap: 8px; }
 .update-arrow { flex: none; color: var(--muted); }
 .update-to .update-link { color: inherit; font-size: inherit; line-height: inherit; text-decoration: underline 1px var(--muted); text-underline-offset: 5px; }
 .update-state { color: var(--muted); font-size: 14px; font-weight: 400; }
 .update-state.is-ok { color: var(--ok); }
-:is(.update-name, .update-list h3) { display: flex; align-items: center; gap: 8px; }
 .update-do { display: flex; }
 .update-do .btn { white-space: nowrap; }
 .update-link { color: var(--muted); font-size: 14px; line-height: 22px; white-space: nowrap; }
@@ -22,7 +21,7 @@
 /* While it installs, there is nothing to press. */
 .update-now:has(.update-progress:not([hidden])) .update-do { display: none; }
 .update-progress { padding: 12px 24px; border-top: 1px solid var(--border); font-size: 14px; line-height: 22px; }
-.update-progress .step { display: flex; gap: 10px; margin: 0 90px 0 0; color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.update-progress .step { display: flex; gap: 10px; margin: 0 76px 0 0; color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .update-progress .step::before { content: ""; flex: none; box-sizing: border-box; width: 14px; height: 14px; margin-top: 4px; border: 2px solid var(--border); border-top-color: var(--text); border-radius: 50%; animation: update-runs .8s linear infinite; }
 @keyframes update-runs { to { transform: rotate(1turn); } }
 .update-progress summary { position: absolute; top: 12px; right: 24px; color: var(--muted); cursor: pointer; }
@@ -37,10 +36,10 @@
 .update-list { margin: 0; padding: 0; list-style: none; }
 .update-list > li { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 2px 24px; padding: 12px 24px; line-height: 22px; }
 .update-list > li + li { border-top: 1px solid var(--row-border); }
-.update-list h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
+.update-list h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
 .update-list p { margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
 .update-new { padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; color: var(--info); font-size: 11px; font-weight: 500; line-height: 16px; }
-.is-urgent { color: var(--warn); }
+.is-urgent, .update-to:has(.is-urgent) .update-link { color: var(--warn); }
 
 @media (max-width: 900px) { .update-list > li { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 575px) {
@@ -52,17 +51,13 @@
   .update-head:has(.btn) { flex-wrap: nowrap; gap: 12px; }
   .update-do .btn { padding: 8px 14px; }
   .update-state { line-height: 24px; }
+  /* Both versions and Urgent do not fit beside the button. */
+  .update-head h2:has(.is-urgent) :is(.update-from, .update-arrow) { display: none; }
   /* On the version's line, not between it and the name. */
   .update-head:not(:has(.btn)) { align-items: last baseline; }
 }
-/* Urgent has no room beside the button, so it goes above it. */
-@media (max-width: 389px) {
-  .update-head:has(.is-urgent) { align-items: flex-end; }
-  .update-head:has(.is-urgent) h2 { min-width: 0; }
-  .update-name:has(.is-urgent) { margin-bottom: 6px; }
-}
 @media (max-width: 350px) {
-  .update-head h2, .update-to { column-gap: 8px; font-size: 17px; }
+  .update-head h2 { font-size: 17px; }
   .update-name { font-size: 15px; }
   .update-head:has(.btn) { gap: 8px; }
   .update-do .btn { padding: 8px 10px; }
