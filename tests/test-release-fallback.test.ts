@@ -165,7 +165,7 @@ test("a GitHub that never begins to answer is given up on after five seconds", a
 
 test("from the Worker, a release without the packed binary or a range still installs, and an unknown tag is named", async () => {
   const only = SUMS.split("\n")[0]!;
-  const requests = serve((url) => url.startsWith(API) ? unreachable() : url.endsWith("SHA256SUMS") ? new Response(only) : /x64$/.test(url) ? new Response(binary) : new Response("", { status: 404 }));
+  const requests = serve((url) => url.startsWith(API) ? unreachable() : url.endsWith("SHA256SUMS") ? new Response(only) : url.endsWith(CLI_ARTIFACT) ? new Response(binary) : new Response("", { status: 404 }));
   const { artifacts, range } = await fetchRelease(await resolveRelease("v2.0.0"), [CLI_ARTIFACT], { skipAttestation: true, onProgress: () => {} });
   expect(artifacts[0]!.bytes.equals(binary)).toBe(true);
   expect(range).toBeNull();
