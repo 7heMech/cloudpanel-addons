@@ -67,6 +67,8 @@ export interface PanelTweaks {
   actionMenu: boolean;
   /** CloudPanel's own header and dashboard, made to fit a narrow screen. */
   panelMobile: boolean;
+  /** Mark Dashboard or Sites in CloudPanel's header while the reader is on it. */
+  currentPage: boolean;
   /** The measured-size column, and the sweep that fills it. */
   diskUsage: boolean;
   /** Offer a Let's Encrypt certificate after creating any native site. */
@@ -81,6 +83,7 @@ export const DEFAULT_TWEAKS: PanelTweaks = {
   sitesMobile: true,
   actionMenu: true,
   panelMobile: true,
+  currentPage: true,
   // Off until asked for: it is the only tweak that reads the whole disk.
   diskUsage: false,
   autoSsl: false,
@@ -96,7 +99,7 @@ export const DEFAULT_TWEAKS: PanelTweaks = {
  * completion scripts are present.
  */
 const TEMPLATE_TWEAK_KEYS: (keyof PanelTweaks)[] =
-  ["deviceTheme", "sitesTable", "sitesMobile", "actionMenu", "panelMobile", "autoSsl", "branding"];
+  ["deviceTheme", "sitesTable", "sitesMobile", "actionMenu", "panelMobile", "currentPage", "autoSsl", "branding"];
 
 const TWEAK_KEYS = Object.keys(DEFAULT_TWEAKS) as (keyof PanelTweaks)[];
 

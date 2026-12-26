@@ -767,6 +767,12 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(checked).toMatch(/data-domain="new.test" onclick="connectMainwp\(this\)">Connect</);
   expect(checked).toContain("Connect all unconnected (1)");
   expect(checked).toContain('aria-label="Select manual.test" disabled>');
+  // Ticking sites only connects them, so it goes once none is left to connect.
+  chosen.sites["new.test"]!.status = "connected";
+  const all = page(sites, chosen);
+  expect(all).not.toContain('id="select-all"');
+  expect(all).not.toContain("Connect all unconnected");
+  chosen.sites["new.test"]!.status = "not-connected";
   // With both policies on, the only switches are theirs, WP-Cron's and CloudPanel's pages' three, and every row keeps its action.
   chosen.enabled = true;
   const on = page(sites, chosen, true);
