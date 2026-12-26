@@ -1,4 +1,6 @@
 
+/* The title starts where the logo and the navigation do. */
+@media (max-width: 760px) { body .sites-container > .page-header { padding-inline-start: 8px; } }
 @media (max-width: 1100px) {
   .clp-tweaks-scroll { overflow-x: visible; }
   table.table-sites, table.table-sites tbody { display: block; }
