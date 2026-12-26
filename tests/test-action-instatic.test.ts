@@ -258,6 +258,24 @@ describe("version awareness", () => {
     expect(html.match(/>Running</g)?.length).toBe(1);
     expect(dashboardView([], live("0.0.18"), [job("broken.example.com", "failed")])).toInclude(">Creation failed<");
   });
+
+  test("puts Log beside the badge and the step or reason below it, in short words", () => {
+    const job = (domain: string, over: Partial<InstaticJobView>): InstaticJobView => ({
+      id: `job-${domain}`, domain, port: 39_010, tag: "0.0.19", tls: true, state: "running",
+      step: "", createdAt: "2026-07-24T10:00:00Z", ...over,
+    });
+    const html = dashboardView([instance("0.0.18")], live("0.0.18"), [
+      job("new.example.com", { step: "pulling ghcr.io/corebunch/instatic:0.0.19" }),
+      job("next.example.com", { step: "starting instatic-next.example.com on 127.0.0.1:39011" }),
+      job("broken.example.com", { state: "failed", error: "health check failed for broken.example.com" }),
+      job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
+      job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
+    ]);
+    expect(html).toMatch(/>Creating<\/span> <a href="[^"]+job-new\.example\.com">Log<\/a><div class="hint state-reason">downloading 0\.0\.19<\/div>/);
+    expect(html).toInclude(">starting the site<");
+    expect(html).toMatch(/>Creation failed<\/span> <a [^>]+>Log<\/a><div class="hint state-reason">health check failed<\/div>/);
+    expect(html).toMatch(/jobs\/s">Snapshot log<\/a> <a href="[^"]+jobs\/u">Update log<\/a><div class="hint tone-bad">Snapshot failed</);
+  });
 });
 
 // make_snapshot used to prune its own output directory to the five newest

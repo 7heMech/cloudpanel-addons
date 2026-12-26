@@ -49,6 +49,23 @@ export function pendingCreations(jobs: InstaticJobView[], instances: InstanceVie
 }
 
 const RUNNING_LABELS = { create: "Creating", update: "Updating", snapshot: "Taking snapshot", delete: "Deleting" };
+const RUNNING_STEPS: [RegExp, string][] = [
+  [/^pulling \S+:(\S+)$/, "downloading $1"],
+  [/^starting \S+ on \S+$/, "starting the site"],
+  [/^creating CloudPanel reverse-proxy site/, "creating the CloudPanel site"],
+];
+
+/** A job's step or error for its site's own row, without the image, container and site names. */
+function rowText(text: string, domain: string): string {
+  return RUNNING_STEPS.reduce((line, [from, to]) => line.replace(from, to), text.replace(` for ${domain}`, ""));
+}
+
+/** The badge with its logs beside it, and below them what the job is doing or why it failed. */
+function stateHtml(badge: string, logs: { job: InstaticJobView; label?: string }[], lines: string): string {
+  const links = logs.map(({ job, label }) => ` <a href="${BASE}/jobs/${esc(job.id)}">${label ?? "Log"}</a>`).join("");
+  return badge + links + lines;
+}
+
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };
 
 /** How a site's Instatic sends mail through this server's Postfix, and so through SMTP Relay. */
@@ -87,9 +104,10 @@ export function dashboardView(
   ${canWrite ? '<td class="site-select"></td>' : ""}
   <td class="site-cell wide-cell"><a href="${BASE}/jobs/${esc(job.id)}">${esc(job.domain)}</a></td>
   <td data-label="Version"><span class="badge">${esc(job.tag)}</span></td>
-  <td data-label="State">${job.state === "failed"
-    ? `<span class="badge state-failed">Creation failed</span><div class="hint"><a href="${BASE}/jobs/${esc(job.id)}">Log</a></div>`
-    : `<span class="badge state-running">${RUNNING_LABELS.create}</span><div class="hint">${esc(job.step)} · <a href="${BASE}/jobs/${esc(job.id)}">Log</a></div>`}</td>
+  <td data-label="State">${stateHtml(job.state === "failed"
+    ? `<span class="badge state-failed">Creation failed</span>`
+    : `<span class="badge state-running">${RUNNING_LABELS.create}</span>`, [{ job }],
+    `<div class="hint state-reason">${esc(rowText(job.state === "failed" ? job.error ?? "" : job.step, job.domain))}</div>`)}</td>
   <td class="action-cell"></td>
 </tr>`).join("\n");
 
@@ -105,10 +123,12 @@ export function dashboardView(
       // A failed update leaves the instance on its old version.
       const version = newestVersions.get(i.domain);
       const failedUpdate = version?.kind === "update" && version.state === "failed" && version.tag !== i.tag ? version : null;
-      const failures = [
-        failedArchive && `${failedArchive.kind === "delete" ? "Delete" : "Snapshot"} failed`,
-        failedUpdate && `Update to ${esc(failedUpdate.tag)} failed`,
-      ].flatMap((text, n) => text ? [`<div class="hint tone-bad">${text} · <a href="${BASE}/jobs/${esc((n ? failedUpdate : failedArchive)!.id)}">Log</a></div>`] : []).join("");
+      const failed = [
+        ...failedArchive ? [{ job: failedArchive, what: failedArchive.kind === "delete" ? "Delete" : "Snapshot", text: "" }] : [],
+        ...failedUpdate ? [{ job: failedUpdate, what: "Update", text: ` to ${failedUpdate.tag}` }] : [],
+      ];
+      const failures = failed.map(({ what, text }) => `<div class="hint tone-bad">${what}${esc(text)} failed</div>`).join("");
+      const failureLogs = failed.map(({ job, what }) => ({ job, label: failed.length > 1 ? `${what} log` : "Log" }));
       const update = !canWrite || running ? ""
         : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
         : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
@@ -144,16 +164,17 @@ export function dashboardView(
       const noMail = i.mail === false && !missing;
       const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
-        ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span><div class="hint">${esc(running.step)} · <a href="${BASE}/jobs/${esc(running.id)}">Log</a></div>`
+        ? stateHtml(`<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span>`, [{ job: running }],
+          `<div class="hint">${esc(rowText(running.step, i.domain))}</div>`)
         : missing
-          ? `<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>${failures}`
-          : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>${failures}${mailLine}`;
+          ? stateHtml(`<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>`, failureLogs, failures)
+          : stateHtml(`<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>`, failureLogs, failures + mailLine);
       const tone = missing || failures ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", noMail ? "no-mail" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
       return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
   ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || running ? " disabled" : ""}></td>` : ""}
   <td class="site-cell">${esc(i.domain)}</td>
-  <td data-label="Version"><div class="version-badges"><span class="badge">${esc(i.tag)}</span>${behind ? `<span class="badge tone-warn">${esc(latest)} available</span>` : ""}</div></td>
+  <td data-label="Version"><span class="badge">${esc(i.tag)}</span>${behind ? ` <span class="badge tone-warn">${esc(latest)} available</span>` : ""}</td>
   <td data-label="State">${state}</td>
   <td class="action-cell wide-cell"><div class="instatic-row-actions">${update}<details id="instance-actions-${esc(i.domain)}" class="row-actions"><summary>${canWrite ? "Manage" : "View"}</summary><div class="actions">
     ${actions}

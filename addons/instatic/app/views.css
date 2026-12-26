@@ -1,7 +1,10 @@
 @import "../../../lib/assets/job.css";
 @import "../../../lib/assets/fleet-row-selection.css";
 
-.version-badges { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.instatic-table td[data-label] > :is(.badge, a):has(+ :is(.badge, a)) { margin-right: 4px; }
+.instatic-table td[data-label] > a { font-size: 14px; }
+.state-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.state-reason:empty { display: none; }
 .instatic-table .hint.tone-bad { color: var(--bad); }
 .btn-update { border-color: var(--warn); color: var(--warn); }
 .instatic-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
