@@ -13,6 +13,15 @@ export function sha256(s: string | Uint8Array): string {
   return createHash("sha256").update(s).digest("hex");
 }
 
+const digests = new WeakMap<Uint8Array, string>();
+
+/** `sha256` of bytes that several checks read and nothing writes to, hashed once. */
+export function digestOf(bytes: Uint8Array): string {
+  let digest = digests.get(bytes);
+  if (digest === undefined) digests.set(bytes, digest = sha256(bytes));
+  return digest;
+}
+
 export class NginxReadError extends Error {}
 
 /** Null only when the path does not exist; any other failure must not look like an absent file. */

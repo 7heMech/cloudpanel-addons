@@ -19,6 +19,7 @@ const ALLOWED_TRIM_BLOCKER = "bun:ffi.dlopen";
 // serialize, a value named `report` tagging process-report), even though the
 // removed feature is unused.
 const ALLOWED_REMOVED_FALSE_POSITIVES = new Set([
+  "s3@cli/provision.ts",
   "s3@cli/release.ts",
   "brotli@addons/wp-tools/plugin-zip.ts",
   "bun-info@manager/server.ts",

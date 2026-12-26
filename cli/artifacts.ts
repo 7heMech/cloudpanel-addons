@@ -1,5 +1,5 @@
 import { writeFileAtomic } from "../lib/atomic-write";
-import { sha256 } from "../lib/baseline";
+import { digestOf, sha256 } from "../lib/baseline";
 import {
   ARTIFACT_MANIFEST_PATH, AUTH_SERVICE_UNIT, AUTH_SOCKET_UNIT, CLI_ARTIFACT, CLI_BIN, LIBEXEC_DIR,
   MANAGER_UNIT, RECONCILE_SERVICE,
@@ -72,7 +72,7 @@ export function currentArtifactsMatch(tag: string): boolean {
 
 function writeArtifactManifest(tag: string, artifacts: FetchedArtifact[]): void {
   const checksums: Record<string, string> = {};
-  for (const name of artifactPaths().keys()) checksums[name] = sha256(artifact(artifacts, name));
+  for (const name of artifactPaths().keys()) checksums[name] = digestOf(artifact(artifacts, name));
   writeFileAtomic(ARTIFACT_MANIFEST_PATH, JSON.stringify({ version: 1, tag, artifacts: checksums }) + "\n", { mode: 0o600, createParent: true });
   tryRun("chown", ["root:root", ARTIFACT_MANIFEST_PATH]);
 }
@@ -163,22 +163,22 @@ export function installArtifacts(artifacts: FetchedArtifact[], tag: string): voi
  * it is the only process still able to act when the new one will not start,
  * fails part-way through provisioning, or leaves the services down.
  */
-export function rollbackUpdate(previousVersion: string, reason: string): never {
-  log.err(`the updated binary failed: ${reason}`);
+export function rollbackUpdate(previousVersion: string, target: string, reason: string): never {
+  const failed = `v${target} could not be installed: ${reason.trim().replace(/\.$/, "")}.`;
+  log.step(`Putting v${previousVersion} back`);
   // Started by the update or its timer, a repair of the new version waits for
   // this process's lock and would move state forward again under the old one.
   const stopped = tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
   if (!stopped.ok) log.warn(`${RECONCILE_SERVICE} could not be stopped: ${stopped.out}`);
   if (!restorePreviousArtifacts()) {
     fatal(
-      `no usable earlier binary was kept, so the box is still running the update; ` +
-      `run 'clp-addons repair' and check 'systemctl status ${MANAGER_UNIT}'`,
+      `${failed} There is no usable copy of v${previousVersion} to put back, so this server is still on v${target}. ` +
+      `Run clp-addons repair on the server and check systemctl status ${MANAGER_UNIT}`,
     );
   }
   const restart = tryRun("systemctl", ["restart", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT]);
-  if (!restart.ok) log.err(`the background services did not restart: ${restart.out}`);
   fatal(
-    `rolled the binary and its manifest back; the box is running clp-addons ${previousVersion}. ` +
-    `Run 'clp-addons repair' to reconcile anything the update had already written`,
+    `${failed} v${previousVersion} is back${restart.ok ? "" : `, but its services did not restart (${restart.out})`}. ` +
+    `Run clp-addons repair on the server to undo what the update already changed, then try again`,
   );
 }

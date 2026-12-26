@@ -927,15 +927,37 @@ interface StartUnitsOptions {
 
 export function startUnits(options: StartUnitsOptions = {}): void {
   const watchers = [NEW_SITES_PATH, CERTIFICATES_PATH, FIREWALL_PATH].filter((path) => existsSync(`${SYSTEMD_DIR}/${path}`));
-  // In one call, as each one reloads systemd.
-  run("systemctl", ["enable", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers]);
-  // Before the manager: without it every authenticated request fails closed.
-  run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
-  run("systemctl", ["restart", AUTH_SERVICE_UNIT]);
+  const units = [AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers];
+  // Enabling reloads all of systemd even when nothing changes, so only then.
+  const states = tryRun("systemctl", ["is-enabled", ...units]).out.split("\n");
+  if (states.length !== units.length || states.some((state) => state.trim() !== "enabled")) run("systemctl", ["enable", ...units]);
   options.beforeManagerRestart?.();
-  run("systemctl", ["restart", MANAGER_UNIT]);
-  for (const unit of [RECONCILE_TIMER, RECONCILE_PATH, ...watchers]) run("systemctl", ["restart", unit]);
+  // In one call, which systemd orders by the units' own After=: the socket
+  // comes before the manager, whose requests all fail closed without it.
+  run("systemctl", ["restart", ...units]);
   ensureTimerArmed(RECONCILE_TIMER);
+}
+
+/**
+ * The manager's unit state once it answers on its socket: systemd calls it
+ * active before its first line has run, so one that dies on it would pass.
+ */
+export async function managerState(waitMs = 10_000): Promise<string> {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const state = unitActive(MANAGER_UNIT);
+    if (state !== "active") return state;
+    try {
+      await fetch("http://localhost/health", { unix: SOCKET_PATH, redirect: "manual", signal: AbortSignal.timeout(2_000) });
+      return state;
+    } catch {
+      if (Date.now() >= until) {
+        log.warn(`The Addons page does not answer yet; check systemctl status ${MANAGER_UNIT} if it stays away`);
+        return state;
+      }
+      await Bun.sleep(20);
+    }
+  }
 }
 
 export function stopUnits(): void {
