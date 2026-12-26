@@ -29,7 +29,9 @@ selected" or "Turn off selected" switch them through one bulk route and one
 the fleet can go into maintenance without the global switch; turning sites on
 asks first, with their names. From six sites a search and filters (in
 maintenance, live, not covered, and the site type) sit above the table, whose
-headings sort. Every fleet change answers
+headings sort. On a phone a site's status and its switch share one line,
+and only the switch keeps its label, since it is the site's own setting and can
+differ from the status. Every fleet change answers
 with the redrawn fleet, which the page repaints.
 
 Above the table one card holds the global override, the page's main control: a

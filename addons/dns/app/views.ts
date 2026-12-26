@@ -60,11 +60,12 @@ function recordSummary(profile: Profile): string {
   return profile.records.length ? `${plural(profile.records.length, "record")}<span class="hint">${esc(types)}</span>` : '<span class="hint">No records</span>';
 }
 
-function mailOptionsSummary(profile: Profile, mailcowLinked: boolean): string {
-  if (!profile.mailcow) return '<span class="tone-muted">—</span>';
+/** A Mail profile that sets its domains up in Mailcow says so with its records. */
+function mailcowLine(profile: Profile, mailcowLinked: boolean): string {
+  if (!profile.mailcow) return "";
   return mailcowLinked
-    ? '<span class="badge tone-ok">Mailcow</span>'
-    : '<span class="badge tone-warn">Mailcow unlinked</span>';
+    ? '<span class="hint">Also sets up each domain in Mailcow</span>'
+    : '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>';
 }
 
 function httpProfileRow(profile: DnsState["profiles"][number]): string {
@@ -82,8 +83,7 @@ function httpProfileRow(profile: DnsState["profiles"][number]): string {
 function mailProfileRow(profile: DnsState["profiles"][number], mailcowLinked: boolean): string {
   return `<tr data-profile="${esc(profile.id)}" data-role="mail">
     <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}</td>
-    <td data-label="Options" class="wide-cell">${mailOptionsSummary(profile, mailcowLinked)}</td>
+    <td data-label="Records">${recordSummary(profile)}${mailcowLine(profile, mailcowLinked)}</td>
     <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'mail')">Edit</button>
@@ -304,16 +304,9 @@ function syncModeCard(state: DnsState): string {
 
 function serverAddressesCard(state: DnsState): string {
   const { server } = state;
-  const serverOverridden = Boolean(server.ipv4 || server.ipv6 || (!server.detected.ipv4 && !server.detected.ipv6));
-  const serverSummary = [server.ipv4 || server.detected.ipv4, server.ipv6 || server.detected.ipv6].filter(Boolean).join(" · ") || "Not detected";
-  return `<div class="card" id="dns-server">
-    <details class="disclosure" id="dns-server-disclosure"${serverOverridden ? " open" : ""}>
-      <summary><div><span class="summary-title">Server addresses</span><span class="hint">${esc(serverSummary)}</span></div></summary>
-      <div class="dns-setting-row dns-disclosure-row"><div class="dns-setting-main">
-        ${address(server.ipv4, server.detected.ipv4, "{ipv4}")}<br>${address(server.ipv6, server.detected.ipv6, "{ipv6}")}
-      </div><div class="actions"><button class="btn" type="button" onclick="dnsEditServer()">Edit</button></div></div>
-    </details>
-  </div>`;
+  return `<div class="card split-card" id="dns-server"><div class="dns-setting-main"><h2>Server addresses</h2>
+      ${address(server.ipv4, server.detected.ipv4, "{ipv4}")}<br>${address(server.ipv6, server.detected.ipv6, "{ipv6}")}</div>
+      <button class="btn" type="button" onclick="dnsEditServer()">Edit</button></div>`;
 }
 
 /**
@@ -331,12 +324,10 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
       const extra = affected.length > 6 ? ` and ${affected.length - 6} more` : "";
       const singular = affected.length === 1;
       return `<div class="card dns-mailcow-connect dns-mailcow-warn-card" id="dns-mailcow">
-        <div class="dns-mailcow-head"><h2>Connect Mailcow</h2><span class="badge tone-warn">Mailcow unlinked</span></div>
-        <div class="notice dns-mailcow-alert" role="alert">
-          <strong>${esc(plural(affected.length, "domain"))} still ${singular ? "assigns" : "assign"} Mailcow as ${singular ? "its" : "their"} Mail role:</strong>
-          ${listed}${extra}. Sync for ${singular ? "this domain" : "these domains"} is paused until you reconnect Mailcow or switch ${singular ? "its" : "their"} Mail role.
-        </div>
-        <p class="hint">Reconnect Mailcow to resume adding domains, managing DKIM keys, and granting shared mailbox sender permissions. Existing DNS records and Mailcow domains were left untouched.</p>
+        <h2>Reconnect Mailcow</h2>
+        <p role="alert"><strong>${esc(plural(affected.length, "domain"))} still ${singular ? "assigns" : "assign"} Mailcow as ${singular ? "its" : "their"} Mail role:</strong>
+          ${listed}${extra}.</p>
+        <p class="hint">Sync for ${singular ? "this domain" : "these domains"} is paused until you reconnect Mailcow or change ${singular ? "its" : "their"} Mail role. Existing DNS records and Mailcow domains were left untouched.</p>
         <div class="actions">
           <button class="btn btn-primary" type="button" onclick="dnsEditMailcow()">Reconnect Mailcow</button>
         </div>
@@ -396,8 +387,7 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
     </div>
     <div class="card card-table">
       <div class="card-header">
-        <div><h2>Domains using Mailcow</h2>
-          <p class="hint">Sites and DNS-only domains whose Mail role uses Mailcow.</p></div>
+        <h2>Domains using Mailcow</h2>
         ${hasMailcowProfile ? "" : '<button class="btn" type="button" onclick="dnsEditProfile(\'\', \'mail\')">New Mail profile</button>'}
       </div>
       ${mailcowDomains.length
@@ -596,7 +586,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
       : " Zone-wide Cloudflare SSL/TLS, Always HTTPS, and WAF rules live in the Firewall addon."
     : "";
   const profilesPanel = `<div class="card card-table"><div class="card-header"><div><h2>HTTP profiles</h2>
-      <p class="hint">Web record templates for sites and DNS-only domains. A domain set to DNS-only uses none.${edgeHint}</p></div>
+      <p class="hint">The web records a domain gets. A domain set to DNS-only gets none.${edgeHint}</p></div>
       <div class="dns-profile-tools">
         <div class="dns-default-field"><label class="hint" for="dns-default-http">New sites HTTP</label>
           <select id="dns-default-http" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select></div>
@@ -610,7 +600,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
         <div class="dns-default-field"><label class="hint" for="dns-default-mail">New sites Mail</label>
           <select id="dns-default-mail" onchange="dnsSetDefault('mail', this)">${profileOptions(mailProfiles, state.defaultMailProfileId, MAIL_NONE)}</select></div>
         <button class="btn" type="button" onclick="dnsEditProfile('', 'mail')">New Mail profile</button></div></div>
-      ${mailRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th>Options</th><th class="numeric">Domains</th><th class="action-cell">Actions</th></tr></thead><tbody>${mailRows}</tbody></table></div>`
+      ${mailRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th class="numeric">Domains</th><th class="action-cell">Actions</th></tr></thead><tbody>${mailRows}</tbody></table></div>`
         : '<div class="empty">No Mail profiles yet. Create one from Google Workspace, DMARC, or your own record templates.</div>'}
     </div>`;
 
@@ -738,7 +728,7 @@ const DIALOGS = `
         ${field("dns-pdns-ttl", "Default TTL (seconds)", '<input id="dns-pdns-ttl" name="defaultTtl" type="number" min="60" max="86400" inputmode="numeric" value="300">', "Used for profile rows whose TTL is set to Auto.")}
       </div>
       <div class="dns-pdns-create-wrap">
-        <label class="dns-switch-row"><span class="switch"><input type="checkbox" id="dns-pdns-create" name="createZones" onchange="dnsSyncPowerDns()"><span></span></span><span><strong>Create missing zones</strong><span class="hint">Creates missing Native zones automatically using the nameservers below.</span></span></label>
+        <label class="dns-switch-row"><span class="switch"><input type="checkbox" id="dns-pdns-create" name="createZones" onchange="dnsSyncPowerDns()"><span></span></span><span><strong>Create missing zones</strong><span class="hint">As Native zones, with the nameservers below.</span></span></label>
         <div class="form-grid" id="dns-pdns-ns-field" hidden>
           ${field("dns-pdns-ns", "Nameservers", '<textarea id="dns-pdns-ns" name="nameservers" rows="2" placeholder="ns1.example.net&#10;ns2.example.net"></textarea>', "One nameserver hostname per line.", true)}
         </div>

@@ -11,8 +11,9 @@ Lite, Standard and Pro start at 3, 8 and 12 workers per site; adjust them for yo
 applications. Choose a default category for future sites in the Categories header.
 Existing sites stay where they are until you assign them.
 
-PHP's `memory_limit` and `upload_max_filesize` stay in CloudPanel's PHP Settings
-tab. Each site's Settings tab also shows its current worker category and limits.
+PHP's `memory_limit` and `upload_max_filesize` stay in CloudPanel, under PHP
+Settings in each site's Settings tab, which also shows the site's current worker
+category and limits.
 
 ## Memory
 
@@ -45,7 +46,7 @@ what the kernel kills first when memory runs out.
    This protection is independent of the profile and sizing switches.
 
 To turn sizing off, switch off **Size MySQL to this server** and **Cap Redis**.
-The card then says **Sizing off**; the saved profile can still be previewed.
+The budget then says that it only previews the saved profile's sizes.
 Each service returns to its own configured limits: Redis at once, MySQL at its
 next restart. The out-of-memory protection has its own switch.
 
