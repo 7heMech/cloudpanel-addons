@@ -958,12 +958,12 @@ export async function managerState(waitMs = 30_000): Promise<string> {
     const state = unitActive(MANAGER_UNIT);
     if (state !== "active") return state;
     try {
-      await fetch("http://localhost/health", { unix: SOCKET_PATH, redirect: "manual", signal: AbortSignal.timeout(2_000) });
-      return state;
-    } catch {
-      if (Date.now() >= until) return "running but does not answer";
-      await Bun.sleep(20);
-    }
+      // Without a session it sends to the login page, which is an answer too.
+      const { status } = await fetch("http://localhost/health", { unix: SOCKET_PATH, redirect: "manual", signal: AbortSignal.timeout(2_000) });
+      if (status < 500) return state;
+    } catch {}
+    if (Date.now() >= until) return "running but does not answer";
+    await Bun.sleep(20);
   }
 }
 

@@ -27,7 +27,6 @@ async function download(gapsMs: number[], sized = true) {
   setSystemTime(now);
   globalThis.fetch = (async (url: string) => {
     if (url.endsWith("SHA256SUMS")) return new Response(`${sum}  clp-addons-linux-x64\n`);
-    if (url.endsWith(".json")) return new Response("", { status: 404 });
     let index = 0;
     const body = new ReadableStream({
       pull(controller) {
@@ -39,7 +38,9 @@ async function download(gapsMs: number[], sized = true) {
     return new Response(body, sized ? { headers: { "content-length": String(bytes.length) } } : {});
   }) as unknown as typeof fetch;
   const progress: string[] = [];
-  const { artifacts: [artifact] } = await fetchRelease(release(), ["clp-addons-linux-x64"], {
+  const plain = release();
+  plain.assets.delete("cloudpanel.json");
+  const { artifacts: [artifact] } = await fetchRelease(plain, ["clp-addons-linux-x64"], {
     skipAttestation: true, onProgress: (line, done) => progress.push(`${line}${done ? " (done)" : ""}`),
   });
   expect(artifact!.bytes.equals(Buffer.from(bytes))).toBe(true);

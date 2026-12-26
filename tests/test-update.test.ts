@@ -66,6 +66,7 @@ function resetState(): void {
   verificationFailure = "";
   handoffReport = null;
   restartFails = false;
+  restoreFails = false;
   manifestWriteFailure = false;
   previousIsSecure = true;
   keepAsideFailure = false;
@@ -104,6 +105,7 @@ let verificationFailure = "";
 /** What the installed copy leaves for the outgoing process. */
 let handoffReport: { warnings: string[]; error?: string } | null = null;
 let restartFails = false;
+let restoreFails = false;
 
 mock.module("node:fs", () => ({
   ...nodeFs,
@@ -140,6 +142,7 @@ mock.module("node:fs", () => ({
     const source = String(from);
     const target = String(to);
     if (!tracked.has(source) && !tracked.has(target)) return originalRenameSync(from, to);
+    if (restoreFails && source.endsWith(".rollback")) throw new Error("disk full");
     calls.push(`rename:${source}->${target}`);
     present.delete(source);
     present.add(target);
@@ -840,6 +843,8 @@ test("a failed handoff says what stopped the new release, and hands its warnings
   expect(warnings).toEqual(["stager: not ready"]);
   restartFails = true;
   await expect(cmdUpdate([])).rejects.toThrow("v1.2.3 is back, but its services did not restart (unit not found).");
+  restoreFails = true;
+  await expect(cmdUpdate([])).rejects.toThrow("(clp-addons.service is failed). v1.2.3 could not be put back: disk full. Run clp-addons repair");
 });
 
 test("a release from before the report only says that its setup failed", async () => {

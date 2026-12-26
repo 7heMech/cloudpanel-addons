@@ -942,14 +942,15 @@ test("the manager counts as started only once it answers, and at once as failed 
       mock.module("./lib/paths.ts", () => ({ ...paths, SOCKET_PATH: process.env.SOCKET }));
       const { managerState } = await import("./cli/provision.ts");
       let answered = false;
-      setTimeout(() => Bun.serve({ unix: process.env.SOCKET, fetch() { answered = true; return new Response("", { status: 302, headers: { Location: "/login" } }); } }), 150);
+      setTimeout(() => Bun.serve({ unix: process.env.SOCKET, fetch() { answered = true; return new Response("", { status: Number(process.env.REPLY), headers: { Location: "/login" } }); } }), 150);
       const state = await managerState(Number(process.env.WAIT));
       console.log(JSON.stringify({ state, answered }));
       process.exit(0);`;
-    const state = (value: string, wait = "5000") => JSON.parse(probe(script, { PATH: `${root}:${process.env.PATH}`, SOCKET: join(root, "m.sock"), STATE: value, WAIT: wait }));
+    const state = (value: string, wait = "5000", reply = "302") => JSON.parse(probe(script, { PATH: `${root}:${process.env.PATH}`, SOCKET: join(root, `${reply}.sock`), STATE: value, WAIT: wait, REPLY: reply }));
     expect(state("active")).toEqual({ state: "active", answered: true });
     expect(state("failed")).toEqual({ state: "failed", answered: false });
     expect(state("active", "50")).toEqual({ state: "running but does not answer", answered: false });
+    expect(state("active", "600", "500")).toEqual({ state: "running but does not answer", answered: true });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -137,6 +137,12 @@ test("once GitHub did not answer, no later file asks it again, and that is said 
   }
 });
 
+test("a file GitHub lists that SHA256SUMS does not is refused, not skipped", async () => {
+  serve((url) => url.endsWith("SHA256SUMS") ? new Response(SUMS.split("\n")[0]!) : file(url));
+  await expect(fetchRelease(githubRelease(), [CLI_ARTIFACT], { skipAttestation: true, onProgress: () => {} }))
+    .rejects.toThrow("SHA256SUMS for v2.2.0 does not list cloudpanel.json");
+});
+
 test("without attestations on the Worker, the release signature decides", async () => {
   serve((url) => url.startsWith(API) ? unreachable()
     : url.endsWith("/attestations.jsonl") ? new Response("", { status: 404 })

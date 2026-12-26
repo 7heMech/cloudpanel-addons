@@ -276,8 +276,10 @@ export async function fetchRelease(
   keys?.catch(() => {});
 
   const sums = await readSums(rel);
-  // A release older than the packed binary or the range does not list them.
-  for (const name of [CLOUDPANEL_RANGE_ASSET, ...names.map(packedName)]) if (!sums.has(name)) rel.assets.delete(name);
+  // The Worker's list is a guess: a release older than the packed binary or the range has neither.
+  for (const name of [CLOUDPANEL_RANGE_ASSET, ...names.map(packedName)]) {
+    if (!sums.has(name) && rel.assets.get(name)?.startsWith(RELEASE_FALLBACK)) rel.assets.delete(name);
+  }
   startBinaries();
   const range = rel.assets.has(CLOUDPANEL_RANGE_ASSET) ? [CLOUDPANEL_RANGE_ASSET] : [];
   const fetched = await fetchVerified(rel, [...range, ...names.map(smallest)]);

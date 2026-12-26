@@ -1,5 +1,6 @@
 import { writeFileAtomic } from "../lib/atomic-write";
 import { digestOf, sha256 } from "../lib/baseline";
+import { errorMessage } from "../lib/errors";
 import {
   ARTIFACT_MANIFEST_PATH, AUTH_SERVICE_UNIT, AUTH_SOCKET_UNIT, CLI_ARTIFACT, CLI_BIN, LIBEXEC_DIR,
   MANAGER_UNIT, RECONCILE_SERVICE,
@@ -170,7 +171,13 @@ export function rollbackUpdate(previousVersion: string, target: string, reason: 
   // this process's lock and would move state forward again under the old one.
   const stopped = tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
   if (!stopped.ok) log.warn(`${RECONCILE_SERVICE} could not be stopped: ${stopped.out}`);
-  if (!restorePreviousArtifacts()) {
+  let restored = false;
+  try {
+    restored = restorePreviousArtifacts();
+  } catch (error) {
+    fatal(`${failed} v${previousVersion} could not be put back: ${errorMessage(error)}. Run clp-addons repair on the server and check systemctl status ${MANAGER_UNIT}`);
+  }
+  if (!restored) {
     fatal(
       `${failed} There is no usable copy of v${previousVersion} to put back, so this server is still on v${target}. ` +
       `Run clp-addons repair on the server and check systemctl status ${MANAGER_UNIT}`,
