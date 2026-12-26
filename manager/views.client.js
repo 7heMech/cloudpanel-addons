@@ -14,19 +14,16 @@ function managerJobCard(source, key, standalone) {
   card.className = 'card';
   card.setAttribute('data-manager-job-card', key);
   // Where the server puts a job no card claims: under the heading, above the cards.
-  const heading = CLP_ROOT.querySelector('.page-heading');
-  if (heading && heading.parentNode) heading.parentNode.insertBefore(card, heading.nextSibling);
-  else {
-    const parent = CLP_ROOT.querySelector('main') || CLP_ROOT.body || CLP_ROOT;
-    if (parent && typeof parent.appendChild === 'function') parent.appendChild(card);
-  }
+  const heading = CLP_ROOT.querySelector('.page-lead, .page-heading') || CLP_ROOT.querySelector('#clp-content h1');
+  heading.parentNode.insertBefore(card, heading.nextSibling);
   return card;
 }
 
 function describeManagerJob(job) {
   if (!job) return 'Working';
   if (job.kind === 'update') return 'Updating clp-addons';
-  return (job.kind === 'disable' ? 'Disabling ' : 'Enabling ') + (job.addon || 'an addon');
+  const count = (job.addons || []).length;
+  return (job.kind === 'disable' ? 'Disabling ' : 'Enabling ') + (job.addon || (count ? count + ' addons' : 'an addon'));
 }
 
 function showJob(title, card) {
@@ -39,7 +36,7 @@ function showJob(title, card) {
     status.setAttribute('aria-live', 'polite');
     status.innerHTML = '<div class="job-summary">' +
       '<strong id="job-title"></strong>' +
-      '<span class="badge state-queued" id="job-state">queued</span>' +
+      '<span class="badge state-queued" id="job-state">Queued</span>' +
       '</div>' +
       '<p class="step" id="job-step">Starting…</p>' +
       '<details class="job-log-details"><summary>Output</summary><pre id="job-log">(no output yet)</pre></details>';
@@ -50,7 +47,7 @@ function showJob(title, card) {
   if (heading && title) heading.textContent = title;
   const state = status.querySelector('#job-state');
   if (state) {
-    state.textContent = 'queued';
+    state.textContent = 'Queued';
     state.className = 'badge state-queued';
   }
   const step = status.querySelector('#job-step');
@@ -88,59 +85,42 @@ async function managerJobFinished(job) {
     location.reload();
     return;
   }
-  const shown = await repaintPage();
-  findAddons();
-  if (shown && job && job.state === 'done') {
-    notify((job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + (job.addon || 'the addon') + '.', 'ok');
-  } else if (shown && job) {
-    notify('Job failed: ' + (job.error || job.step), 'error');
+  const setup = CLP_ROOT.getElementById('setup-page-root');
+  // Setup draws itself anew, as its buttons are bound to a part of the page a repaint replaces.
+  const shown = await (setup
+    ? setupRefresh(null, true).then(function () {
+      // A failed job's card stays, with the log that says why.
+      if (job && job.state === 'done') CLP_ROOT.querySelectorAll('[data-manager-job-card]').forEach(function (card) { card.remove(); });
+      return true;
+    }, function (error) { notify(error.message, 'error'); return false; })
+    : repaintPage());
+  if (typeof addonsRepainted === 'function') (shown ? addonsRepainted : addonsNotRepainted)(job);
+  showBadge();
+  // What needs action or is left to do can depend on the addon too, which only the server knows.
+  clpGuide.refresh();
+  if (shown && job) reportManagerJob(job, Boolean(setup));
+}
+
+const listNames = (names) => new Intl.ListFormat('en').format(names);
+
+// The Addons page's own notice has the reasons and what to check, so a message
+// there only sends the eye to it, and only while it is out of view. In view it
+// is read out, as it comes with the rest of the page.
+function reportManagerJob(job, elsewhere) {
+  const names = listNames((job.addons || []).filter((addon) => addon.state === 'done').map((addon) => addon.title));
+  const notice = CLP_ROOT.getElementById('job-failure');
+  if (job.state !== 'done') {
+    if (notice && notice.getBoundingClientRect().bottom > 0) {
+      announce(Array.from(notice.querySelectorAll('p, li'), (part) => part.textContent).join(' '), true);
+      return;
+    }
+    notify(describeManagerJob(job) + ' failed' + (job.state === 'partial' ? ' in part. ' : '. ')
+      + (elsewhere || !notice ? job.error || job.step : 'See why at the top of the page.'), 'error');
+    return;
   }
-}
-
-function findAddons() {
-  const find = CLP_ROOT.getElementById('addon-find');
-  if (!find) return;
-  const words = find.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  let shown = 0;
-  CLP_ROOT.querySelectorAll('.addon-list').forEach(function (list) {
-    let matches = 0;
-    list.querySelectorAll('.addon-row').forEach(function (row) {
-      const text = (row.dataset.find || '').toLowerCase();
-      row.hidden = !words.every(function (word) { return text.indexOf(word) !== -1; });
-      if (!row.hidden) matches++;
-    });
-    list.hidden = matches === 0;
-    shown += matches;
-  });
-  const none = CLP_ROOT.getElementById('addon-none');
-  if (none) none.hidden = shown > 0;
-}
-
-function enableAddon(name, source) {
-  clearNotice();
-  startManagerJob('/api/addons/' + encodeURIComponent(name) + '/enable', 'Enabling ' + name, source, name);
-}
-
-// The same dialog every addon uses for an operator's decision, not the
-// browser's confirm(), which cannot be styled or carry a details list and reads
-// as the page having gone wrong.
-async function disableAddon(name, title, source) {
-  const accepted = await confirmAction({
-    // The name the card shows, not the slug the route takes: an operator
-    // reading "Disable instatic?" under a card headed "Instatic CMS" has to
-    // stop and match them up.
-    title: 'Disable ' + (title || name) + '?',
-    text: 'It stops appearing in CloudPanel and its pages stop answering.',
-    details: [
-      'Nothing it created is deleted: its data is kept and enabling it again returns the same instances.',
-      "Anything it injected into CloudPanel's own pages is removed.",
-    ],
-    confirmLabel: 'Disable',
-    danger: true,
-  });
-  if (!accepted) return;
-  clearNotice();
-  startManagerJob('/api/addons/' + encodeURIComponent(name) + '/disable', 'Disabling ' + name, source, name);
+  const done = names ? (job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + names + '.' : describeManagerJob(job) + ' finished.';
+  if (job.warnings && job.warnings.length) notify(done + ' See what to check ' + (elsewhere ? 'on the Addons page.' : 'at the top of the page.'), 'warn');
+  else notify(done, 'ok');
 }
 
 function updateNow(source) {
@@ -153,6 +133,7 @@ function dismissFailure(id) {
   try { localStorage.setItem('clp-addons-seen-job', id); } catch (e) {}
   const alertBox = document.getElementById('job-failure');
   if (alertBox) alertBox.remove();
+  if (typeof forgetFailed === 'function') forgetFailed();
 }
 
 (function () {
@@ -163,38 +144,56 @@ function dismissFailure(id) {
   if (seen === alertBox.getAttribute('data-job')) alertBox.remove();
 })();
 
-// New and Changed are for an addon nobody has opened since this release
-// marked it. Opening it from its row is the read, recorded on the server so
-// every administrator and device stops seeing it. Kept alive past the
-// navigation the click starts; a lost one only leaves the badge up.
-function readNews(event) {
-  const link = event.target instanceof Element ? event.target.closest('[data-news] a[href]') : null;
-  if (!link) return;
-  const name = link.closest('[data-manager-job-card]').getAttribute('data-manager-job-card');
-  fetch(CLP_BASE + '/api/addons/' + encodeURIComponent(name) + '/news-seen', {
-    method: 'POST', keepalive: true, headers: { 'X-CLP-Addons-CSRF': csrf() },
+// Notes are read by opening them, and a new addon without any by opening it
+// from here. Recorded on the server, so every administrator and device stops
+// seeing them. Kept alive past the navigation the click starts; a lost one
+// only leaves the badge up.
+function markNewsRead(items) {
+  const unread = items.filter((item) => item && item.hasAttribute('data-news'));
+  if (!unread.length) return;
+  fetch(CLP_BASE + '/api/addons/news-seen', {
+    method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
+    body: JSON.stringify({ addons: unread.map((item) => item.dataset.managerJobCard) }),
+  }).then((response) => {
+    if (!response.ok) return;
+    unread.forEach((item) => {
+      item.removeAttribute('data-news');
+      const closed = item.querySelector('[data-notes][aria-expanded="false"]');
+      if (closed && CLP_ROOT.activeElement === closed) item.querySelector('.addon-name a').focus({ preventScroll: true });
+      item.querySelectorAll('.addon-news, [data-notes][aria-expanded="false"]').forEach((badge) => badge.remove());
+    });
+    CLP_ROOT.querySelectorAll('[data-read-all]').forEach((all) => {
+      const group = all.closest('.addon-group');
+      if (group.querySelector('[data-news]')) return;
+      if (CLP_ROOT.activeElement === all) {
+        const title = group.querySelector('h2');
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
+      }
+      all.remove();
+    });
+    showBadge();
   }).catch(() => {});
 }
+
+function readNews(event) {
+  const link = event.target instanceof Element ? event.target.closest('[data-news] a[href]') : null;
+  const item = link && link.closest('[data-news]');
+  if (item && !item.querySelector('[data-notes]')) markNewsRead([item]);
+}
+
+// The badge after the list changed: notes light it only while an enabled
+// addon has unread ones. Our other pages
+// have no addons listed, which says nothing about the notes.
+function showBadge() {
+  if (!CLP_ROOT.querySelector('.addon-item')) return;
+  let saved = null;
+  try { saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null'); } catch (e) {}
+  if (saved && !CLP_ROOT.querySelector('.is-on[data-news]')) clpGuide.badge(Object.assign({}, saved, { news: false }));
+  else clpGuide.badge();
+}
 document.addEventListener('click', readNews);
+// The addon the update pop-up, or the Updates page, sent the administrator to.
+if (/^#addon-/.test(location.hash)) flashTarget();
 // A middle click opens it in a tab without a click event; a right click opens nothing.
 document.addEventListener('auxclick', (event) => { if (event.button === 1) readNews(event); });
-
-function readAllNews(button) {
-  button.disabled = true;
-  fetch(CLP_BASE + '/api/addons/news-seen', {
-    method: 'POST', headers: { 'X-CLP-Addons-CSRF': csrf() },
-  }).then((response) => {
-    if (!response.ok) throw new Error('not marked');
-    CLP_ROOT.querySelectorAll('[data-news]').forEach((row) => {
-      row.removeAttribute('data-news');
-      row.querySelectorAll('.addon-news, .addon-changed').forEach((node) => node.remove());
-    });
-    button.remove();
-    try {
-      const saved = JSON.parse(sessionStorage.getItem('clp-addons-badge') || 'null');
-      if (saved && window.clpGuide && typeof window.clpGuide.badge === 'function') {
-        window.clpGuide.badge({ actions: saved.actions, setup: saved.setup, news: false, user: saved.user });
-      }
-    } catch (e) {}
-  }).catch(() => { button.disabled = false; });
-}

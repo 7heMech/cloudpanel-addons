@@ -22,7 +22,7 @@ usage() {
   cat <<USAGE
 clp-addons installer
 
-  --addons=a,b          also enable these addons
+  --addons=a,b          also enable these addons (default: none)
   --version=vX.Y.Z      install a specific release (default: latest)
   --help
 USAGE
@@ -45,7 +45,7 @@ case "$(uname -m)" in
   aarch64|arm64) ARTIFACT="clp-addons-linux-arm64" ;;
   *)             die "unsupported architecture $(uname -m); releases are built for x86_64 and aarch64" ;;
 esac
-for command_name in curl sha256sum systemctl; do
+for command_name in curl gzip sha256sum systemctl; do
   command -v "$command_name" >/dev/null || die "required command not found: $command_name"
 done
 command -v clpctl >/dev/null || die "clpctl not found; this installer expects a CloudPanel host"
@@ -69,17 +69,30 @@ TMP=$(mktemp -d)
 cleanup() { rm -rf "$TMP" "${CLI_TARGET}.new"; }
 trap cleanup EXIT
 
+sum_of() { awk -v f="$1" '$2 == f || $2 == "*" f { print $1; exit }' "${TMP}/SHA256SUMS"; }
+check_sum() {
+  local expected
+  expected=$(sum_of "$1")
+  [[ -n $expected ]] || { warn "SHA256SUMS does not list $1"; return 1; }
+  [[ $(sha256sum "${TMP}/$1" | awk '{print $1}') == "$expected" ]] || { warn "checksum mismatch for $1"; return 1; }
+}
+
 # The checksum catches a broken download. Provenance protects updates, which
 # the installed binary verifies; it cannot protect this one, because a
 # substituted binary would come with a substituted install.sh.
 # Returns 1 when the source could not answer (unreachable, 403, 429, 5xx, a bad
 # download), and 2 when it answered with something else, such as a 404.
+# Takes the gzipped binary, under half the size, when the release lists one.
 fetch_from() {
-  local base=$1 expected
+  local base=$1 packed="${ARTIFACT}.gz"
   # A stalled source gives up after a minute below 1 KB/s.
   local limits=(--connect-timeout 20 --speed-limit 1024 --speed-time 60)
   local file rc code quiet
-  for file in SHA256SUMS "$ARTIFACT"; do
+  for file in SHA256SUMS binary; do
+    if [[ $file == binary ]]; then
+      file=$ARTIFACT
+      [[ -z $(sum_of "$packed") ]] || file=$packed
+    fi
     quiet=(--progress-bar)
     [[ $file != SHA256SUMS ]] || quiet=(-s)
     rc=0
@@ -88,9 +101,12 @@ fetch_from() {
     [[ $rc == 22 && $code != 403 && $code != 429 && $code != 5* ]] && return 2
     return 1
   done
-  expected=$(awk -v f="$ARTIFACT" '$2 == f || $2 == "*" f { print $1 }' "${TMP}/SHA256SUMS" | head -1)
-  [[ -n $expected ]] || { warn "SHA256SUMS does not list ${ARTIFACT}"; return 1; }
-  [[ $(sha256sum "${TMP}/${ARTIFACT}" | awk '{print $1}') == "$expected" ]] || { warn "checksum mismatch for ${ARTIFACT}"; return 1; }
+  if [[ $file == "$packed" ]]; then
+    check_sum "$packed" || return 1
+    gzip -dc "${TMP}/${packed}" > "${TMP}/${ARTIFACT}" || { warn "could not unpack ${packed}"; return 1; }
+    rm -f "${TMP}/${packed}"
+  fi
+  check_sum "$ARTIFACT"
 }
 
 step "downloading clp-addons ${VERSION}"
@@ -121,6 +137,14 @@ if [[ -x $CLI_TARGET ]]; then
     && [[ $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
     die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
   fi
+fi
+# The binary names the addons its release has, so a mistyped one stops here,
+# with nothing installed yet.
+if (( ${#ADDON_LIST[@]} )) && [[ $("$STAGED" --help 2>/dev/null || true) =~ $'\n''Addons: '([a-z0-9, -]+) ]]; then
+  known=${BASH_REMATCH[1]}
+  for addon in "${ADDON_LIST[@]}"; do
+    [[ $addon =~ ^[a-z0-9-]+$ && " ${known//,/} " == *" $addon "* ]] || die "unknown addon '$addon'; nothing was installed. Available: $known"
+  done
 fi
 mv -f "$STAGED" "$CLI_TARGET"
 "$CLI_TARGET" install "${ADDON_LIST[@]}" --local="$TMP"

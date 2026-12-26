@@ -1,10 +1,11 @@
 import { esc } from "../lib/app-http";
-import { SETUP_LEVELS, type SetupLevel } from "../lib/addon-definition";
-import { actionKey, firstRunHasItems, orderPathSteps, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
-import { SETUP_GUIDES } from "./setup-guides";
+import { actionKey, enableKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
+import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type GuideItem, type SetupGuide } from "./setup-guides";
+import { isDelegatableAddon } from "../lib/delegated-addons";
+import { commandsHtml } from "../lib/notices";
 import { CLI_VERSION } from "../lib/version";
 
-const MARK: Record<SetupItem["state"] | "here", string> = {
+const MARK: Record<GuideItem["state"] | "here", string> = {
   done: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="8" fill="var(--ok)"/><path d="M4.5 8.2l2.3 2.3 4.7-4.9" fill="none" stroke="var(--panel)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   todo: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>',
   here: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>',
@@ -15,20 +16,13 @@ const MARK: Record<SetupItem["state"] | "here", string> = {
 
 export const WARN_ICON = '<svg viewBox="0 0 16 16"><path d="M8 1.5l7 12.5H1z" fill="var(--warn)"/><path d="M8 6v3.6" stroke="var(--panel)" stroke-width="1.6" stroke-linecap="round"/><circle cx="8" cy="11.6" r=".9" fill="var(--panel)"/></svg>';
 const GO_UP = '<svg class="setup-go is-up" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10.5V1.8M2.6 5.2L6 1.8l3.4 3.4"/></svg>';
-const GO_OUT = '<svg class="setup-go is-out" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 9l6-6M4.2 3H9v4.8"/></svg>';
 
-const STATE_WORD: Record<SetupItem["state"], string> = {
+const STATE_WORD: Record<GuideItem["state"], string> = {
   done: "Done",
   todo: "Open",
   skipped: "Skipped",
   na: "Does not apply",
   blocked: "Waiting",
-};
-
-const PATH_INTRO: Record<SetupLevel, string> = {
-  domain: "An HTTPS hostname for CloudPanel. Passkeys and Cloudflare Access need one.",
-  secure: "Enable server hardening and automatic updates.",
-  sites: "Give new sites DNS, SSL, PHP limits, outgoing mail, and offsite backups.",
 };
 
 export interface InlineAction { url: string; body: Record<string, unknown>; label: string; doneMessage: string }
@@ -52,27 +46,22 @@ export const INLINE_ACTIONS: Record<string, InlineAction> = {
   },
 };
 
-export function setupSuggests(view: SetupView): boolean {
-  return view.steps.some((step) => step.state === "todo");
-}
-
-/** Whether the header chip shows: anything Action needed, or a step to do, unless this administrator hid them. */
+/** Whether anything leads this administrator to Setup: something Action needed, or an open step in a guide they started. */
 export function setupShows(view: SetupView): boolean {
-  return !view.off && (view.actions.length > 0 || (!view.hidden && setupSuggests(view)));
+  return !view.off && (pressingActions(view).length > 0 || openGuides(view).length > 0);
 }
 
 /**
- * Locked steps that sit directly beneath their same-path prerequisite hang off
- * it as indented dashed tree branches.
+ * Locked steps that sit directly beneath their prerequisite hang off it as
+ * indented dashed tree branches.
  */
-function pathBranches(steps: SetupItem[]): Map<string, string> {
+function branches(steps: GuideItem[]): Map<string, string> {
   const ids = steps.map((step) => step.id);
   const parent = new Map<string, string>();
   steps.forEach((step, index) => {
     if (step.state !== "blocked" || !step.blockedBy?.length) return;
-    const samePath = step.blockedBy.filter((req) => ids.includes(req.id));
-    if (!samePath.length) return;
-    const reqId = samePath[samePath.length - 1]!.id;
+    const reqId = step.blockedBy.filter((req) => ids.includes(req.id)).at(-1)?.id;
+    if (!reqId) return;
     const at = ids.indexOf(reqId);
     if (at < 0 || at >= index) return;
     for (let k = at + 1; k < index; k++) {
@@ -83,8 +72,8 @@ function pathBranches(steps: SetupItem[]): Map<string, string> {
   return parent;
 }
 
-function panelHostInline(step: SetupItem, ctx: SetupContext | undefined): string {
-  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open Panel hostname</a></div>`;
+function panelHostInline(step: GuideItem, ctx: SetupContext | undefined, guideId: string): string {
+  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open DNS</a></div>`;
   const ips = [ctx.serverIps.ipv4, ctx.serverIps.ipv6].filter(Boolean);
   if (!ctx.dnsConnected) {
     const ipCodes = ips.map((ip) => `<button class="btn setup-copy-chip" type="button" data-setup-copy="${esc(ip!)}" title="Copy ${esc(ip!)}"><code>${esc(ip!)}</code></button>`).join(" ");
@@ -98,7 +87,7 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined): string
       </div>`;
   }
   const zones = ctx.dnsZones.length
-    ? `<datalist id="setup-dns-zones">${ctx.dnsZones.map((zone) => `<option value="${esc(zone)}"></option>`).join("")}</datalist>`
+    ? `<datalist id="setup-dns-zones-${esc(guideId)}">${ctx.dnsZones.map((zone) => `<option value="${esc(zone)}"></option>`).join("")}</datalist>`
     : "";
   const adopt = !ctx.dnsPanelHost && ctx.customDomain
     ? `<div class="notice setup-adopt-note"><span>CloudPanel already uses <strong>${esc(ctx.customDomain.name)}</strong>.</span>
@@ -115,7 +104,7 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined): string
         <p class="hint">DNS creates a temporary unproxied record so Let's Encrypt can verify it, then proxies it or hands it off to your zone's wildcard.</p>
         ${adopt}
         <form class="setup-host-form" onsubmit="setupSavePanelHost(event)">
-          <input class="setup-host-input" id="setup-panel-host-name" data-keep name="name" aria-label="Panel hostname" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ' list="setup-dns-zones"' : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
+          <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
           <button class="btn" type="button" data-setup-random-host>Random</button>
           <button class="btn${ctx.dnsPanelHost ? "" : " btn-primary"}" type="submit">${ctx.dnsPanelHost ? "Change" : "Save"}</button>
           ${ctx.dnsPanelHost ? `<button class="btn" type="button" data-setup-copy="${esc(ctx.dnsPanelHost)}">Copy</button>` : ""}
@@ -127,7 +116,7 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined): string
         <strong>Enter it under CloudPanel Custom Domain</strong>
         ${ctx.dnsPanelHost && !ctx.dnsAutomatic
           ? `<p class="hint">DNS is still in Ask first mode. Turn on Automatic DNS records so the temporary record is written before CloudPanel checks <code>${esc(ctx.dnsPanelHost)}</code> under ${customDomainLink}.</p>
-             <div class="setup-controls"><button class="btn btn-primary" type="button" data-setup-jump="dns-automatic">Go to Automatic DNS records</button>${copyOpenBtn}</div>`
+             <div class="setup-controls"><a class="btn btn-primary" href="/addons/dns/#dns-mode">Open Automatic DNS records</a>${copyOpenBtn}</div>`
           : `<p class="hint">${ctx.dnsPanelHost
               ? `Paste <code>${esc(ctx.dnsPanelHost)}</code> into ${customDomainLink} in CloudPanel and save. This page checks again when you return.`
               : `Save a hostname in step 1 first, then enter it under ${customDomainLink}.`}</p>
@@ -137,13 +126,13 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined): string
   </ol>`;
 }
 
-function formatDependentList(steps: SetupItem[]): string {
+function formatDependentList(steps: GuideItem[]): string {
   if (steps.length === 1) return esc(steps[0]!.title);
   if (steps.length === 2) return `${esc(steps[0]!.title)} and ${esc(steps[1]!.title)}`;
   return `${steps.length} dependent steps`;
 }
 
-function unlocksNoteHtml(dependents: SetupItem[]): string {
+function unlocksNoteHtml(dependents: GuideItem[]): string {
   if (!dependents.length) return "";
   const unlocked = dependents.filter((step) => (step.blockedBy?.length ?? 1) <= 1);
   const partial = dependents.filter((step) => (step.blockedBy?.length ?? 1) > 1);
@@ -153,7 +142,18 @@ function unlocksNoteHtml(dependents: SetupItem[]): string {
   return `<p class="setup-hint">Finishing this step <span class="setup-unlocks">${parts.join(" and ")}</span>.</p>`;
 }
 
-function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, skipBtn: string, unlocksHint: string): string {
+/** To the addon's row on the Addons page, which says what enabling changes and asks. */
+const enableLink = (id: string, addon: { name: string; title: string }): string =>
+  `<a class="btn btn-primary" href="${esc(returnHref(`/addons/#addon-${addon.name}`, enableKey(id)))}" aria-label="Enable in Addons: ${esc(addon.title)}">Enable in Addons</a>`;
+
+function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string, unlocksHint: string): string {
+  const openLabel = `Open ${esc(step.addon?.title ?? step.title)}`;
+  if (step.manual && step.state !== "skipped" && step.addon?.enabled) {
+    const link = (cls: string) => `<a class="${cls}" href="${esc(step.href)}">${esc(step.manual!.linkLabel)}</a>`;
+    return step.state === "done"
+      ? `<div class="setup-controls">${link("btn")}<button class="btn" type="button" data-setup-unmark="${esc(step.id)}" aria-label="Not done yet: ${esc(step.title)}">Not done yet</button></div>`
+      : `<div class="setup-controls">${link("btn btn-primary")}<button class="btn" type="button" data-setup-mark="${esc(step.id)}" aria-label="Mark as done: ${esc(step.title)}">Mark as done</button>${skipBtn}</div>`;
+  }
   if (step.state === "done") {
     if (step.id === "panel-hostname" && ctx?.proxyHost && !ctx.customDomain) {
       const targetHref = ctx.dnsConnected ? step.href : "/admin/settings";
@@ -163,35 +163,33 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, skipBt
         <div class="setup-controls"><a class="btn" href="${esc(targetHref)}"${external}>${esc(targetLabel)}</a></div>`;
     }
     const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
-    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}"${external}>Open ${esc(step.addon?.title ?? "settings")}</a></div>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}"${external}>${openLabel}</a></div>`;
   }
   if (step.state === "skipped") {
     return `<div class="setup-controls"><button class="btn btn-primary" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo skip</button></div>`;
   }
   if (step.state === "na") {
-    return `<p class="setup-hint">This step does not apply on this server.</p>`;
+    return `<div class="setup-controls"><a class="btn" href="${esc(step.href)}">${openLabel}</a></div>`;
   }
   if (step.addon && !step.addon.enabled) {
     const manual = step.id === "panel-hostname"
       ? `<a class="btn" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>`
       : "";
-    return `<div data-manager-job-card="${esc(step.addon.name)}">
-      <div class="setup-controls">
-        <button class="btn btn-primary" type="button" data-setup-enable="${esc(step.addon.name)}" aria-label="Enable ${esc(step.addon.title)}">Enable ${esc(step.addon.title)}</button>
-        ${manual}
-        ${skipBtn}
-      </div>
+    return `<div class="setup-controls">
+      ${enableLink(step.id, step.addon)}
+      ${manual}
+      ${skipBtn}
     </div>${unlocksHint}`;
   }
   if (step.id === "panel-hostname") {
     const foot = unlocksHint || skipBtn ? `<div class="setup-substep-foot">${unlocksHint}${skipBtn}</div>` : "";
-    return `${panelHostInline(step, ctx)}${foot}`;
+    return `${panelHostInline(step, ctx, guideId)}${foot}`;
   }
   const inline = INLINE_ACTIONS[step.id];
   if (inline) {
     return `<div class="setup-controls">
       <button class="btn btn-primary" type="button" data-setup-inline-url="${esc(inline.url)}" data-setup-inline-body="${esc(JSON.stringify(inline.body))}" data-setup-inline-done="${esc(inline.doneMessage)}">${esc(inline.label)}</button>
-      <a class="btn" href="${esc(step.href)}">Open ${esc(step.addon?.title ?? "settings")}</a>
+      <a class="btn" href="${esc(step.href)}">${openLabel}</a>
       ${skipBtn}
     </div>${unlocksHint}`;
   }
@@ -207,20 +205,20 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, skipBt
   }
   const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
   return `<div class="setup-controls">
-    <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="Open ${esc(step.title)}">Open ${esc(step.title)}</a>
+    <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="${openLabel}: ${esc(step.title)}">${openLabel}</a>
     ${skipBtn}
   </div>${unlocksHint}`;
 }
 
 function stepRowHtml(
-  step: SetupItem,
-  pathId: SetupLevel,
+  step: GuideItem,
+  guideId: string,
   isOpen: boolean,
   branchParent: string | undefined,
   isBranchEnd: boolean,
   hasBranch: boolean,
-  allStepsById: Map<string, SetupItem>,
-  blockedDependents: SetupItem[],
+  allStepsById: Map<string, GuideItem>,
+  blockedDependents: GuideItem[],
   ctx: SetupContext | undefined,
 ): string {
   const cls = [
@@ -236,9 +234,7 @@ function stepRowHtml(
   if (step.state === "blocked") {
     const reqs = step.blockedBy ?? [];
     const targetId = branchParent ?? reqs[0]?.id ?? "";
-    const targetStep = targetId ? allStepsById.get(targetId) : undefined;
-    const samePath = Boolean(branchParent || (targetStep && targetStep.level === pathId));
-    const where = targetStep && !samePath ? ` on ${SETUP_LEVELS[targetStep.level]}` : "";
+    const targetStep = allStepsById.get(targetId);
     const needsText = reqs.length ? `Needs ${reqs.map((req) => req.title).join(" and ")}` : step.reason;
     const targetTitle = targetStep?.title ?? reqs[0]?.title ?? "prerequisite";
     // Browser-origin fallback when Passkeys is blocked server-side but the
@@ -251,19 +247,19 @@ function stepRowHtml(
             <span class="setup-step-note">Available on this origin</span>
           </span>
         </div>
-        <div class="setup-passkey-origin" data-setup-passkey-blocked hidden${step.addon ? ` data-manager-job-card="${esc(step.addon.name)}"` : ""}>
+        <div class="setup-passkey-origin" data-setup-passkey-blocked hidden>
           <p class="setup-body-note" data-setup-passkey-note></p>
           <div class="setup-controls">${step.addon && !step.addon.enabled
-            ? `<button class="btn btn-primary" type="button" data-setup-enable="${esc(step.addon.name)}" aria-label="Enable ${esc(step.addon.title)}">Enable ${esc(step.addon.title)}</button>`
+            ? enableLink(step.id, step.addon)
             : `<a class="btn btn-primary" href="${esc(returnHref(step.href, step.id))}">Add a security key</a>`}</div>
         </div>`
       : "";
     return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="blocked"${branchParent ? ` data-setup-branch-of="${esc(branchParent)}"` : ""}>${arm}
-      <button class="setup-step-head is-jump" type="button" data-setup-jump="${esc(targetId)}" data-setup-from="${esc(step.id)}" data-setup-blocked-box title="Go to ${esc(targetTitle)}${esc(where)}">
+      <button class="setup-step-head is-jump" type="button" data-setup-jump="${esc(targetId)}" data-setup-from="${esc(step.id)}" data-setup-blocked-box title="Go to ${esc(targetTitle)}">
         <span class="setup-mark" aria-hidden="true">${MARK.blocked}</span>
         <span class="setup-step-line">
           <span class="setup-step-title"><span class="sr-only">Waiting: </span>${esc(step.title)}</span>
-          <span class="setup-step-note">${esc(needsText)}${samePath ? GO_UP : GO_OUT}<span class="sr-only">. Go to ${esc(targetTitle)}${esc(where)}.</span></span>
+          <span class="setup-step-note">${esc(needsText)}${GO_UP}<span class="sr-only">. Go to ${esc(targetTitle)}.</span></span>
         </span>
       </button>${passkeyFallback}
     </li>`;
@@ -275,23 +271,23 @@ function stepRowHtml(
     ? `<div class="setup-step-aside"${isOpen ? " hidden" : ""}><button class="setup-textbtn" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo</button></div>`
     : "";
   const skipBtn = step.state === "todo"
-    ? `<button class="setup-textbtn setup-push" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
+    ? `<button class="btn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
     : "";
   const showFinding = !(step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled));
   const unlocksHint = step.state === "todo" ? unlocksNoteHtml(blockedDependents) : "";
 
   return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="${esc(step.state)}">${arm}
-    <button class="setup-step-head" type="button" data-setup-toggle="${esc(step.id)}" aria-expanded="${isOpen ? "true" : "false"}" aria-controls="setup-body-${esc(step.id)}">
+    <button class="setup-step-head" type="button" data-setup-toggle="${esc(step.id)}" aria-expanded="${isOpen ? "true" : "false"}" aria-controls="setup-body-${esc(guideId)}-${esc(step.id)}">
       <span class="setup-mark" aria-hidden="true">${MARK[markKey]}</span>
       <span class="setup-step-line">
         <span class="setup-step-title"><span class="sr-only">${esc(STATE_WORD[step.state])}: </span>${esc(step.title)}</span>
         <span class="setup-step-note">${esc(note)}</span>
       </span>
     </button>${aside}
-    <div class="setup-step-body" id="setup-body-${esc(step.id)}"${isOpen ? "" : " hidden"}>
+    <div class="setup-step-body" id="setup-body-${esc(guideId)}-${esc(step.id)}"${isOpen ? "" : " hidden"}>
       ${step.why ? `<p class="setup-why">${esc(step.why)}</p>` : ""}
       ${showFinding ? `<p class="setup-finding-line">${esc(step.reason)}</p>` : ""}
-      ${returnLinks(stepControlsHtml(step, ctx, skipBtn, unlocksHint), step.id)}
+      ${returnLinks(stepControlsHtml(step, ctx, guideId, skipBtn, unlocksHint), step.id)}
     </div>
   </li>`;
 }
@@ -300,6 +296,7 @@ function stepRowHtml(
 export const SETUP_RETURN_PARAM = "clp-setup";
 
 export function returnHref(href: string, id: string): string {
+  if (href.includes(`${SETUP_RETURN_PARAM}=`)) return href;
   if (!href.startsWith("/") || href.startsWith("//") || /^\/addons\/setup(?:[/?#]|$)/.test(href)) return href;
   const at = href.indexOf("#");
   const path = at === -1 ? href : href.slice(0, at);
@@ -315,11 +312,6 @@ function returnLinks(html: string, id: string): string {
   });
 }
 
-/** A reason with the root commands it names set as code. */
-function reasonHtml(reason: string): string {
-  return esc(reason).replace(/clp-addons step-up (?:reset|trust (?:&lt;user&gt;|[^\s;,]+?))(?=[;,.]?(?:\s|$))/g, "<code>$&</code>");
-}
-
 function actionBandHtml(actions: ActionItem[]): string {
   if (!actions.length) return "";
   const rows = actions.map((item) => {
@@ -333,66 +325,78 @@ function actionBandHtml(actions: ActionItem[]): string {
           <strong>${esc(item.title)}</strong>
           <span class="setup-action-owner">${esc(owner)}</span>
         </div>
-        <p class="setup-action-reason">${reasonHtml(item.reason)}</p>
+        <p class="setup-action-reason">${commandsHtml(item.reason)}</p>
       </div>
       ${item.href ? `<div class="setup-action-cta">
         <a class="btn btn-primary" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
       </div>` : ""}
     </li>`;
   }).join("");
-  return `<section class="setup-actions-band" aria-label="Action needed">
+  return `<section class="setup-sheet setup-actions-band" aria-label="Action needed">
     <div class="setup-actions-label">Action needed</div>
     <ul class="setup-actions-list">${rows}</ul>
   </section>`;
 }
 
-function guidesHtml(view: SetupView, stepIds: Set<string>): string {
-  if (!view.steps.length) return "";
-  const enabledSet = view.enabledAddons ? new Set(view.enabledAddons) : null;
-  const knownState = new Map<string, boolean>();
-  for (const step of view.steps) {
-    if (step.addon) knownState.set(step.addon.name, step.addon.enabled);
-  }
-  const addonIsOn = (name: string): boolean => {
-    if (enabledSet) return enabledSet.has(name);
-    return knownState.get(name) ?? true;
-  };
-  const items = SETUP_GUIDES.map((guide) => {
-    const uses = guide.addons.map((addon) => {
-      const on = addonIsOn(addon.name);
-      return `<span${on ? "" : ' class="is-off"'}>${esc(addon.title)}</span>`;
-    }).join(" + ");
-    const offNames = guide.addons.filter((addon) => !addonIsOn(addon.name)).map((addon) => `${esc(addon.title)} is off`);
-    const countLabel = `${guide.steps.length} ${guide.steps.length === 1 ? "step" : "steps"}`;
-    const bodySteps = guide.steps.map((step) => {
-      const action = step.stepId && stepIds.has(step.stepId)
-        ? `<button class="btn" type="button" data-setup-jump="${esc(step.stepId)}">${esc(step.linkLabel)}</button>`
-        : `<a class="btn" href="${esc(step.href)}">${esc(step.linkLabel)}</a>`;
-      return `<li>
-        <div><strong>${esc(step.title)}</strong><p class="hint">${esc(step.detail)}</p></div>
-        ${action}
-      </li>`;
-    }).join("");
-    return `<li>
-      <details class="setup-guide" id="setup-guide-${esc(guide.id)}">
-        <summary class="setup-guide-row">
-          <span class="setup-guide-title">${esc(guide.title)}</span>
-          <span class="setup-guide-desc">${esc(guide.description)}</span>
-          <span class="setup-guide-uses">${uses}${offNames.length ? `<small>${offNames.join(", ")}</small>` : ""}</span>
-          <span class="setup-guide-len">${esc(countLabel)}</span>
-        </summary>
-        <ol class="setup-guide-steps">${bodySteps}</ol>
-      </details>
-    </li>`;
+/** A started guide: its steps, the first open one unfolded. */
+function guideCardHtml(view: SetupView, guide: SetupGuide): string {
+  const items = guideItems(view, guide);
+  const byId = new Map(items.map((step) => [step.id, step]));
+  const openId = items.find((step) => step.state === "todo")?.id;
+  const tree = branches(items);
+  const rows = items.map((step, index) => {
+    const next = items[index + 1];
+    const parent = tree.get(step.id);
+    return stepRowHtml(
+      step, guide.id, step.id === openId,
+      parent, Boolean(parent && (!next || tree.get(next.id) !== parent)), Boolean(next && tree.get(next.id) === step.id),
+      byId, items.filter((other) => other.state === "blocked" && other.blockedBy?.some((need) => need.id === step.id)), view.context,
+    );
   }).join("");
-
-  return `<section class="setup-guides" aria-labelledby="setup-guides-heading">
-    <div class="setup-guides-head">
-      <h2 id="setup-guides-heading">Guides</h2>
-      <p>Procedures that use more than one addon.</p>
+  const counted = items.filter((step) => step.state !== "na");
+  const settled = counted.filter((step) => step.state === "done" || step.state === "skipped").length;
+  const segs = counted.map((step) => `<span class="setup-seg s-${esc(step.state)}" data-setup-seg="${esc(step.id)}"></span>`).join("");
+  return `<section class="setup-sheet setup-guide" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
+  <div class="setup-guide-head">
+    <div class="setup-guide-about">
+      <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
+      <p class="setup-guide-progress"><span class="setup-segs" aria-hidden="true">${segs}</span><span>${settled} of ${counted.length} steps finished</span></p>
     </div>
-    <ul class="setup-guides-list">${items}</ul>
-  </section>`;
+    <button class="btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
+  </div>
+  <ol class="setup-steps">${rows}</ol>
+</section>`;
+}
+
+/** One line per guide to pick: what it does, its length and its addons. */
+function guideRowHtml(view: SetupView, guide: SetupGuide, primary: boolean): string {
+  const items = guideItems(view, guide);
+  if (!items.length) return "";
+  const counted = items.filter((step) => step.state !== "na");
+  const steps = `${counted.length} ${counted.length === 1 ? "step" : "steps"}`;
+  const done = counted.filter((step) => step.state === "done").length;
+  const open = hasOpenStep(items);
+  const finished = !open && done === counted.length;
+  const addons = new Map(items.flatMap(({ addon }) => addon ? [[addon.name, addon] as const] : []));
+  const uses = [...addons.values()].map((addon) => addon.enabled ? esc(addon.title) : `${esc(addon.title)} <span class="setup-off">(off)</span>`).join(", ");
+  const skipped = !open && !finished && done === 0;
+  const count = finished ? `All ${steps} done`
+    : skipped ? `${steps}, all skipped`
+    : done ? `${steps}, ${done} done${open ? "" : ", the rest skipped"}`
+    : steps;
+  // Nothing to start where every step is done already; a skip or a mark can be taken back.
+  const again = !open && items.some((step) => step.state === "skipped" || step.manual);
+  const button = open || again
+    ? `<button class="btn${primary && open ? " btn-primary" : ""}" type="button" data-setup-start="${esc(guide.id)}" aria-label="${open ? "Start" : "Start again:"} ${esc(guide.title)}">${open ? "Start" : "Start again"}</button>`
+    : "";
+  return `<li class="setup-pick" data-setup-pick="${esc(guide.id)}"${open ? "" : ` data-setup-ended="${skipped ? "skipped" : "finished"}"`}>
+    <div class="setup-pick-about">
+      <h3>${esc(guide.title)}</h3>
+      <p>${esc(guide.description)}</p>
+      <p class="setup-pick-meta">${open ? "" : `<span class="setup-mark" aria-hidden="true">${skipped ? MARK.skipped : MARK.done}</span>`}<span>${count}</span>${uses ? `<span>Uses ${uses}</span>` : ""}</p>
+    </div>
+    ${button}
+  </li>`;
 }
 
 type UsageSharing = NonNullable<SetupView["usageSharing"]>;
@@ -438,139 +442,40 @@ function usageShareLineHtml(sharing: UsageSharing | undefined): string {
   </div>`;
 }
 
-/**
- * Full Setup workspace rendered on /addons/setup and refreshed in place from
- * /addons/api/setup. Keeps the same exported name (`setupPanelHtml`) for tests
- * and callers.
- */
+/** Setup on /addons/setup, refreshed in place from /addons/api/setup. */
 export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""): string {
   const payload = JSON.stringify({
     context: view.context ?? null,
-    show: setupShows(view),
-    attention: view.actions.length > 0,
     badge: viewerBadge(view, release, user),
+    ...view.enabledAddons ? { access: view.enabledAddons.some(isDelegatableAddon) } : {},
   }).replaceAll("<", "\\u003c");
   const script = `<script type="application/json" id="clp-setup-state">${payload}</script>`;
 
   if (view.off) {
-    return `${script}<div class="page-heading"><div><h1>Setup</h1></div></div><div class="card empty">Setup is off on this server. Root runs <code>clp-addons setup on</code> to turn it back on.</div>`;
+    return `${script}<h1 class="visually-hidden">Setup</h1><div class="card empty">Setup is off on this server. Root runs <code>clp-addons setup on</code> to turn it back on.</div>`;
   }
 
-  if (view.hidden && view.actions.length) {
-    return `${script}<div class="page-heading"><div><h1>Setup</h1><p>Something needs your attention.</p></div><div class="page-actions"><button class="btn" type="button" data-setup-refresh>Check again</button><button class="btn" type="button" data-setup-show>Show suggestions</button></div></div>
-    ${usageShareAskHtml(view.usageSharing)}
-    <section class="setup-sheet" aria-label="Action needed">${actionBandHtml(view.actions)}</section>
-    ${usageShareLineHtml(view.usageSharing)}`;
-  }
-
-  const levelKeys = Object.keys(SETUP_LEVELS) as SetupLevel[];
-  const pathGroups = levelKeys
-    .map((level) => ({ level, title: SETUP_LEVELS[level], steps: orderPathSteps(view.steps.filter((step) => step.level === level)) }))
-    .filter((group) => group.steps.length > 0);
-
-  const initialPath = pathGroups.find((group) => group.steps.some((step) => step.state === "todo"))?.level
-    ?? pathGroups[0]?.level
-    ?? "domain";
-
-  const initialOpenByPath = new Map<SetupLevel, string>();
-  for (const group of pathGroups) {
-    const firstTodo = group.steps.find((step) => step.state === "todo");
-    if (firstTodo) initialOpenByPath.set(group.level, firstTodo.id);
-  }
-  const initialStep = initialOpenByPath.get(initialPath) ?? "";
-
-  const allStepsById = new Map(view.steps.map((step) => [step.id, step]));
-  const stepIds = new Set(allStepsById.keys());
-
-  const count = { action: view.actions.length, done: 0, todo: 0, blocked: 0, skipped: 0 };
-  for (const step of view.steps) {
-    if (step.state === "done") count.done += 1;
-    else if (step.state === "todo") count.todo += 1;
-    else if (step.state === "blocked") count.blocked += 1;
-    else if (step.state === "skipped") count.skipped += 1;
-  }
-
-  const legendItem = (key: string, cls: string, value: number, word: string, warn = false) =>
-    `<li${warn ? ' class="is-warn"' : ""} data-setup-legend="${key}"><span class="setup-seg ${cls}" aria-hidden="true"></span><span><b>${value}</b> ${word}</span></li>`;
-  const legendHtml = view.steps.length || view.actions.length
-    ? `<ul class="setup-legend" aria-label="Server setup status">${[
-        count.action ? legendItem("action", "s-action", count.action, "action needed", true) : "",
-        legendItem("done", "s-done", count.done, "done"),
-        legendItem("todo", "s-todo", count.todo, "open"),
-        count.blocked ? legendItem("blocked", "s-blocked", count.blocked, "waiting on another step") : "",
-        count.skipped ? legendItem("skipped", "s-skipped", count.skipped, "skipped") : "",
-      ].join("")}</ul>`
+  const started = openGuides(view);
+  const rest = SETUP_GUIDES.filter((guide) => !started.includes(guide));
+  const rows = rest.map((guide, index) => guideRowHtml(view, guide, !started.length && index === 0)).join("");
+  const lead = started.length
+    ? "Skip any step that does not fit. A dot on Addons reminds you until every started guide is finished or stopped."
+    : "Pick a guide to see its steps. Nothing changes on this server until you act on one.";
+  const picker = rows
+    ? `<section class="setup-sheet setup-picker" aria-labelledby="setup-picker-title">
+  <h2 id="setup-picker-title">${started.length ? "Other guides" : "What do you want to do?"}</h2>
+  <ul>${rows}</ul>
+</section>`
     : "";
 
-  const tabsHtml = pathGroups.map((group) => {
-    const selected = group.level === initialPath;
-    const openId = initialOpenByPath.get(group.level) ?? "";
-    const todoCount = group.steps.filter((step) => step.state === "todo").length;
-    const blockedCount = group.steps.filter((step) => step.state === "blocked").length;
-    const countText = todoCount
-      ? `<b>${todoCount}</b> open`
-      : blockedCount
-        ? `<b>${blockedCount}</b> waiting`
-        : "Nothing open";
-    const segs = group.steps.map((step) => {
-      const here = selected && openId === step.id && step.state === "todo";
-      return `<span class="setup-seg s-${esc(step.state)}${here ? " is-here" : ""}" data-setup-seg="${esc(step.id)}" data-setup-seg-state="${esc(step.state)}" title="${esc(step.title)}: ${STATE_WORD[step.state]}"></span>`;
-    }).join("");
-    return `<button class="setup-tab" type="button" role="tab" id="setup-tab-${esc(group.level)}" data-setup-tab="${esc(group.level)}" aria-selected="${selected ? "true" : "false"}" aria-controls="setup-path-${esc(group.level)}" tabindex="${selected ? "0" : "-1"}">
-      <span class="setup-tab-title">${esc(group.title)}</span>
-      <span class="setup-tab-meta"><span class="setup-segs" aria-hidden="true">${segs}</span><span class="setup-tab-count" data-setup-tab-count="${esc(group.level)}">${countText}</span></span>
-    </button>`;
-  }).join("");
-
-  const panelsHtml = pathGroups.map((group) => {
-    const selected = group.level === initialPath;
-    const openId = initialOpenByPath.get(group.level) ?? "";
-    const tree = pathBranches(group.steps);
-    const items = group.steps.map((step, index) => {
-      const next = group.steps[index + 1];
-      const branchParent = tree.get(step.id);
-      const isBranchEnd = Boolean(branchParent && (!next || tree.get(next.id) !== branchParent));
-      const hasBranch = Boolean(next && tree.get(next.id) === step.id);
-      const dependents = view.steps.filter((candidate) =>
-        candidate.state === "blocked" && candidate.blockedBy?.some((req) => req.id === step.id),
-      );
-      return stepRowHtml(
-        step, group.level, step.id === openId && step.state !== "blocked",
-        branchParent, isBranchEnd, hasBranch, allStepsById, dependents, view.context,
-      );
-    }).join("");
-    return `<div class="setup-path" role="tabpanel" id="setup-path-${esc(group.level)}" data-setup-path="${esc(group.level)}" aria-labelledby="setup-tab-${esc(group.level)}"${selected ? "" : " hidden"}>
-      <p class="setup-path-intro">${esc(PATH_INTRO[group.level])}</p>
-      <ol class="setup-steps">${items}</ol>
-    </div>`;
-  }).join("");
-
-  const toggleHeader = view.hidden
-    ? `<button class="btn" type="button" data-setup-show>Show in header</button>`
-    : `<button class="btn" type="button" data-setup-hide title="Hide the Setup link from the top bar">Hide from header</button>`;
-
-  const lead = setupSuggests(view)
-    ? "Suggestions checked against this server. Skip any that do not fit."
-    : view.actions.length
-      ? "Something needs your attention."
-      : count.blocked > 0
-        ? "Remaining steps are waiting on skipped prerequisites. Undo a skip to continue."
-        : "Everything suggested is done or skipped. Skipped steps can be undone here.";
-
-  const sheetBody = pathGroups.length
-    ? `<div class="setup-tabs" role="tablist" aria-label="Setup paths" style="--setup-cols:${pathGroups.length}">${tabsHtml}</div>${panelsHtml}`
-    : !view.actions.length
-      ? '<div class="setup-empty">No setup steps apply to this server.</div>'
-      : "";
-
-  return `${script}<div class="page-heading"><div><h1>Setup</h1><p>${esc(lead)}</p>${legendHtml}</div><div class="page-actions"><button class="btn" type="button" data-setup-refresh>Check again</button>${toggleHeader}</div></div>
+  return `${script}<h1 class="visually-hidden">Setup</h1>
+<div class="page-lead"><p>${lead}</p>${started.length || view.actions.length
+    ? '<button class="btn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
 ${usageShareAskHtml(view.usageSharing)}
-<section class="setup-sheet" data-setup-workspace data-initial-path="${esc(initialPath)}" data-initial-step="${esc(initialStep)}" aria-label="Setup paths">
-  ${actionBandHtml(view.actions)}
-  ${sheetBody}
-</section>
+${actionBandHtml(view.actions)}
+${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
+${picker}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
-${guidesHtml(view, stepIds)}
 ${usageShareLineHtml(view.usageSharing)}
 ${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

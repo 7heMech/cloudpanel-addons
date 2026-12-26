@@ -42,7 +42,9 @@ export interface InstaticJobView {
   /** What came of the certificate; absent on records written before it was kept. */
   certificate?: "issued" | "failed" | "none";
   /** Absent on records written before updates were jobs, which are creations. */
-  kind?: "create" | "update";
+  kind?: "create" | "update" | "snapshot" | "delete";
+  /** Where a finished snapshot or deletion put its archive. */
+  archive?: string;
   fromTag?: string;
   state: "queued" | "running" | "done" | "failed" | "unknown";
   step: string;
@@ -132,12 +134,12 @@ export const instaticService = {
     return callAction(verb, ["--domain", domain]);
   },
 
-  async deleteInstance(domain: string): Promise<ActionResult> {
-    return callAction("delete", ["--domain", domain, "--confirm", domain]);
+  async deleteInstance(domain: string): Promise<ActionResult<{ job?: string }>> {
+    return callAction<{ job?: string }>("delete", ["--domain", domain, "--confirm", domain, "--async"]);
   },
 
-  async snapshotInstance(domain: string): Promise<ActionResult> {
-    return callAction("snapshot", ["--domain", domain]);
+  async snapshotInstance(domain: string): Promise<ActionResult<{ job?: string }>> {
+    return callAction<{ job?: string }>("snapshot", ["--domain", domain, "--async"]);
   },
 
   async getLogs(domain: string): Promise<ActionResult<{ logs: string }>> {

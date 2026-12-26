@@ -82,8 +82,9 @@
 .dns-changes .badge, .redir-changes .badge { flex: 0 0 58px; text-align: center; margin-top: 2px; }
 .dns-changes strong, .redir-changes strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .dns-change-detail, .redir-change-detail { display: block; font: 13px/1.5 var(--mono); overflow-wrap: anywhere; }
+.dns-changes .hint, .redir-changes .hint { display: block; margin-top: 2px; }
 .badge.dns-create, .badge.redir-create { color: var(--ok); }
-.badge.dns-update, .badge.redir-update { color: var(--accent); }
+.badge.dns-update, .badge.redir-update { color: var(--info); }
 .badge.dns-delete, .badge.redir-delete { color: var(--bad); }
 
 .dns-review-site, .redir-review-item { padding: 16px 0 4px; border-top: 1px solid var(--border); }

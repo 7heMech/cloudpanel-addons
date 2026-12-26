@@ -3,10 +3,9 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireFileLock } from "../lib/file-lock";
 import {
   DEFAULT_WP_TOOLS_PATHS, executeWpToolsAction, removeMainwpGuards, removeWpLogin, WORDPRESS_APPLICATIONS,
-  type WpBasicAuthReply, type WpToolsActionOptions, type WpLoginResult, type WpMaintenanceReply, type WpRemoveResult, type WpSiteView,
+  type WpBasicAuthReply, type WpToolsActionOptions, type WpLoginResult, type WpMaintenanceReply, type WpSiteView,
 } from "../addons/wp-tools/action";
 import { HOSTING_TOOLS_LOADER_PHP } from "../addons/wp-tools/hosting-tools";
 import GUARD_PHP from "../addons/wp-tools/mainwp-guard.php" with { type: "text" };
@@ -223,6 +222,9 @@ async function act<T>(argv: string[], extra: Partial<WpToolsActionOptions> = {})
   return await executeWpToolsAction(argv, options(extra)) as T;
 }
 
+/** Withdrawing the addon is what takes files out of the sites. */
+const wpPaths = () => ({ ...DEFAULT_WP_TOOLS_PATHS, ...options().paths! });
+
 function siteDir(user: string, domain: string): string {
   return join(root, "home", user, "htdocs", domain);
 }
@@ -232,7 +234,6 @@ function siteDir(user: string, domain: string): string {
 test("the site list is what is on disk, not what the panel's application column says", async () => {
   const { sites } = await act<{ sites: WpSiteView[] }>(["sites"]);
   expect(sites.map((site) => site.domain)).toEqual(["blog.example.com", "shop.example.com"]);
-  expect(sites.every((site) => site.helper === false)).toBe(true);
 });
 
 // What a site page asks before it shows the link: the disk decides, for a site
@@ -325,9 +326,6 @@ test("a sign-in installs the loader, leaves a single-use secret, and names the s
   const expires = Number(/'expires' => (\d+)/.exec(secret)?.[1] ?? "0");
   expect(expires - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(60);
   expect(expires - Math.floor(Date.now() / 1000)).toBeGreaterThan(50);
-
-  const { sites } = await act<{ sites: WpSiteView[] }>(["sites"]);
-  expect(sites.find((site) => site.domain === "shop.example.com")?.helper).toBe(true);
 });
 
 test("the MainWP guard is a module without a header of its own", () => {
@@ -367,48 +365,42 @@ test("a sign-in takes an earlier release's sign-in out while leaving a legacy Ma
   expect(runuserLog()).toEqual(["shop PATH"]);
 });
 
-test("a site with only an earlier release's sign-in counts as having the helper, and Remove cleans it", async () => {
+test("removing the sign-in cleans a site with only an earlier release's", async () => {
   const muPlugins = join(siteDir("blog", "blog.example.com"), "wp-content/mu-plugins");
   legacyFiles(muPlugins);
   rmSync(join(muPlugins, "clp-addons-mainwp.php"));
-  const before = await act<{ sites: WpSiteView[] }>(["sites"]);
-  expect(before.sites.find((site) => site.domain === "blog.example.com")?.helper).toBe(true);
-  expect(await act<WpRemoveResult>(["remove"])).toEqual({ removed: 1, failed: [] });
+  expect(removeWpLogin(wpPaths())).toEqual({ removed: 1, failed: [] });
   expect(readdirSync(muPlugins)).toEqual([]);
 });
 
 // Withdrawing the addon is the removal path: a loader left in somebody else's
 // site because the addon went away would make it something an operator cannot
 // fully take back.
-test("remove takes the sign-in back out of every site that has it", async () => {
+test("removing takes the sign-in back out of every site that has it", async () => {
   await act(["sign-in", "--domain=shop.example.com"]);
   await act(["sign-in", "--domain=blog.example.com"]);
   const muPlugins = join(siteDir("shop", "shop.example.com"), "wp-content", "mu-plugins");
   expect(existsSync(join(muPlugins, "hosting-tools.php"))).toBe(true);
 
-  const result = await act<WpRemoveResult>(["remove"]);
+  const result = removeWpLogin(wpPaths());
   expect(result.removed).toBe(2);
   expect(readdirSync(muPlugins)).toEqual([]);
   // The site's own wp-content survives; only what this addon put there goes.
   expect(existsSync(join(siteDir("shop", "shop.example.com"), "wp-content"))).toBe(true);
 
-  expect((await act<WpRemoveResult>(["remove"])).removed).toBe(0);
-  const { sites } = await act<{ sites: WpSiteView[] }>(["sites"]);
-  expect(sites.every((site) => !site.helper)).toBe(true);
+  expect(removeWpLogin(wpPaths()).removed).toBe(0);
 });
 
 test("the loader stays while the other module is there and goes with the last one", async () => {
-  const paths = { ...DEFAULT_WP_TOOLS_PATHS, ...options().paths! };
+  const paths = wpPaths();
   const muPlugins = join(siteDir("shop", "shop.example.com"), "wp-content", "mu-plugins");
   await act(["sign-in", "--domain=shop.example.com"]);
   writeFileSync(join(muPlugins, "hosting-tools/guard.php"), "<?php\n");
 
-  expect(await act<WpRemoveResult>(["remove"])).toEqual({ removed: 1, failed: [] });
+  expect(removeWpLogin(wpPaths())).toEqual({ removed: 1, failed: [] });
   expect(readdirSync(muPlugins).sort()).toEqual(["hosting-tools", "hosting-tools.php"]);
   expect(readdirSync(join(muPlugins, "hosting-tools"))).toEqual(["guard.php"]);
-  const { sites } = await act<{ sites: WpSiteView[] }>(["sites"]);
-  expect(sites.find((site) => site.domain === "shop.example.com")?.helper).toBe(false);
-  expect((await act<WpRemoveResult>(["remove"])).removed).toBe(0);
+  expect(removeWpLogin(wpPaths()).removed).toBe(0);
 
   await act(["sign-in", "--domain=shop.example.com"]);
   expect(removeMainwpGuards(paths)).toEqual({ removed: 1, failed: [] });
@@ -419,7 +411,7 @@ test("the loader stays while the other module is there and goes with the last on
 });
 
 test("withdrawing the addon takes every module and an earlier release's files out as each site's user", async () => {
-  const paths = { ...DEFAULT_WP_TOOLS_PATHS, ...options().paths! };
+  const paths = wpPaths();
   const shop = join(siteDir("shop", "shop.example.com"), "wp-content", "mu-plugins");
   const blog = join(siteDir("blog", "blog.example.com"), "wp-content", "mu-plugins");
   await act(["sign-in", "--domain=shop.example.com"]);
@@ -442,27 +434,27 @@ test("withdrawing the addon takes every module and an earlier release's files ou
   expect(readdirSync(shop)).toEqual([]);
 });
 
-test("remove and withdrawal leave a site's own hosting-tools files and unrelated loader untouched", async () => {
-  const paths = { ...DEFAULT_WP_TOOLS_PATHS, ...options().paths! };
+test("withdrawal leaves a site's own hosting-tools files and unrelated loader untouched", async () => {
+  const paths = wpPaths();
   const shop = join(siteDir("shop", "shop.example.com"), "wp-content", "mu-plugins");
   const blog = join(siteDir("blog", "blog.example.com"), "wp-content", "mu-plugins");
 
   // A site holding only its own hosting-tools.php is neither touched nor counted.
   mkdirSync(blog, { recursive: true });
   writeFileSync(join(blog, "hosting-tools.php"), "<?php // site custom\n");
-  expect(await act<WpRemoveResult>(["remove"])).toEqual({ removed: 0, failed: [] });
+  expect(removeWpLogin(wpPaths())).toEqual({ removed: 0, failed: [] });
   expect(removeMainwpGuards(paths)).toEqual({ removed: 0, failed: [] });
   expect(runuserLog()).toEqual([]);
   expect(readFileSync(join(blog, "hosting-tools.php"), "utf8")).toBe("<?php // site custom\n");
 
-  // Extra files inside hosting-tools/ survive both Remove and guard withdrawal.
+  // Extra files inside hosting-tools/ survive the withdrawal of both modules.
   await act(["sign-in", "--domain=shop.example.com"]);
   writeFileSync(join(shop, "hosting-tools/custom.php"), "<?php // custom\n");
-  expect(await act<WpRemoveResult>(["remove"])).toEqual({ removed: 1, failed: [] });
+  expect(removeWpLogin(wpPaths())).toEqual({ removed: 1, failed: [] });
   expect(readdirSync(join(shop, "hosting-tools"))).toEqual(["custom.php"]);
   expect(readFileSync(join(shop, "hosting-tools/custom.php"), "utf8")).toBe("<?php // custom\n");
   expect(existsSync(join(shop, "hosting-tools.php"))).toBe(true);
-  expect(await act<WpRemoveResult>(["remove"])).toEqual({ removed: 0, failed: [] });
+  expect(removeWpLogin(wpPaths())).toEqual({ removed: 0, failed: [] });
 
   writeFileSync(join(shop, "hosting-tools/guard.php"), "<?php\n");
   expect(removeMainwpGuards(paths)).toEqual({ removed: 1, failed: [] });
@@ -473,7 +465,7 @@ test("remove and withdrawal leave a site's own hosting-tools files and unrelated
   rmSync(join(shop, "hosting-tools/custom.php"));
   writeFileSync(join(shop, "hosting-tools/sign-in.php"), "<?php\n");
   writeFileSync(join(shop, "hosting-tools.php"), "<?php // modified loader\n");
-  expect(await act<WpRemoveResult>(["remove"])).toEqual({ removed: 1, failed: [] });
+  expect(removeWpLogin(wpPaths())).toEqual({ removed: 1, failed: [] });
   expect(readdirSync(shop)).toEqual(["hosting-tools.php"]);
   expect(readFileSync(join(shop, "hosting-tools.php"), "utf8")).toBe("<?php // modified loader\n");
 
@@ -507,35 +499,13 @@ test("sign-in refuses to overwrite an unrelated or symlinked hosting-tools.php",
   expect(lstatSync(join(shop, "hosting-tools.php")).isSymbolicLink()).toBe(true);
 });
 
-test("remove waits for the MainWP lock so it cannot delete a guard's loader", async () => {
-  const paths = { ...DEFAULT_WP_TOOLS_PATHS, ...options().paths! };
-  const shop = join(siteDir("shop", "shop.example.com"), "wp-content", "mu-plugins");
-  await act(["sign-in", "--domain=shop.example.com"]);
-
-  const mainwpLock = await acquireFileLock(paths.mainwpLockFile, 5, "locked");
-  try {
-    const removing = act<WpRemoveResult>(["remove"]);
-    await Bun.sleep(150);
-    // Still blocked on mainwpLockFile while a MainWP pass installs guard.php.
-    expect(existsSync(join(shop, "hosting-tools/sign-in.php"))).toBe(true);
-    writeFileSync(join(shop, "hosting-tools/guard.php"), "<?php\n");
-    mainwpLock.release();
-    expect(await removing).toEqual({ removed: 1, failed: [] });
-  } finally {
-    mainwpLock.release();
-  }
-
-  expect(readdirSync(shop).sort()).toEqual(["hosting-tools", "hosting-tools.php"]);
-  expect(readdirSync(join(shop, "hosting-tools"))).toEqual(["guard.php"]);
-});
-
 // The site's user controls every name under its root, so a symlink there would
 // aim a root write or rm -rf anywhere. Root therefore writes nothing in a site
 // itself; with runuser doing nothing, nothing appears.
 test("every write and delete inside a site runs as that site's user", async () => {
   const muPlugins = join(siteDir("shop", "shop.example.com"), "wp-content", "mu-plugins");
   await act(["sign-in", "--domain=shop.example.com"]);
-  await act(["remove"]);
+  removeWpLogin(wpPaths());
   // One call to sign in, one to remove, and nothing of root's environment but PATH.
   expect(runuserLog()).toEqual(["shop PATH", "shop PATH"]);
 
@@ -550,7 +520,7 @@ test("every write and delete inside a site runs as that site's user", async () =
   writeFileSync(join(elsewhere, "hosting-tools/sign-in.php"), "");
   writeFileSync(join(elsewhere, "hosting-tools.php"), "");
   symlinkSync(elsewhere, muPlugins);
-  await act(["remove"]);
+  removeWpLogin(wpPaths());
   expect(existsSync(join(elsewhere, "hosting-tools"))).toBe(true);
   expect(existsSync(join(elsewhere, "hosting-tools.php"))).toBe(true);
 });

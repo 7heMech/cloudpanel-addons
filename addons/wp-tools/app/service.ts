@@ -2,7 +2,7 @@ import { callGatewayAction, type ActionResult, type GatewayStream } from "../../
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 import type {
-  AccountPluginDefaults, WpLoginResult, WpMaintenanceReply, WpBasicAuthReply, WpRemoveResult, WpSiteView, NewSiteStatus,
+  AccountPluginDefaults, WpLoginResult, WpMaintenanceReply, WpBasicAuthReply, WpSiteView, NewSiteStatus,
 } from "../action";
 import type { WpJobs, WpJobTask, WpJobView } from "../jobs";
 import type { MainwpView } from "../mainwp";
@@ -52,6 +52,8 @@ export interface NewSiteChoice {
   domain: string;
   plugins: { slug: string; activate: boolean }[];
   uploads: { id: string; activate: boolean }[];
+  /** Zips among the server's default plugins, by the id root keeps them under. */
+  defaults: { id: string; activate: boolean }[];
   /** The site manager the choice is for; root holds them to what an administrator allowed. */
   asUser?: string;
   /** The WordPress administrator to turn two-factor sign-in on for. */
@@ -90,10 +92,6 @@ export const wpToolsService = {
   /** Whether a site's pages offer the sign-in; `asUser` as for `signIn`. */
   siteKind(domain: string, asUser?: string): Promise<ActionResult<{ wordpress: boolean }>> {
     return call("site-kind", [`--domain=${domain}`, ...(asUser ? [`--as-user=${asUser}`] : [])]);
-  },
-
-  remove(): Promise<ActionResult<WpRemoveResult>> {
-    return call<WpRemoveResult>("remove", [], LIST_TIMEOUT_MS);
   },
 
   mainwpSettings(enabled: boolean, dashboard?: string, remote?: boolean): Promise<ActionResult<{ mainwp: MainwpView }>> {
@@ -159,6 +157,7 @@ export const wpToolsService = {
       `--domain=${choice.domain}`,
       ...(choice.plugins.length ? [`--plugins=${list(choice.plugins.map((plugin) => ({ key: plugin.slug, activate: plugin.activate })))}`] : []),
       ...(choice.uploads.length ? [`--uploads=${list(choice.uploads.map((upload) => ({ key: upload.id, activate: upload.activate })))}`] : []),
+      ...(choice.defaults.length ? [`--defaults=${list(choice.defaults.map((plugin) => ({ key: plugin.id, activate: plugin.activate })))}`] : []),
       ...(choice.asUser ? [`--as-user=${choice.asUser}`] : []),
       ...(choice.twoFactorUser ? [`--two-factor-user=${choice.twoFactorUser}`] : []),
     ]);

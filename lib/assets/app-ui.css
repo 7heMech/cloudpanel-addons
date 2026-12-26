@@ -11,9 +11,10 @@
   --header-bg: #fff; --header-link: #aaa; --header-icon: #aaa; --tab-link: #666;
   --input-bg: #fff; --input-border: #ced4da; --readonly-bg: #e9ecef;
   --button-bg: #fff; --button-text: #777; --button-border: #d3d3d3; --button-hover: #e4e5e6;
-  --ok: #23774b; --warn: #936319; --bad: #bc3636;
+  --ok: #23774b; --info: #0078d4; --warn: #936319; --bad: #bc3636;
   --shadow: 0 2px 4px rgb(157 161 164 / 19%);
   --header-shadow: 0 2px 2px rgb(237 237 237 / 50%);
+  --scrollbar: #868d96;
   --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 html.dark {
@@ -21,13 +22,20 @@ html.dark {
   --bg: #0e1217; --panel: #1c1f26; --surface: #25282f;
   --border: #a8b3cf33; --card-border: #a8b3cf33; --row-border: #a8b3cf33;
   --text: #fff; --heading: #fff; --muted: #9b9b9b; --table-heading: #9bacb6;
-  --link: #fff; --header-bg: #25282f; --header-link: #fff; --header-icon: #aaa; --tab-link: #9b9b9b;
+  --link: #fff; --header-bg: #25282f; --header-link: #9b9b9b; --header-icon: #aaa; --tab-link: #9b9b9b;
   --input-bg: #20242c; --input-border: #a8b3cf33; --readonly-bg: #0e1217;
   --button-bg: #21262d; --button-text: #c9d1d9; --button-border: #a8b3cf33; --button-hover: #1c1f26;
-  --ok: #81c9a0; --warn: #e5bc76; --bad: #ef9999;
-  --shadow: none; --header-shadow: none;
+  --ok: #81c9a0; --info: #7ab8f0; --warn: #e5bc76; --bad: #ef9999;
+  --shadow: none; --header-shadow: none; --scrollbar: #717985;
 }
 * { box-sizing: border-box; }
+/* The page keeps the scrollbar's room, so the header stays put between a page
+   that scrolls and one that does not. */
+html { scrollbar-gutter: stable; }
+@media (forced-colors: none) {
+  * { scrollbar-width: thin; }
+  :root { scrollbar-color: var(--scrollbar) transparent; }
+}
 body { margin: 0; min-height: 100vh; display: flex; flex-direction: column;
   background: var(--bg); color: var(--text); font-family: var(--clp-addon-font-family);
   font-size: 16px; line-height: 1.5; }
@@ -40,7 +48,7 @@ h1 { font-size: 30px; }
 h2, h3 { font-size: 18px; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 [hidden] { display: none !important; }
-.clp-addon-header { width: 100%; background: var(--header-bg); border-bottom: 1px solid var(--border);
+.clp-addon-header { position: relative; width: 100%; background: var(--header-bg); border-bottom: 1px solid var(--border);
   box-shadow: var(--header-shadow); }
 .clp-addon-header-inner { display: flex; flex-wrap: wrap; align-items: stretch; min-height: 75px; }
 /* CloudPanel top-aligns its logo (.header .logo { padding: 20px 0 0 20px }) rather than
@@ -62,12 +70,21 @@ html.dark .clp-addon-logo-dark { display: block; }
 .clp-addon-brand picture { min-width: 0; }
 /* Theme & Branding's logos keep the panel logo's height, at any width, on every screen. */
 .clp-addon-brand .clp-addon-logo-custom { width: auto; height: 31px; max-width: 100%; object-fit: contain; }
-.clp-addon-primary-nav { display: flex; flex-shrink: 0; align-items: stretch; gap: 14px; }
+/* The panel's links are inline: 10px margins and the space between them. */
+.clp-addon-primary-nav { display: flex; flex-shrink: 0; align-items: stretch; gap: 14.45px; }
 .clp-addon-primary-link { display: flex; align-items: center; padding: 0 15px; margin-left: 0;
   color: var(--header-link); font-size: 16px; font-weight: 700; white-space: nowrap; }
-.clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 10px; }
+.clp-addon-primary-nav > .clp-addon-primary-link:first-child { margin-left: 10px; }
 .clp-addon-primary-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-primary-link.is-active { color: var(--text); }
+/* Addons is a button there on our own pages, and opens a menu of them. */
+.addons-menu { display: flex; }
+#clp-addons-button { gap: 8px; border: 0; background: none; font-family: inherit; line-height: inherit; cursor: pointer; }
+#clp-addons-button::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg); }
+#clp-addons-button[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+#clp-addons-menu { left: min(var(--clp-menu-x), 100% - 198px); width: 190px; border-top: 0; border-radius: 0 0 6px 6px; }
+#clp-addons-menu > a { position: relative; padding: 11px 18px; font-size: 16px; }
 .clp-addon-header-tools { display: flex; margin-left: auto; }
 .clp-addon-header-inner > #clp-addons-update-notice { margin: 0 20px 0 auto; }
 .clp-addon-header-inner > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: 0; }
@@ -90,7 +107,10 @@ html.dark #theme-switch .sun { display: inline; }
    label carries the panel's space before it: shaped apart from the words, the
    space rounds on its own and the cell comes out a sixty-fourth wider, enough
    to move its divider a pixel. */
-@media (min-width: 941px) {
+/* CloudPanel's row is 75px with its border, which the cells are drawn over. */
+@media (min-width: 961px) { .clp-addon-header-inner { margin-bottom: -1px; } }
+@media (min-width: 761px) {
+  .clp-addon-primary-link { padding-top: 1px; }
   .clp-addon-tool { display: block; line-height: 75px; }
   .clp-addon-tool > svg, #clp-account-button > .clp-addon-avatar { vertical-align: middle; }
   #theme-switch > svg { margin-top: -2px; }
@@ -108,10 +128,13 @@ html.dark #theme-switch .moon { display: none; }
 #clp-account-button::after { content: ""; display: inline-block; border-top: 4px solid;
   border-right: 4px solid transparent; border-left: 4px solid transparent; margin-left: 4px; }
 #clp-account-button > .clp-addon-avatar { width: 35px; height: 35px; border-radius: 50%; }
-.clp-addon-account-menu { position: absolute; top: 100%; right: 6px; z-index: 30; min-width: 160px;
+.clp-addon-menu { position: absolute; z-index: 30;
   padding: 6px 0; background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
   box-shadow: 0 8px 28px rgb(0 0 0 / 16%); text-align: left; }
-.clp-addon-account-menu > a { display: block; padding: 9px 18px; color: var(--text); white-space: nowrap; }
+#clp-account-menu { top: 100%; right: 6px; min-width: 160px; }
+.clp-addon-menu > a { display: block; padding: 9px 18px; color: var(--text); white-space: nowrap; }
+.clp-addon-menu > a[aria-current="page"] { background: rgb(38 125 221 / 12%); }
+.clp-addon-menu > a:focus-visible { outline-offset: -2px; }
 /* A phone has the root shell control at the end of the navigation row instead
    of in the header row, which has no room for a fourth tool beside the logo. */
 .clp-addon-primary-nav > .clp-root-shell-nav { display: none; }
@@ -124,7 +147,12 @@ html.dark #theme-switch .moon { display: none; }
     position: sticky; right: 0; padding: 0 16px; border-left: 1px solid var(--border);
     background: var(--header-bg); font-size: 15px; font-weight: 400; }
 }
-.clp-addon-account-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
+/* No room for its name beside the Addons menu and the badge. */
+@media (max-width: 400px) {
+  .clp-root-shell-word { display: none; }
+  .clp-addon-primary-nav > .clp-root-shell-nav:not([hidden]) { padding: 0 8px; }
+}
+.clp-addon-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
 main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; flex: 1; min-width: 0; }
 /* The strip scrolls when the tabs outgrow it, but never shows a bar: overflow-x
    alone also turns overflow-y into auto, and a 16px overflow at desktop width
@@ -138,9 +166,14 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; 
   border-bottom: 3px solid transparent; white-space: nowrap; }
 .clp-addon-nav-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-nav-link[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
+/* Where the header names the page, its line says the rest. */
+.page-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 20px; }
+.page-lead > p { flex: 1 1 220px; margin: 0; color: var(--muted); }
+.page-lead > .btn { flex-shrink: 0; }
 .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
 .page-heading h1 { margin: 5px 0 0; overflow-wrap: anywhere; }
 .page-heading p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+.page-heading p:last-child { margin-bottom: 0; }
 .page-heading > .btn { flex-shrink: 0; }
 .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; }
 .page-actions > .btn { min-height: 50px; padding: 8px 30px; }
@@ -197,10 +230,33 @@ td a:hover { color: var(--accent); }
   border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
   background: color-mix(in srgb, currentColor 10%, transparent); }
 .tone-ok, .state-done, .state-live { color: var(--ok); }
-.tone-info, .state-running { color: var(--accent); }
-.tone-warn, .state-uncovered { color: var(--warn); }
-.tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance, .state-deleted { color: var(--bad); }
+.tone-info, .state-running { color: var(--info); }
+.tone-warn, .state-uncovered, .state-partial { color: var(--warn); }
+.tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
+/* A site table's column repeats its normal state on every row, so there it is
+   plain text, as tall as the box, and the boxes left are the rows to look at. */
+.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
+  .badge:is(.tone-ok, .tone-muted, .state-done, .state-live, [class="badge"], [class="badge "]) {
+  padding-inline: 0; border-inline: 0; border-color: transparent; background: none;
+  font-size: 14px; font-weight: 400; line-height: 1.2; }
+.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
+  .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
+/* The question mark beside a title, and what it shows. */
+.tip { position: relative; white-space: nowrap; }
+.tip button { position: relative; top: -1.5px; margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgb(127 143 153 / 18%);
+  color: var(--muted); font-size: 12px; line-height: 18px; vertical-align: middle; cursor: help; }
+.tip button::after { content: ""; position: absolute; inset: -12px; }
+.tip:is(:hover, :focus-within) button { background: var(--primary); color: #fff; }
+.tip [role="tooltip"] { display: none; position: absolute; z-index: 5; top: calc(100% + 8px); right: -324px; width: 340px; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 4px 14px rgb(0 0 0 / .14);
+  color: var(--text); font-size: 14px; font-weight: 400; line-height: 1.5; white-space: normal; }
+.tip:is(:hover, :focus-within) [role="tooltip"] { display: block; }
+@media (max-width: 940px) {
+  .tip { position: static; }
+  :has(> .tip) { position: relative; }
+  .tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
+}
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* Every row has a Delete; it turns red only when the pointer or focus is on it. */
@@ -219,7 +275,7 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 .actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .form-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 30px; }
 .form-actions > .btn:only-child { margin-left: auto; }
-.form-page { max-width: 770px; margin: 0 auto; }
+.form-page { max-width: 776px; margin: 0 auto; }
 .form-page > .page-heading { justify-content: center; text-align: center; }
 .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
 .form-field { min-width: 0; }
@@ -267,6 +323,9 @@ input:focus, select:focus, textarea:focus { border-color: #86b7fe; box-shadow: 0
 input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 4px 0 0; accent-color: var(--primary); }
 .hint { color: var(--muted); font-size: 14px; font-weight: 400; margin-top: 5px; overflow-wrap: anywhere; }
 p.hint { margin: 0 0 20px; }
+.hint.tone-warn { color: var(--warn); }
+.hint.tone-bad { color: var(--bad); }
+.card-header p.hint { margin: 5px 0 0; }
 .alert, .notice { border: 1px solid currentColor; border-radius: 4px; padding: 15px 20px; margin-bottom: 20px; font-size: 14px; }
 .alert { color: var(--bad); background: rgba(248,113,113,0.08); }
 .notice { color: var(--warn); background: rgba(251,191,36,0.08); }
@@ -284,10 +343,39 @@ dialog::backdrop { background: rgba(0,0,0,0.5); }
 .dialog-actions { justify-content: flex-end; margin: 25px -30px -30px; padding: 25px 30px; border-top: 1px solid var(--border); }
 pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 16px;
   overflow: auto; max-height: 55vh; font-family: var(--mono); font-size: 13px; }
-/* A one-line value with its Copy control inside the block, at the right. */
+.is-flashed { outline: 2px solid var(--accent); outline-offset: 2px; animation: clp-flash-ring 1.1s ease-out 2; }
+@keyframes clp-flash-ring { from { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); } to { box-shadow: 0 0 0 14px transparent; } }
+@media (prefers-reduced-motion: reduce) { .is-flashed { animation: none; } }
+/* Copy sits over the block, not in the part that scrolls, so it stays in the corner. */
 .copy-block { position: relative; }
 .copy-block > pre { margin: 0; padding: 9px 46px 9px 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.copy-block > .copy-button { position: absolute; top: 4px; right: 4px; padding: 6px 9px; }
+.copy-log > pre { padding: 16px 60px 16px 16px; white-space: pre; overflow-wrap: normal; }
+.copy-block > pre[data-empty]:empty::before { content: attr(data-empty); }
+.copy-block > pre:empty + .copy-button { display: none; }
+.copy-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; margin: 0; padding: 1px 7px; border: 1px solid var(--border); border-radius: 4px;
+  background: var(--bg); color: var(--text); font: inherit; line-height: 1.4; text-align: left; vertical-align: baseline; cursor: pointer; }
+.copy-chip code { padding: 0; border: 0; background: none; color: inherit; font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+.copy-chip svg { flex: 0 0 auto; width: 12px; height: 12px; color: var(--muted); }
+.copy-chip:hover { border-color: var(--accent); }
+.copy-chip:hover svg { color: var(--accent); }
+/* What is wrong is amber; what to do about it reads as text. */
+.task-notice > strong { display: block; font-size: 15px; font-weight: 600; }
+.task-notice > p, .tweak-row .task-notice > p { margin: 2px 0 0; color: var(--text); font-size: 14px; }
+.task-notice > ul { margin: 4px 0; padding-left: 20px; color: var(--text); overflow-wrap: anywhere; }
+.task-notice pre { color: var(--text); }
+.task-notice > .copy-block, .task-notice-action { margin-top: 10px; }
+.card .task-notice { margin: 12px 0 0; padding: 12px 16px; }
+/* As far from the top as from the bottom of a block of one line. */
+.copy-block > .copy-button { position: absolute; top: 6px; right: 6px; padding: 6px 9px; }
+/* Clear of the log's own scrollbar. */
+.copy-log > .copy-button { top: 9px; right: 20px; }
+/* A narrow log wraps, or its first line ends under the button. */
+@media (max-width: 760px) {
+  .copy-log > pre { padding: 12px 50px 12px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .copy-log > .copy-button { top: 6px; right: 6px; }
+}
+/* Room for a finger around the small button. */
+.copy-button::after { content: ""; position: absolute; inset: -6px; }
 .row-actions { min-width: 100px; }
 .row-actions summary { cursor: pointer; color: var(--link); list-style: none; }
 .row-actions summary::-webkit-details-marker { display: none; }
@@ -345,7 +433,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
    input. Nothing sits under a switch, and that margin is what pushes it off
    the centre line of the buttons or cell text it is aligned with. */
 .switch-field { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; font-weight: 600; }
-.switch-field .switch-state { min-width: 26px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .toolbar .toolbar-end { margin-left: auto; }
@@ -359,6 +446,8 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
    at the right of a site table's header, not under the title. */
 .card-header.toolbar > .fleet-selection { margin-left: auto; }
 .card-header.toolbar > .fleet-selection ~ * { margin-left: 0; }
+/* What the card says wraps before the buttons beside it do. */
+@media (min-width: 941px) { .card-header.toolbar > :first-child:has(~ .fleet-selection) { flex: 1 1 300px; min-width: 0; } }
 .alert-ok { color: var(--ok); background: rgb(35 119 75 / 8%); }
 /* Messages stay in view however far the page is scrolled: top right under the
    panel's header, at the bottom on a phone, and at the other end when the
@@ -403,27 +492,24 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .split-card p { margin: 0; }
 .split-card .hint { margin-top: 4px; }
 .split-card > :last-child { flex-shrink: 0; }
-/* Multi-section addons: horizontal tab strip below 1400px, sticky left rail
-   in the outer margin above it so wide fleet tables keep their full 1200px. */
-.section-nav { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--border); margin-bottom: 24px; scrollbar-width: none; }
+/* An addon's own sections, a level below the header's menu: a menu beside the
+   content, and under 1240px, where the tables need the room, the same entries
+   in a row that scrolls. The chosen one is tinted in both, never underlined. */
+.section-nav { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 20px; scrollbar-width: none; }
 .section-nav::-webkit-scrollbar { display: none; }
-.section-link { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; padding: 12px 16px 10px;
-  color: var(--tab-link); font-weight: 500; white-space: nowrap; text-decoration: none;
-  border-bottom: 3px solid transparent; }
-.section-link:hover { color: var(--text); text-decoration: none; }
-.section-link.is-active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
+.section-link { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px;
+  border-radius: 4px; color: var(--tab-link); font-size: 15px; white-space: nowrap; }
+.section-link:hover { background: rgb(127 143 153 / 8%); color: var(--text); text-decoration: none; }
+.section-link.is-active { background: rgb(38 125 221 / 10%); color: var(--text); }
+.section-link:focus-visible { outline-offset: -2px; }
 .section-count { font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
 .section-badge { font-size: 11px; padding: 1px 7px; line-height: 1.45; }
 .section-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: currentColor; }
 .section-panels { min-width: 0; }
 .section-panel[hidden] { display: none !important; }
-@media (min-width: 1400px) {
-  main:has(.section-shell) { max-width: 1424px; }
-  .section-shell { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 24px; align-items: start; }
-  .section-nav { position: sticky; top: 24px; flex-direction: column; gap: 2px; overflow: visible; border-bottom: 0; margin-bottom: 0; }
-  .section-link { width: 100%; padding: 10px 14px; border-bottom: 0; border-left: 3px solid transparent; border-radius: 4px; }
-  .section-link:hover { background: rgb(127 143 153 / 8%); }
-  .section-link.is-active { background: rgb(38 125 221 / 8%); border-left-color: var(--accent); }
+@media (min-width: 1240px) {
+  .section-shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .section-nav { position: sticky; top: 24px; flex-direction: column; gap: 2px; overflow: visible; margin-bottom: 0; }
   .section-count, .section-badge { margin-left: auto; }
 }
 .fleet-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 0 32px 18px; }
@@ -478,18 +564,22 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
     padding: 10px 20px; justify-content: flex-end; border-top: 1px solid var(--border); }
   .clp-addon-header-inner > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: auto; }
 }
-@media (min-width: 941px) and (max-width: 1599px) {
+@media (min-width: 761px) and (max-width: 1599px) {
   .clp-addon-header-inner:has(#clp-root-shell:not([hidden])) > #clp-addons-update-notice { order: 3; flex: 1 0 100%; margin: 0;
     padding: 10px 20px; justify-content: flex-end; border-top: 1px solid var(--border); }
   .clp-addon-header-inner:has(#clp-root-shell:not([hidden])) > #clp-addons-update-notice + .clp-addon-header-tools { margin-left: auto; }
 }
-/* A desktop narrower than the header with Setup or the root terminal in it,
+/* A desktop narrower than the header with the root terminal in it,
    such as a browser with vertical tabs, keeps one row: the tools drop their
    labels, as on a tablet, and narrow. Their titles still name them. */
-@media (min-width: 941px) and (max-width: 1199px) {
+@media (min-width: 761px) and (max-width: 1199px) {
   .clp-addon-tool { padding: 0 16px; }
   .clp-addon-tool-label { display: none; }
   #clp-admin-area > svg, #clp-root-shell > .clp-root-shell-mark { margin-right: 0; }
+}
+@media (min-width: 761px) and (max-width: 860px) {
+  .clp-addon-brand { flex-basis: 195px; margin-right: 0; }
+  .clp-addon-tool { padding: 0 12px; }
 }
 @media (min-width: 1200px) and (max-width: 1279px) {
   .clp-addon-header-tools:has(> #clp-root-shell:not([hidden])) .clp-addon-tool-label { display: none; }
@@ -501,13 +591,25 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 @media (max-width: 1200px) {
   th, td { padding: 18px 20px; }
 }
+@media (min-width: 1020px) and (max-width: 1200px) {
+  :is(th, td):where(:first-child) { padding-left: 32px; }
+  :is(th, td):where(:last-child) { padding-right: 32px; }
+}
+/* Beside the menu of sections a table has 200px less, so only the card's edges
+   keep that padding. No more specific than th and td, as an addon may set its own. */
+@media (min-width: 1240px) {
+  :is(th, td):where(.section-panels *):where(:not(:first-child)) { padding-left: 12px; }
+  :is(th, td):where(.section-panels *):where(:not(:last-child)) { padding-right: 12px; }
+}
 /* Two cards or two fields side by side still read well on a tablet; it is the
    wide tables above that run out of room first. */
 @media (max-width: 760px) {
   .form-grid, .addon-grid { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-width: 940px) {
-  .clp-addon-header-inner { flex-wrap: wrap; }
+@media (max-width: 575px) {
+  .card-header:has(> .btn, > .actions) { flex-wrap: wrap; }
+}
+@media (max-width: 760px) {
   /* Measured from zero rather than from the logo, so the tools keep their place
      on this row instead of being wrapped onto one of their own by the last
      pixel of it; the logo then takes whatever is left, and gives way rather
@@ -531,13 +633,18 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   #clp-account-button > .clp-addon-avatar { width: 26px; height: 26px; }
   .clp-addon-primary-nav { order: 2; width: 100%; overflow-x: auto; border-top: 1px solid var(--border); padding: 0 5px; gap: 0; }
   /* The first link starts where the logo does, as the panel's own row does. */
-  .clp-addon-primary-nav .clp-addon-primary-link:first-child { margin-left: 0; }
+  .clp-addon-primary-nav > .clp-addon-primary-link:first-child { margin-left: 0; }
   .clp-addon-primary-link { min-height: 48px; }
   /* Starts where the logo and the first navigation link start, rather than in
      the middle of a row of its own. */
   .clp-addon-header-inner > #clp-addons-update-notice { justify-content: flex-start; padding: 10px 20px; }
+}
+@media (max-width: 940px) {
   main { padding: 20px 12px 30px; }
   .clp-addon-tabs { padding: 0 5px; margin-bottom: 24px; }
+  /* To the edge of the screen, so an entry cut off there says the row goes on. */
+  .section-nav { margin-right: -12px; padding-right: 12px; }
+  .section-link { padding: 9px 12px; }
   .page-heading { flex-wrap: wrap; }
   .page-heading h1 { font-size: 26px; }
   .form-actions { flex-wrap: wrap; }

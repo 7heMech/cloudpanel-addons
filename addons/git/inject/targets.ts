@@ -1,6 +1,7 @@
 import type { AddonTarget } from "../../../lib/addon-target";
 import { ROW_ACTION_CLASS } from "../../../lib/row-actions";
 import { DELEGATED_ADDONS } from "../../../lib/delegated-addons";
+import { MY_ACCESS_JS } from "../../../lib/my-access";
 import { siteTabTarget } from "../../../lib/site-tab-target";
 import SITE_LIST_SCRIPT from "./site-list.client.js" with { type: "text" };
 import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
@@ -34,6 +35,6 @@ export const GIT_TARGETS: AddonTarget[] = [
               </table>`,
     required: false,
     snippet: (url) => `
-              <script>${SITE_LIST_SCRIPT.split("ADDON_URL").join(url)}</script>`,
+              <script>${MY_ACCESS_JS}\n${SITE_LIST_SCRIPT.split("ADDON_URL").join(url)}</script>`,
   },
 ];

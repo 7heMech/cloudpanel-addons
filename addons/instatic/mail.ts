@@ -83,8 +83,9 @@ class LineReader {
 function replyFor({ code, said }: { code: number; said: string }): string {
   if (code === 0) return "250 2.0.0 Ok: queued";
   const reason = said.split("\n").map((line) => line.replace(/[^\x20-\x7e]/g, "").trim()).find(Boolean)?.slice(0, 200) ?? `sendmail exited ${code}`;
-  // EX_TEMPFAIL: Postfix could not take it now.
-  return code === 75 ? `451 4.3.0 ${reason}` : `554 5.7.1 ${reason}`;
+  // EX_TEMPFAIL: Postfix could not take it now. It says the same of a login it refuses, as a held staging copy's;
+  // Instatic would queue that mail for a day and send it once the copy is let go.
+  return code === 75 && !said.includes("is not allowed to submit mail") ? `451 4.3.0 ${reason}` : `554 5.7.1 ${reason}`;
 }
 
 const FROM_RE = /^FROM:\s*<([^<>]*)>((?:\s+\S+)*)\s*$/i;

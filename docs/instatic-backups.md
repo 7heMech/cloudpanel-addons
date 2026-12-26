@@ -61,6 +61,9 @@ the archive timestamp is newer than the last successful run before restoring.
    clp-addons action instatic recreate --domain example.com --from-backup
    ```
 
+A site whose data or uploads folder, or a folder above them, is a link does not
+start. Move the files to the real place instead of linking to them.
+
 The command validates the archive, restores the database and key, fixes
 ownership for the current site user, starts the recorded version, and runs a
 health check. It refuses an archive larger than 512 MiB or a database larger than

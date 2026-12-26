@@ -165,20 +165,20 @@ describe("the root action", () => {
     return JSON.parse(out);
   }
 
-  async function register(user: string, key: SoftKey, name = "YubiKey", flags = UP | UV | AT) {
+  async function register(user: string, key: SoftKey, name = "YubiKey", flags = UP | UV | AT, origin = ORIGIN) {
     const options = await run(["register-options", `--panel-user=${user}`]);
     if (!options.ok) return options;
     key.handle.value = options.data.user.id;
-    const made = key.create(options.data.challenge, { flags });
+    const made = key.create(options.data.challenge, { flags, origin });
     return run(["register", `--panel-user=${user}`], {
-      challengeId: options.data.challengeId, name, origin: ORIGIN,
+      challengeId: options.data.challengeId, name, origin,
       clientDataJSON: b64(made.clientDataJSON), attestationObject: b64(made.attestationObject),
     });
   }
 
-  async function signIn(key: SoftKey, overrides: Record<string, unknown> = {}) {
+  async function signIn(key: SoftKey, overrides: Record<string, unknown> = {}, origin = ORIGIN) {
     const options = await run(["login-options"]);
-    const proof = key.get(options.data.challenge);
+    const proof = key.get(options.data.challenge, { origin });
     return run(["sign-in"], {
       challengeId: options.data.challengeId, id: b64(key.id), userHandle: key.handle.value,
       clientDataJSON: b64(proof.clientDataJSON), authenticatorData: b64(proof.authenticatorData), signature: b64(proof.signature),
@@ -214,6 +214,17 @@ describe("the root action", () => {
     expect(JSON.parse(readFileSync(storePathOf(paths), "utf8")).users.alice.keys[0].signCount).toBe(key.counter);
     account("alice", 8);
     expect(() => verifyAccountKey(paths, "alice", ids, "terminal", proof("terminal"), now)).toThrow("not trusted");
+  });
+
+  test("a key works only on the port it was added on, even at the same hostname", async () => {
+    const direct = "https://panel.example.com:8443";
+    const proxied = "https://panel.example.com";
+    for (const [added, open] of [[direct, proxied], [proxied, direct]] as const) {
+      const key = new SoftKey();
+      expect((await register("alice", key, "YubiKey", UP | UV | AT, added)).ok).toBe(true);
+      expect(await signIn(key, {}, open)).toMatchObject({ ok: false, error: "the key was registered on a different panel address" });
+      expect((await signIn(key, {}, added)).ok).toBe(true);
+    }
   });
 
   test("a registered key signs in by writing CloudPanel's own one-time token", async () => {
@@ -467,11 +478,20 @@ test("the admin list groups keys by user and marks what needs review", () => {
   ];
   const page = dashboardView({ users, settings: { roles: ["ROLE_ADMIN"], syncedPasskeys: false } }, now);
   expect(page.match(/class="sk-group"/g)).toHaveLength(3);
-  expect(page).toContain("<strong>admin</strong> <span class=\"hint\">Administrator · 2 keys</span></th>");
-  expect(page).toContain("<strong>gone</strong> <span class=\"hint\">1 key</span> <span class=\"sk-refused\">No longer signs in</span>");
-  expect(page).toContain("<strong>jane</strong> <span class=\"hint\">Site manager · 1 key</span> <span class=\"sk-refused\">Role is off</span>");
+  expect(page).toContain("<strong>admin</strong> <span class=\"hint\">Administrator</span></th>");
+  expect(page).toContain("<strong>gone</strong> <span class=\"sk-refused\">No longer signs in</span>");
+  expect(page).toContain("<strong>jane</strong> <span class=\"hint\">Site manager</span> <span class=\"sk-refused\">Role is off</span>");
   expect(page).not.toContain("nobody");
   expect(page).toContain("4 keys for 3 users");
+  // One shared address is named once; keys from several name their own.
+  expect(page.match(/data-host="panel\.example\.com:8443"/g)).toHaveLength(1);
+  expect(page).toContain('These keys were added on <span class="mono">panel.example.com:8443</span> and do not work on the address you have open.');
+  const moved = users.map((entry) => entry.user === "jane"
+    ? { ...entry, keys: entry.keys.map((entryKey) => ({ ...entryKey, origin: "https://panel.example.com" })) } : entry);
+  const mixed = dashboardView({ users: moved, settings: { roles: ["ROLE_ADMIN"], syncedPasskeys: false } }, now);
+  expect(mixed).not.toContain("sk-elsewhere");
+  expect(mixed.match(/data-host="panel\.example\.com:8443"/g)).toHaveLength(3);
+  expect(mixed).toContain('hidden>Added on <span class="mono">panel.example.com</span>, does not work here');
   expect(page).toContain("Synced passkey, not accepted");
   expect(page).toContain("1 synced passkey is on file and refused while this is off.");
   // A tile per role, counting what it holds or refuses; a deactivated account counts for none.

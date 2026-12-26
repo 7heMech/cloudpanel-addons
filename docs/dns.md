@@ -13,14 +13,15 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
-   - **Cloudflare.** Choose whether the token is for DNS records, redirect
-     domains, Firewall's Cloudflare edge defaults, Panel access, or any
-     combination. **Create token in Cloudflare** opens Cloudflare's token form
-     with those permissions selected. Check the permissions listed beside the
-     link, pick the accounts and zones, limit the token to the server addresses
-     shown under Client IP Address Filtering using the clipboard icon, create
-     the token, and paste it back. DNS, Redirects and Firewall share saved
-     Cloudflare connections.
+   - **Cloudflare.** The boxes ticked are what DNS uses, and what Redirects and
+     Firewall use where they are enabled. Tick another to have one token serve
+     it too. Cloudflare Access and Cloudflare Tunnel reach the whole account,
+     so tick those only to set them up under Firewall. **Create token in
+     Cloudflare** opens Cloudflare's token form with those permissions selected. Check the permissions listed
+     above the link, pick the accounts and zones, limit the token to the server
+     addresses shown under Client IP Address Filtering using the clipboard
+     icon, create the token, and paste it back. DNS, Redirects and Firewall
+     share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -29,6 +30,13 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
      `https://`. Enable **Create missing zones** and enter your authoritative
      nameservers if you want DNS to create missing `Native` zones automatically.
    Add more connections of either provider under **Settings**.
+
+   DNS then takes over each site whose records already match a profile, and
+   changes no record. **Undo** leaves those sites unmanaged. Sites that come
+   close wait under **To decide**, grouped by what sets them apart: use the
+   profile, keep their records as a new profile, or leave them unmanaged. Click
+   a site in a group to decide only for it. Sites you make later, and those of
+   an install that used DNS before this version, are only offered there.
 2. **Mailcow, if you use it.** Open the **Mailcow** tab and choose **Connect
    Mailcow**. Enter Mailcow's hostname, such as `mail.example.com`, a
    read-write API key limited to this server's IP in Mailcow, how new domains
@@ -45,7 +53,16 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    via an HTTP profile such as **Web**, or **DNS-only** with no web records)
    with an independent Mail role (**None**, **Mailcow**, **Google Workspace**,
    **DMARC**, or any custom Mail profile). Each row is a record every assigned
-   domain gets; **TTL and apex only** shows the less common columns. When no
+   domain gets; **TTL and apex only** shows the less common columns. Under
+   **DMARC** a Mail profile sets what happens to mail that fails the check and,
+   optionally, where reports go. It is added only where a domain has none: a
+   domain keeps its own policy, report address, or CNAME to a hosted service,
+   also when you change the profile. Turn on **Also replace DMARC that domains
+   already have** to have DNS set it on every domain of the profile and put back
+   later edits. Before Automatic writes it, the review lists first each domain
+   whose DMARC gets weaker or leaves its host; one found later shows **Waits for
+   review** until you open its **Details** and choose **Review changes**. **Edit as a record** shows the
+   rest, such as `sp=`, **TTL** and **Apex only**. When no
    Cloudflare connection is configured, the Proxy column stays hidden; when both
    Cloudflare and PowerDNS are connected, proxy settings apply only to
    Cloudflare zones. Zone-wide Cloudflare SSL/TLS, Always Use HTTPS, Full SSL
@@ -56,8 +73,9 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    a subdomain free of mail records, set its HTTP role to **Web** and its Mail
    role to **None**, and send its transactional mail as the apex domain in SMTP
    Relay.
-4. **Assign roles** under **Sites**, individually or in bulk (you can update
-   HTTP, Mail, or both independently). DNS starts in **Ask first**. **Check
+4. **Assign roles** under **Sites**, in a site's row or for the rows you click
+   (HTTP, Mail, or both). A site you set to **DNS-only** and **None** is left
+   alone until you give it a role. DNS starts in **Ask first**. **Check
    now** shows what differs and changes nothing.
 5. **Turn on Automatic.** Choose **Review and turn on Automatic**, read the
    plan, and confirm it. From then on every domain's records stay synced to its
@@ -71,11 +89,11 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 A new zone goes into the only account or PowerDNS server configured to create
 zones. With more than one, choose it under **Settings**, **New zones**.
 
-Under **Settings**, each Cloudflare connection says which required DNS
-permissions its token is missing; **Permissions** lists required and optional
-permissions with what uses each. If you later need another permission, such as
-**Single Redirect: Edit** or **Zone Settings: Edit**, **Edit in Cloudflare**
-opens your API tokens there; add it to this token. A token created without
+Under **Settings**, each Cloudflare connection says which permissions DNS uses
+its token is missing; **Permissions** lists required and optional permissions
+with what uses each. **Zone: Edit** and **Account Settings: Read** are required
+only once DNS has a zone to create there. To add a permission an older or narrower token
+lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
 **API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
 token, cannot inspect its own permissions; until you add it, the row lists only
 what Cloudflare has refused it. While a token lacks a permission DNS needs,
@@ -108,11 +126,11 @@ that still receives mail, choose **Add domain** in **Sites** and give it a
 sites**. If you later create a site at the domain, the site takes it over.
 
 Redirects run in the **Redirects** addon, which never manages mail. A row whose
-domain a redirect covers shows **Redirected in Redirects**; DNS still keeps its
+domain a redirect covers shows **Redirected**, a link to it; DNS still keeps its
 records. Redirects' stand-in sites are ordinary sites here, except while their
 redirect is served at Cloudflare, when DNS leaves them out.
 
-## Panel hostname
+## CloudPanel's domain
 
 To reach CloudPanel at a name that is not easy to guess, such as
 `k7m2p9x4.example.com`, connect Cloudflare or PowerDNS first. You can set it up
@@ -137,8 +155,8 @@ DNS's **Settings** tab:
    zones, the hostname stays unproxied and hands off immediately when an
    unobstructed unproxied wildcard already matches.
 
-You can also manage or remove the panel hostname under DNS's **Settings → Panel
-hostname**, or adopt an existing CloudPanel custom domain there.
+You can also change or remove the hostname under DNS's **Settings →
+CloudPanel's domain**, or adopt an existing CloudPanel custom domain there.
 
 Let's Encrypt publishes issued certificate names in public Certificate
 Transparency logs, so a random name avoids casual guessing rather than hiding

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { CloudflareApi, UnreadableToken } from "../lib/cloudflare/api";
 import { quoteTxt, unquoteTxt } from "../lib/dns-name";
 import { DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
-import { ProviderError, ProviderHttp } from "../lib/provider-http";
+import { nearLimit, ProviderError, ProviderHttp, waitClock, type Backoff } from "../lib/provider-http";
 import { MailcowApi } from "../addons/dns/mailcow";
 import { accessView, connectionPermissions, grants, parseResources, readAccess } from "../lib/cloudflare/access";
 import { PERMISSIONS, tokenTemplate } from "../lib/cloudflare/tokens";
@@ -41,6 +41,49 @@ describe("provider HTTP bounds", () => {
       await expect(api.request("/")).rejects.toBeInstanceOf(ProviderError);
       expect(signal?.aborted).toBe(true);
     }
+  });
+
+  test("a reply's limit headers say when little is left, and short or unnamed windows do not count", async () => {
+    const after = async (headers: Record<string, string>, backoff: Backoff = { until: 0 }) => {
+      await new ProviderHttp("Test", "https://provider.test", {}, async () => new Response("{}", { headers }), backoff).request("/");
+      return backoff;
+    };
+    const policy = '"burst";q=100;w=1, "default";q=1200;w=300';
+    const low = await after({ Ratelimit: '"burst";r=1;t=1, "default";r=299;t=40', "Ratelimit-Policy": policy });
+    expect(low.quota).toMatchObject({ left: 299, of: 1200 });
+    expect(nearLimit(low)).toBe(true);
+    expect(nearLimit(low, Date.now() + 41_000)).toBe(false);
+    // A reply without the headers changes nothing, and one with more left ends it.
+    expect(nearLimit(await after({}, low))).toBe(true);
+    expect(nearLimit(await after({ Ratelimit: '"default";r=300;t=40', "Ratelimit-Policy": policy }, low))).toBe(false);
+    for (const headers of <Record<string, string>[]>[{}, { Ratelimit: '"default";r=1;t=40' }, { Ratelimit: '"default";r=;t=40', "Ratelimit-Policy": policy }, { Ratelimit: "nonsense", "Ratelimit-Policy": ";;=" }]) {
+      expect((await after(headers)).quota).toBeUndefined();
+    }
+    // Values no provider means, which would break the clock or never end.
+    for (const [limit, limitPolicy] of [
+      ["r=1;t=1e300", "q=1200;w=300"], [`r=1;t=${"9".repeat(30)}`, "q=1200;w=300"], ["r=1;t=-40", "q=1200;w=300"],
+      ["r=0x1;t=40", "q=1200;w=300"], ["r=1;t=40", `q=${"9".repeat(400)};w=300`],
+    ]) {
+      expect((await after({ Ratelimit: `"default";${limit}`, "Ratelimit-Policy": `"default";${limitPolicy}` })).quota).toBeUndefined();
+    }
+  });
+
+  test("a wait longer than a day is not believed", async () => {
+    const backoff: Backoff = { until: 0 };
+    const api = new ProviderHttp("Test", "https://provider.test", {}, async () => new Response("", { status: 429, headers: { "Retry-After": "9".repeat(30) } }), backoff);
+    await expect(api.request("/")).rejects.toMatchObject({ status: 429 });
+    expect(backoff.until).toBeLessThanOrEqual(Date.now() + 86_400_000);
+    expect(waitClock(backoff.until)).toMatch(/^\d\d:\d\d$/);
+    // No wait at all means the usual one, as a date in the past does.
+    const none: Backoff = { until: 0 };
+    const again = new ProviderHttp("Test", "https://provider.test", {}, async () => new Response("", { status: 429, headers: { "Retry-After": "0" } }), none);
+    await expect(again.request("/")).rejects.toMatchObject({ status: 429 });
+    expect(none.until).toBeGreaterThan(Date.now() + 60_000);
+  });
+
+  test("a wait is shown as the minute it is over", () => {
+    expect(waitClock(Date.parse("2026-11-27T14:35:01Z"))).toBe("14:36");
+    expect(waitClock(Date.parse("2026-11-27T14:35:00Z"))).toBe("14:35");
   });
 });
 
@@ -315,11 +358,13 @@ describe("a token's own permissions", () => {
     expect(access.coverage.zoneSettings).toBeUndefined();
     expect(access.coverage.waf).toEqual({ held: "yes" });
     expect(access.coverage.configRules).toEqual({ held: "no" });
-    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { includeDns: true, includeEdge: true }).missing)
+    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { includeEdge: true, requireZoneCreation: true }).missing)
       .toEqual(["Zone: Edit", "Account Settings: Read", "Config Rules: Edit"]);
     // For DNS alone, Config Rules: Edit is optional (belongs to Firewall's Cloudflare edge), and Single Redirect to Redirects.
-    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { includeDns: true, includeEdge: false }).missing)
+    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS, { requireZoneCreation: true }).missing)
       .toEqual(["Zone: Edit", "Account Settings: Read"]);
+    // Both are optional until DNS creates zones.
+    expect(connectionPermissions({ token: access }, DEFAULT_EDGE_DEFAULTS).missing).toEqual([]);
   });
 
   test("missing and partial permissions are named, a deny wins, and reach is described", () => {
@@ -410,7 +455,7 @@ describe("a token's own permissions", () => {
       const view = accessView({ token }, EMPTY_EDGE_DEFAULTS)!;
       expect(view.rows.find((row) => row.label === "Firewall Services: Edit")).toEqual({ label: "Firewall Services: Edit", usedFor: "Cloudflare bans for login jails", held: "no", optional: true });
       expect(connectionPermissions({ token }, EMPTY_EDGE_DEFAULTS).missing).not.toContain("Firewall Services: Edit");
-      expect(tokenTemplate(EMPTY_EDGE_DEFAULTS).permissions).not.toContain("Firewall Services: Edit");
+      expect(tokenTemplate({ dns: true, edge: true }).permissions).not.toContain("Firewall Services: Edit");
       const unreadable = accessView({ token: { owner: "user", accountId: null, readable: false, reason: "no" } }, EMPTY_EDGE_DEFAULTS)!;
       expect(unreadable.rows.at(-1)).toMatchObject({ optional: true, held: "unknown" });
     } finally {
@@ -437,7 +482,7 @@ describe("a token's own permissions", () => {
     const missing = connectionPermissions({ token }, DEFAULT_EDGE_DEFAULTS).missing;
     for (const label of [...gate, ...edgeRows].map((row) => row.label)) {
       expect(missing).not.toContain(label);
-      expect(tokenTemplate(DEFAULT_EDGE_DEFAULTS).permissions).not.toContain(label);
+      expect(tokenTemplate({ dns: true }).permissions).not.toContain(label);
     }
   });
 });

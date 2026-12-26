@@ -14,7 +14,7 @@ import { NGINX_MAINTENANCE_BLOCK, reconcileNginxMaintenance } from "../addons/ma
 import { applyClpctlGuard } from "../addons/system-tweaks/clpctl-guard";
 import { backupCompressionStatus, reconcileBackupCompression, DEFAULT_BACKUP_COMPRESSION } from "../addons/system-tweaks/backup-compression";
 import { baselineFiles, hasBaseline, readBaselineVersion, rebaselineVerdict } from "../lib/baseline";
-import { compareUpstream, conffileMd5, packageVersion, parseRange, readPanelVersion, unplacedPanelVersion, rangeFit, upstreamVersion } from "../lib/cloudpanel-version";
+import { compareUpstream, conffileMd5, owningPackage, packageVersion, parseRange, readPanelVersion, unplacedPanelVersion, rangeFit, upstreamVersion } from "../lib/cloudpanel-version";
 import { cmdStatus } from "../cli/status";
 import { holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -338,7 +338,7 @@ test("the pinned security mitigations stay pinned on a CloudPanel version the te
   const wrapper = join(dir, "clpctlWrapper");
   const shipped = "#!/bin/bash\n# the wrapper CloudPanel 2.5.5 ships\nexit 0\n";
   writeFileSync(wrapper, shipped, { mode: 0o700 });
-  const guard = applyClpctlGuard({ version: upstreamVersion(NEW) + "-1", paths: { wrapper, backup: join(dir, "orig"), rootUid: process.getuid!() } });
+  const guard = applyClpctlGuard({ paths: { wrapper, backup: join(dir, "orig"), rootUid: process.getuid!() } });
   expect(guard.changed).toBe(false);
   expect(readFileSync(wrapper, "utf-8")).toBe(shipped);
 
@@ -346,10 +346,10 @@ test("the pinned security mitigations stay pinned on a CloudPanel version the te
   const tarCommand = join(dir, "TarCreateCommand.php");
   writeFileSync(remoteCommand, "<?php // CloudPanel 2.5.5's backup command\n");
   writeFileSync(tarCommand, "tar");
-  const backup = { paths: { remoteCommand, tarCommand }, version: "2.5.5-1", run: () => ({ ok: true, stdout: "", stderr: "" }) };
+  const backup = { paths: { remoteCommand, tarCommand }, run: () => ({ ok: true, stdout: "", stderr: "" }) };
   const on = { ...DEFAULT_BACKUP_COMPRESSION, enabled: true };
   expect(backupCompressionStatus(on, backup).supported).toBe(false);
-  expect(() => reconcileBackupCompression(on, backup)).toThrow("not a version this tweak supports");
+  expect(() => reconcileBackupCompression(on, backup)).toThrow("not what this tweak was checked against");
   expect(readFileSync(remoteCommand, "utf-8")).toBe("<?php // CloudPanel 2.5.5's backup command\n");
   expect(existsSync(join(dir, "orig"))).toBe(false);
 });
@@ -406,7 +406,7 @@ test("the Addons page lists what is paused, for which addons, and what to run; w
   const busy = await indexPage(["stager"], null, { holds: [{ ...hold, reason: "busy" as const }] }).text();
   expect(busy).toContain("<code>dpkg -l cloudpanel</code>");
   expect(busy).toContain("<code>dpkg --configure -a</code>");
-  expect(busy).toContain("<code>apt-get install --reinstall cloudpanel</code>.");
+  expect(busy).toContain("<code>apt-get install --reinstall cloudpanel</code>");
 });
 
 test("a held package is installed, not being updated, so its files are judged like any other", () => {
@@ -480,4 +480,27 @@ test("a version that changes while a file is read means dpkg may have been writi
   expect(reconcileNginxMaintenance({ ...m.paths, packageVersion: () => (settingsReads++ === 0 ? null : "1.26.3-4") })).toMatchObject({
     state: "upstream-changed", refusal: { reason: "busy" },
   });
+});
+
+test("the likely package is believed only when dpkg's own list gives it the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-dpkg-"));
+  const file = "/etc/nginx/global_settings";
+  const list = join(dir, "info", "nginx-common.list");
+  const asked: string[][] = [];
+  const owner = () => owningPackage(file, "nginx-common", (args) => { asked.push(args); return `other: ${file}\n`; }, dir);
+  try {
+    mkdirSync(join(dir, "info"));
+    expect(owner()).toBe("other");
+    writeFileSync(join(dir, "diversions"), "");
+    writeFileSync(list, `/etc/nginx\n${file}.bak\n`);
+    expect(owner()).toBe("other");
+    expect(asked).toEqual([["-S", file], ["-S", file]]);
+    writeFileSync(list, `/etc/nginx\n${file}\n`);
+    expect(owner()).toBe("nginx-common");
+    expect(asked).toHaveLength(2);
+    writeFileSync(join(dir, "diversions"), `${file}\n${file}.distrib\nlocal\n`);
+    expect(owner()).toBe("other");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

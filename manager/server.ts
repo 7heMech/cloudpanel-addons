@@ -8,20 +8,19 @@ import { MANAGER_UNIT, PANEL_GROUP, SERVICE_USER, SOCKET_PATH } from "../lib/pat
 import { CLI_VERSION } from "../lib/version";
 import { fatal, log } from "../lib/log";
 import { run } from "../lib/command";
-import { jsonResponse, newCsrfToken, validateDomain } from "../lib/app-http";
-import { mountPath, splitMount } from "../lib/mount";
+import { jsonResponse, newCsrfToken, redirectResponse, validateDomain } from "../lib/app-http";
+import { ADDONS_BASE_PATH, mountPath, splitMount } from "../lib/mount";
 import { callGatewayAction, gatewayCaller, gatewaySession } from "../lib/gateway-client";
 import { effectiveLevelMap, primaryDelegatedRole, readAccessPolicy } from "../lib/delegated-access";
-import { isDelegatableAddon } from "../lib/delegated-addons";
+import { DELEGATABLE_ADDONS, isDelegatableAddon } from "../lib/delegated-addons";
 import { adminGate, authenticateRequest, panelSessionId } from "../lib/sso-auth";
 import { refreshPanelLogos } from "../lib/panel-logos";
-import { requestUser } from "../lib/request-user";
+import { accessInUse, requestUser } from "../lib/request-user";
 import { savedUpdate } from "../lib/update-check";
-import { currentQuietEpoch, handleManagerRoute, setupOpened } from "./index";
+import { currentQuietEpoch, handleManagerRoute, keptBadge, seenSetup, setupOpened } from "./index";
 import { accessGet, latestManagerJobView, panelHolds, seenNews, setupAction } from "./service";
-import { applyRequestOrigin, proxyHostFromRequest } from "./setup";
 import { renderAccessPreview } from "./access-preview";
-import { accessErrorPage, accessPage, accessPreviewPage, indexPage, setupErrorPage, setupPage, updatePage } from "./views";
+import { accessErrorPage, accessPage, accessPreviewPage, indexPage, notFoundPage, setupErrorPage, setupPage, updatePage } from "./views";
 import { PANEL_USER_NAME_RE } from "../lib/panel-users";
 
 const PRE_GATE_ADDONS = ADDON_NAMES.filter((name) => Boolean(ADDONS[name]!.preGate));
@@ -55,6 +54,11 @@ function candidateMountedAddons(path: string): string[] {
   return spec.handler && addonEnabled(spec) ? [name] : [];
 }
 
+/** Asked only when an administrator's page draws the header's menu, and like every addon's own check a look for its config file. */
+const enabledNames = (): string[] => ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));
+
+const delegatableAddonOn = (): boolean => DELEGATABLE_ADDONS.some((name) => addonEnabled(ADDONS[name]!));
+
 export async function handleRequest(req: Request, server: Server<unknown>): Promise<Response> {
   const url = new URL(req.url);
   const path = internalPath(url.pathname);
@@ -77,7 +81,8 @@ export async function handleRequest(req: Request, server: Server<unknown>): Prom
   // Sent as the gate built it, so a refusal here looks like the panel's own.
   if (gate.response) return gate.response;
   return gatewaySession.run(panelSessionId(req), () =>
-    requestUser.run(gate.auth?.user, () => handleSignedIn(req, server, url, path, gate)));
+    requestUser.run(gate.auth?.user, () =>
+      accessInUse.run(delegatableAddonOn, () => handleSignedIn(req, server, url, path, gate))));
 }
 
 async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, path: string, gate: Awaited<ReturnType<typeof authenticateRequest>>): Promise<Response> {
@@ -145,10 +150,15 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
   if (managerRoute) return managerRoute;
 
   const hit = splitMount(path, candidateMountedAddons(path));
-  if (hit) return await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
   const user = gate.auth?.user;
+  const browser = page && Boolean(req.headers.get("accept")?.includes("text/html"));
+  const missing = async () => notFoundPage(notice, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
+  if (hit) {
+    const answer = await addonHandler(hit.addon)!(req, hit.rest, notice, server, gate.auth);
+    return browser && answer?.status === 404 && answer.headers.get("content-type")?.startsWith("application/json") ? await missing() : answer;
+  }
   if (path === "/update" && req.method === "GET") {
-    return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
+    return updatePage(update, CLI_VERSION, { enabled: enabledNames(), job: await latestManagerJobView(), csrf: newCsrfToken(), user });
   }
   if ((path === "/access" || path === "/access/") && req.method === "GET") {
     const csrf = newCsrfToken();
@@ -182,12 +192,12 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     if (!result.ok || !result.data) {
       return setupErrorPage(result.ok ? "Setup checks returned no answer." : result.error, notice, { status: 502, job, csrf, user });
     }
-    const view = applyRequestOrigin(result.data, proxyHostFromRequest(req));
+    const view = seenSetup(setupUser, result.data, req);
     setupOpened(setupUser, view, req, epoch);
     return setupPage(view, notice, { job, csrf, user: setupUser });
   }
   if (path === "/") {
-    const enabled = ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));
+    const enabled = enabledNames();
     const enabledSet = new Set(enabled);
     const available = ADDON_NAMES.filter((name) => !enabledSet.has(name));
     const [job, news, holds] = await Promise.all([latestManagerJobView(), seenNews(), panelHolds()]);
@@ -196,9 +206,17 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
       job,
       holds,
       ...news,
+      badge: user ? keptBadge(user, req) : null,
       csrf: newCsrfToken(),
       user,
     });
+  }
+  if (browser) {
+    const name = path.split("/")[1] ?? "";
+    const spec = Object.hasOwn(ADDONS, name) ? ADDONS[name]! : null;
+    // Its row on the Addons page, highlighted, is where it is switched on.
+    if (spec?.handler && !addonEnabled(spec)) return redirectResponse(`${ADDONS_BASE_PATH}/#addon-${name}`, { status: 303 });
+    return await missing();
   }
   return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
 }

@@ -1,7 +1,7 @@
 import { dashboardUrl, migrateOldAddonNames, resolveAddon, revertAddonRenames } from "./addons";
 import { enabledAddons } from "../addons/catalog";
 import { artifactNames, installArtifacts, installedTag } from "./artifacts";
-import { bootstrapProvision, applyEnable } from "./toggle";
+import { bootstrapProvision, applyEnable, readEarlierNotes, sayEnabling } from "./toggle";
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, recordNewsSince } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
@@ -11,6 +11,7 @@ import { ensureDirs, ensureRequiredUnits, ensureServiceUser } from "./provision"
 import { CLI_VERSION } from "../lib/version";
 import { loadLocal } from "./release";
 import { fatal, log, requireRoot } from "../lib/log";
+import { setupOff } from "../manager/setup";
 import { prepareStepUp } from "../manager/step-up";
 import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
 import { parseFlags } from "./flags";
@@ -28,7 +29,8 @@ export async function cmdInstall(argv: string[]): Promise<void> {
   if (unknown) fatal(`install does not take --${unknown}${unknown === "version" ? "; change version with clp-addons update --version" : ""}`);
   const local = flags.local;
   if (typeof local !== "string") fatal("install is what install.sh runs; turn addons on with clp-addons enable <addon>");
-  const specs = [...new Set(positional)].map((name) => resolveAddon(name));
+  const chosen = [...new Set(positional)].map((name) => resolveAddon(name));
+  const specs = [...chosen];
   return withOperationLock(`install ${positional.join(", ") || "clp-addons"}`, async () => {
     warnOutsidePanelRange();
     // Read before anything is installed, so a re-run of the installer is not mistaken for a first one.
@@ -46,12 +48,18 @@ export async function cmdInstall(argv: string[]): Promise<void> {
       throw error;
     }
     log.plain();
-    if (!enabledAddons().some((spec) => spec.name === "system-tweaks")) {
-      log.plain("System Tweaks is recommended: it applies the security fixes. Enable it on the Addons page or with: clp-addons enable system-tweaks");
-    }
-    log.plain(`Dashboard URL: ${dashboardUrl()}`);
+    for (const line of nextSteps(chosen, dashboardUrl(), setupOff())) log.plain(line);
     await dailyCheck();
   });
+}
+
+/** How the installer ends: the chosen addons' own pages, or where to choose one. */
+export function nextSteps(chosen: Pick<AddonSpec, "name" | "title">[], dashboard: string, withoutSetup = false): string[] {
+  if (chosen.length) return chosen.map((spec) => `${spec.title}: ${dashboard}${spec.name}/`);
+  return [
+    `Choose your addons: ${dashboard}`,
+    ...(withoutSetup ? [] : [`Optional guides, starting with securing the server: ${dashboard}setup`]),
+  ];
 }
 
 /**
@@ -73,14 +81,13 @@ export function freshBox(manifest = ARTIFACT_MANIFEST_PATH, enabled = enabledAdd
  * locked, so the panel can switch its protections on but never off. It is
  * written before any addon is enabled, so System Tweaks enabled now starts
  * from its defaults. An existing box is never locked here, since its switches
- * may be off on purpose. True when it locked.
+ * may be off on purpose. Enabling System Tweaks says it is locked. True when it
+ * locked.
  */
 export function lockNewInstall(fresh: boolean, files?: LockFiles): boolean {
   if (!fresh) return false;
   try {
-    if (!changeLock("system-tweaks", true, files)) return false;
-    log.ok("System Tweaks is locked: the panel can switch its protections on but not off. Undo it with clp-addons unlock system-tweaks");
-    return true;
+    return changeLock("system-tweaks", true, files);
   } catch (error) {
     log.warn(`System Tweaks was not locked: ${lockFailure(error, files?.file)}`);
     return false;
@@ -105,9 +112,10 @@ function warnOutsidePanelRange(): void {
 }
 
 function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () => void): void {
-  if (spec) ensureRequiredUnits(spec);
   const installed = enabledAddons();
   const wasEnabled = installed.some((item) => item.name === spec?.name);
+  if (spec && !wasEnabled) sayEnabling(spec);
+  if (spec) ensureRequiredUnits(spec);
   const specs = [...installed.filter((item) => item.name !== spec?.name), ...(spec ? [spec] : [])];
   const artifacts = loadLocal(dir, artifactNames());
   ensureServiceUser();
@@ -119,6 +127,7 @@ function applyLocal(spec: AddonSpec | undefined, dir: string, onInstalled?: () =
   bootstrapProvision(specs);
   prepareStepUp(log.warn, from);
   if (!spec) return log.ok("clp-addons installed");
+  if (!wasEnabled) readEarlierNotes(spec);
   spec.activate?.(wasEnabled);
   log.ok(`${spec.name} installed`);
 }

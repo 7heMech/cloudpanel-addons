@@ -63,6 +63,17 @@ function syncAccessDirty() {
   });
 }
 
+// Lists the sites to preview when a user's card is first opened.
+function fillAccessSites(inspector) {
+  const select = inspector.open && inspector.querySelector('select[name="domain"]');
+  if (!select || select.options.length) return;
+  const assigned = select.hasAttribute('data-assigned') ? select.getAttribute('data-assigned').split(' ') : null;
+  JSON.parse(CLP_ROOT.getElementById('access-sites').textContent).forEach(function (domain) {
+    const owned = !assigned || assigned.indexOf(domain.toLowerCase()) !== -1;
+    select.add(new Option(owned ? domain : domain + ' (not assigned)', domain));
+  });
+}
+
 function filterAccessUsers() {
   const input = CLP_ROOT.getElementById('access-user-find');
   const cards = CLP_ROOT.querySelectorAll('[data-access-user]');

@@ -2,7 +2,7 @@ import { errorMessage } from "../../../lib/errors";
 import { stagerService, expandTarget, promoteBlocked } from "./service";
 import { validateJobId } from "../../../lib/job-id";
 import type { JobResult, JobView } from "./service";
-import { layout, fragment, jobsView, newCloneView, jobView, promoteView, siteStagingView } from "./views";
+import { layout, fragment, jobsView, mailCard, newCloneView, jobView, promoteView, siteStagingView } from "./views";
 import {
   actionReply, authContext, errorBlock, htmlResponse, jsonResponse, newCsrfToken, readMutation, redirectResponse,
   safeDecodePathSegment, siteErrorStatus, validateExactDomain, type RequestAuth,
@@ -141,8 +141,8 @@ export async function handle(
       }
     }
     try {
-      const [jobs, snap] = await Promise.all([stagerService.listJobs(), snapshotOrEmpty()]);
-      return htmlResponse(renderPage("Staging clones", jobsView(jobs, snap.age, snap.sites, snap.takenAt)), { csrf });
+      const [jobs, snap, mail] = await Promise.all([stagerService.listJobs(), snapshotOrEmpty(), stagerService.copyMail()]);
+      return htmlResponse(renderPage("Staging clones", jobsView(jobs, snap.age, snap.sites, snap.takenAt, mail)), { csrf });
     } catch (err) {
       return htmlResponse(renderPage("Error", errorBlock(err)), { status: 500, csrf });
     }
@@ -246,6 +246,17 @@ export async function handle(
     watchJob: (jobId, handlers) => stagerService.watchJob(jobId, handlers),
   });
   if (jobApi) return jobApi;
+
+  if (method === "POST" && path === "/api/mail") {
+    if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
+    const body = await readMutation(req);
+    if (body instanceof Response) return body;
+    const domain = validateExactDomain(typeof body.domain === "string" ? body.domain : null);
+    if (!domain || typeof body.held !== "boolean") return jsonResponse({ ok: false, error: "that is not a staging copy and a choice" }, 400);
+    const result = await stagerService.setCopyMail(domain, body.held);
+    if (!result.ok || !result.data) return jsonResponse({ ok: false, error: result.error ?? "the change was not made" }, 400);
+    return jsonResponse({ ok: true, html: mailCard(result.data.copies) });
+  }
 
   if (method === "POST" && (path === "/api/promotions" || path === "/api/clones")) {
     if (!canWrite) return jsonResponse({ ok: false, error: "Site Write access required" }, 403);

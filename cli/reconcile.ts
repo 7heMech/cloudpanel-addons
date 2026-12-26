@@ -3,7 +3,7 @@ import {
   inspectTemplates, reconcile, reconcileNginxProxy,
 } from "./inject";
 import { TEMPLATES } from "../lib/panel-anchors";
-import { adminHeaderTarget, headerTarget, siteLayoutTarget } from "../lib/panel-nav";
+import { adminHeaderTarget, headerTarget, siteLayoutTarget, twoFactorTarget } from "../lib/panel-nav";
 import { ADDONS, ADDON_NAMES, addonEnabled, enabledAddons } from "../addons/catalog";
 import type { AddonSpec } from "../lib/addon-definition";
 import { errorMessage } from "../lib/errors";
@@ -23,6 +23,7 @@ export function installedInjections(exclude?: string, managerNav = true): Inject
   if (managerNav) {
     injections.push({ addon: "manager", target: headerTarget(), url: "/addons/" });
     injections.push({ addon: "manager", target: adminHeaderTarget(), url: "/addons/" });
+    injections.push({ addon: "manager", target: twoFactorTarget(), url: "/addons/" });
   }
 
   if (installed.some((name) => ADDONS[name]!.targets.some((target) => target.template === TEMPLATES.siteTabs))) {
@@ -59,24 +60,29 @@ function logRebaselined(rebaselined: Rebaselined[]): void {
   for (const { file, from, to } of rebaselined) log.ok(rebaselineNote(file, "CloudPanel", from, to));
 }
 
-/** `accept` is `repair --rebaseline`: a changed template that still fits is taken although CloudPanel was not upgraded. */
-export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = true, accept = false, version?: () => string | null): boolean {
+/**
+ * `quiet` as "count" says how many blocks are in place instead of naming each.
+ * `accept` is `repair --rebaseline`: a changed template that still fits is taken although CloudPanel was not upgraded.
+ */
+export function reconcileAnchors(quiet: boolean | "count", exclude?: string, managerNav = true, accept = false, version?: () => string | null): boolean {
   const injections = installedInjections(exclude, managerNav);
   const wanted = new Map(injections.map((injection) => [`${injection.addon}:${injection.target.slug}`, injection]));
   const result = reconcile(injections, { accept, ...(version ? { panelVersion: version } : {}) });
   logRebaselined(result.rebaselined);
   let blocked = false;
+  let patched = 0;
   // One line per template, not per addon block in it.
   const reported = new Set<string>();
   for (const status of result.statuses) {
     const injection = wanted.get(`${status.addon}:${status.slug}`);
     if (!injection) continue;
     if (status.state === "ok") {
+      patched++;
       if (!quiet) log.ok(`${status.addon}/${status.slug} patched`);
       continue;
     }
     if (status.state === "template-absent") {
-      if (!quiet) log.warn(`${status.addon}/${status.slug}: ${describeTarget(status)}`);
+      if (quiet !== true) log.warn(`${status.addon}/${status.slug}: ${describeTarget(status)}`);
       // Not logged as an error: repair and update run unattended and may catch
       // the panel mid-upgrade while cloudpanel.postinst has the app directory
       // moved aside, and the next periodic reconcile heals it. install and
@@ -91,7 +97,7 @@ export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = 
       reported.add(status.template);
       // dpkg is still replacing CloudPanel's files; the run after it finishes decides.
       if (status.reason === "busy") {
-        if (!quiet) log.warn(`${status.template}: ${describeTarget(status)}`);
+        if (quiet !== true) log.warn(`${status.template}: ${describeTarget(status)}`);
       } else log.err(`${status.template}: ${describeTarget(status)}`);
       continue;
     }
@@ -101,6 +107,7 @@ export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = 
     purgeInjectCache();
     if (!quiet) log.ok("Twig cache purged");
   }
+  if (quiet === "count" && patched) log.ok(`${patched} additions to CloudPanel's pages are in place`);
   return !blocked;
 }
 

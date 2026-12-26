@@ -16,8 +16,8 @@ import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
   cloudflareConnectionViews, cloudflarePathsFor, jsonHash, JsonStateDir, readCloudflareConnections,
   readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports,
-  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, withRedactedActionLock,
-  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview,
+  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, tokenScopePicks, withRedactedActionLock,
+  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
 } from "../../lib/cloudflare/store";
 import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { issuedForAll } from "../../lib/panel-custom-domain";
@@ -35,6 +35,7 @@ import {
   cloudflareId, connectionId, emptyPolicy, hostname, parsePolicy, parseRedirect, parseRedirects,
   type Policy, type Redirect, type RedirectStatus,
 } from "./model";
+import { redirectsUse } from "./setup";
 import { redirectHosts, standInHosts, type FoundRedirect } from "./rules";
 import {
   clpctlIssue, clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
@@ -135,9 +136,8 @@ export interface RedirectsState {
   checkedAt: string | null;
   waitUntil: number;
   tokens: TokenTemplates;
+  tokenScopes: TokenScopePicks;
   serverIps: string[];
-  dnsEnabled: boolean;
-  firewallEnabled: boolean;
   log: LogLine[];
 }
 
@@ -280,7 +280,7 @@ class Action {
       fetch: this.options.fetch,
       backoff: backoffUntil,
       standIns: this.standIns(),
-      storedTokens: Object.fromEntries(reports.filter((report) => report.active).map((report) => [report.id, report.token])),
+      storedTokens: Object.fromEntries(reports.map((report) => [report.id, report.token])),
       tracked: this.files.status().redirectRules,
       reviewed,
     });
@@ -336,7 +336,11 @@ class Action {
     const status = this.files.status();
     const standIns = this.standIns().current;
     const edge = readFirewallEdgeNeeds({ rootUid: this.paths.rootUid });
-    const cf = cloudflareConnectionViews(edge, { includeDns: false, requireRedirects: true }, this.cfPaths);
+    // A token Redirects does not work through is no fault without its permissions.
+    const { reports } = readCloudflareStatus(this.cfPaths);
+    const cf = cloudflareConnectionViews(edge, (id) => ({
+      includeDns: false, requireRedirects: redirectsUse(policy, reports.find((report) => report.id === id)),
+    }), this.cfPaths);
     const detected = this.addresses();
     const serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
     return {
@@ -350,10 +354,9 @@ class Action {
       zones: cf.zones,
       checkedAt: status.checkedAt,
       waitUntil: cf.backoffUntil,
-      tokens: tokenTemplates(edge),
+      tokens: tokenTemplates(),
+      tokenScopes: tokenScopePicks("redirects", { rootUid: this.paths.rootUid }),
       serverIps,
-      dnsEnabled: existsSync(addonConfigFile("dns")),
-      firewallEnabled: existsSync(addonConfigFile("firewall")),
       log: this.files.log().slice(0, PAGE_LOG),
     };
   }

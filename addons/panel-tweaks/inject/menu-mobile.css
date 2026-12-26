@@ -1,6 +1,11 @@
 
+/* The dots are drawn rather than the font's, so they end where the row's
+   content does, 24px in, inside a button as tall as the row. */
 @media (max-width: 1100px) {
-  html.clp-tweaks-menu table.table-sites .clp-tweaks-details { padding-bottom: 4px; }
-  html.clp-tweaks-menu table.table-sites td.clp-tweaks-actions { position: absolute; bottom: 16px; right: 20px;
-    width: 30px; height: 30px; padding: 0 !important; }
+  html.clp-tweaks-menu table.table-sites tr { padding-inline-end: 48px; }
+  html.clp-tweaks-menu table.table-sites td.clp-tweaks-actions { position: absolute; inset-block: 0; inset-inline-end: 0; grid-area: auto; width: 60px; margin: 0; }
+  .clp-tweaks-menu-button { justify-content: flex-end; width: 100%; height: 100%; padding-inline-end: 24px; border-radius: 0; font-size: 0; }
+  .clp-tweaks-menu-button::before { content: ""; width: 4px; height: 4px; margin: 6px 0; border-radius: 50%; background: currentColor;
+    box-shadow: 0 -6px, 0 6px; }
+  .clp-addons-row-menu > :is(a, button) { padding-top: 12px; padding-bottom: 12px; font-size: 15px; }
 }

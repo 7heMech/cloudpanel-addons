@@ -1,11 +1,10 @@
 @import "../../../lib/assets/tweak-rows.css";
 @import "../../../lib/assets/fleet-row-selection.css";
-.name-cell { max-width:340px; }
+.name-cell .hint { white-space:normal; }
 .limit-cell { white-space:nowrap; }
 .limit-cell .hint { white-space:normal; }
 .php-sites-table .site-cell .hint { display:block; }
 .php-sites-table td[data-label="Category"] select { width:270px; max-width:100%; }
-.notice-actions { margin-top:12px; }
 .category-tools { display:flex; align-items:flex-end; gap:12px; flex-shrink:0; }
 .default-field label { display:block; margin:0 0 4px; }
 .default-field select { width:auto; min-width:200px; }
@@ -41,6 +40,7 @@ html.dark .mb { --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --ph
 .mb-legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .mb-s1 { background: var(--s1); } .mb-s2 { background: var(--s2); } .mb-s3 { background: var(--s3); } .mb-s4 { background: var(--s4); }
 .mb-php { background: var(--php); } .mb-free { background: var(--free); }
+.mb-preview { margin: 8px 0 0 !important; }
 .mb-verdict { margin: 10px 0 0 !important; }
 .mb-verdict .badge { margin-right: 6px; }
 .st-status .mysql-restart { margin-left: 8px; padding: 2px 12px; font-size: 13px; vertical-align: 1px; }

@@ -4,6 +4,7 @@ import { resolveAddon } from "./addons";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard, settlePhpGuard } from "../lib/php-guard";
 import { type AddonSpec } from "../lib/addon-definition";
+import { disableLines, enableNotice } from "../lib/addon-changes";
 import { withOperationLock, withOperationLockSync } from "../lib/operation-lock";
 import {
   applyToggleUnits, ensureAuthHelperReady, ensureDirs, ensureRequiredUnits, ensureServiceUser, installUnits,
@@ -12,6 +13,8 @@ import {
 import { fatal, log, requireRoot } from "../lib/log";
 import { MANAGER_UNIT, SYSTEMD_DIR } from "../lib/paths";
 import { existsSync, rmSync } from "node:fs";
+import { markNewsSeen } from "../manager/action";
+
 /**
  * Accounts and directories before files, files before units, units before
  * anything is started. A toggle on a provisioned box does not run this:
@@ -62,10 +65,25 @@ function undoEnable(spec: AddonSpec, before: AddonSpec[]): void {
   }
 }
 
+/** Said before anything changes, and never waited on: scripts run these commands. */
+export function sayEnabling(spec: AddonSpec): void {
+  for (const line of enableNotice(spec).lines) log.step(line);
+}
+
+/** What changed before an addon was used here is no news to whoever enables it. An update that enables one leaves its notes unread, since they say why. */
+export function readEarlierNotes(spec: AddonSpec): void {
+  try {
+    markNewsSeen([spec.name]);
+  } catch (error) {
+    log.warn(`${spec.name}: could not mark its earlier release notes as read: ${errorMessage(error)}`);
+  }
+}
+
 async function enableAddon(spec: AddonSpec): Promise<void> {
-  ensureRequiredUnits(spec);
   const installed = enabledAddons();
   const wasEnabled = installed.some((item) => item.name === spec.name);
+  if (!wasEnabled) sayEnabling(spec);
+  ensureRequiredUnits(spec);
   const before = installed.filter((item) => item.name !== spec.name);
   const specs = [...before, spec];
 
@@ -78,6 +96,8 @@ async function enableAddon(spec: AddonSpec): Promise<void> {
   }
   // An addon whose activation fails stays enabled: what it already changed on
   // the server is then still shown, repaired and withdrawn by a disable.
+  // Its notes come first, as a retry finds it enabled already and leaves them.
+  if (!wasEnabled) readEarlierNotes(spec);
   spec.activate?.(wasEnabled);
   log.ok(`${spec.name} enabled`);
 }
@@ -98,10 +118,12 @@ function provisionAddon(spec: AddonSpec, before: AddonSpec[], specs: AddonSpec[]
   applyToggleUnits(changes);
 }
 
-export async function applyDisable(name: string): Promise<void> {
+/** `check` throws to refuse, once no other operation can change what it looks at. */
+export async function applyDisable(name: string, check?: () => void): Promise<void> {
   requireRoot("disable");
   const spec = resolveAddon(name);
   withOperationLockSync(`disable ${spec.name}`, () => {
+    check?.();
     if (!addonEnabled(spec)) return log.ok(`${spec.name} is already disabled`);
     disableAddon(spec);
   });
@@ -114,6 +136,7 @@ function removeConfig(spec: AddonSpec): void {
 
 function disableAddon(spec: AddonSpec): void {
   const remaining = enabledAddons().filter((item) => item.name !== spec.name);
+  for (const line of disableLines(spec)) log.step(line);
 
   spec.deactivate?.();
   if (spec.withdraw) spec.withdraw(() => removeConfig(spec));
@@ -151,5 +174,5 @@ function disableAddon(spec: AddonSpec): void {
   // Last: with the config gone the addon is disabled whatever happens to the
   // block, and stopping there would leave its units and the panel identity behind.
   if (blockLeft) fatal(`${spec.name} is disabled, but its change to CloudPanel's Nginx settings could not be removed; run clp-addons repair to try again`);
-  log.ok(`${spec.name} disabled; its data under ${spec.stateDir} was kept`);
+  log.ok(`${spec.name} disabled; its data is in ${spec.stateDir}`);
 }

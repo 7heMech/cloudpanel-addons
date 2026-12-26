@@ -104,7 +104,8 @@ export function requireWpCronSettled(path: string): void {
 }
 
 // The job WordPress Tools writes for the site, with any PHP version or WP-CLI location: the site's PHP may change.
-const OURS = /^\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp (.*)$/;
+// The first release candidates of 2.2.0 wrote it without the start.
+const OURS = /^(?:sleep \d{1,2}; flock -no ~ nice -n 10 )?\/usr\/bin\/php\d+\.\d+ \/usr(?:\/local)?\/bin\/wp (.*)$/;
 
 function isOurs(command: string, site: WpCronSite): boolean {
   const args = OURS.exec(command)?.[1];
@@ -134,16 +135,25 @@ function escapeRegExp(text: string): string {
 }
 const SAFE_PATH = /^\/[A-Za-z0-9._/-]+$/;
 
+/**
+ * WP-CLI ignores WordPress's own lock, so `flock` on the user's home, which
+ * leaves no file behind, skips a run while the last one is still going. `-o`
+ * keeps the lock from a process a plugin leaves running in the background.
+ * CloudPanel's form refuses `clp`, `root`, `ubuntu` and `www-data`, and its
+ * column is 255 characters wide.
+ */
 export function wpCronCommand(site: WpCronSite, wpCli: string): string {
   if (!/^\d+\.\d+$/.test(site.phpVersion)) throw new Error("the site's PHP version is unavailable");
   if (!SAFE_PATH.test(site.root) || !SAFE_PATH.test(wpCli)) throw new Error("the site's path cannot go into a cron job");
   if (!matchesEntire(HOSTNAME_RE, site.domain)) throw new Error("the site's domain cannot go into a cron job");
-  return `/usr/bin/php${site.phpVersion} ${wpCli} --path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
+  return `sleep ${domainHash(site.domain, 8) % 60}; flock -no ~ nice -n 10 /usr/bin/php${site.phpVersion} ${wpCli} --path=${site.root} --url=https://${site.domain} cron event run --due-now --quiet`;
 }
 
-/** Every five minutes, at a minute of its own, so a box's sites do not all start together. */
+const domainHash = (domain: string, at: number) => parseInt(createHash("sha256").update(domain).digest("hex").slice(at, at + 8), 16);
+
+/** Every five minutes, at a minute of its own, and in it a second of its own, so a box's sites do not all start together. */
 export function wpCronMinute(domain: string): string {
-  return `${parseInt(createHash("sha256").update(domain).digest("hex").slice(0, 8), 16) % 5}-59/5`;
+  return `${domainHash(domain, 0) % 5}-59/5`;
 }
 
 interface CronRow {

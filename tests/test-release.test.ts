@@ -37,7 +37,7 @@ function forged(): string {
 
 test("a released artifact verifies against the provenance published with it", async () => {
   serve(bundles);
-  await verifyAttestation(release, [{ name: "install.sh", bytes: installSh }], false, trustedRoot);
+  await verifyAttestation({ ...release }, [{ name: "install.sh", bytes: installSh }], false, trustedRoot);
 });
 
 test("an attestation signed for another tag does not vouch for this release", async () => {
@@ -49,20 +49,20 @@ test("an attestation signed for another tag does not vouch for this release", as
 test("bytes no attestation names are refused", async () => {
   serve(bundles);
   const changed = Buffer.concat([installSh, Buffer.from("\n")]);
-  await expect(verifyAttestation(release, [{ name: "install.sh", bytes: changed }], false, trustedRoot))
+  await expect(verifyAttestation({ ...release }, [{ name: "install.sh", bytes: changed }], false, trustedRoot))
     .rejects.toThrow("no attestation names these bytes");
 });
 
 test("an attestation whose signature was altered is refused", async () => {
   serve(forged());
-  await expect(verifyAttestation(release, [{ name: "install.sh", bytes: installSh }], false, trustedRoot))
+  await expect(verifyAttestation({ ...release }, [{ name: "install.sh", bytes: installSh }], false, trustedRoot))
     .rejects.toThrow("provenance verification failed for install.sh");
 });
 
 test("keys that do not chain to Sigstore's are refused", async () => {
   serve(bundles);
   const empty = async () => TrustedRoot.fromJSON({ mediaType: "application/vnd.dev.sigstore.trustedroot+json;version=0.1" });
-  await expect(verifyAttestation(release, [{ name: "install.sh", bytes: installSh }], false, empty))
+  await expect(verifyAttestation({ ...release }, [{ name: "install.sh", bytes: installSh }], false, empty))
     .rejects.toThrow("provenance verification failed for install.sh");
 });
 
@@ -74,14 +74,14 @@ test("a release without bundles is refused", async () => {
 test("trusted keys that cannot be loaded stop the update", async () => {
   serve(bundles);
   const unreachable = async () => { throw new Error("tuf-repo-cdn.sigstore.dev unreachable"); };
-  await expect(verifyAttestation(release, [{ name: "install.sh", bytes: installSh }], false, unreachable))
+  await expect(verifyAttestation({ ...release }, [{ name: "install.sh", bytes: installSh }], false, unreachable))
     .rejects.toThrow("could not load Sigstore's trusted keys: tuf-repo-cdn.sigstore.dev unreachable");
 });
 
 test("skipped verification neither downloads bundles nor loads keys", async () => {
   const requests = serve(bundles);
   let loaded = false;
-  await verifyAttestation(release, [{ name: "install.sh", bytes: Buffer.from("anything") }], true, async () => {
+  await verifyAttestation({ ...release }, [{ name: "install.sh", bytes: Buffer.from("anything") }], true, async () => {
     loaded = true;
     return trustedRoot();
   });

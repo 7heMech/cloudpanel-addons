@@ -10,8 +10,9 @@ import {
 } from "../../../lib/app-ui";
 import { siteTypeLabel } from "../../../lib/site-context";
 import { mountPath } from "../../../lib/mount";
+import { copyBlock, jobLogBlock } from "../../../lib/notices";
 import {
-  MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
+  JOB_RETENTION_DAYS, MAX_BRANCH_LENGTH, MAX_DIRECTORY_LENGTH, MAX_POST_DEPLOY_LENGTH, MAX_REMOTE_LENGTH, usesDeployKey,
 } from "../action";
 import { gitHookPath } from "./hook";
 import type { GitSiteStatus } from "./service";
@@ -89,37 +90,40 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
   const preview = options.preview === true;
   const config = site.config;
   const job = site.lastJob;
+  const deployed = site.commit !== null || job !== null;
   const finished = !job || job.state === "done" || job.state === "failed";
   const deployButton = canWrite
-    ? `<button class="btn btn-primary" id="git-deploy" type="button"${preview ? " disabled" : ` onclick="deployGitSite('${esc(site.domain)}')"${running(site) ? " disabled" : ""}`}>${running(site) ? "Deploying…" : "Deploy now"}</button>`
+    ? `<button class="btn${site.publicKey || !config || !usesDeployKey(config.remote) ? " btn-primary" : ""}" id="git-deploy" type="button"${preview ? " disabled" : ` onclick="deployGitSite('${esc(site.domain)}')"${running(site) ? " disabled" : ""}`}>${running(site) ? "Deploying…" : "Deploy now"}</button>`
     : "";
   return `
     <div class="card git-status" id="git-job-card">
       <div class="git-commit">
-        ${site.commit ? `<span class="badge mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span>` : ""}
         <div>
-          <h2>${site.commit ? esc(site.commit.subject) : "Ready for your first deployment"}</h2>
+          <h2>${site.commit ? esc(site.commit.subject) : running(site) ? "First deployment in progress" : "Not deployed yet"}</h2>
           <p class="hint">${site.commit
-            ? `${esc(site.commit.author || "Unknown author")} · committed ${relativeTime(site.commit.committedAt)}`
-            : !canWrite
-              ? "No deployment has run yet."
-              : config && usesDeployKey(config.remote)
-                ? "Add the deploy key to your repository, then select Deploy now."
-                : "Your repository is configured. Select Deploy now to fetch its files."}</p>
+            ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span> by ${esc(site.commit.author || "an unknown author")}, committed ${site.commit.committedAt ? relativeTime(site.commit.committedAt) : "at an unknown time"}`
+            : running(site)
+              ? "Its commit shows here when it ends."
+              : !canWrite
+                ? "The repository is connected, but its files have not been fetched."
+                : config && usesDeployKey(config.remote)
+                  ? `${site.publicKey ? "Add the deploy key below" : "Generate the deploy key below, add it"} to your repository, then select Deploy now.`
+                  : "Select Deploy now to fetch the repository's files."}</p>
         </div>
+        ${deployed ? "" : deployButton}
       </div>
-      <div class="git-deployment">
+      ${deployed ? `<div class="git-deployment">
         <div class="git-deployment-state">${job
-          ? `<span class="badge ${jobStateClass(job.state)}" id="job-state">${esc(stateLabel(job.state))}</span>
+          ? `<span class="badge ${jobStateClass(job.state)}" id="job-state" data-running="${esc(stateLabel("running"))}" data-done="${esc(stateLabel("done"))}">${esc(stateLabel(job.state))}</span>
           <span class="hint" id="git-job-meta">${relativeTime(job.startedAt || job.createdAt)} · ${job.startedBy === "push" ? "push" : "manual"}</span>`
-          : '<span class="hint">Not deployed yet</span>'}</div>
+          : `<span class="hint">No deployment in the last ${JOB_RETENTION_DAYS} days</span>`}</div>
         ${deployButton}
-      </div>
+      </div>` : ""}
       ${job ? `<div class="step" id="job-step">${esc(!finished ? job.step : "")}</div>` : ""}
       ${job?.error ? `<div class="alert" id="git-job-error">${esc(job.error)}</div>` : ""}
       ${job ? `<details id="git-output" class="git-output"${job.state === "failed" ? " open" : ""}>
         <summary>Deployment output</summary>
-        <pre id="job-log">${esc(log || "(no output yet)")}</pre>
+        ${jobLogBlock(log)}
       </details>` : ""}
       ${job && !finished && !preview ? `<div id="job-watch" data-job="${esc(job.id)}" hidden></div>` : ""}
     </div>`;
@@ -132,10 +136,7 @@ export function siteView(site: GitSiteStatus, log: string, options: GitSiteViewO
     : `<div class="card"><h2>Not configured</h2><p class="hint">Git Deploy is not connected for ${esc(site.domain)}. Site Write access is required to connect a repository.</p></div>`;
   return `
     <div class="page-heading" data-git-domain="${esc(site.domain)}">
-      <div>
-        <h1>Git Deploy</h1>
-        <p>${site.configured ? "Your checkout, latest deployment, and repository settings." : `Connect a repository to deploy ${esc(site.domain)}.`}</p>
-      </div>
+      <h1>Git Deploy</h1>
     </div>
     ${site.configured ? `${statusCard(site, log, options)}${settingsCard(site, options)}` : unconfigured}`;
 }
@@ -143,6 +144,8 @@ export function siteView(site: GitSiteStatus, log: string, options: GitSiteViewO
 function summary(title: string, hint: string, id = ""): string {
   return `<summary><span class="git-summary-text"><span class="summary-title">${title}</span><span class="hint"${id ? ` id="${id}"` : ""}>${hint}</span></span></summary>`;
 }
+
+const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
 
 /** Repository, deploy key and push to deploy: each set once, so each is a row that opens. */
 function settingsCard(site: GitSiteStatus, options: GitSiteViewOptions = {}): string {
@@ -210,7 +213,7 @@ function repositoryForm(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
 
   return site.configured ? fields : `
     <div class="card">
-      <div class="git-setup-intro"><h2>Connect your repository</h2><p class="hint">Choose a repository and branch. An SSH deploy key is generated when you save.</p></div>
+      <div class="git-setup-intro"><h2>Connect your repository</h2><p class="hint">With an SSH URL, saving also generates a deploy key to add to the repository.</p></div>
       ${fields}
     </div>`;
 }
@@ -220,16 +223,15 @@ function deployKeySection(site: GitSiteStatus, open: boolean, options: GitSiteVi
   const preview = options.preview === true;
   return `
     <details class="disclosure" id="git-deploy-key"${open ? " open" : ""}>
-      ${summary("Deploy key", site.publicKey ? "SSH access to your repository" : canWrite ? "Missing: generate one to fetch this repository" : "Not generated")}
+      ${summary("Deploy key", site.publicKey ? "SSH access to your repository" : canWrite ? "Missing" : "Not generated")}
         ${
           site.publicKey
             ? `<p class="hint">Add this public key to your repository's deploy keys. The private key stays on this server.</p>
         <div class="key-block">
-          <pre id="git-public-key">${esc(site.publicKey)}</pre>
-          <div class="actions">
-            <button class="btn" type="button"${preview ? " disabled" : " onclick=\"copyText('git-public-key', 'Deploy key')\""}>Copy key</button>
-            ${canWrite ? `<button class="btn btn-danger" type="button"${preview ? " disabled" : ` onclick="generateGitKey('${esc(site.domain)}', true)"`}>Replace key</button>` : ""}
-          </div>
+          ${copyBlock(site.publicKey, "Deploy key", { id: "git-public-key", disabled: preview })}
+          ${canWrite ? `<div class="actions">
+            <button class="btn btn-danger" type="button"${preview ? " disabled" : ` onclick="generateGitKey('${esc(site.domain)}', true)"`}>Replace key</button>
+          </div>` : ""}
         </div>`
             : canWrite
               ? `<p class="hint">Generate a key, then add its public half to your repository before deploying.</p>
@@ -286,7 +288,7 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
     <ol class="git-hook-steps">
       <li>In your GitHub repository, open <strong>Settings → Webhooks → Add webhook</strong>.</li>
       <li>Paste the URL above as the <strong>Payload URL</strong> and set <strong>Content type</strong> to <span class="mono">application/json</span>.</li>
-      <li>Keep <strong>Just the push event</strong> and select <strong>Add webhook</strong>. Pushes to <strong>${esc(branch)}</strong> deploy.</li>
+      <li>Keep <strong>Just the push event</strong> and select <strong>Add webhook</strong>.</li>
     </ol>`;
   return `
     <details class="disclosure git-push" id="git-webhook-setup">
@@ -294,21 +296,31 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
       <p class="hint">Deploys pushes to <strong>${esc(branch)}</strong>.</p>
       <div class="git-hook-label">Webhook URL</div>
       <div class="key-block">
-        <pre id="git-webhook-url" data-path="${esc(path)}">${esc(path)}</pre>
-        <div class="actions">
-          <button class="btn" type="button" onclick="copyText('git-webhook-url', 'Webhook URL')">Copy URL</button>
-          <button class="btn btn-danger" type="button" onclick="rotateGitWebhook('${esc(site.domain)}')">Rotate URL</button>
-        </div>
+        ${copyBlock(path, "Webhook URL", {
+          id: "git-webhook-url",
+          attributes: `data-path="${esc(path)}"`,
+          action: `<button class="btn git-webhook-rotate" type="button" title="Rotate URL" aria-label="Rotate URL" onclick="rotateGitWebhook('${esc(site.domain)}')">${ROTATE_ICON}</button>`,
+        })}
       </div>
       <div class="hint">Keep this URL private. Anyone with it can deploy this site.</div>
       ${github ? githubSteps : `<details id="git-webhook-github" class="disclosure git-webhook-setup"><summary>GitHub</summary>${githubSteps}</details>`}
       <details id="git-webhook-providers" class="disclosure git-webhook-setup">
         <summary>Other providers &amp; CI</summary>
         <p class="hint">Send a POST request to deploy the configured branch from your CI job or another service.</p>
-        <pre class="hook-curl mono" id="git-webhook-curl">curl -X POST ${esc(path)}</pre>
-        <button class="btn" type="button" onclick="copyText('git-webhook-curl', 'Command')">Copy command</button>
+        ${copyBlock(`curl -X POST ${path}`, "Command", { id: "git-webhook-curl" })}
       </details>
     </details>`;
+}
+
+/** The fleet's Last deployment cell, which says why a site needs the operator. */
+function deploymentCell(site: GitSiteStatus): string {
+  const job = site.lastJob;
+  if (!site.siteType) return '<span class="badge state-failed">Unavailable</span><div class="hint">No longer in CloudPanel</div>';
+  if (!site.configured) return '<span class="badge state-failed">Unavailable</span><div class="hint">Its settings cannot be read</div>';
+  const problem = site.keyMissing ? "Deploy key missing" : job?.state !== "failed" && deliveryRefused(site) ? "Last push not deployed" : "";
+  return `${job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span><div class="hint">${relativeTime(job.startedAt || job.createdAt)}</div>`
+    : site.commit ? `<span class="hint">None in the last ${JOB_RETENTION_DAYS} days</span>`
+    : '<span class="badge">Not deployed</span>'}${problem ? `<div class="git-problem"><span class="badge tone-warn">${problem}</span></div>` : ""}`;
 }
 
 /** Why a site needs the operator, or "" when it does not. */
@@ -329,28 +341,24 @@ export function fleetView(sites: GitSiteStatus[]): string {
   });
 
   const row = (site: GitSiteStatus): string => {
-    const job = site.lastJob;
     const domain = esc(site.domain);
-    const show = [attention(site) ? "attention" : "", running(site) ? "deploying" : "", site.siteType ? filterWord("type", siteTypeLabel(site.siteType)) : ""].filter(Boolean).join(" ");
+    const type = site.siteType ? siteTypeLabel(site.siteType) : "";
+    const show = [attention(site) ? "attention" : "", running(site) ? "deploying" : "", type ? filterWord("type", type) : ""].filter(Boolean).join(" ");
     return `
-      <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}"${running(site) ? ` data-job="${esc(job!.id)}"` : ""} tabindex="0" aria-selected="false"
+      <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}" data-sort-branch="${esc(site.config?.branch ?? "")}"${running(site) ? ` data-job="${esc(site.lastJob!.id)}"` : ""} tabindex="0" aria-selected="false"
         onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
         <td class="site-select">
           <input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${available(site) ? "" : " disabled"}>
         </td>
         <td class="site-cell">${domain}
-          <div class="hint" title="${esc(site.config?.remote ?? "")}">${esc(site.config ? repositoryName(site.config.remote) : "Settings unavailable")}</div>
-          <div class="hint">${esc(site.siteType ? siteTypeLabel(site.siteType) : "Site no longer in CloudPanel")}</div>
+          ${site.config ? `<div class="hint" title="${esc(site.config.remote)}">${esc(repositoryName(site.config.remote))}<span class="git-card-branch">, <span class="visually-hidden">branch </span>${esc(site.config.branch)}</span></div>` : ""}
         </td>
-        <td data-label="Branch" class="git-branch mono">${esc(site.config?.branch ?? "—")}</td>
-        <td data-label="Current checkout" class="commit-cell wide-cell">${site.commit
+        <td class="type-cell">${esc(type)}</td>
+        <td data-label="Branch" class="git-branch">${site.config ? `<span class="mono">${esc(site.config.branch)}</span>` : '<span class="hint">Unknown</span>'}</td>
+        <td data-label="Current checkout" class="commit-cell${site.commit ? "" : " git-no-checkout"}">${site.commit
           ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span><div class="hint">${esc(site.commit.subject)}</div>`
           : '<span class="hint">No checkout yet</span>'}</td>
-        <td data-label="Last deployment">
-          ${!site.configured || !site.siteType ? '<span class="badge state-failed">Unavailable</span>'
-            : job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span><div class="hint">${relativeTime(job.startedAt || job.createdAt)}</div>`
-            : '<span class="badge state-queued">Not deployed</span>'}
-        </td>
+        <td data-label="Last deployment" class="deployment-cell">${deploymentCell(site)}</td>
         <td class="action-cell"><div class="actions">
           <button class="btn" type="button" onclick="deployGitSite('${esc(site.domain)}')"${available(site) ? "" : " disabled"}>${running(site) ? "Deploying…" : "Deploy"}</button>
           <a class="btn" href="${BASE}/?domain=${encodeURIComponent(site.domain)}">Manage</a>
@@ -358,18 +366,24 @@ export function fleetView(sites: GitSiteStatus[]): string {
       </tr>`;
   };
 
+  const filter = fleetFilterHtml({
+    count: sites.length,
+    filters: [
+      { value: "attention", label: "Needs attention" }, { value: "deploying", label: "Deploying" },
+      ...valueFilters("Type", "type", sites.map((site) => site.siteType ? siteTypeLabel(site.siteType) : "")),
+    ],
+    summary: `${sites.length} sites`,
+  });
+
   return `
     <div class="page-heading">
       <div>
         <h1>Git Deploy</h1>
-        <p>Monitor your deployments and ship updates across your sites.</p>
+        <p>Deploy sites from their Git repositories.</p>
       </div>
-      <div class="actions">
-        <a class="btn" href="/addons/access">Access</a>
-        <a class="btn" href="/sites">Connect a site</a>
-      </div>
+      ${sites.length ? '<div class="actions"><a class="btn" href="/sites">Connect a site</a></div>' : ""}
     </div>
-    ${needs.length ? `<div class="notice" role="status">Needs attention: ${esc(needs.join(", "))}.</div>` : ""}
+    ${filter && needs.length ? `<div class="notice" role="status">Needs attention: ${esc(needs.join(", "))}.</div>` : ""}
     <div class="card card-table git-fleet">
       ${
         sites.length === 0
@@ -379,18 +393,11 @@ export function fleetView(sites: GitSiteStatus[]): string {
         ${FLEET_SELECTION_HTML}
         <button class="btn btn-primary toolbar-end" type="button" data-needs-selection disabled onclick="deployGitSelected()">Deploy selected</button>
       </div>
-      ${fleetFilterHtml({
-        count: sites.length,
-        filters: [
-          { value: "attention", label: "Needs attention" }, { value: "deploying", label: "Deploying" },
-          ...valueFilters("Type", "type", sites.map((site) => site.siteType ? siteTypeLabel(site.siteType) : "")),
-        ],
-        summary: `${sites.length} sites`,
-      })}
+      ${filter}
       <div class="table-scroll"><table class="fleet-table git-fleet-table">
         <thead><tr>
           <th scope="col" class="site-select"><input type="checkbox" id="select-all" aria-label="Select all sites" onchange="selectAllSites(this.checked)"></th>
-          <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="branch">Branch</th>
+          <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="branch">Branch</th>
           <th scope="col" data-sort="checkout">Current checkout</th><th scope="col" data-sort="attention">Last deployment</th><th scope="col" aria-label="Actions"></th>
         </tr></thead>
         <tbody>${sites.map(row).join("")}</tbody>

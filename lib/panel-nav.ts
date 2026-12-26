@@ -2,6 +2,8 @@ import type { AddonTarget } from "./addon-target";
 import { SITE_EMBED_SCRIPT, SITE_EMBED_STYLE } from "./shadow-embed";
 import { esc, escJs } from "./app-http";
 import { RELEASES_URL, UPDATE_STYLE, updateNoticeHtml } from "./update-ui";
+import HEADER_WRAP_STYLE from "./assets/header-wrap.css" with { type: "text" };
+import PANEL_UPDATE_STYLE from "./assets/panel-update.css" with { type: "text" };
 import HEADER_UPDATE_SCRIPT from "./assets/header-update.client.js" with { type: "text" };
 import ADDONS_BADGE_STYLE from "./assets/addons-badge.css" with { type: "text" };
 import SETUP_GUIDE_LOADER from "./assets/setup-guide-loader.client.js" with { type: "text" };
@@ -9,9 +11,8 @@ import SETUP_GUIDE_LOADER from "./assets/setup-guide-loader.client.js" with { ty
 export function headerUpdateScript(addonsUrl = "/addons/"): string {
   const baseUrl = addonsUrl.replace(/\/+$/, "");
   return HEADER_UPDATE_SCRIPT
-    .replace("NOTICE_HTML", () => escJs(updateNoticeHtml("", `${baseUrl}/update`)))
     .replace("RELEASES_URL", () => escJs(RELEASES_URL))
-    .replace("STATUS_URL", () => escJs(`${baseUrl}/api/update`));
+    .replace("STATUS_URL", () => escJs(`${baseUrl}/api/update?panel=1`));
 }
 
 /**
@@ -22,56 +23,25 @@ export function headerUpdateScript(addonsUrl = "/addons/"): string {
  * is what lets the row wrap at all.
  */
 export function headerWrapStyle(header: string): string {
-  return `
-${header} { height: auto; min-height: 75px; flex-wrap: wrap; align-items: stretch; }
-${header} .navbar-right-container { display: contents !important; }
-${header} .nav-link-container,
-${header} .header-instance-information-container { flex: 1 1 0; min-width: 0; white-space: nowrap; }
-${header} .header-instance-information-container { overflow-x: auto; }
-${header} .header-instance-information-container > ul { float: none; width: max-content; min-width: 100%;
-  padding: 26px 20px; }
-${header} .navbar-right { flex: 0 0 auto; padding-left: 0; margin-left: auto; }
-`;
+  return HEADER_WRAP_STYLE.split(".HEADER_SCOPE").join(header);
 }
 
 // Scoped to the class the notice's own script adds, so a panel with no update
 // waiting is shaped exactly as CloudPanel drew it. What a narrow screen wants
 // from the header on any other day is a Panel Tweaks switch.
-const PANEL_HEADER_STYLE = headerWrapStyle(".header.clp-addons-has-update");
+const PANEL_UPDATE_CSS = UPDATE_STYLE + headerWrapStyle(".header.clp-addons-has-update") + PANEL_UPDATE_STYLE;
 
-const PANEL_UPDATE_STYLE = UPDATE_STYLE + PANEL_HEADER_STYLE + `
-.header #clp-addons-update-notice { margin: 0 16px; }
-.header .header-instance-information-container + #clp-addons-update-notice { order: 3; flex: 1 0 100%; margin: 0; padding: 10px 20px;
-  justify-content: flex-end; border-top: 1px solid var(--update-link-border); }
-@media (max-width: 1250px) {
-  .header #clp-addons-update-notice { order: 3; flex: 1 0 100%; margin: 0; padding: 10px 20px;
-    justify-content: flex-end; border-top: 1px solid var(--update-link-border); }
+/** What CloudPanel's header needs to draw a waiting update; the snippet asks for it rather than carrying it on every page. */
+export function panelUpdateParts(): { css: string; html: string } {
+  return { css: PANEL_UPDATE_CSS, html: updateNoticeHtml("") };
 }
-@media (max-width: 960px) {
-  /* Keep CloudPanel's navigation visible between the tools and the update
-     notice. Left in the first row, its flexible width collapses to nothing on
-     a phone once the notice makes the header wrap. */
-  .header.clp-addons-has-update .nav-link-container,
-  .header.clp-addons-has-update .header-instance-information-container { order: 2; flex: 1 0 100%;
-    border-top: 1px solid #e2e2e2; }
-  html.dark .header.clp-addons-has-update .nav-link-container,
-  html.dark .header.clp-addons-has-update .header-instance-information-container { border-top-color: #444c59; }
-  .header.clp-addons-has-update .nav-link-container { display: flex; overflow-x: auto; scrollbar-width: none; }
-  .header.clp-addons-has-update .nav-link-container::-webkit-scrollbar { display: none; }
-  .header.clp-addons-has-update .nav-link-container > a { flex: 0 0 auto; margin-left: 0; line-height: 48px; }
-  /* Starts where the logo and the navigation start, as on the addon pages. */
-  .header #clp-addons-update-notice,
-  .header .header-instance-information-container + #clp-addons-update-notice { justify-content: flex-start; }
-}
-`;
 
 function updateSnippet(url: string): string {
-  return `<style>${PANEL_UPDATE_STYLE}</style>
-      <script>${headerUpdateScript(url)}</script>`;
+  return `<script>${headerUpdateScript(url)}</script>`;
 }
 
 /** Asks on each of CloudPanel's pages for the Addons link's badge and whether the Setup guide has a pop-up or a way back to show; the guide itself loads only then. */
-const GUIDE_SNIPPET = `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>`;
+const GUIDE_SNIPPET = `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>`;
 
 /** Who CloudPanel drew the page for, so the loader draws no other administrator's badge. */
 const VIEWER = "{{ app.user.userName|e('html_attr') }}";
@@ -102,30 +72,8 @@ export function headerTarget(): AddonTarget {
 // 200px-minimum boxes, which overflows the page on a phone whatever the tabs
 // do.
 import SITE_LAYOUT_STYLE from "./assets/site-layout.css" with { type: "text" };
+import SITE_LAYOUT_SCRIPT from "./assets/site-layout.client.js" with { type: "text" };
 import { TEMPLATES } from "./panel-anchors";
-
-// A scrolled strip can hide the tab the page is on and the tab the keyboard has
-// reached, which are the two tabs an operator needs to see. Nothing else about
-// the strip changes; "nearest" scrolls the strip only, never the page.
-const SITE_LAYOUT_SCRIPT = `
-  var strip = document.querySelector(".tab-container ul");
-  if (!strip) return;
-  function reveal(el) {
-    if (el && strip.scrollWidth > strip.clientWidth) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
-  reveal(strip.querySelector("li.active a"));
-  strip.addEventListener("focusin", function (event) { reveal(event.target); });
-`;
-
-// This block sits ahead of the markup it reads, so it waits for the document
-// rather than querying what the parser has not reached yet.
-function deferred(body: string): string {
-  return `(function () {
-  function start() {${body}}
-  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
-  else start();
-})();`;
-}
 
 /**
  * Injected by the manager rather than by the addon that adds the tab, so two
@@ -138,9 +86,26 @@ export function siteLayoutTarget(): AddonTarget {
     anchorBefore: '<div class="tab-container">',
     required: true,
     snippet: () => `<style>${SITE_LAYOUT_STYLE}${SITE_EMBED_STYLE}</style>
-<script>${deferred(SITE_LAYOUT_SCRIPT)}
+<script>${SITE_LAYOUT_SCRIPT}
 ${SITE_EMBED_SCRIPT}</script>
 `,
+  };
+}
+
+/**
+ * Tells an administrator without 2FA about the wait before setting it up. Under
+ * the button rather than after the `endif`, which Security Keys' card anchors to.
+ */
+export function twoFactorTarget(): AddonTarget {
+  return {
+    slug: "two-factor-wait",
+    template: TEMPLATES.accountSecurity,
+    anchorAfter: `<a href="{{ path('clp_user_security_enable_mfa') }}" class="btn btn-blue btn-lg">{% trans %}Enable Two-Factor Authentication{% endtrans %}</a>`,
+    required: false,
+    snippet: () => `
+            {% if is_granted('ROLE_ADMIN') %}
+            <p style="margin:16px 0 0;font-size:14px;color:var(--clp-text-secondary,#6c757d)">New 2FA can confirm protected addon changes after 24 hours.</p>
+            {% endif %}`,
   };
 }
 

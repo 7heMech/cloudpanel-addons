@@ -20,7 +20,7 @@ export type {
 const action = createAddonAction("git", {
   timeouts: { sites: 60_000, keygen: 30_000 },
   defaultTimeout: 20_000,
-  maxBuffer: 1024 * 1024,
+  maxBuffer: 4 * 1024 * 1024,
 });
 
 interface GitSitePage {
@@ -88,6 +88,10 @@ export const gitService = {
 
   deploy(domain: string): Promise<ActionResult<{ job: string }>> {
     return action<{ job: string }>("deploy", [`--domain=${domain}`]);
+  },
+
+  async listJobs(): Promise<GitJobView[]> {
+    return unwrapAction(await action<{ jobs: GitJobView[] }>("jobs"), "the deployments could not be read").jobs;
   },
 
   getJob(id: string, previewUser?: string): Promise<ActionResult<{ job: GitJobView; log: string }>> {

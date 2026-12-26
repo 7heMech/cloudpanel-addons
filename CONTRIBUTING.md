@@ -14,7 +14,8 @@ bun run preview:ui                # every page, sample data, http://127.0.0.1:41
 bun run preview:shot /addons/<name>/   # PNGs in /tmp/clp-addons-ui; quote ?dark or ?setup where supported
 bun run build
 bun run build:dev                 # fast non-AOT binary in dist/dev/ for VM iteration
-bun run smoke:binary              # trim blockers, binary size and modules, and runtime probes
+bun run smoke:binary              # trim blockers, binary modules, and runtime probes
+bun run sizes                     # binary, download and page sizes against their limits
 ```
 
 ## Testing on a CloudPanel VM
@@ -73,7 +74,7 @@ If you change who can call a verb or route, run `bun run test ./tests/test-web-v
 
 ## Before opening a PR
 
-- `bun run typecheck`, `bun run test`, `bun run build`, and `bun run smoke:binary` pass (`bun run lint:install` if `install.sh` changed)
+- `bun run typecheck`, `bun run test`, `bun run build`, `bun run smoke:binary`, and `bun run sizes` pass (`bun run lint:install` if `install.sh` changed)
 - UI changes: inspect unconfigured, mid-setup, narrow, and dark views
 - Docs and `clp-addons help` updated in the same change
 - Follow the security, layout, and `changed` notice rules in [AGENTS.md](AGENTS.md)

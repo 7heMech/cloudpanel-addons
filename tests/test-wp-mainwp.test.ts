@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { configureMainwp, emptyMainwpState, mainwpAction, mainwpNeedsRepair, mainwpView, readMainwpState, requireMainwpSettled, saveMainwpState, syncMainwp, syncMainwpAll, type MainwpRun } from "../addons/wp-tools/mainwp";
 import type { WpCommand } from "../addons/wp-tools/wp-cli";
 import {
@@ -111,18 +111,27 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "clp-mainwp-"));
   commands = []; children = {}; connections = {}; fail = ""; httpsReady = true; nextId = 2;
   run = { statePath: join(root, "mainwp.json"), runuser: "/usr/sbin/runuser", domains: new Set(["dashboard.test", "new.test", "manual.test", "connected.test", "network.test"]),
-    sites: ["dashboard.test", "new.test", "manual.test", "connected.test", "network.test"].map((domain, i) => ({ domain, user: `wp${i}`, home: `/home/wp${i}`, root: `/home/wp${i}/htdocs/${domain}`, phpVersion: "8.3" })) };
+    sites: ["dashboard.test", "new.test", "manual.test", "connected.test", "network.test"].map((domain, i) => ({ domain, user: `wp${i}`, home: `/home/wp${i}`, root: join(root, domain), phpVersion: "8.3" })) };
   for (const site of run.sites) children[site.domain] = status();
   children["manual.test"]!.installed = true; children["manual.test"]!.files = true;
   children["connected.test"]!.installed = true; children["connected.test"]!.files = true; children["connected.test"]!.active = true; children["connected.test"]!.key = key;
   connections["connected.test"] = { id: 1, key };
   children["network.test"]!.multisite = true;
+  for (const site of run.sites) for (const file of [CHILD_FILE, GUARD_FILE, LOADER_FILE]) filesChanged(site.domain, file);
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 async function configured() { await configureMainwp(run, options, true, "dashboard.test"); commands = []; }
 /** A Dashboard on this server with automation off: only an explicit Connect connects. */
 async function paused() { await configureMainwp(run, options, false, "dashboard.test"); commands = []; }
 const ops = () => commands.map((command) => command.stdin ? JSON.parse(command.stdin).op : command.argv.find((arg) => arg === "install"));
+const CHILD_FILE = "wp-content/plugins/mainwp-child/mainwp-child.php";
+/** Each write differs in size, as two can share a timestamp. */
+let written = 0;
+/** What the timer sees of a change to a site's files. */
+function filesChanged(domain: string, file = LOADER_FILE) {
+  mkdirSync(dirname(join(root, domain, file)), { recursive: true });
+  writeFileSync(join(root, domain, file), "x".repeat(++written));
+}
 const guarded = () => Object.entries(children).filter(([, child]) => child.mu.guard).map(([domain]) => domain).sort();
 
 test("defaults off; automation connects every site and guards it, and an operator's connection stays theirs", async () => {
@@ -158,6 +167,7 @@ test("the timer puts back a removed Child on its Dashboard record; pausing takes
   await configured(); await syncMainwp(run, options);
   const id = connections["new.test"]!.id;
   children["new.test"]!.installed = false; children["new.test"]!.files = false; children["new.test"]!.key = "";
+  filesChanged("new.test");
   commands = [];
   expect(await syncMainwp({ ...run, dueOnly: true }, options)).toMatchObject({ connected: 1, failed: [] });
   expect(children["new.test"]).toMatchObject({ installed: true, key });
@@ -176,6 +186,177 @@ test("the timer puts back a removed Child on its Dashboard record; pausing takes
   children["new.test"]!.installed = false; children["new.test"]!.files = false; children["new.test"]!.key = "";
   await syncMainwp(run, options);
   expect(children["new.test"]!.installed).toBe(false);
+});
+
+test("the timer asks the Dashboard once for all connected sites and starts only those that changed, or once every six hours", async () => {
+  await configured(); await syncMainwp(run, options);
+  const timer = async () => {
+    commands = [];
+    const result = await syncMainwp({ ...run, dueOnly: true }, options);
+    return { result, ops: ops() };
+  };
+  expect(await timer()).toMatchObject({ result: { checked: 0, failed: [] }, ops: ["dashboard-status"] });
+
+  // Removed in the Dashboard, which has the site's Child deactivate itself.
+  connections["manual.test"] = null; children["manual.test"]!.key = ""; children["manual.test"]!.active = false;
+  expect((await timer()).result).toMatchObject({ checked: 1, connected: 1, failed: [] });
+  expect(connections["manual.test"]).not.toBeNull();
+  expect((await timer()).ops).toEqual(["dashboard-status"]);
+
+  // Only the site's own database says so.
+  children["new.test"]!.active = false;
+  expect((await timer()).result.checked).toBe(0);
+  const state = readMainwpState(run.statePath);
+  state.sites["new.test"]!.checkedAt = new Date(Date.now() - 6.1 * 60 * 60_000).toISOString();
+  saveMainwpState(run.statePath, state);
+  expect((await timer()).result).toMatchObject({ checked: 1, connected: 1 });
+  expect(children["new.test"]!.active).toBe(true);
+
+  // A record written before this release says nothing about how the site was found.
+  const older = readMainwpState(run.statePath);
+  delete older.sites["new.test"]!.found;
+  saveMainwpState(run.statePath, older);
+  expect((await timer()).result.checked).toBe(1);
+
+  // Check now still visits every site.
+  expect((await syncMainwp(run, options)).checked).toBe(4);
+});
+
+test("a Dashboard that cannot be used is reported once and leaves connected sites as they were", async () => {
+  await configured(); await syncMainwp(run, options);
+  const failed = await syncMainwp({ ...run, dueOnly: true }, { runWpCommand: async () => 'CLP-ADDONS-MAINWP:{"error":"dashboard-unavailable"}' });
+  expect(failed.checked).toBe(0);
+  expect(failed.failed).toEqual([expect.stringContaining("dashboard.test: MainWP is not active on the Dashboard site")]);
+  expect(readMainwpState(run.statePath).sites["new.test"]!.status).toBe("connected");
+});
+
+test("the timer visits a site whose Child file changed, through a link too, was missing, or changed during the last visit", async () => {
+  await configured(); await syncMainwp(run, options);
+  const visited = async (runWpCommand = options.runWpCommand) => {
+    commands = [];
+    await syncMainwp({ ...run, dueOnly: true }, { runWpCommand });
+    return commands.filter((c) => c.stdin?.includes('"op":"status"')).map((c) => c.argv.find((arg) => arg.startsWith("--url="))!.slice("--url=https://".length));
+  };
+  expect(await visited()).toEqual([]);
+  filesChanged("new.test", CHILD_FILE);
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual([]);
+
+  // A link's target is what WordPress loads.
+  const file = join(root, "new.test", CHILD_FILE);
+  renameSync(file, join(root, "child.php"));
+  symlinkSync(join(root, "child.php"), file);
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual([]);
+  writeFileSync(join(root, "child.php"), "<?php // another release");
+  expect(await visited()).toEqual(["new.test"]);
+
+  // Where wp-config.php moves the plugins folder, nothing here tells whether the Child changed.
+  rmSync(join(root, "child.php"));
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual(["new.test"]);
+
+  rmSync(file);
+  filesChanged("new.test", CHILD_FILE);
+  expect(await visited(async (command) => {
+    const reply = await options.runWpCommand(command);
+    if (command.stdin?.includes('"op":"status"')) filesChanged("new.test", CHILD_FILE);
+    return reply;
+  })).toEqual(["new.test"]);
+  expect(await visited()).toEqual(["new.test"]);
+  expect(await visited()).toEqual([]);
+});
+
+/** Adds 200 connected sites to those of the test. */
+function manyConnected() {
+  const state = readMainwpState(run.statePath);
+  for (let i = 0; i < 200; i++) {
+    const domain = `s${i}.test`;
+    run.domains.add(domain);
+    run.sites.push({ ...run.sites[1]!, domain });
+    connections[domain] = { id: 1000 + i, key };
+    state.sites[domain] = structuredClone(state.sites["new.test"]!);
+  }
+  return state;
+}
+
+test("a slow Dashboard leaves time to visit a changed site, and one that stops answering does not hold up a site it answered for", async () => {
+  await configured(); await syncMainwp(run, options);
+  const state = manyConnected();
+  saveMainwpState(run.statePath, state);
+  filesChanged("manual.test");
+  let seconds = 10;
+  let answers = Infinity;
+  const slow = { runWpCommand: async (command: WpCommand) => {
+    if (command.stdin?.includes('"op":"dashboard-status"')) {
+      setSystemTime(Date.now() + seconds * 1000);
+      if (JSON.parse(command.stdin).domains.length > 1 && answers-- <= 0) throw new Error("no answer");
+    }
+    return options.runWpCommand(command);
+  } };
+  try {
+    expect(await syncMainwp({ ...run, dueOnly: true }, slow)).toMatchObject({ checked: 1, pending: 0, failed: [] });
+    // Removed in the Dashboard, and first in turn to be asked about.
+    connections["connected.test"] = null; children["connected.test"]!.key = "";
+    const again = readMainwpState(run.statePath);
+    again.sites["connected.test"]!.found!.asked = "";
+    saveMainwpState(run.statePath, again);
+    seconds = 1; answers = 1;
+    expect(await syncMainwp({ ...run, dueOnly: true }, slow)).toMatchObject({ checked: 1, connected: 1, failed: ["dashboard.test: no answer"] });
+    expect(connections["connected.test"]).toMatchObject({ key });
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a slow Dashboard is asked about every site in turn, and an interrupted site's setting is restored before it", async () => {
+  await configured(); await syncMainwp(run, options);
+  const state = manyConnected();
+  state.sites["manual.test"]!.phase = "connect";
+  saveMainwpState(run.statePath, state);
+  const asked = new Set<string>();
+  // Each answer takes 10 of the pass's 25 seconds.
+  const slow = { runWpCommand: async (command: WpCommand) => {
+    const input = command.stdin ? JSON.parse(command.stdin) : {};
+    if (input.op === "dashboard-status") {
+      for (const domain of input.domains) asked.add(domain);
+      setSystemTime(Date.now() + 10_000);
+    }
+    return options.runWpCommand(command);
+  } };
+  try {
+    commands = [];
+    await syncMainwp({ ...run, dueOnly: true }, slow);
+    expect(ops().slice(0, 2)).toEqual(["restore-auth", "dashboard-status"]);
+    expect(asked.size).toBeLessThan(200);
+    for (let pass = 0; pass < 3; pass++) await syncMainwp({ ...run, dueOnly: true }, slow);
+    expect(run.sites.filter((site) => site.domain.startsWith("s") && !asked.has(site.domain))).toEqual([]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+test("a Dashboard whose WordPress is gone, or that fails beside an unsettled site, is asked at most once and leaves connected sites", async () => {
+  await configured(); await syncMainwp(run, options);
+  const connected = () => Object.values(readMainwpState(run.statePath).sites).filter((record) => record.status === "connected").length;
+  const before = connected();
+  commands = [];
+  const gone = { ...run, sites: run.sites.filter((site) => site.domain !== "dashboard.test"), dueOnly: true };
+  expect(await syncMainwp(gone, options)).toMatchObject({ checked: 0, failed: [expect.stringContaining("dashboard.test is not a WordPress site")] });
+  expect(commands).toEqual([]);
+
+  const state = readMainwpState(run.statePath);
+  state.sites["manual.test"]!.status = "not-connected";
+  saveMainwpState(run.statePath, state);
+  let asked = 0;
+  const failed = await syncMainwp({ ...run, dueOnly: true }, { runWpCommand: async (command: WpCommand) => {
+    if (JSON.parse(command.stdin ?? "{}").op !== "dashboard-status") return options.runWpCommand(command);
+    asked++;
+    return 'CLP-ADDONS-MAINWP:{"error":"dashboard-unavailable"}';
+  } });
+  expect(asked).toBe(1);
+  expect(failed.failed).toEqual([expect.stringContaining("manual.test: MainWP is not active")]);
+  expect(connected()).toBe(before - 1);
 });
 
 test("a Child connected to another Dashboard is taken over, without recording that connection for cleanup", async () => {
@@ -276,7 +457,7 @@ test("an earlier release's guard is replaced while enforcing, even on a site not
 
 test("a guard whose loader is gone is written again on the next pass", async () => {
   await configured(); await syncMainwp(run, options);
-  delete children["new.test"]!.mu.loader;
+  delete children["new.test"]!.mu.loader; filesChanged("new.test");
   commands = [];
   await syncMainwp({ ...run, dueOnly: true }, options);
   const writes = commands.filter((c) => c.stdin?.includes('"op":"guard"'));
@@ -286,8 +467,8 @@ test("a guard whose loader is gone is written again on the next pass", async () 
 
 test("an outdated guard is repaired even while the Dashboard fails, and written once when connected", async () => {
   await configured(); await syncMainwp(run, options);
-  delete children["new.test"]!.mu.loader;
-  children["connected.test"]!.mu = { legacyGuard: "<?php // an earlier release" };
+  delete children["new.test"]!.mu.loader; filesChanged("new.test");
+  children["connected.test"]!.mu = { legacyGuard: "<?php // an earlier release" }; filesChanged("connected.test");
   commands = [];
   const unavailable = { runWpCommand: async (command: WpCommand) => {
     if (command.stdin && JSON.parse(command.stdin).op === "dashboard-status") {
@@ -296,7 +477,7 @@ test("an outdated guard is repaired even while the Dashboard fails, and written 
     return options.runWpCommand(command);
   } };
   const failed = await syncMainwp({ ...run, dueOnly: true }, unavailable);
-  expect(failed.failed).toHaveLength(3);
+  expect(failed.failed).toHaveLength(2);
   expect(children["new.test"]!.mu).toEqual({ guard: expect.any(String), loader: HOSTING_TOOLS_LOADER_PHP });
   expect(children["connected.test"]!.mu).toEqual({ guard: expect.any(String), loader: HOSTING_TOOLS_LOADER_PHP });
   const writes = commands.filter((c) => c.stdin?.includes('"op":"guard"'));
@@ -544,17 +725,17 @@ test("MainWP routes require administrator, CSRF, and confirmation before reachin
 test("the UI has a pause switch and explicit cleanup, and no secrets or batch connection while cleanup is pending", () => {
   const state = emptyMainwpState(); state.dashboard = "dashboard.test"; state.cleanup = true;
   state.sites["new.test"] = { status: "waiting-https", seen: false, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
-  const html = dashboardView({ sites: run.sites.map((s) => ({ domain: s.domain, user: s.user, helper: false, varnishCache: false, varnishPlugin: null })), varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
+  const html = dashboardView({ sites: run.sites.map((s) => ({ domain: s.domain, user: s.user, varnishCache: false, varnishPlugin: null })), varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(html).toContain("Waiting for HTTPS"); expect(html).toContain("Cleanup pending"); expect(html).toContain("mainwp-automatic"); expect(html).not.toContain("Select all");
 });
 
 test("the page puts sites first and draws only the controls that do something", () => {
-  const site = (domain: string, varnishCache = false, helper = false) =>
-    ({ domain, user: domain.split(".")[0]!, helper, varnishCache, varnishPlugin: null });
+  const site = (domain: string, varnishCache = false) =>
+    ({ domain, user: domain.split(".")[0]!, varnishCache, varnishPlugin: null });
   const page = (sites: ReturnType<typeof site>[], mainwp: ReturnType<typeof emptyMainwpState>, varnish = false) => dashboardView({
     sites, varnish: { enabled: varnish, sites: {} }, varnishError: "", mainwp: mainwpView(mainwp), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null },
   });
-  const sites = [site("dashboard.test"), site("new.test", true, true), site("manual.test")];
+  const sites = [site("dashboard.test"), site("new.test", true), site("manual.test")];
 
   // No Dashboard yet: no MainWP column, no MainWP switch, only the picker.
   const fresh = page(sites, emptyMainwpState());
@@ -566,8 +747,6 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(fresh).toContain('<option value="">Choose a site</option><option value="@remote">On another server</option>');
   // A site without Varnish says so.
   expect(fresh).toContain('<td data-label="CLP Varnish Cache"><span class="hint" title="Varnish Cache is off');
-  expect(fresh).toContain("Sign-in helper on 1 site · ");
-  expect(page([site("a.test")], emptyMainwpState())).not.toContain("Sign-in helper");
 
   const chosen = emptyMainwpState(); chosen.dashboard = "dashboard.test";
   const off = page(sites, chosen);
@@ -580,12 +759,26 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(off).toContain("Connect all unconnected (2)");
   expect(off).toContain('aria-label="Select new.test">');
   expect(off).toContain('aria-label="Select dashboard.test" disabled>');
+  // The picker says why it is locked only while cleaning up would unlock it.
+  const locked = "To choose another Dashboard, turn off and clean up first.";
+  expect(off).not.toContain(locked);
+  const owned = emptyMainwpState(); owned.dashboard = "dashboard.test";
+  owned.sites["new.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: true };
+  expect(page(sites, owned)).toContain(locked);
+  owned.cleanup = true;
+  expect(page(sites, owned)).not.toContain(locked);
   chosen.sites["new.test"] = { status: "not-connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
   chosen.sites["manual.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
   const checked = page(sites, chosen);
   expect(checked).toMatch(/data-domain="new.test" onclick="connectMainwp\(this\)">Connect</);
   expect(checked).toContain("Connect all unconnected (1)");
   expect(checked).toContain('aria-label="Select manual.test" disabled>');
+  // Ticking sites only connects them, so it goes once none is left to connect.
+  chosen.sites["new.test"]!.status = "connected";
+  const all = page(sites, chosen);
+  expect(all).not.toContain('id="select-all"');
+  expect(all).not.toContain("Connect all unconnected");
+  chosen.sites["new.test"]!.status = "not-connected";
   // With both policies on, the only switches are theirs, WP-Cron's and CloudPanel's pages' three, and every row keeps its action.
   chosen.enabled = true;
   const on = page(sites, chosen, true);
@@ -934,7 +1127,7 @@ test("the page offers a Dashboard on another server and Install or Activate per 
   const state = { ...emptyMainwpState(), remote: true, enabled: true };
   state.sites["new.test"] = { status: "inactive", seen: true, checkedAt: "", error: "", ownedPlugin: true, ownedConnection: false };
   state.sites["connected.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
-  const page = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, helper: false, varnishCache: false, varnishPlugin: null })),
+  const page = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, varnishCache: false, varnishPlugin: null })),
     varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(page).toContain('<option value="@remote" selected>On another server</option>');
   expect(page).not.toContain("Choose a site");
@@ -950,7 +1143,7 @@ test("the page offers a Dashboard on another server and Install or Activate per 
   expect(page).not.toContain(">Connect<");
   // With the Dashboard elsewhere, a site named dashboard.test is just another site.
   state.sites["dashboard.test"] = { status: "missing", seen: false, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
-  const checked = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, helper: false, varnishCache: false, varnishPlugin: null })),
+  const checked = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, varnishCache: false, varnishPlugin: null })),
     varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(checked).toMatch(/data-domain="dashboard.test" data-remote onclick="connectMainwp\(this\)">Install</);
 });

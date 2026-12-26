@@ -1,12 +1,13 @@
-// The Setup checklist, as root reads it: what the enabled addons need fixed
-// now, each enabled addon's steps checked against the server, a disabled
-// addon's steps offered with Enable, and what each administrator skipped or hid.
+// Setup, as root reads it: what the enabled addons need fixed now, each
+// enabled addon's steps checked against the server, a disabled addon's steps
+// offered with Enable, and the guides each administrator started and what they
+// skipped or marked as done in them.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { ADDONS, ADDON_NAMES, addonEnabled, addonNews } from "../addons/catalog";
 import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
-import { SETUP_LEVELS, type ActionNeeded, type ActionNeededCheck, type SetupCheck, type SetupLevel, type SetupStep } from "../lib/addon-definition";
+import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLockSync } from "../lib/file-lock";
@@ -19,6 +20,7 @@ import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
+import { guideItems, manualStepIds, openGuides } from "./setup-guides";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
 
@@ -28,14 +30,13 @@ const PREFS_FILE = `${addonStateDir("manager")}/setup.json`;
 /** The checks' last answer, before anyone's skips, so moving between pages does not run them all again. */
 const CACHE_FILE = `${addonStateDir("manager")}/setup-checks.json`;
 export const CACHE_MS = 60_000;
-/** Root's switch for Setup as a whole: while it exists, nothing is checked and no page shows Setup. */
+/** Root's switch for Setup as a whole: while it exists, nothing is checked, and there are no guides, reminders or pop-ups. */
 export const SETUP_OFF_FILE = `${CONFIG_DIR}/setup-off`;
 /** How long one check may take before it reads as not checked; the others go on without it. */
 export const CHECK_LIMIT_MS = 10_000;
 
 export interface SetupItem {
   id: string;
-  level: SetupLevel;
   title: string;
   href: string;
   why?: string;
@@ -54,9 +55,10 @@ export interface SetupItem {
 export interface ActionItem extends ActionNeeded {
   id: string;
   addon: { name: string; title: string } | null;
-  /** The administrator a notice is about, who reads it as `own` instead. */
+  /** The administrator a notice is about, who does not get it. */
   account?: string;
-  own?: ActionNeeded;
+  /** Nothing is broken: the Setup page lists it, but nothing leads there because of it. */
+  quiet?: true;
 }
 
 /** Local server facts that let /addons/setup render guided inline flows without calling external APIs. */
@@ -74,14 +76,17 @@ export interface SetupContext {
 export interface SetupView {
   /** Root switched Setup off; nothing was checked. */
   off: boolean;
-  hidden: boolean;
   actions: ActionItem[];
   steps: SetupItem[];
   context?: SetupContext;
-  /** Enabled addon names on this server, used to mark inactive addons in cross-addon Guides. */
+  /** Enabled addon names on this server: whose release notices count, and which addons a guide marks as off. */
   enabledAddons?: string[];
+  /** The guides this administrator started; one with nothing open left no longer counts, see `openGuides`. */
+  guides?: string[];
   /** Step ids this administrator skipped, so request-time unblocking still honors skips. */
   skippedIds?: string[];
+  /** Steps no check can judge that this administrator marked as done. */
+  markedIds?: string[];
   /** Root's usage-sharing answer and the daily check's body as this server would send it. */
   usageSharing?: { answered: boolean; enabled: boolean; lastSentAt: string | null; payload: CheckRequest };
   /** Where this administrator left the pop-up a release opens with. */
@@ -101,15 +106,9 @@ export interface FirstRunState {
   seen?: string[];
   /** Dealt with for this release, or there was nothing to show in it. */
   closed?: true;
-  /** Ask later: not before this, and not again in this release after the second time. */
-  laterUntil?: number;
-  snoozes?: number;
 }
 
-export type FirstRunOutcome = "seen" | "later";
-export const FIRST_RUN_LATER_MS = 24 * 60 * 60 * 1000;
-
-interface UserPrefs { hidden?: true; skipped?: string[]; firstRun?: FirstRunState }
+interface UserPrefs { guides?: string[]; skipped?: string[]; marked?: string[]; firstRun?: FirstRunState }
 type Prefs = Record<string, UserPrefs>;
 
 /** CloudPanel's own Remote Backups, which no addon sets up. */
@@ -133,7 +132,6 @@ function panelConfig(panelDb: string): Record<string, string> {
 export const CORE_SETUP: SetupStep[] = [
   {
     id: "remote-backups",
-    level: "sites",
     title: "Remote backups",
     href: "/admin/remote-backup",
     why: "Stores scheduled site backups off this server so a disk or host failure does not lose data.",
@@ -250,42 +248,7 @@ export async function actionItems(source: SetupSource = catalogSource(), options
   return found.flat();
 }
 
-/**
- * Orders steps within a single path so any step whose prerequisites live in the
- * same path sits right below its last same-path prerequisite (keeping catalog
- * order among peers). Keeps causal branches contiguous both while locked and
- * after unlocking.
- */
-export function orderPathSteps(steps: SetupItem[]): SetupItem[] {
-  const byId = new Map(steps.map((step) => [step.id, step]));
-  const children = new Map<string, SetupItem[]>();
-  const roots: SetupItem[] = [];
-  for (const step of steps) {
-    const reqIds = (step.requires ?? step.blockedBy?.map((req) => req.id) ?? [])
-      .filter((id) => byId.has(id) && id !== step.id);
-    const parentId = reqIds.length ? reqIds[reqIds.length - 1]! : null;
-    if (parentId) {
-      const list = children.get(parentId) ?? [];
-      list.push(step);
-      children.set(parentId, list);
-    } else {
-      roots.push(step);
-    }
-  }
-  const ordered: SetupItem[] = [];
-  const visited = new Set<string>();
-  const visit = (step: SetupItem) => {
-    if (visited.has(step.id)) return;
-    visited.add(step.id);
-    ordered.push(step);
-    for (const child of children.get(step.id) ?? []) visit(child);
-  };
-  for (const root of roots) visit(root);
-  for (const step of steps) visit(step);
-  return ordered;
-}
-
-/** Every step, by path: CloudPanel's own first, then the addons' in catalog order, with same-path dependents placed under their prerequisite. */
+/** Every step: CloudPanel's own first, then the addons' in catalog order. */
 export async function setupSteps(
   prefs: UserPrefs,
   source: SetupSource = catalogSource(),
@@ -304,10 +267,10 @@ export async function setupSteps(
       return "error" in result ? { state: "todo", reason: `Could not be checked: ${result.error}` } : result.value;
     };
     const found = off && !step.whileOff && !step.hostSpecific ? off : await checked();
-    const result = off && found.state === "todo" ? off : found;
-    if (step.hostSpecific && result.state === "na") return null;
+    const result = off && (found.state === "todo" || (step.whileOff === "na" && found.state !== "na")) ? off : found;
+    if (step.hostSpecific && result.state === "na" && !result.listed) return null;
     const item: SetupItem = {
-      id: step.id, level: step.level, title: step.title, href: result.href ?? step.href,
+      id: step.id, title: step.title, href: result.href ?? step.href,
       ...(step.why ? { why: step.why } : {}),
       ...(step.requires?.length ? { requires: step.requires } : {}),
       addon: addon && { name: addon.name, title: addon.title, enabled: addon.enabled },
@@ -318,7 +281,7 @@ export async function setupSteps(
   }));
   const present = raw.filter((entry): entry is { item: SetupItem; step: SetupStep } => entry !== null);
   const byId = new Map(present.map((entry) => [entry.item.id, entry.item]));
-  const items = present.map(({ item, step }): SetupItem => {
+  return present.map(({ item, step }): SetupItem => {
     if (!step.requires?.length || item.state === "done") return item;
     const unmet = step.requires
       .map((reqId) => byId.get(reqId))
@@ -332,14 +295,40 @@ export async function setupSteps(
       reason: `Needs ${unmet.map((req) => req.title).join(" and ")} first`,
     };
   });
-  const order = Object.keys(SETUP_LEVELS) as SetupLevel[];
-  return order.flatMap((level) => orderPathSteps(items.filter((item) => item.level === level)));
+}
+
+/** Only what this release keeps: a release candidate also stored Hide, and the pop-up's Ask later. */
+function userPrefs(stored: unknown): UserPrefs {
+  if (!stored || typeof stored !== "object") return {};
+  const { guides, skipped, marked, firstRun } = stored as Record<string, unknown>;
+  const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
+  return idPrefs({ guides: ids(guides), skipped: ids(skipped), marked: ids(marked) }, storedFirstRun(firstRun));
+}
+
+function storedFirstRun(stored: unknown): FirstRunState | undefined {
+  if (!stored || typeof stored !== "object") return undefined;
+  const { release, seen, closed } = stored as Record<string, unknown>;
+  if (typeof release !== "string") return undefined;
+  return {
+    release,
+    ...(Array.isArray(seen) ? { seen: seen.filter((key): key is string => typeof key === "string") } : {}),
+    ...(closed === true ? { closed } : {}),
+  };
+}
+
+function idPrefs(lists: Record<"guides" | "skipped" | "marked", Iterable<string>>, firstRun?: FirstRunState): UserPrefs {
+  const kept = Object.entries(lists).flatMap(([key, ids]) => {
+    const sorted = [...new Set(ids)].sort();
+    return sorted.length ? [[key, sorted] as const] : [];
+  });
+  return { ...Object.fromEntries(kept), ...(firstRun ? { firstRun } : {}) };
 }
 
 export function readSetupPrefs(file = PREFS_FILE): Prefs {
   try {
     const stored: unknown = JSON.parse(readFileSync(file, "utf-8"));
-    return stored && typeof stored === "object" && !Array.isArray(stored) ? stored as Prefs : {};
+    if (!stored || typeof stored !== "object" || Array.isArray(stored)) return {};
+    return Object.fromEntries(Object.entries(stored).map(([user, kept]) => [user, userPrefs(kept)]));
   } catch {
     return {};
   }
@@ -357,7 +346,7 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
   return true;
 }
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 interface Checked { v?: number; gen?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
 const generationFile = (file: string): string => `${file}.gen`;
@@ -428,17 +417,16 @@ export async function setupView(
   cache: SetupCacheOptions = {},
 ): Promise<SetupView> {
   const jobActive = cache.jobActive ? { jobActive: true as const } : {};
-  if (setupOff(offFile)) return { off: true, hidden: readSetupPrefs(file)[user]?.hidden === true, actions: [], steps: [], ...jobActive };
+  // Which addons are on is no check, and their release notices still count.
+  const enabled = source ? {} : { enabledAddons: Object.values(ADDONS).filter((spec) => addonEnabled(spec)).map((spec) => spec.name) };
+  if (setupOff(offFile)) return { off: true, actions: [], steps: [], ...enabled, ...jobActive };
   const compute = async () => {
     const [actions, steps] = await Promise.all([actionItems(source, options), setupSteps({}, source, options)]);
-    const enabled = source
-      ? undefined
-      : Object.values(ADDONS).filter((spec) => addonEnabled(spec)).map((spec) => spec.name);
     return {
       actions,
       steps,
       ...(!source ? { context: readSetupContext() } : {}),
-      ...(enabled ? { enabledAddons: enabled } : {}),
+      ...enabled,
     };
   };
   // A source given in place of the catalog is a test's, which the shared cache must not answer for.
@@ -449,12 +437,14 @@ export async function setupView(
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
-  const actions = checked.actions.map((item) => forViewer(item, user));
+  const actions = checked.actions.flatMap((item) => forViewer(item, user));
   return {
-    off: false, hidden: prefs.hidden === true, actions: personal ? [personal, ...actions] : actions, steps,
+    off: false, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
-    ...(skipped.size ? { skippedIds: [...skipped].sort() } : {}),
+    ...(prefs.guides ? { guides: prefs.guides } : {}),
+    ...(prefs.skipped ? { skippedIds: prefs.skipped } : {}),
+    ...(prefs.marked ? { markedIds: prefs.marked } : {}),
     ...(usageSharing ? { usageSharing } : {}),
     ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
     checkedAt: checked.at,
@@ -464,15 +454,18 @@ export async function setupView(
 
 /** An Action needed item's id where it sits beside step ids, which some share. */
 export const actionKey = (id: string): string => `action:${id}`;
+/** Names a step whose addon is enabled first, on the Addons page. */
+export const enableKey = (id: string): string => `enable:${id}`;
 
 /** One addon in the update summary: what changed in it, or that it is new. */
 export interface UpdateEntry { name: string; title: string; description: string; enabled: boolean; kind: "new" | "changed"; notes: string[]; keys: string[] }
 
 /**
  * What the update summary lists: the enabled addons' unread notices, then the
- * addons added since. `all` keeps those this administrator dealt with in an
- * earlier release. A fresh install has none, since its notices start after
- * the release it installed.
+ * addons added since that are off, which alone are no reason for a summary.
+ * `all` keeps those this administrator dealt with in an earlier release. A
+ * fresh install has none, since its notices start after the release it
+ * installed.
  */
 export function updateEntries(view: SetupView, release: string, all = false): UpdateEntry[] {
   const news = view.news;
@@ -485,7 +478,8 @@ export function updateEntries(view: SetupView, release: string, all = false): Up
     const { title, description } = ADDONS[name]!;
     return [{ name, title, description, enabled: on.has(name), ...found }];
   });
-  return [...entries.filter((entry) => entry.enabled), ...entries.filter((entry) => !entry.enabled)];
+  const enabled = entries.filter((entry) => entry.enabled);
+  return enabled.length ? [...enabled, ...entries.filter((entry) => !entry.enabled)] : [];
 }
 
 /** The notices the pop-up covers, kept as seen once it is dealt with. */
@@ -493,47 +487,55 @@ export function firstRunIds(view: SetupView, release: string): string[] {
   return updateEntries(view, release, true).flatMap((entry) => entry.keys);
 }
 
-/** Dealt with for this release, or waiting: closed, snoozed twice, or inside an Ask later. */
-function firstRunSettled(state: FirstRunState | undefined, release: string, now: number): boolean {
-  return state?.release === release && (state.closed === true || (state.snoozes ?? 0) >= 2 || (state.laterUntil ?? 0) > now);
-}
+const firstRunClosed = ({ firstRun }: SetupView, release: string): boolean => firstRun?.release === release && firstRun.closed === true;
+
+/**
+ * Whether nobody has answered the usage-sharing question yet. Until then the
+ * pop-up has two steps and is due whatever was closed before, but only on addon
+ * pages: on CloudPanel's own, someone may need to fix a site quickly.
+ */
+export const asksUsageSharing = (view: SetupView): boolean => !view.off && view.usageSharing?.answered === false;
 
 /** Whether a release's pop-up is due: unanswered usage sharing, or notices of an update this administrator has not dealt with. */
-export function firstRunPending(view: SetupView, release: string, now = Date.now()): boolean {
-  if (view.off || view.hidden || firstRunSettled(view.firstRun, release, now)) return false;
-  if (view.usageSharing && !view.usageSharing.answered) return true;
-  return updateEntries(view, release).length > 0;
+export function firstRunPending(view: SetupView, release: string): boolean {
+  if (view.off) return false;
+  return asksUsageSharing(view) || (!firstRunClosed(view, release) && updateEntries(view, release).length > 0);
 }
 
 /** Whether there is an update summary to show again, dealt with or not. Usage sharing alone is not one: Setup asks about it itself. */
 export function firstRunHasItems(view: SetupView, release: string): boolean {
-  return !view.off && !view.hidden && updateEntries(view, release, true).length > 0;
+  return !view.off && updateEntries(view, release, true).length > 0;
 }
 
 /** A release with nothing to pop up is closed at once, so something that turns up later in it waits for the next one. */
-export function firstRunNeedsClosing(view: SetupView, release: string, now = Date.now()): boolean {
-  return !view.off && !view.hidden && !firstRunSettled(view.firstRun, release, now) && !firstRunPending(view, release, now);
+export function firstRunNeedsClosing(view: SetupView, release: string): boolean {
+  return !view.off && !firstRunClosed(view, release) && !firstRunPending(view, release);
 }
 
 /** `ids`: the notices the pop-up covers now, kept as seen. */
-export function nextFirstRun(state: FirstRunState | undefined, outcome: FirstRunOutcome, ids: string[], release: string, now = Date.now()): FirstRunState {
-  if (outcome === "seen") return { release, seen: [...new Set([...state?.seen ?? [], ...ids])], closed: true };
-  const same = state?.release === release;
-  // Another tab's Ask later, after this release was dealt with or while it waits, changes nothing.
-  if (same && (state.closed || (state.laterUntil ?? 0) > now)) return state;
-  return { release, ...(state?.seen ? { seen: state.seen } : {}), laterUntil: now + FIRST_RUN_LATER_MS, snoozes: (same ? state.snoozes ?? 0 : 0) + 1 };
+export function closeFirstRun(state: FirstRunState | undefined, ids: string[], release: string): FirstRunState {
+  return { release, seen: [...new Set([...state?.seen ?? [], ...ids])], closed: true };
 }
 
-/** What the badge on CloudPanel's own Addons link stands for: Action needed items, else open Setup steps or unread release notices. */
-export interface HeaderBadge { actions: number; setup: boolean; news: boolean }
+/** The Action needed items that lead an administrator to Setup. */
+export const pressingActions = (view: SetupView): ActionItem[] => view.actions.filter((item) => !item.quiet);
+
+/** What the badge on CloudPanel's own Addons link stands for: Action needed items, else steps left in the guides the administrator started or unread release notices of enabled addons. */
+export interface HeaderBadge { actions: number; steps: number; news: boolean }
 export interface ViewerBadge extends HeaderBadge { user: string }
+
+/** The unfinished steps of the started guides, as their progress counts them, each once however many list it. */
+function stepsLeft(view: SetupView): number {
+  const left = openGuides(view).flatMap((guide) => guideItems(view, guide)).filter((step) => step.state === "todo" || step.state === "blocked");
+  return new Set(left.map((step) => step.id)).size;
+}
 
 export function headerBadge(view: SetupView, release: string): HeaderBadge {
   const news = view.news;
   return {
-    actions: view.actions.length,
-    setup: !view.off && !view.hidden && view.steps.some((step) => step.state === "todo"),
-    news: news !== undefined && ADDON_NAMES.some((name) => addonNews(name, release.replace(/^v/, ""), news.since, news.seen)),
+    actions: pressingActions(view).length,
+    steps: stepsLeft(view),
+    news: news !== undefined && (view.enabledAddons ?? []).some((name) => addonNews(name, release.replace(/^v/, ""), news.since, news.seen)),
   };
 }
 
@@ -542,17 +544,16 @@ export function viewerBadge(view: SetupView, release: string, user: string): Vie
   return { ...headerBadge(view, release), user };
 }
 
-/** A notice about the viewer's own account in their words; anyone else's without them. */
-function forViewer(item: ActionItem, user: string): ActionItem {
-  const { account, own, ...shared } = item;
-  return account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared;
+/** Without a notice about the viewer's own account. */
+function forViewer({ account, ...item }: ActionItem, user: string): ActionItem[] {
+  return account === user ? [] : [item];
 }
 
-/** This administrator's own: 2FA to set up before step-up can be confirmed. Outside the shared cache, since it is theirs. */
+/** This administrator's own: 2FA to set up before step-up can be confirmed, which the step-up prompt also says when it matters. Outside the shared cache, since it is theirs. */
 function personalAction(user: string): ActionItem | null {
   try {
     const found = stepUpApplies() ? personalStepUpNotice(user) : null;
-    return found && { ...found, id: "step-up-2fa", addon: null };
+    return found && { ...found, id: "step-up-2fa", addon: null, quiet: true };
   } catch {
     return null;
   }
@@ -569,7 +570,7 @@ function readUsageSharingView(): SetupView["usageSharing"] | null {
 /**
  * When CloudPanel has no built-in Custom Domain but the administrator reached
  * the panel over a trusted HTTPS hostname through a tunnel or reverse proxy,
- * mark Panel hostname done, unblock Passkeys (keeping its own reason), and keep
+ * mark CloudPanel's domain done, unblock Passkeys (keeping its own reason), and keep
  * Panel access open with a reminder that Only through its domain closes 8443.
  */
 export function applyRequestOrigin(view: SetupView, proxyHost: string | null): SetupView {
@@ -610,33 +611,55 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
   return { ...view, steps, context };
 }
 
-export type SetupChange = { skip: string } | { unskip: string } | { hidden: boolean }
-  | { firstRun: FirstRunOutcome; ids: string[]; release: string; now?: number; ifUnchanged?: FirstRunState | null } | { firstRun: "reset" };
+export type SetupChange = { skip: string } | { unskip: string } | { mark: string } | { unmark: string }
+  | StartedGuides | { stop: string }
+  /** Guides found finished in `given`; anything the administrator changed since wins. */
+  | { finished: string[]; given: Pick<SetupView, "guides" | "skippedIds" | "markedIds"> }
+  /** The pop-up dealt with, and the guides picked in it. */
+  | { firstRun: "seen"; ids: string[]; release: string } & Partial<StartedGuides>
+  | { firstRun: "close"; ids: string[]; release: string; ifUnchanged: FirstRunState | null } | { firstRun: "reset" };
+
+/** `reopen`: the steps whose skip or mark goes, so a guide with nothing open starts over. */
+export interface StartedGuides { start: string[]; reopen: string[] }
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
   withFileLockSync(`${file}.lock`, 5, "another Setup change is being saved", () => {
     const prefs = readSetupPrefs(file);
-    const mine: UserPrefs = { ...prefs[user] };
-    // An automatic close read the record before taking the lock; a reset or answer since then wins.
-    if ("ifUnchanged" in change && JSON.stringify(mine.firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
-    const skipped = new Set(mine.skipped ?? []);
+    const mine = prefs[user] ?? {};
+    let firstRun = mine.firstRun;
+    const guides = new Set(mine.guides);
+    const skipped = new Set(mine.skipped);
+    const marked = new Set(mine.marked);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
-    else if ("firstRun" in change) {
-      if (change.firstRun === "reset") delete mine.firstRun;
-      else mine.firstRun = nextFirstRun(mine.firstRun, change.firstRun, change.ids, change.release, change.now);
+    else if ("mark" in change) marked.add(change.mark);
+    else if ("unmark" in change) marked.delete(change.unmark);
+    else if ("stop" in change) guides.delete(change.stop);
+    else if ("finished" in change) {
+      const { guides: started, skippedIds, markedIds } = change.given;
+      if (JSON.stringify([mine.guides, mine.skipped, mine.marked]) !== JSON.stringify([started, skippedIds, markedIds])) return;
+      for (const id of change.finished) guides.delete(id);
     }
-    else if (change.hidden) mine.hidden = true;
-    else delete mine.hidden;
-    if (skipped.size) mine.skipped = [...skipped].sort();
-    else delete mine.skipped;
-    if (Object.keys(mine).length) prefs[user] = mine;
+    else if ("firstRun" in change) {
+      // An automatic close read the record before taking the lock; a reset or answer since then wins.
+      if (change.firstRun === "close" && JSON.stringify(firstRun ?? null) !== JSON.stringify(change.ifUnchanged)) return;
+      firstRun = change.firstRun === "reset" ? undefined : closeFirstRun(firstRun, change.ids, change.release);
+    }
+    if ("start" in change) {
+      for (const id of change.start ?? []) guides.add(id);
+      for (const id of change.reopen ?? []) {
+        skipped.delete(id);
+        marked.delete(id);
+      }
+    }
+    const kept = idPrefs({ guides, skipped, marked }, firstRun);
+    if (Object.keys(kept).length) prefs[user] = kept;
     else delete prefs[user];
     writeFileAtomic(file, `${JSON.stringify(prefs)}\n`, { mode: 0o600, createParent: true });
   });
 }
 
-/** Every step id an addon or CloudPanel declares, so a skip names a real one. */
+/** Every step id an addon, CloudPanel or a guide declares, so a skip names a real one. */
 export function setupStepIds(source: SetupSource = catalogSource()): string[] {
-  return [...source.core, ...source.addons.flatMap((addon) => addon.steps)].map((step) => step.id);
+  return [...[...source.core, ...source.addons.flatMap((addon) => addon.steps)].map((step) => step.id), ...manualStepIds()];
 }

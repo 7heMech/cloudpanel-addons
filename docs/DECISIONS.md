@@ -3,6 +3,7 @@
 - [Platform integration](decisions/platform.md)
   - [After a CloudPanel upgrade](decisions/platform.md#after-a-cloudpanel-upgrade) — when a changed CloudPanel file is patched again or left alone
   - [Setup checklist](decisions/platform.md#setup-checklist) — how addons declare steps, and why checks read local state only
+- [Interface design](decisions/design.md)
 - [Security](decisions/security.md)
   - [Root locks](decisions/security.md#root-locks) — protections only root can switch off
   - [Step-up](decisions/security.md#step-up) — a fresh 2FA code or passkey to switch a protection off or raise delegated access

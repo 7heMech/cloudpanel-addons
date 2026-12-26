@@ -27,10 +27,10 @@ finishes does that, within 15 minutes; run `clp-addons repair` to do it
 straight away.
 
 System Tweaks' fixes that replace CloudPanel code, such as the `clpctl`
-wrapper and remote backup compression, are applied only to the exact CloudPanel
-code they were checked against. If an update puts back code they do not know,
-they leave it alone and System Tweaks shows them as paused until a release
-supports that version. A hardened `clpctl` wrapper that is already in place
+wrapper and remote backup compression, are applied only to CloudPanel code that
+does what they were checked against, whichever version it comes in. If an update
+puts back code that does something else, they leave it alone and System Tweaks
+shows them as paused until a release supports it. A hardened `clpctl` wrapper that is already in place
 stays in place.
 
 ## What to run

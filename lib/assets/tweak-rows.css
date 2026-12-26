@@ -35,13 +35,13 @@
   .tweak-heading select { flex: 1 1 100%; }
   .tweak-row.is-nested { padding-left: 28px; }
   .tweak-row.is-nested::before { left: 4px; width: 14px; }
-  .tweak-row h3 { position: relative; margin: 0; padding-right: 30px; }
+  .tweak-row h3 { position: relative; margin: 0; padding-right: 40px; }
   .tweak-row .tweak-note { display: none; margin-top: 8px; }
   .tweak-row.is-open .tweak-note { display: block; }
   /* The transparent button covers the heading, so tapping either the title or
      its arrow opens the description. */
   .tweak-more { position: absolute; inset: 0; display: flex; align-items: center; justify-content: flex-end;
-    width: 100%; height: 100%; padding: 0 6px 0 0; border: 0; background: none; color: var(--muted);
+    width: 100%; height: 100%; padding: 0 16px 0 0; border: 0; background: none; color: var(--muted);
     font-size: 0; line-height: 1; cursor: pointer; }
   .tweak-more::after { content: "\25BE"; font-size: 13px; transition: transform .15s; }
   .tweak-more:hover { color: var(--text); }

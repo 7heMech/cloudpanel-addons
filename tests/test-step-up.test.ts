@@ -155,7 +155,10 @@ test("only switching off needs step-up", () => {
   expect(weakens("manager", "disable", ["--addon=system-tweaks"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon", "firewall"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon=dns"], undefined)).toBe("no");
+  expect(weakens("manager", "disable", ["--addon=dns", "--addon=git", "--addon=system-tweaks"], undefined)).toBe("yes");
+  expect(weakens("manager", "disable", ["--addon=dns", "--addon=git"], undefined)).toBe("no");
   expect(weakens("manager", "enable", ["--addon=system-tweaks"], undefined)).toBe("no");
+  expect(weakens("manager", "enable", ["--addon=dns", "--addon=system-tweaks"], undefined)).toBe("no");
   expect(weakens("manager", "access-save", [], "{}")).toBe("action");
 });
 
@@ -168,6 +171,12 @@ test("the gateway refuses switching off without a fresh step-up, and asks for th
   expect((await ask({ ...realIpOff, sessionId: "gone" })).argv).toBeNull();
   // Disabling an addon root could lock asks too.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=firewall"], sessionId: "live" })).reply.data).toEqual({ stepUp: true });
+  // Among several, one is enough, wherever it is.
+  for (const names of [["firewall", "dns"], ["dns", "firewall"]]) {
+    const several = await ask({ kind: "action", addon: "manager", verb: "disable", args: names.map((name) => `--addon=${name}`), sessionId: "live" });
+    expect(several.reply).toEqual({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } });
+    expect(several.argv).toBeNull();
+  }
 });
 
 test("automatic updates and Cloudflare-only sites ask only when switched off, on the one-shot path alone", async () => {
@@ -262,6 +271,7 @@ test("an administrator with no 2FA is refused, and told the root command", async
   expect(reply.data).toBeUndefined();
   expect(reply.error).toBe(`Switching this off needs 2FA, and ${USER} has none. Turn it on in Account → Security, or run as root: printf '%s' '{"enabled":false}' | clp-addons action system-tweaks set-real-ip`);
   expect(rootCommandFor("manager", "disable", ["--addon=system-tweaks"], undefined)).toBe("clp-addons disable system-tweaks");
+  expect(rootCommandFor("manager", "disable", ["--addon=dns", "--addon=system-tweaks"], undefined)).toBe("clp-addons disable dns system-tweaks");
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths)).toThrow("has none");
 });
 
@@ -272,11 +282,10 @@ test("2FA set up again does not count for a day, unless root trusts it", async (
   const refused = stepUpRefusal(USER, hold("live"), "x", paths, now);
   expect(refused?.data).toBeUndefined();
   expect(refused?.error).toContain(`${USER}'s 2FA changed less than 24 hours ago`);
-  expect(refused?.error).toContain(`clp-addons step-up trust ${USER}`);
+  expect(refused?.error).toEndWith(`If that was not you, remove it in Account → Security. If it was, root can run: clp-addons step-up trust ${USER}`);
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("2FA changed less than 24 hours ago");
-  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual([`2FA changed for ${USER}`]);
+  expect(stepUpNotices(paths, now)).toEqual([]);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + NEW_FACTOR_MS)?.data).toEqual({ stepUp: true });
-  expect(stepUpNotices(paths, now + NEW_FACTOR_MS)).toEqual([]);
   trustStepUp(USER, paths, now);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now)?.data).toEqual({ stepUp: true });
 });
@@ -304,7 +313,7 @@ test("a passkey added less than a day ago is not offered, and counts only while 
   expect(offered()).toEqual([]);
   writeFileSync(paths.factors.securityKeys, "");
   expect(offered()).toEqual(["old"]);
-  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual([`2FA changed for ${USER}`]);
+  expect(stepUpNotices(paths, now)).toEqual([]);
 });
 
 test("the listing names each passkey and when it was registered, and says one does not count while Security Keys is off", () => {
@@ -395,6 +404,9 @@ test("a root lock still wins over a fresh step-up", async () => {
   // Disabling it, from a session that has not passed step-up, gets the lock's answer rather than a prompt.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=system-tweaks"], sessionId: "other" }, locks)).reply)
     .toEqual({ ok: false, error: "root has locked system-tweaks; run clp-addons unlock system-tweaks on the server" });
+  const among = await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns", "--addon=system-tweaks"], sessionId: "live" }, locks);
+  expect(among.reply).toEqual({ ok: false, error: "root has locked system-tweaks; run clp-addons unlock system-tweaks on the server" });
+  expect(among.argv).toBeNull();
 });
 
 test("Panel access is left to its action, which alone knows whether a level lowers it", async () => {
@@ -593,16 +605,11 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
 });
 
-test("Setup tells the administrator whose 2FA is new when it counts, and the others whose it is", async () => {
-  const now = Date.now();
-  stepUpRefusal(USER, hold("live"), "x", paths, now);
-  change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'");
-  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths, now) }] };
+test("Setup tells the other administrators of a new one, and not the new one about itself", async () => {
+  stepUpRefusal(USER, hold("live"), "x", paths);
+  change("INSERT INTO user (id, user_name, role, status, mfa, mfa_secret) VALUES (?, ?, ?, ?, ?, ?)", 2, "eve", "ROLE_ADMIN", 1, 1, SECRET);
+  const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths) }] };
   const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions;
-  const own = await seenBy(USER);
-  expect(own).toEqual([{ id: "step-up", addon: null, title: expect.stringMatching(/^Your new 2FA counts from \d{4}-\d\d-\d\d \d\d:\d\d UTC$/),
-    reason: expect.stringContaining("If you did not, remove it in Account → Security."), href: "/security", label: "Open Account → Security" }]);
-  const other = await seenBy("someone-else");
-  expect(other).toEqual([expect.objectContaining({ title: `2FA changed for ${USER}`, href: "/admin/users", label: "Open Users" })]);
-  expect(other[0]).not.toHaveProperty("own");
+  expect(await seenBy(USER)).toEqual([{ id: "step-up", addon: null, title: "New admin eve", reason: expect.stringContaining("if not, remove it."), href: "/admin/users", label: "Open Users" }]);
+  expect(await seenBy("eve")).toEqual([]);
 });

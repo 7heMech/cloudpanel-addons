@@ -29,6 +29,10 @@ const CHANGES: Record<string, WebVerb<"dns">> = {
   "/api/panel-host": "set-panel-host",
   "/api/records/remove": "remove-records",
   "/api/records/forget": "forget-records",
+  "/api/takeover/undo": "undo-takeover",
+  "/api/takeover/dismiss": "dismiss-takeover",
+  "/api/sites/leave": "leave-unmanaged",
+  "/api/sites/keep": "keep-published",
   "/api/domains": "add-domain",
   "/api/domains/remove": "remove-domain",
 };

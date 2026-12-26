@@ -11,7 +11,9 @@
 # release is tried on the panel before it lands. A pull request into dev does
 # not: several are often open at once, and each one taking the one box in turn
 # left staging on whichever pushed last rather than on dev. Its merge deploys
-# it. To try one first, run `bun run deploy:stg` from its branch. Pushing to dev,
+# it. GitHub also starts this for a pull request stacked on the release's, whose
+# own base is another branch, so the gate looks at that base itself. To try one
+# first, run `bun run deploy:stg` from its branch. Pushing to dev,
 # or re-running this from a pull request, puts back the state you want. A pull
 # request from a fork is skipped rather than failed: it cannot read these
 # secrets, and it must not -- the deploy authenticates as root on a live machine.
@@ -49,18 +51,14 @@ on:
       - "tests/test-clp-worker.test.ts"
   workflow_dispatch:
 
-# Never cancel a deploy in progress: it swaps the binary and runs repair, and a
-# run killed between those leaves staging on a binary its services have not been
-# restarted onto. A second push waits its turn instead.
-concurrency:
-  group: deploy-staging
-  cancel-in-progress: false
-
 permissions: {}
 
 jobs:
   gate:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.pull_request.base.ref == 'main' &&
+      github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -87,6 +85,13 @@ jobs:
     needs: gate
     if: needs.gate.outputs.deploy == 'true'
     runs-on: ubuntu-24.04
+    # Never cancel a deploy in progress: it swaps the binary and runs repair, and a
+    # run killed between those leaves staging on a binary its services have not been
+    # restarted onto. A second push waits its turn instead. Only one run can wait, so
+    # this is on the job: a run that deploys nothing must not take a deploy's place.
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
     # Holds the staging credentials and records what was deployed. Add a
     # required reviewer here to make a staging deploy a manual step.
     environment: staging

@@ -14,7 +14,7 @@ afterEach(() => {
 test("the WordPress page refuses every form and adds only WordPress.org's icon host, so its header does not grow with the fleet", async () => {
   wpToolsService.sites = async () => ({ ok: true, data: {
     sites: Array.from({ length: 500 }, (_, i) => ({
-      domain: `site${i}.example.com`, user: `site${i}`, application: "WordPress", helper: false,
+      domain: `site${i}.example.com`, user: `site${i}`, application: "WordPress",
       varnishCache: false, varnishPlugin: null,
     })),
     varnish: { enabled: false, sites: {} },

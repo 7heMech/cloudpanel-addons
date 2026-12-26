@@ -283,7 +283,7 @@ describe("Stager delegated access (Site Manager only + password redaction)", () 
     writeFileSync(join(jobsDir, jobId, "state"), "done\n");
     writeFileSync(join(jobsDir, jobId, "result.json"), JSON.stringify({
       siteType: "php", siteUser: "stg_alpha", phpVersion: "8.2", vhostTemplate: "generic",
-      vhostCarried: false, vhostCarriedBy: "stock",
+      vhostCarried: false,
       database: { source: "alpha_db", name: "stg_db", user: "stg_u", password: "SuperSecretDbPassword!" },
       instatic: { port: 39005, tag: "0.0.19", email: "admin@stg.alpha.example.com", password: "SuperSecretInstaticPassword!" },
       notes: [],

@@ -12,23 +12,27 @@
   .wp-site-table td.site-cell { min-width: 200px; }
   .wp-status { flex-wrap: nowrap; }
 }
-.wp-helper { margin: -18px 0 30px; }
+/* Beside the menu of sections: a status too long for its column wraps. */
+@media (min-width: 1240px) {
+  .wp-status { flex-wrap: wrap; }
+  .wp-site-table th:not(:first-child), .wp-site-table td:not(:first-child) { padding-left: 12px; }
+  .wp-site-table th:not(:last-child), .wp-site-table td:not(:last-child) { padding-right: 12px; }
+}
 .wp-batch { display: flex; gap: 12px; }
-.wp-link { padding: 0; border: 0; background: none; color: var(--link); font: inherit; text-decoration: underline; cursor: pointer; }
-.wp-link:hover { color: var(--accent); }
 .wp-section h3 { margin: 0 0 6px; font-size: 16px; }
 .wp-section p.hint { margin: 0; }
-.wp-section p.hint + p.hint { margin-top: 2px; }
-.wp-section p.hint + p.hint.wp-cron-summary { margin-top: 6px; }
+.wp-section p.hint.wp-cron-summary { margin-top: 6px; }
 .wp-section .alert { margin: 0; }
 .wp-section + .wp-section { margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--row-border); }
 .wp-section .split-card { align-items: flex-start; }
 .wp-controls { display: flex; align-items: center; gap: 16px; }
 .mainwp-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 14px; }
-.mainwp-picker label { color: var(--muted); font-size: 14px; }
+.mainwp-picker label { margin: 0; color: var(--muted); font-size: 14px; }
 .mainwp-picker select { flex: 1 1 220px; min-width: 0; max-width: 360px; }
 .mainwp-picker select:disabled { opacity: .5; cursor: not-allowed; background-color: var(--readonly-bg); }
-.mainwp-controls { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
+.mainwp-picker p.hint { flex-basis: 100%; }
+.mainwp-controls { display: flex; align-items: flex-start; flex-wrap: wrap; gap: 0 12px; }
+.mainwp-controls .btn { margin-top: 14px; }
 .mainwp-controls .mainwp-picker { flex: 1 1 320px; }
 .wp-section .mainwp-note { margin-top: 14px; color: var(--muted); font-size: 14px; }
 @media (max-width: 940px) {
@@ -36,9 +40,16 @@
   .wp-long { display: none; }
   .wp-short { display: inline; }
   .wp-site-table td.action-cell .btn { width: 100%; }
-  .wp-section .split-card > .switch { flex-basis: auto; margin-left: auto; }
-  .wp-helper { margin: -10px 0 24px; }
-  .wp-controls { justify-content: space-between; }
+  /* The switch stays on its name's line; the text and any other control go below. */
+  .wp-section .split-card { gap: 0 24px; }
+  .wp-section .split-card h3 { position: relative; }
+  .wp-section .split-card > :first-child, .wp-controls { display: contents; }
+  /* The lines stand apart enough for the "?" at the end of the second. */
+  .wp-section .split-card h3 { flex: 1 1 0; align-self: center; line-height: 1.5; }
+  .wp-section .split-card .switch { flex: none; margin-bottom: 6px; }
+  .wp-section .split-card p.hint, .wp-section .split-card .wp-error { flex-basis: 100%; order: 1; }
+  .wp-section .split-card .btn, .wp-section .split-card select { order: 1; margin-top: 14px; }
+  .mainwp-controls .mainwp-picker { flex-basis: 100%; }
   .mainwp-picker select { max-width: none; flex-basis: 100%; }
   .mainwp-controls .btn { flex: 1 1 auto; }
   .wp-batch .btn { flex: 1 1 0; white-space: nowrap; }
@@ -74,10 +85,14 @@
   .wp-job.is-new { animation: none; }
 }
 .wp-status.is-working .badge::after { content: " · working…"; }
-.wp-card-note { margin: 0; padding: 18px 32px; }
-.wp-card-note + .wp-jobs { padding-top: 0; }
+@media (min-width: 941px) { .wp-status.is-working .btn { display: none; } }
 .wp-defaults-note { margin: 0 0 14px; }
 .wp-defaults-alert { margin: 0 0 14px; }
+.wp-defaults-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }
+.wp-defaults-upload { position: relative; min-height: 42px; }
+.wp-defaults-upload input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.wp-defaults-upload:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wp-defaults-upload.is-busy { opacity: .6; pointer-events: none; }
 .wp-default-list { margin: 8px 0 0; padding: 0; list-style: none; }
 .wp-default-list[hidden] { display: none; }
 /* A chosen plugin: its icon, name and source, then Activate and Remove, on one centred line. */
@@ -101,6 +116,7 @@
 .wp-icon-button:hover { background: var(--button-hover); border-color: var(--button-border); color: var(--text); }
 .wp-icon-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 576px) {
+  .wp-defaults-bar { grid-template-columns: minmax(0, 1fr); }
   .wp-default-list li { gap: 10px; }
   .wp-chosen-text { display: grid; gap: 0; line-height: 1.35; }
 }
@@ -110,8 +126,7 @@
 .wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within { box-shadow: 0 0 0 3px rgb(38 125 221 / 15%); }
 .wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within > input { border-color: #86b7fe; border-bottom-color: var(--input-border); box-shadow: none; }
 .wp-plugin-results { max-height: 292px; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none;
-  background: var(--input-bg); border: 1px solid var(--input-border); border-top: 0; border-radius: 0 0 4px 4px;
-  scrollbar-width: thin; scrollbar-color: var(--button-border) transparent; }
+  background: var(--input-bg); border: 1px solid var(--input-border); border-top: 0; border-radius: 0 0 4px 4px; }
 .wp-plugin-picker:focus-within .wp-plugin-results { border-color: #86b7fe; }
 .wp-plugin-results[hidden] { display: none; }
 .wp-plugin-results li + li { border-top: 1px solid var(--row-border); }
@@ -137,10 +152,7 @@
   .wp-new-site-table td:last-child { white-space: nowrap; }
 }
 @media (max-width: 940px) {
-  .wp-card-note { padding: 16px 20px; }
   .wp-plugin-result { gap: 10px; padding-left: 12px; }
-  .wp-new-site-header { flex-wrap: wrap; }
-  .wp-new-site-header > .btn { flex-basis: 100%; }
   .wp-new-site-table td.site-cell, .wp-new-site-table td[data-label="Plugins"] { flex-basis: 100%; }
 }
 /* Each policy's column holds a chip and its button with room to spare, so the

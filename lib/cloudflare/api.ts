@@ -4,7 +4,7 @@
  */
 import { isIP } from "node:net";
 import { dnsName, quoteTxt, unquoteTxt } from "../dns-name";
-import { type ApiFetch, ProviderError, ProviderHttp } from "../provider-http";
+import { type ApiFetch, type Backoff, isTransient, ProviderError, ProviderHttp } from "../provider-http";
 import { type Grant, parseResources, type TokenOwner } from "./access";
 import { PERMISSIONS } from "./tokens";
 
@@ -12,6 +12,7 @@ export { quoteTxt, unquoteTxt };
 
 const API = "https://api.cloudflare.com/client/v4";
 const MAX_INVENTORY = 100_000;
+const DNS_READ = "DNS: Read";
 /** Cloudflare's list can disagree with its own count for a moment after a write. */
 const REREAD_DELAYS_MS = [500, 1500];
 
@@ -308,7 +309,7 @@ export class CloudflareApi {
   /** Permissions a call that needs them went through with, by label. */
   readonly allowed = new Set<string>();
 
-  constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
+  constructor(token: string, fetcher?: ApiFetch, backoff?: Backoff) {
     this.http = new ProviderHttp("Cloudflare", API, { Authorization: `Bearer ${token}` }, fetcher, backoff);
   }
 
@@ -385,7 +386,7 @@ export class CloudflareApi {
       const { result } = await this.call("/user/tokens/verify");
       return verified(result, { owner: "user", accountId: null });
     } catch (error) {
-      if (!(error instanceof ProviderError) || error.status === 429) throw error;
+      if (!(error instanceof ProviderError) || isTransient(error)) throw error;
     }
     const accounts = await this.accounts();
     if (!accounts.length) {
@@ -397,7 +398,7 @@ export class CloudflareApi {
         const { result } = await this.call(`/accounts/${account.id}/tokens/verify`);
         return verified(result, { owner: "account", accountId: account.id });
       } catch (error) {
-        if (!(error instanceof ProviderError) || error.status === 429) throw error;
+        if (!(error instanceof ProviderError) || isTransient(error)) throw error;
       }
     }
     return { active: false, status: "invalid", id: null, owner: "user", accountId: null };
@@ -428,23 +429,24 @@ export class CloudflareApi {
     return this.pages("/zones", 50, parseZone);
   }
 
-  records(zoneId: string): Promise<CfRecord[]> {
-    return this.pages(`/zones/${id(zoneId)}/dns_records`, 1000, parseRecord);
+  /** `permission` is what a refusal names: DNS: Edit where the caller goes on to write. */
+  records(zoneId: string, permission = DNS_READ): Promise<CfRecord[]> {
+    return this.needs(permission, () => this.pages(`/zones/${id(zoneId)}/dns_records`, 1000, parseRecord), false);
   }
 
   async createRecord(zoneId: string, record: RecordWrite, comment: string): Promise<CfRecord> {
-    const { result } = await this.call(`/zones/${id(zoneId)}/dns_records`, "POST", { ...recordBody(record), comment });
+    const { result } = await this.needs(PERMISSIONS.dns.label, () => this.call(`/zones/${id(zoneId)}/dns_records`, "POST", { ...recordBody(record), comment }));
     return parseRecord(result);
   }
 
   /** Leaves the record's comment and tags as they are. */
   async updateRecord(zoneId: string, recordId: string, record: RecordWrite): Promise<CfRecord> {
-    const { result } = await this.call(`/zones/${id(zoneId)}/dns_records/${id(recordId)}`, "PATCH", recordBody(record));
+    const { result } = await this.needs(PERMISSIONS.dns.label, () => this.call(`/zones/${id(zoneId)}/dns_records/${id(recordId)}`, "PATCH", recordBody(record)));
     return parseRecord(result);
   }
 
   async deleteRecord(zoneId: string, recordId: string): Promise<void> {
-    await this.call(`/zones/${id(zoneId)}/dns_records/${id(recordId)}`, "DELETE");
+    await this.needs(PERMISSIONS.dns.label, () => this.call(`/zones/${id(zoneId)}/dns_records/${id(recordId)}`, "DELETE"));
   }
 
   /** Deletes and creates records in one transaction, so the name is never without either set. */
@@ -498,7 +500,7 @@ export class CloudflareApi {
 
   /** The records at one name. */
   async recordsAt(zoneId: string, name: string): Promise<CfRecord[]> {
-    const records = await this.pages(`/zones/${id(zoneId)}/dns_records?name=${encodeURIComponent(name)}`, 100, parseRecord);
+    const records = await this.needs(DNS_READ, () => this.pages(`/zones/${id(zoneId)}/dns_records?name=${encodeURIComponent(name)}`, 100, parseRecord), false);
     return records.filter((record) => record.name === name);
   }
 

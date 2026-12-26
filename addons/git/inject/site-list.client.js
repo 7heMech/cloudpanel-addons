@@ -26,13 +26,9 @@
       .catch(dropAll);
   }
   if (links[0].hasAttribute('data-clp-delegated-git')) {
-    fetch("/addons/api/my-access", {
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' }
-    })
-      .then(function (res) { return res.ok ? res.json() : null; })
-      .then(function (reply) {
-        var level = reply && reply.ok && reply.data && reply.data.grants ? reply.data.grants.git : 'off';
+    clpMyAccess()
+      .then(function (access) {
+        var level = access && access.grants ? access.grants.git : 'off';
         if (level === 'read' || level === 'write') loadSites();
         else dropAll();
       })

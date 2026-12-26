@@ -78,14 +78,17 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           # tools/build.ts: the compile options, the browser scripts and
-          # stylesheets minified on the way in, and cloudpanel.json, the
-          # CloudPanel versions this release supports.
+          # stylesheets minified on the way in, the gzipped copy of the binary,
+          # and cloudpanel.json, the CloudPanel versions this release supports.
           bun run build
 
       - name: Smoke check the compiled binary
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: bun run smoke:binary
+
+      - name: Check sizes against their limits
+        run: bun run sizes
 
       - name: Stage the bootstrap installer
         # install.sh is part of the release, not just a file in the repo. Being
@@ -154,8 +157,8 @@ jobs:
             echo "::error::the x64 and arm64 builds differ on: $disagree"
             exit 1
           fi
-          cp builds/dist-x64/clp-addons-linux-x64 builds/dist-x64/install.sh builds/dist-x64/cloudpanel.json \
-            builds/dist-arm64/clp-addons-linux-arm64 dist/
+          cp builds/dist-x64/clp-addons-linux-x64{,.gz} builds/dist-x64/install.sh builds/dist-x64/cloudpanel.json \
+            builds/dist-arm64/clp-addons-linux-arm64{,.gz} dist/
           cat dist/SHA256SUMS
 
       - name: Attest build provenance
@@ -165,6 +168,8 @@ jobs:
           subject-path: |
             dist/clp-addons-linux-x64
             dist/clp-addons-linux-arm64
+            dist/clp-addons-linux-x64.gz
+            dist/clp-addons-linux-arm64.gz
             dist/install.sh
             dist/cloudpanel.json
 
@@ -255,6 +260,8 @@ jobs:
             "${release_args[@]}" \
             dist/clp-addons-linux-x64 \
             dist/clp-addons-linux-arm64 \
+            dist/clp-addons-linux-x64.gz \
+            dist/clp-addons-linux-arm64.gz \
             dist/install.sh \
             dist/cloudpanel.json \
             dist/attestations.jsonl \

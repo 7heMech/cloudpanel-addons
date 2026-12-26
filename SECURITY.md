@@ -65,7 +65,7 @@ No addon runs until you enable it. Enabling [System Tweaks](docs/system-tweaks.m
 turns on its default hardening protections: Nginx config injection blocking,
 Varnish backend checks, root-owned site Nginx log directories, PHP-FPM pool
 isolation, forged visitor IP fixes, phpMyAdmin lockdown, File
-Manager confinement, version-pinned `clpctl` hardening, a per-server panel
+Manager confinement, `clpctl` hardening, a per-server panel
 certificate on port 8443, the panel login jail when `fail2ban` is already
 installed, `clp-agent` telemetry blocking, and the SSH login summary.
 
@@ -161,7 +161,7 @@ running, including Instatic containers. The `clp-addons` account,
 When CloudPanel updates, addons never hold the package back. Files whose anchor
 lines still match cleanly are re-applied automatically. Any file that changed in
 an unexpected way is left as CloudPanel shipped it and marked **Paused until
-checked**. Version-pinned replacements such as the `clpctl` wrapper and
+checked**. Replacements such as the `clpctl` wrapper and
 Zstandard backup compression stay paused if CloudPanel ships unrecognized code.
 See [When CloudPanel updates](docs/cloudpanel-updates.md).
 
@@ -297,8 +297,8 @@ any certificate you installed yourself alone.
 privilege escalation and cross-site access while leaving root and panel
 operations unchanged. Site users can still export databases, reset home
 permissions, and purge Varnish, but must import databases with their own
-database credentials. Version-pinned and fail-safe, it leaves an unrecognized
-version untouched.
+database credentials. It leaves a `clpctl` wrapper it does not recognize
+untouched.
 [Guide](docs/system-tweaks.md#clpctl-restrictions)
 
 **CloudPanel telemetry.** Blocks `clp-agent` from outbound network access so it

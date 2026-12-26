@@ -3,7 +3,7 @@ import { loginJailsStatus, PANEL_JAIL, type LoginJailsStatus } from "./login-jai
 import { panelCertStatus, type PanelCertStatus } from "./panel-cert";
 import { phpMyAdminStatus, type PhpMyAdminStatus } from "./phpmyadmin";
 import { realIpStatus, type RealIpStatus } from "./real-ip";
-import { updatesStatus, type UpdatesStatus } from "./updates";
+import { updatesSwitch, type UpdatesStatus } from "./updates";
 import { systemRun, type Run } from "../../lib/apt";
 
 const PAGE = "/addons/system-tweaks/";
@@ -49,28 +49,28 @@ export function updatesCheck(status: Pick<UpdatesStatus, "installed" | "enabled"
 
 export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
   {
-    id: "panel-cert", level: "secure", title: "Port 8443 certificate", href: `${PAGE}#tweak-replacePanelCert`,
+    id: "panel-cert", title: "Use a unique panel certificate", href: `${PAGE}#tweak-replacePanelCert`,
     why: "Replaces the default port 8443 certificate with one generated for this server.",
     check: () => panelCertCheck(panelCertStatus()),
   },
   {
-    id: "login-jails", level: "secure", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
+    id: "login-jails", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
     why: "Bans repeated failed CloudPanel and SSH login attempts with fail2ban.",
-    check: () => loginJailsCheck(loginJailsStatus({ run: quick }, { bans: false })),
+    check: () => loginJailsCheck(loginJailsStatus({ run: quick }, { details: false })),
   },
   {
-    id: "real-ip", level: "secure", title: "Forged visitor IPs", href: `${PAGE}#tweak-blockForgedRealIp`,
+    id: "real-ip", title: "Block forged visitor IPs", href: `${PAGE}#tweak-blockForgedRealIp`,
     why: "Restricts trusted visitor IP headers to local and private proxies so clients cannot spoof their IP.",
     check: () => realIpCheck(realIpStatus()),
   },
   {
-    id: "phpmyadmin", level: "secure", title: "Lock down phpMyAdmin", href: `${PAGE}#tweak-protectPhpMyAdmin`,
+    id: "phpmyadmin", title: "Lock down phpMyAdmin", href: `${PAGE}#tweak-protectPhpMyAdmin`,
     why: "Hardens phpMyAdmin access rules and hides unused phpMyAdmin files.",
     check: () => phpMyAdminCheck(phpMyAdminStatus()),
   },
   {
-    id: "updates", level: "secure", title: "Automatic updates", href: `${PAGE}#st-updates`,
+    id: "updates", title: "Automatic updates", href: `${PAGE}#st-updates`,
     why: "Installs distro and CloudPanel PHP security updates automatically via unattended-upgrades.",
-    check: () => updatesCheck(updatesStatus({ run: quick })),
+    check: () => updatesCheck(updatesSwitch({ run: quick })),
   },
 ];

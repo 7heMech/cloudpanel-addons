@@ -22,8 +22,9 @@ import { present, trustedText } from "../../lib/trusted-file";
 import { waitHealthy } from "./wait-healthy";
 import { newerPhp } from "./php-version";
 import { tweak } from "./tweak";
-import { frozen, settingRow, warning } from "./app/rows";
+import { frozen, reasonFold, settingRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
+import { commandsHtml, taskNotice } from "../../lib/notices";
 import { sinceText } from "../../lib/app-ui";
 
 const STATE_VERSION = 1;
@@ -97,6 +98,8 @@ export interface PanelPhpStatus {
   choices: PanelPhpChoice[];
   /** A drop-in someone else wrote that already sets the binary. */
   overriddenBy?: string;
+  /** The drop-in is not what the choice asks for. */
+  stale?: true;
   failure?: PanelPhpFailure;
 }
 
@@ -379,6 +382,12 @@ async function switchUnit(ctx: Context, desired: string | null, target: string, 
   }
 }
 
+function staleDropIn(ctx: Context, php: string, unit: BaseUnit): boolean {
+  if (!php || !newerPhp(php, unit.stock)) return present(ctx.paths.dropInFile);
+  // One no longer installed is named by the version the panel runs instead.
+  return existsSync(join(ctx.paths.fpmBinDir, `php-fpm${php}`)) && trustedText(ctx.paths.dropInFile, ctx.paths.rootUid) !== dropInFor(ctx, php, unit);
+}
+
 export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
   const ctx = contextOf(options);
   const choice = readChoice(ctx.paths);
@@ -397,6 +406,7 @@ export function panelPhpStatus(options: PanelPhpOptions = {}): PanelPhpStatus {
   const override = unit ? foreignOverride(ctx, unit) : undefined;
   if (override) status.overriddenBy = override;
   if (choice.failure) status.failure = choice.failure;
+  if (unit && !override && staleDropIn(ctx, choice.php, unit)) status.stale = true;
   return status;
 }
 
@@ -578,10 +588,12 @@ export function panelPhpLine(status: PanelPhpStatus): string {
   const selected = status.wanted || status.stock;
   if (status.overriddenBy) lines.push(`${status.overriddenBy} sets this already. Remove it to choose here.`);
   if (status.running && status.running !== selected) lines.push(`Running on PHP ${status.running}.`);
+  if (!status.running) lines.push("The PHP the panel runs on could not be read.");
+  if (status.stale && !status.failure) lines.push("The file that sets this choice does not match it. Run clp-addons repair as root.");
   const chosen = status.choices.find((choice) => choice.version === selected);
   if (chosen?.available && !onEolPhp(status)) lines.push(`PHP ${chosen.version} has an update waiting; run apt upgrade.`);
   if (status.failure && status.failure.php === status.wanted) {
-    lines.push(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}: ${status.failure.error}`);
+    lines.push(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}.`);
   }
   return lines.join(" ");
 }
@@ -600,7 +612,7 @@ function phpChoices(status: PanelPhpStatus, locked: boolean): { choices: PanelPh
 }
 
 export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked = false): string {
-  const description = "Runs CloudPanel, phpMyAdmin and the File Manager. A change is undone if the panel stops answering.";
+  const description = "The PHP that CloudPanel, phpMyAdmin and File Manager run on. A change that stops the panel is undone.";
   if ("error" in status) {
     return settingRow({ key: "panelPhp", title: "Panel PHP", description, control: "",
       extra: `<div class="alert st-alert" role="alert">${esc(status.error)}</div>` });
@@ -617,13 +629,15 @@ export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked =
       ? `<option value="${esc(status.wanted)}" selected disabled>PHP ${esc(status.wanted)} (unavailable)</option>` : ""}</select>`;
   const newer = status.choices.some((choice) => choice.version !== status.stock);
   const eol = onEolPhp(status)
-    ? warning(newer
-      ? "PHP 8.1 no longer gets security fixes. Choose a newer version above."
-      : "PHP 8.1 no longer gets security fixes. Install a newer PHP-FPM to choose it here.")
+    ? taskNotice({
+      title: "PHP 8.1 no longer gets security fixes",
+      text: newer ? "Choose a newer version above." : "Install a newer PHP-FPM to choose it here.",
+    })
     : "";
   return settingRow({
     key: "panelPhp", title: "Panel PHP", description, control: select,
-    extra: `<p class="st-status hint" id="panel-php-status">${esc(panelPhpLine(status))}</p>${eol}`,
+    extra: `<p class="st-status hint" id="panel-php-status">${commandsHtml(panelPhpLine(status))}</p>${
+      status.failure && status.failure.php === status.wanted ? reasonFold(status.failure.error) : ""}${eol}`,
   });
 }
 

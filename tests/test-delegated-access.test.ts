@@ -452,6 +452,47 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
     expect(client).toMatch(/function openAccessPreview\(event\)[\s\S]*event\.preventDefault\(\)[\s\S]*window\.location\.assign\('\/addons\/access\/preview\?user='/);
   });
 
+  test("the site list is sent once, and fills a user's preview when it is opened", async () => {
+    const dir = tempDir("mgr-access-sites-");
+    const access = {
+      file: join(dir, "manager/access.json"),
+      lockFile: join(dir, "access.lock"),
+      rootUid: uid(),
+      serviceGid: null,
+      panelDb: makePanelDb(dir),
+      enabledAddons: ["dns", "git", "maintenance", "instatic", "stager"],
+    };
+    const view = (await runManager(["access-get"], access)).body.data as AccessAdminView;
+    const sites = Array.from({ length: 300 }, (_, i) => `site-${i}.example.com`);
+    const user = view.users.find((row) => row.sites !== "all")!;
+    const html = accessContent({
+      ...view, sites,
+      users: Array.from({ length: 300 }, (_, i) => ({ ...user, userName: `user${i}`, sites: [sites[i]!] })),
+    });
+    expect(html.split("site-299.example.com").length - 1).toBeLessThan(10);
+
+    const client = readFileSync(join(import.meta.dir, "../manager/access-page.client.js"), "utf8");
+    const fill = new Function("CLP_ROOT", "Option", `${/function fillAccessSites[\s\S]*?\n}\n/.exec(client)![0]} return fillAccessSites;`)(
+      { getElementById: () => ({ textContent: /id="access-sites">(.*?)<\/script>/.exec(html)![1] }) },
+      class { constructor(readonly text: string, readonly value: string) {} },
+    );
+    const opened = (assigned: string | null) => {
+      const options: { text: string; value: string }[] = [];
+      const select = { options, add: (option: (typeof options)[number]) => options.push(option), hasAttribute: () => assigned !== null, getAttribute: () => assigned };
+      const inspector = { open: false, querySelector: () => select };
+      fill(inspector);
+      expect(options).toEqual([]);
+      inspector.open = true;
+      fill(inspector);
+      fill(inspector);
+      return options;
+    };
+    const own = opened(/data-assigned="([^"]*)"/.exec(html)![1]!);
+    expect(own.map((option) => option.value)).toEqual(sites);
+    expect(own.slice(0, 2).map((option) => option.text)).toEqual(["site-0.example.com", "site-1.example.com (not assigned)"]);
+    expect(opened(null).map((option) => option.text)).toEqual(sites);
+  });
+
   test("role defaults markup keeps every role control, action disclosure, and admin-only boundary", async () => {
     const dir = tempDir("mgr-access-roles-view-");
     const access = {
@@ -474,13 +515,13 @@ describe("manager access verbs (my-access, access-get, access-save)", () => {
       expect(html).toContain(`data-role-grant="ROLE_USER" data-addon="${addon}"`);
     }
     expect(html).not.toContain('data-role-grant="ROLE_USER" data-addon="stager"');
-    expect(html).toContain('<span class="badge tone-ok">Enabled</span>');
+    expect(html).not.toContain('>Enabled</span>');
     expect(html).toContain('<span class="badge">Disabled</span>');
     expect(html).toContain('onclick="toggleAllAccessDetails()"');
     expect(html).toContain('data-access-save disabled onclick="saveAccessPolicy()"');
     expect(html).toContain("Always administrator-only");
     expect(html).toContain("Firewall (including per-site Cloudflare switches)");
-    for (const area of ["API credentials", "Shared DNS profiles", "Panel hostname", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
+    for (const area of ["API credentials", "Shared DNS profiles", "CloudPanel&#x27;s domain", "Whole-zone Cloudflare and WAF settings", "Security Keys admin pages"]) {
       expect(html).toContain(`<li>${area}</li>`);
     }
     expect(html).toContain("/addons/instatic/");

@@ -606,6 +606,8 @@ export interface PanelTunnelView {
   connect?: boolean;
   /** Panel access is locked, so the tunnel cannot be removed. */
   locked?: boolean;
+  /** While off: the domain already comes through Cloudflare's proxy. */
+  proxied?: boolean;
 }
 
 /** The tunnel Firewall runs, from this server alone; undefined when it runs none. */
@@ -641,5 +643,6 @@ export async function panelTunnelView(here: PanelHere | undefined, options: Tunn
   const { problems, editUrl, connect, records } = await check(hostname, options);
   // A tunnel of the operator's own serves the domain; opening the page there is all Panel access needs.
   if (records.some(pointsAtTunnel)) return undefined;
-  return { state: "off", hostname, problems, editUrl, connect };
+  const cameIn = here && "plan" in here && here.plan.domain === hostname && here.plan.route === "proxied";
+  return { state: "off", hostname, problems, editUrl, connect, proxied: cameIn || records.some((record) => record.proxied) };
 }

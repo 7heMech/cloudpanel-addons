@@ -12,6 +12,27 @@ logins, Remote backups, and SSH login. Because every mutation replies with the
 full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
+A row is its name, its switch and one short description, which keeps what stops
+working for sites or people when the switch is on. It has a status only when the
+server disagrees with the switch, something needs doing, or a fact decides
+whether anything does, and the status is one plain sentence that says what to do
+or that nothing is needed. Everything else, such as the certificate's
+fingerprint, where MySQL listens, pool names or the server's own error text, is
+in a closed expander under the row, `fold` in `app/rows.ts`.
+
+A switch with no status under it is in effect as it stands, so every status
+reads the server and not only the setting. A protection that is not fully in
+place is **Not applied** when its switch is on, and **Still on** or **Not
+removed** when it is off, however little of it is left: an edited file, a
+drop-in without its rules, a jail still running. It names `clp-addons repair`
+only where repair changes that state, and switching on and off again only where
+that removes it. A guard script the panel still refuses with, but which this
+release did not write, gets a plain sentence: an update that changes a guard
+starts the repair that replaces it, and the server is protected meanwhile. The
+drift table in `tests/test-system-tweaks.test.ts` puts each tweak through on and
+off against applied, not applied, partly applied and unreadable, and a new
+switch must be added to it.
+
 Disabling withdraws protections under the settings lock and removes
 `system-tweaks.conf` only after releasing it. Before releasing the lock,
 withdrawal writes a `withdrawn` mark beside `settings.json` so waiting page
@@ -89,7 +110,7 @@ block in `/var/log/unattended-upgrades/unattended-upgrades.log` or `.1.gz`; and
 
 ## Remote backup compression
 
-`backup-compression.ts` patches CloudPanel 2.5.4-3's
+`backup-compression.ts` patches CloudPanel's
 `RemoteBackupCreateCommand` to append `.zst` and pass
 `--use-compress-program='/usr/bin/zstd -LEVEL -TTHREADS --long=27'` to
 CloudPanel's untouched `TarCreateCommand` builder. Compression level 1 to 12,
@@ -100,14 +121,19 @@ excludes, six-hour timeout, Rclone, and retention intact. Because CloudPanel's
 File Manager does not extract `.tar.zst`, the UI notes that restoration uses
 SSH.
 
-Applying requires package version `2.5.4-3` and pinned SHA-256 hashes of both
-`RemoteBackupCreateCommand` and the tar builder. Managed sources are recognized
-only when stripping the exact generated block, or an earlier block without
-`--long`, reproduces the original hash, letting disable restore exact original
+Applying requires `RemoteBackupCreateCommand`, the `TarCreator` call it replaces
+and the classes that run `tar` to do what was checked, whatever the CloudPanel version. Their bytes
+cannot tell: CloudPanel obfuscates each distro's package separately, so the same
+code differs in each, and again in every rebuild. `panel-code.ts` decodes the
+strings, follows the `goto`s, numbers the labels and hashes the result, so one
+fingerprint per file covers every distro and any release that leaves the code
+alone. It throws on PHP it cannot read, which counts as changed. Managed sources
+are recognized only when stripping the exact generated block, or an earlier block
+without `--long`, leaves the checked code, letting disable restore exact original
 bytes without a backup copy. Enabling verifies `zstd` and lints via
-`php8.1 -n -l` before replacing, preserving ownership and mode. If CloudPanel
-updates to an unsupported version while patched, repair restores the original
-command and keeps the operator's preference. On a known package rewrite,
+`php8.1 -n -l` before replacing, preserving ownership and mode. If one of
+those other classes changes while patched, repair restores the original command
+and keeps the operator's preference; a changed command itself is left in place. On a known package rewrite,
 `repair --anchors-only` reapplies it within seconds. Verified by
 `tests/integration/integration-backup-compression.ts`. See
 [System Tweaks](../system-tweaks.md#remote-backup-compression).
@@ -219,7 +245,7 @@ every install at `/home/clp/services/nginx/ssl-certificates/cert.crt` and
 `private.key` under CVE-2023-0391 with SHA-256 `6D:13:60:EC:…:62:4F:2B`, which
 stays on port 8443 even with a custom domain configured.
 
-**Replace the shared panel certificate**, stored as `replacePanelCert` and on
+**Use a unique panel certificate**, stored as `replacePanelCert` and on
 by default, replaces only CloudPanel's two fixed paths when the server block
 names them and the certificate matches the shared fingerprint. Restricting
 writes to those fixed paths prevents `clp` from redirecting root writes through
@@ -244,8 +270,12 @@ The guard enforces three categories of checks:
 
 - **Vhost and PageSpeed inputs.** It allowlists Symfony `$_POST` fields for
   Root Directory, blocked bots excluding unquoted regex operators, IPs and
-  CIDRs, ports, Varnish host and port, reverse-proxy URLs, and PHP `PHP_VALUE`
-  overrides. It restricts `vhost-template` and PageSpeed forms to active
+  CIDRs, ports from 1 to 65535, the Varnish server, reverse-proxy URLs, and PHP
+  `PHP_VALUE` overrides. The Varnish server is an IP address or `localhost`,
+  never another name: Nginx looks names up while loading, and one that does not
+  resolve fails the configuration of every site. So do two forms of IPv6
+  address that PHP accepts, which every address field refuses, and
+  `255.255.255.255` as a blocked or allowed address. It restricts `vhost-template` and PageSpeed forms to active
   `ROLE_ADMIN` users verified via `panel-session.php`, which parses PHP's
   session format strictly with `allowed_classes => false`, rejects
   `mfaAuthenticated === false`, checks role and status in SQLite, and fails
@@ -276,7 +306,8 @@ script. Existing stored database and Varnish values are audited via
 
 **Varnish backend, site logs, and logrotate.** In `varnish-backend.ts`, because
 site users own `~/.varnish-cache/settings.json` and `~/logs/nginx/`, root Nginx
-cannot safely read or append there. Enabling replaces `{{varnish_proxy_pass}}`
+cannot safely read or append there. A Varnish server the guard would refuse is
+replaced by `127.0.0.1:8080`, so the site is served without Varnish. Enabling replaces `{{varnish_proxy_pass}}`
 with `include /etc/nginx/clp-addons-varnish/<domain>.conf;`, moves access and
 error logs to `/var/log/clp-addons-nginx/<site user>/` with mode `0750` owned
 by `root:<site user>` under `0711 root:root` symlinked back from
@@ -298,8 +329,12 @@ Repair fixes copies released versions made without that: an include or
 CloudPanel says has no Varnish becomes `proxy_pass http://127.0.0.1:8080;`, and
 log lines move to the site's own folder. All file access in user
 homes uses `O_NOFOLLOW` directory descriptors and fd-based `chown` and `chmod`,
-copying at most the last 64 MiB per single-link log file. Deleted sites' log
-directories purge once no database row or `sites-enabled` vhost references them
+copying single-link log files only. Nginx's own logs are copied once, into a
+site's new log directory, by the run that makes it: the current ones first and
+then the newest, at most 32 files and 64 MiB together. Runs wait for each other,
+for up to 30 seconds. Whatever is not copied whole, and any
+directory found at `~/logs/nginx` later, is moved aside in the site's home. Switching off copies at most the last 64 MiB per
+log. Deleted sites' log directories purge once no database row or `sites-enabled` vhost references them
 so reused usernames never inherit old logs. Switching off restores
 placeholders, home logs, preserving overflow or uncopied files in
 `/var/log/clp-addons-nginx-kept/`, and CloudPanel's logrotate file, rolling
@@ -392,12 +427,12 @@ flags and unknown options. `system:permissions:reset --path` is restricted to
 `db:export --file` stays shell-safe inside `/home/<caller>`, running with CWD
 in the caller's home.
 
-Pinning in `clpctl-guard.ts` gates installation on `KNOWN_VERSIONS` set to
-`2.5.4-3`, `KNOWN_ORIGINAL_SHA256`, and `SHIPPED_WRAPPER_SHA256`, saving the
-original to `clpctlWrapper.orig` first. Unknown originals or versions pause
-without bricking `clpctl`. Once installed, our wrapper remains active across
-CloudPanel version bumps until an upgrade restores the original wrapper, when
-the version gate re-applies. Disabling restores `clpctlWrapper.orig` and keeps
+Pinning in `clpctl-guard.ts` gates installation on the wrapper's bytes,
+`KNOWN_ORIGINAL_SHA256` and `SHIPPED_WRAPPER_SHA256`, saving the original to
+`clpctlWrapper.orig` first. An unknown original pauses it without bricking
+`clpctl`. CloudPanel's version is not checked: ours lets through less than the
+wrapper it hands on to, so pausing on a version bump would only reopen the way
+to root. Disabling restores `clpctlWrapper.orig` and keeps
 it if an unrecognized wrapper stands in place. The sudoers rule is left
 untouched, and `varnish-cache:purge` SSRF remains an upstream issue. Covered by
 `tests/test-clpctl-guard.test.ts`.

@@ -11,6 +11,7 @@ export const SMTP_ADDON = defineAddon({
   title: "SMTP Relay",
   description: "Send each site's mail through a relay profile, with Postfix keeping every site to its own domains.",
   docs: "docs/smtp-relay.md",
+  disabling: ["Sites stop sending through your relay profiles, and Postfix gets its earlier settings back. Postfix stays installed."],
   requiresUnits: ["postfix"],
   targets: [],
   setup: SMTP_SETUP,

@@ -223,20 +223,21 @@ function defaultPlugins() {
         slug: plugin.slug,
         name: plugin.name,
         icon: plugin.icon,
+        zip: plugin.zip,
         activate: Boolean(plugin.activate),
         automatic: automatic.indexOf(plugin.slug) !== -1,
       };
     });
   }
   return Array.prototype.map.call(CLP_ROOT.querySelectorAll('#wp-default-list > li[data-slug]'), function (row) {
-    return { slug: row.dataset.slug, name: row.dataset.name, icon: row.dataset.icon, activate: row.hasAttribute('data-activate'), automatic: row.hasAttribute('data-automatic') };
+    return { slug: row.dataset.slug, name: row.dataset.name, icon: row.dataset.icon, zip: row.dataset.zip, activate: row.hasAttribute('data-activate'), automatic: row.hasAttribute('data-automatic') };
   });
 }
 
 // A plugin automation now installs on every new site cannot be a default, so it goes with the next save.
 async function saveDefaults(plugins, text) {
   const kept = plugins.filter(function (plugin) { return !plugin.automatic; }).map(function (plugin) {
-    return { slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: plugin.activate };
+    return { slug: plugin.slug, name: plugin.name, icon: plugin.icon, zip: plugin.zip, activate: plugin.activate };
   });
   defaultSaving = true;
   paintDefaultResults();
@@ -284,6 +285,44 @@ function addDefault(plugin) {
   });
 }
 
+const MAX_ZIP_BYTES = 32 * 1024 * 1024;
+
+// A zip of a plugin already uploaded here takes its place, keeping whether it is activated.
+async function uploadDefault(input) {
+  const file = input.files && input.files[0];
+  input.value = '';
+  if (!file || defaultSaving) return;
+  if (!/\.zip$/i.test(file.name)) { notify(file.name + ' is not a .zip file.', 'error'); return; }
+  if (file.size > MAX_ZIP_BYTES) { notify(file.name + ' is larger than 32 MB.', 'error'); return; }
+  const button = input.closest('label');
+  defaultSaving = true;
+  button.classList.add('is-busy');
+  paintDefaultResults();
+  let plugin;
+  try {
+    plugin = (await call('/api/plugin-upload', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file })).data.upload;
+  } catch (error) {
+    notify(file.name + ': ' + error.message, 'error');
+  }
+  defaultSaving = false;
+  button.classList.remove('is-busy');
+  paintDefaultResults();
+  if (!plugin) return;
+  const plugins = defaultPlugins();
+  const name = plugin.name + (plugin.version ? ' ' + plugin.version : '');
+  const before = plugins.find(function (entry) { return entry.slug.toLowerCase() === plugin.slug.toLowerCase(); });
+  const added = { slug: plugin.slug, name: name, zip: plugin.id, activate: before ? before.activate : true };
+  let saved = false;
+  if (before && !before.zip) notify(before.name + ' from WordPress.org is already a default plugin. Remove it first to use the zip.', 'error');
+  else if (!before && plugins.filter(function (entry) { return !entry.automatic; }).length >= MAX_DEFAULTS) notify('A new site takes at most ' + MAX_DEFAULTS + ' plugins.', 'error');
+  else {
+    saved = await saveDefaults(before ? plugins.map(function (entry) { return entry === before ? added : entry; }) : plugins.concat([added]),
+      before ? before.name + ' is replaced by ' + name + '.' : name + ' is a default plugin now.');
+  }
+  // One the list did not take expires on its own if this fails too.
+  if (!saved) call('/api/plugin-discard', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: plugin.id }) }).catch(function () {});
+}
+
 // The icon sits over a placeholder, which shows when a plugin has none or it fails to load.
 function pluginIcon(url) {
   const holder = document.createElement('span');
@@ -328,7 +367,7 @@ function paintDefaultResults() {
   const results = CLP_ROOT.getElementById('wp-default-results');
   const search = CLP_ROOT.getElementById('wp-default-search');
   if (!results || !search) return;
-  const chosen = defaultPlugins().map(function (plugin) { return plugin.slug; });
+  const chosen = defaultPlugins().map(function (plugin) { return plugin.slug.toLowerCase(); });
   const automaticSlugs = defaultAutomatic();
   results.textContent = '';
   defaultFound.forEach(function (plugin) {
@@ -516,21 +555,6 @@ async function installPlugin(button) {
   });
   if (!agreed) return;
   change('/api/varnish-install', { domain: domain }, jobStarted);
-}
-
-async function removeHelpers() {
-  const agreed = await confirmAction({
-    title: 'Remove the sign-in helper?',
-    text: 'It is deleted from every site that has it. The next sign-in puts it back.',
-    confirmLabel: 'Remove',
-  });
-  if (!agreed) return;
-  change('/api/remove', {}, function (data) {
-    const failed = data.failed || [];
-    let text = data.removed ? 'Removed from ' + plural(data.removed, 'site') + '.' : 'No site had the helper installed.';
-    if (failed.length) text += ' Still in ' + failed.join('; ') + '.';
-    return { text: text, kind: failed.length ? 'warn' : 'ok' };
-  });
 }
 
 function confirmEnforcement(dashboard) {

@@ -2,6 +2,7 @@ import { callGatewayAction, type ActionResult } from "../../../lib/gateway-clien
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import type { FirewallStatus } from "../protocols";
 import type { FirewallCloudflareView } from "../action";
+import type { CloudPendingView } from "../cloud-firewall";
 import type { HetznerReview, HetznerView } from "../hetzner";
 import type { NetcupSignIn, NetcupView } from "../netcup";
 import type { GateReply, PanelGateView } from "../panel-gate";
@@ -21,8 +22,8 @@ export interface FirewallPageState {
   /** Whether Nginx takes any client's word for its address, which Cloudflare only then checks. */
   forgeable: boolean;
   protocols: FirewallStatus | { error: string };
-  hetzner: HetznerView;
-  netcup: NetcupView;
+  hetzner: HetznerView | CloudPendingView;
+  netcup: NetcupView | CloudPendingView;
   panelGate: PanelGateView | { error: string };
   cloudflareEdge: EdgePageView | { error: string };
   cloudflare: FirewallCloudflareView;
@@ -75,6 +76,14 @@ export const firewallService = {
 
   setProtocols(enabled: boolean): Promise<ActionResult<FirewallStatus>> {
     return call<FirewallStatus>("set-protocols", ["--enabled", enabled ? "yes" : "no"]);
+  },
+
+  hetzner(): Promise<ActionResult<HetznerView>> {
+    return call<HetznerView>("hetzner");
+  },
+
+  netcup(): Promise<ActionResult<NetcupView>> {
+    return call<NetcupView>("netcup");
   },
 
   /** The token reaches root on stdin only. */

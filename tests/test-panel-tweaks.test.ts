@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applicationLabel, DEFAULT_TWEAKS, DEFAULT_PANEL_TWEAKS_PATHS, executePanelTweaksAction,
-  scanDiskUsage,
+  panelTweaksUpkeep,
   type MeasureJobView, type MeasureStarted, type PanelTweaksActionOptions, type PanelTweaksState, type ScanResult,
   type SetTweaksResult,
 } from "../addons/panel-tweaks/action";
 import {
-  PANEL_TWEAKS_TARGETS, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
+  PANEL_TWEAKS_TARGETS, currentPageSnippet, currentPageStyle, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
 } from "../addons/panel-tweaks/inject/targets";
 import type { PanelTweaks } from "../addons/panel-tweaks/action";
 import { previewPage } from "../addons/panel-tweaks/app/preview";
@@ -175,10 +175,8 @@ test("the sites block serves every panel user and degrades rather than blocking 
   // the rows CloudPanel drew for whoever asked.
   expect(snippet).not.toContain("is_granted");
   expect(snippet).toContain("/addons/panel-tweaks/api/panel");
-  // Drop CloudPanel's duplicate nested container padding and extra top gap so
-  // Sites lines up with Dashboard and Addons even when every table tweak is off.
+  // Drop CloudPanel's extra top gap so Sites lines up with Dashboard and Addons even when every table tweak is off.
   const minimal = sites({ sitesTable: false, sitesMobile: false, actionMenu: false });
-  expect(minimal).toContain(".container-limited-width");
   expect(minimal).toContain(".sites-container");
 });
 
@@ -193,7 +191,7 @@ test("a phone's desktop mode keeps the desktop table", () => {
   const snippet = sites({ sitesMobile: true, actionMenu: true });
   expect(snippet.match(/<style data-clp-tweaks-narrow>/g)).toHaveLength(2);
   expect(snippet.indexOf("<style data-clp-tweaks-narrow>")).toBeLessThan(snippet.indexOf('id="clp-tweaks-toolbar"'));
-  const at = snippet.indexOf("<script>if (document.documentElement.clientWidth > screen.width)");
+  const at = snippet.search(/<script>[^<]*clientWidth > screen\.width/);
   expect(at).toBeGreaterThan(-1);
   const script = snippet.slice(at + "<script>".length, snippet.indexOf("</script>", at));
   const run = (clientWidth: number, screenWidth: number) => {
@@ -211,14 +209,130 @@ test("a phone's desktop mode keeps the desktop table", () => {
   expect(sites({ sitesMobile: false })).not.toContain("clientWidth > screen.width");
 });
 
-test("the narrow-screen layout needs no data and no class the script adds", () => {
+// What a browser is given for each layout: the base sheet and, on a phone, the
+// two it switches off for desktop mode.
+const sheetsOf = (snippet: string) => ({
+  base: /<style>([\s\S]*?)<\/style>/.exec(snippet)![1]!.replace(/\s+/g, " "),
+  narrow: [...snippet.matchAll(/<style data-clp-tweaks-narrow>([\s\S]*?)<\/style>/g)].map((sheet) => sheet[1]).join(" ").replace(/\s+/g, " "),
+});
+
+test("on a phone every column has its own place, and one that says nothing alone is named", () => {
   const snippet = sites({ sitesMobile: true });
-  // Details always use the full card width, while Application can use either a fitting
-  // hostname row or the spare end of a detail heading.
-  expect(snippet).toContain("hostWidth + tagWidth + 4 <= domain.clientWidth");
-  expect(snippet).toContain("lines.length === 2 && lines[1].right + 4 <= domainRect.right - tagWidth");
-  expect(snippet).toContain("if (visible.length > 1)");
-  expect(snippet).toContain('tag.classList.add("clp-tweaks-type-in-empty-field")');
+  const { narrow } = sheetsOf(snippet);
+  const keys = [...snippet.matchAll(/\{ key: "(\w+)", label:/g)].map((column) => column[1]!);
+  expect(keys).toHaveLength(8);
+  const places = keys.map((key) => {
+    const place = new RegExp(`td\\[data-col="${key}"\\] \\{ grid-column: span (\\d+); order: (\\d+)`).exec(narrow);
+    return { key, span: Number(place?.[1]), order: Number(place?.[2]) };
+  }).sort((a, b) => a.order - b.order);
+  expect(new Set(places.map((place) => place.order)).size).toBe(8);
+  // A 360px phone has 24 units, and all eight fill three lines of them.
+  const lines: number[] = [0];
+  for (const { span } of places) {
+    if (lines.at(-1)! + span > 24) lines.push(0);
+    lines[lines.length - 1]! += span;
+  }
+  expect(lines).toEqual([24, 22, 24]);
+  expect(narrow).toContain('[data-col="user"]:before { content: "User "; }');
+  expect(narrow).toContain('[data-col="created"]:before { content: "Created "; }');
+  expect(narrow).toContain('.clp-tweaks-switch:before { content: attr(data-label) " on";');
+  expect(narrow).toContain('.clp-tweaks-switch.clp-tweaks-muted:before { content: attr(data-label) " off";');
+  expect(narrow).toContain('td[data-value="0"] > .clp-tweaks-badge:before { content: "No certificate";');
+});
+
+test("the phone's controls are only in the phone's sheets, so desktop mode keeps the toolbar", () => {
+  const { base, narrow } = sheetsOf(sites({ sitesMobile: true, actionMenu: true }));
+  expect(base).toContain(".clp-tweaks-options, .clp-tweaks-sort, .clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: none; }");
+  expect(base).toContain(".clp-tweaks-panel { display: contents !important; }");
+  expect(base).toContain(".clp-tweaks-panel > label:not(.clp-tweaks-sort) { display: contents; }");
+  // As heavy as the base sheet's, or the filter would lose its box on a phone.
+  expect(narrow).toContain(".clp-tweaks-panel > label[data-label] { display: block;");
+  expect(narrow).toContain(".clp-tweaks-panel[hidden] { display: none !important; }");
+  expect(narrow).toContain("a.clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: block; }");
+  expect(sheetsOf(sites({ sitesMobile: false })).narrow).toBe("");
+});
+
+test("with the row menu off, the links stay in the row above the tap that opens the site", () => {
+  const { narrow } = sheetsOf(sites({ sitesMobile: true, actionMenu: false }));
+  expect(narrow).toContain("td.clp-tweaks-domain > a:after { content: \"\"; position: absolute; inset: 0; }");
+  expect(narrow).toMatch(/td\.clp-tweaks-actions \{ position: relative; z-index: 1; grid-area: 3 \/ 1 \/ auto \/ -1;/);
+  // The third line is held only until the values are there to push them down.
+  expect(narrow).toContain('td[data-col="ssl"] ~ td.clp-tweaks-actions { grid-row: auto; }');
+  expect(narrow).not.toContain("html.clp-tweaks-menu");
+  expect(sheetsOf(sites({ sitesMobile: true, actionMenu: true })).narrow).toContain("html.clp-tweaks-menu table.table-sites td.clp-tweaks-actions { position: absolute;");
+});
+
+test("a row's certificates link is among its actions, for the site in that row", () => {
+  const label = (on: boolean) => {
+    const added: Record<string, unknown>[] = [];
+    const cell = (text = "") => ({
+      textContent: text, classList: { add: () => {} }, setAttribute: () => {},
+      appendChild: (child: Record<string, unknown>) => { added.push(child); },
+    });
+    const heads = ["Domain", "Site User", "App", "Action"].map(cell);
+    new Function("table", "document", "COLUMNS_ON", "rows", `var appHeading; ${snippetFunction(sites(), "headings")}
+      ${snippetFunction(sites(), "certificatesUrl")} ${snippetFunction(sites(), "labelNativeCells")} labelNativeCells(rows);`)(
+      { querySelectorAll: () => heads }, { createElement: () => ({}) }, on, [{ domain: "shop.example.com", el: { children: heads.map(() => cell()) } }]);
+    return added;
+  };
+  expect(label(true)).toEqual([{ className: "clp-tweaks-ssl-tab", href: "/site/shop.example.com/certificates", textContent: "SSL/TLS" }]);
+  expect(label(false)).toEqual([]);
+});
+
+test("the options button opens its panel, and a tap outside or Escape closes it", () => {
+  type Handler = (event: Record<string, unknown>) => void;
+  const page: Record<string, Handler> = {};
+  const inside = {};
+  let press: Handler = () => {};
+  let focused = 0;
+  const attributes: Record<string, string> = {};
+  const button = {
+    setAttribute: (name: string, value: string) => { attributes[name] = value; },
+    addEventListener: (_name: string, run: Handler) => { press = run; }, focus: () => { focused++; },
+  };
+  const menu = { hidden: true, contains: (node: unknown) => node === inside };
+  const doc = { activeElement: null as unknown, addEventListener: (name: string, run: Handler) => { page[name] = run; } };
+  new Function("document", "button", "menu", `${snippetFunction(sites(), "popover")}\npopover(button, menu);`)(doc, button, menu);
+  const tap = () => press({ preventDefault() {}, stopPropagation() {} });
+  tap();
+  expect([menu.hidden, attributes["aria-expanded"]]).toEqual([false, "true"]);
+  page.click!({ target: inside });
+  expect(menu.hidden).toBe(false);
+  page.click!({ target: {} });
+  expect([menu.hidden, attributes["aria-expanded"], focused]).toEqual([true, "false", 0]);
+  tap();
+  doc.activeElement = inside;
+  page.keydown!({ key: "Escape" });
+  expect([menu.hidden, focused]).toEqual([true, 1]);
+});
+
+test("a phone sorts from a list, each choice the way round its name says", () => {
+  const head = (key: string, text: string, numeric = false) => ({
+    textContent: text, tabIndex: 0, classList: { contains: () => true, add: () => {}, remove: () => {} },
+    getAttribute: (name: string) => name === "data-col" ? key || null : null, hasAttribute: () => numeric,
+    setAttribute: () => {}, removeAttribute: () => {}, addEventListener: () => {},
+  });
+  const heads = [head("", "Domain"), head("ssl", "SSL", true), head("disk", "Disk", true), head("", "Action")];
+  const row = (domain: string, ssl: string, disk: string) => {
+    const cells = [{ hasAttribute: () => false, textContent: domain }, ...[ssl, disk].map((value) => ({ hasAttribute: () => true, getAttribute: () => value }))];
+    return { domain, el: { domain, children: cells } };
+  };
+  const rows = [row("a.example.com", "100042", "5"), row("b.example.com", "0", "900"), row("c.example.com", "100005", "70")];
+  let order: string[] = [];
+  let choose = () => {};
+  const listed: { text: string; value: string }[] = [];
+  const sorter = { value: "0", add: (option: { text: string; value: string }) => { listed.push(option); }, addEventListener: (_name: string, run: () => void) => { choose = run; } };
+  new Function("table", "tbody", "document", "Option", "rows", `var resort; ${snippetFunction(sites(), "sortKey")}
+    ${snippetFunction(sites(), "makeSortable")} makeSortable(rows);`)(
+    { querySelectorAll: () => heads }, { appendChild: (el: { domain: string }) => { order.push(el.domain[0]!); } }, { getElementById: () => sorter },
+    class { constructor(public text: string, public value: string) {} }, rows);
+  expect(listed.map((option) => option.text)).toEqual(["Domain", "SSL expiry", "Largest disk"]);
+  const pick = (value: string) => { order = []; sorter.value = value; choose(); return order.join(""); };
+  expect(pick("1")).toBe("bca");
+  expect(pick("2")).toBe("bca");
+  expect(pick("0")).toBe("abc");
+  // Choosing the same one again does not turn it round, as a heading does.
+  expect(pick("0")).toBe("abc");
 });
 
 // Which columns a screen has room for is a question about the screen, so the
@@ -269,45 +383,6 @@ test("a page rendered before the switch moved follows the reply's switch", () =>
   run.follow(true);
   expect(run.state().chosen).toEqual({ user: false });
   expect(run.state().css).toBe('table.table-sites [data-col="user"] { display: none !important; }\n');
-});
-
-test("the type labels are measured in one go between two rounds of writes, and not at all on a wide screen", () => {
-  const steps: string[] = [];
-  const element = (extra: Record<string, unknown> = {}) => ({
-    classList: { add: () => { steps.push("write"); }, remove: () => { steps.push("reset"); } }, ...extra,
-  });
-  const row = () => {
-    const rects = (width: number) => { steps.push("measure"); return { width, right: width }; };
-    const tag = element({ textContent: "PHP", title: "", getBoundingClientRect: () => rects(30) });
-    const host = element();
-    const group = element({ children: [] });
-    const domain = element({
-      clientWidth: 400, insertBefore: () => {}, getBoundingClientRect: () => rects(400),
-      querySelector: (name: string) => name === "a" ? host : name.endsWith("mobile-type") ? tag : group,
-    });
-    return { el: { querySelector: () => domain }, placed: undefined as boolean | undefined };
-  };
-  let narrow = false;
-  const placeTypes = new Function("narrowNow", "document", "window", `${snippetFunction(sites(), "placeTypes")}\nreturn placeTypes;`)(
-    () => narrow,
-    { createRange: () => ({ selectNodeContents: () => {}, getClientRects: () => { steps.push("measure"); return [{ width: 100, right: 100 }]; } }) },
-    { getComputedStyle: () => ({ display: "block" }) },
-  ) as (rows: unknown[]) => void;
-  const rows = [row(), row(), row()];
-  placeTypes(rows);
-  expect(steps).toEqual([]);
-
-  narrow = true;
-  placeTypes(rows);
-  expect(steps.join(" ").replace(/\b(\w+)(?: \1)+\b/g, "$1")).toBe("reset measure write");
-  // Widening puts each label back once, without measuring.
-  narrow = false;
-  steps.length = 0;
-  placeTypes(rows);
-  expect(new Set(steps)).toEqual(new Set(["reset"]));
-  steps.length = 0;
-  placeTypes(rows);
-  expect(steps).toEqual([]);
 });
 
 test("a site tab's streamed table is named once a frame, and only its new cells", () => {
@@ -437,7 +512,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(page.indexOf("<h2>Sites</h2>")).toBeLessThan(page.indexOf('id="preview-frame"'));
   expect(page.indexOf('id="preview-frame"')).toBeLessThan(page.indexOf("<h2>Whole panel</h2>"));
   expect(page.indexOf("<h2>Whole panel</h2>")).toBeLessThan(page.indexOf("CloudPanel mobile layout"));
-  expect(page).toContain("cards on narrow screens");
+  expect(page).toContain("Shows each site as a card in windows up to 1100px wide,");
   // Measured sizes is unreachable while the table enhancement it belongs to is off.
   expect(page).toContain('data-tweak-parent="sitesTable" aria-label');
   const tableOff = panelTweaksDashboardView({
@@ -446,9 +521,8 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(tableOff).toContain('data-tweak-parent="sitesTable" disabled');
   const html = panelTweaksLayout("Panel Tweaks", page, { admin: true });
   expect(html).toContain("key === 'diskUsage' && wanted");
-  expect(page).toContain("Enabling starts a low-priority scan now");
+  expect(page).toContain("files and databases, measured about every 6 hours.");
   expect(page).toContain('</div>\n          <div class="tweak-scan"><span class="tweak-scan-summary">Nothing measured yet.</span>');
-  expect(page).not.toContain('<p>Enabling starts a low-priority scan now. It refreshes about every 6 hours, or whenever you choose Measure now. Each refresh walks the disk.</p><div class="tweak-scan">');
   expect(html).toContain("parts.summary.textContent = result.measured + ' of ' + total");
   expect(html).toContain("sitesTable && sitesTable.checked && frame");
   expect(html).not.toContain("location.reload()");
@@ -483,7 +557,18 @@ test("the narrow-screen table, the row menu and the header are each in or out of
     .toBeLessThan(on.indexOf(String.raw`<div class="clp-tweaks-toolbar"`));
 
   expect(panelMobileSnippet(false)).toBe("");
-  expect(panelMobileSnippet(true)).toContain("@media (max-width: 760px)");
+  expect(panelMobileSnippet(true)).toContain("@media (width <= 760px)");
+});
+
+test("the header marks Dashboard or Sites by CloudPanel's own route, without the mobile layout", () => {
+  expect(currentPageSnippet(false)).toBe("");
+  const snippet = currentPageSnippet(true);
+  expect(snippet).toContain("clp_addons_route == 'clp_dashboard' ? path('clp_dashboard')");
+  expect(snippet).toContain("clp_addons_route starts with 'clp_site' ? path('clp_sites') : ''");
+  expect(snippet).toContain('a[href="{{ clp_addons_page }}"]:not(:hover) { color: #212529; }');
+  // Hover and Terminal's own link in that row keep their colours.
+  for (const rule of currentPageStyle("/").match(/[^{}<>]+\{ color/g)!) expect(rule).toContain(":not(:hover)");
+  expect(currentPageStyle("/").match(/html\.dark[^{]+/g)!.every((selector) => selector.includes(":not(.clp-root-shell-nav)"))).toBe(true);
 });
 
 // A site's own tabs -- certificates, databases, users, cron jobs, security --
@@ -518,14 +603,14 @@ test("the mobile layout turns a site tab's tables into labelled cards", () => {
 // halves, so the mobile layout fits those too: one centred column of cards,
 // and whole-row fields below Bootstrap's own stacking point.
 test("the mobile layout fits the new-site chooser and its forms to a phone", () => {
-  const snippet = panelMobileSnippet(true);
-  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px; }");
+  const snippet = panelMobileSnippet(true).replace(/;(?=\s*\})/g, "").replace(/\s+/g, " ");
+  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px; padding: 0 }");
   expect(snippet).toContain("body .site-type-container .application,");
-  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto;");
-  expect(snippet).toContain("@media (max-width: 576px)");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100%; }");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px; }");
-  expect(snippet).toContain("body .new-site-container .card-form .row:has(> .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0; }");
+  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto");
+  expect(snippet).toContain("@media (width <= 576px)");
+  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100% }");
+  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px }");
+  expect(snippet).toContain("body .new-site-container .card-form .row:has( > .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0 }");
   for (const sequence of ["{{", "{%", "{#"]) expect(snippet).not.toContain(sequence);
 });
 
@@ -596,9 +681,8 @@ test("a menu-only action is hidden by its own addon and shown by the menu", () =
   expect(lists.map((list) => [list.className, list.items.map((item) => item.name)]))
     .toEqual([[ROW_MENU_CLASS, ["delete", "manage", "added", "rare"]]]);
 
-  // A filtered-out row is a block or a flex item in the card layout, which
-  // ignores what the hidden attribute would otherwise do on its own.
-  expect(sites({ sitesMobile: true })).toContain("table.table-sites tr[hidden]");
+  // A row laid out as a grid would ignore the hidden attribute.
+  expect(sheetsOf(sites({ sitesMobile: true })).narrow).toContain("table.table-sites tr:not([hidden]) { position: relative; display: grid;");
 });
 
 // Both of CloudPanel's headers open with the same tag, and neither may stop an
@@ -616,10 +700,11 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
   const frontend = headerTargets.find((target) => target.slug === "header-frontend")!;
   const admin = headerTargets.find((target) => target.slug === "header-admin")!;
   Object.assign(DEFAULT_PANEL_TWEAKS_PATHS, paths);
+  let layout = "";
   try {
     for (const on of [true, false]) {
       await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false,
-        input: JSON.stringify({ panelMobile: on }) });
+        input: JSON.stringify({ panelMobile: on, currentPage: false }) });
       const frontendSnippet = frontend.snippet("/addons/panel-tweaks");
       const adminSnippet = admin.snippet("/addons/panel-tweaks");
       if (on) {
@@ -628,14 +713,33 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
         expect(adminSnippet).toContain("body .header");
         expect(adminSnippet).toContain("body #sidebar");
       } else {
-        expect(frontendSnippet).toBe("");
-        expect(adminSnippet).toBe("");
+        // What keeps the page from moving sideways is under no switch.
+        layout = frontendSnippet;
+        expect(layout).toMatch(/^<style>[^<]*scrollbar-gutter: stable[^<]*<\/style>$/);
+        expect(adminSnippet).toBe(layout);
       }
     }
+    // The current page's switch works without the mobile layout, and not in the Admin Area.
+    await executePanelTweaksAction(["set-tweaks"], { paths, processUid: 0, emitReply: false, input: JSON.stringify({ currentPage: true }) });
+    expect(frontend.snippet("/addons/panel-tweaks")).toBe(layout + currentPageSnippet(true));
+    expect(admin.snippet("/addons/panel-tweaks")).toBe(layout);
   } finally {
     Object.assign(DEFAULT_PANEL_TWEAKS_PATHS, originalPaths);
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+// Going from one to the other must not move the header or change the scrollbar.
+test("CloudPanel's pages and ours keep the same room for the same scrollbar", async () => {
+  const [panel, ours] = await Promise.all(["../addons/panel-tweaks/inject/layout.css", "../lib/assets/app-ui.css"]
+    .map((path) => Bun.file(join(import.meta.dir, path)).text()));
+  for (const css of [panel!, ours!]) {
+    expect(css).toContain("html { scrollbar-gutter: stable; }");
+    expect(css).toMatch(/@media \(forced-colors: none\) \{\s*\* \{ scrollbar-width: thin; \}/);
+  }
+  const drawn = [...panel!.matchAll(/scrollbar-color: (#\w+) transparent/g)].map((match) => match[1]);
+  expect(drawn).toHaveLength(2);
+  expect([...ours!.matchAll(/--scrollbar: (#\w+);/g)].map((match) => match[1])).toEqual(drawn);
 });
 
 // --- the privileged action ------------------------------------------------
@@ -949,6 +1053,7 @@ test("a request that names no tweak, or names one with the wrong type, is refuse
 });
 
 test("the sweep measures every site's home and its databases, and caches the answer", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   mkdirSync(join(panelRoot(), "mysql", "shopdb"), { recursive: true });
   const asked: string[][] = [];
   const progress: { completed: number; total: number; site: string }[] = [];
@@ -978,23 +1083,34 @@ test("the sweep measures every site's home and its databases, and caches the ans
   expect(docs.disk?.databaseBytes).toBe(0);
 });
 
-test("unattended measurements reuse the result for six hours", async () => {
-  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
+test("repair queues a sweep about every six hours, and never walks the disk itself", async () => {
   let measurements = 0;
+  let queued = 0;
   const at = (iso: string) => options({
     now: () => new Date(iso),
+    queueSweep: () => { queued++; return true; },
     run: () => {
       measurements++;
       return { ok: true, stdout: "512\t/x\n", stderr: "", exitCode: 0 };
     },
   });
+  await panelTweaksUpkeep(at("2026-09-20T00:00:00Z"));
+  expect(queued).toBe(0);
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
 
-  expect(await scanDiskUsage(at("2026-09-20T00:00:00Z"))).toBe("2 sites measured");
+  await panelTweaksUpkeep(at("2026-09-20T00:00:00Z"));
+  expect([queued, measurements]).toEqual([1, 0]);
+  expect(await act<ScanResult>(["scan"], at("2026-09-20T00:00:00Z"))).toMatchObject({ measured: 2 });
   expect(measurements).toBe(2);
-  expect(await scanDiskUsage(at("2026-09-20T05:59:59Z"))).toBeNull();
-  expect(measurements).toBe(2);
-  expect(await scanDiskUsage(at("2026-09-20T06:00:00Z"))).toBe("2 sites measured");
-  expect(measurements).toBe(4);
+  await panelTweaksUpkeep(at("2026-09-20T05:59:59Z"));
+  expect(queued).toBe(1);
+  await panelTweaksUpkeep(at("2026-09-20T06:00:00Z"));
+  expect(queued).toBe(2);
+});
+
+test("a queued sweep does nothing once the switch is off", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: false }) });
+  expect(await act<ScanResult | null>(["scan"], { run: () => { throw new Error("measured"); } })).toBeNull();
 });
 
 const UNIT_OK = { ok: true, stdout: "", stderr: "" };
@@ -1070,10 +1186,10 @@ test("the scheduled sweep leaves the disk to a measurement an operator started",
   await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   const { job } = await act<MeasureStarted>(["measure"], { startJob: () => UNIT_OK });
   let measurements = 0;
-  const sweep = options({ run: () => { measurements++; return du(1)(); } });
-  expect(await scanDiskUsage(sweep)).toBeNull();
-  jobSet(jobDir(sweep.paths!.jobsDir!, job.id), "state", "done");
-  expect(await scanDiskUsage(sweep)).toBe("2 sites measured");
+  const sweep = { run: () => { measurements++; return du(1)(); } };
+  expect(await act<ScanResult | null>(["scan"], sweep)).toBeNull();
+  jobSet(jobDir(options().paths!.jobsDir!, job.id), "state", "done");
+  expect(await act<ScanResult>(["scan"], sweep)).toMatchObject({ measured: 2 });
   expect(measurements).toBe(2);
 });
 
@@ -1128,6 +1244,7 @@ test("a running measurement is drawn in its row, and the page follows it", () =>
 });
 
 test("a site whose account has gone is skipped rather than guessed at", async () => {
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   writeFileSync(join(panelRoot(), "passwd"), `shop:x:${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}::${join(panelRoot(), "home", "shop")}:/bin/sh\n`);
   const result = await act<ScanResult>(["scan"], {
     run: () => ({ ok: true, stdout: "512\t/x\n", stderr: "", exitCode: 0 }),

@@ -14,6 +14,8 @@ export interface SitePage {
   content: string;
   /** From `fetchSiteContext(domain)`; draws CloudPanel's site header and tab strip around `?embed=0`. */
   context: SiteContext;
+  /** Added to both of the site's answers, such as `UNCOMPRESSED`. */
+  headers?: Record<string, string>;
 }
 
 export interface SitePagesConfig {
@@ -48,7 +50,7 @@ export function createSitePages(config: SitePagesConfig): (ctx: AddonRequestCont
       if (!domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
       try {
         const page = await config.site(domain, access, ctx);
-        return jsonResponse(fragment(page.title, page.content), { csrf });
+        return jsonResponse(fragment(page.title, page.content), { csrf, headers: page.headers });
       } catch (error) {
         const message = errorMessage(error);
         return jsonResponse({ ok: false, error: message }, siteErrorStatus(message));
@@ -66,7 +68,7 @@ export function createSitePages(config: SitePagesConfig): (ctx: AddonRequestCont
         return htmlResponse(layout("Invalid site", errorBlock("That is not a valid hostname."), chrome), { status: 400, csrf, headers });
       }
       const page = await config.site(domain, access, ctx);
-      return htmlResponse(layout(page.title, page.content, { ...chrome, site: { ...page.context, ...tabs } }), { csrf, headers });
+      return htmlResponse(layout(page.title, page.content, { ...chrome, site: { ...page.context, ...tabs } }), { csrf, headers: { ...headers, ...page.headers } });
     } catch (error) {
       return htmlResponse(layout(title, errorBlock(error), chrome), { status: siteErrorStatus(errorMessage(error)), csrf, headers });
     }

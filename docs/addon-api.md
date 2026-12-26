@@ -77,7 +77,7 @@ Pick the narrowest. A level says who may ask, never which site: a delegated verb
 | `/addons/<name>/` | `handler`, built with `createAddonApp()` or `createSiteAddonApp()` |
 | Tab in a site's pages | `siteTab`, and `siteTabTarget("<name>")` in `targets` |
 | Elsewhere in CloudPanel, such as a row in Sites or a card in site settings | An `AddonTarget` in `targets`, on a template and anchor from `lib/panel-anchors.ts` |
-| Setup, and its Action needed | `setup`, `actionNeeded` |
+| A guide in Setup, and Action needed there | `setup`, with the step's id in a guide in `manager/setup-guides.ts`, and `actionNeeded` |
 | A window of its own | `renderToolWindow()` (`lib/app-ui.ts`), as Terminal does |
 
 A link in a Sites row takes a class from `lib/row-actions.ts` and sits beside CloudPanel's own actions, never in place of them. Anything injected for a non-administrator starts hidden until `GET /addons/api/my-access` confirms the grant; `siteTabTarget()` does this for the tab.
@@ -87,6 +87,13 @@ A link in a Sites row takes a class from `lib/row-actions.ts` and sits beside Cl
 Every `addons/<name>/addon.ts` exports its definition through `defineAddon()` from `lib/addon-definition.ts`.
 `defineAddon()` returns the object unchanged at runtime while checking every field, including excess or misspelled properties.
 Config (`/etc/clp-addons/<name>.conf`) and state (`/var/lib/clp-addons/<name>`) paths come from `name` automatically.
+
+If enabling changes the server before anyone sets anything up, say what changes in `enabling`: a few short, plain sentences.
+The Addons page asks with them and `clp-addons enable` prints them. Leave the field out when nothing changes, and the addon is enabled without a dialog.
+An addon with `activate`, `repair`, `panelBlock` or `requiresUnits` must declare it, or be listed with a reason in `tests/test-addon-catalog.test.ts`.
+
+Say in `disabling` what stays on the server, stops or changes back, and how to remove what stays first. The same test requires it of every addon.
+What a hook could not do goes through `log.warn`, `log.err` or `diagnostic("[<name>] WARN: …\n")`: the Addons page shows those lines after the job.
 
 Reference addons:
 

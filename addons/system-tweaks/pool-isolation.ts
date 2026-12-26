@@ -24,10 +24,10 @@ import { basename, join } from "node:path";
 import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
 import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { daemonReload } from "../../lib/systemd";
-import { regularText } from "../../lib/trusted-file";
+import { present, regularText } from "../../lib/trusted-file";
 import { COMMAND_MS, PHP_POOLS_GATEWAY_TIMEOUT_MS } from "./limits";
 import { saveThenApply, tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 const POOL_TABLE = "clp_addons_php_pools";
@@ -57,6 +57,8 @@ export interface PoolIsolationStatus {
   active: boolean;
   /** Why it cannot be applied, such as nft missing; empty otherwise. */
   problem: string;
+  /** Not in force, but some of it is still on the server. */
+  leftover?: true;
 }
 
 export interface Pool { version: string; name: string; port: number; user: string }
@@ -295,14 +297,17 @@ export function installPoolIsolation(options: PoolIsolationOptions = {}): boolea
   return syncPoolIsolation(options) || written.size > 0;
 }
 
+/** Our drop-in on every PHP-FPM unit that has one, a removed PHP's included. */
+function dropInsPresent(paths: PoolIsolationPaths): string[] {
+  const dirs = existsSync(paths.systemdDir) ? readdirSync(paths.systemdDir).filter((name) => /^php[0-9]+\.[0-9]+-fpm\.service\.d$/.test(name)) : [];
+  return dirs.map((dir) => join(paths.systemdDir, dir, DROP_IN)).filter(present);
+}
+
 /** Returns whether anything changed. */
 export function removePoolIsolation(options: PoolIsolationOptions = {}): boolean {
   const { paths, run } = context(options);
   let changed = false;
-  const dirs = existsSync(paths.systemdDir) ? readdirSync(paths.systemdDir).filter((name) => /^php[0-9]+\.[0-9]+-fpm\.service\.d$/.test(name)) : [];
-  for (const dir of dirs) {
-    const file = join(paths.systemdDir, dir, DROP_IN);
-    if (!existsSync(file)) continue;
+  for (const file of dropInsPresent(paths)) {
     rmSync(file, { force: true });
     changed = true;
   }
@@ -322,20 +327,22 @@ export function removePoolIsolation(options: PoolIsolationOptions = {}): boolean
 
 export function poolIsolationStatus(options: PoolIsolationOptions = {}): PoolIsolationStatus {
   const { paths, run } = context(options);
-  if (!run("nft", ["--version"]).ok) return { active: false, problem: "nft is not installed." };
+  const files = present(paths.rulesFile) || dropInsPresent(paths).length > 0;
+  if (!run("nft", ["--version"]).ok) return { active: false, problem: "nft is not installed.", ...(files && { leftover: true as const }) };
   const dropIns = versions(paths).every((version) => regularText(dropInPath(paths, version)) === poolDropIn(paths.bin, unitReloadLines(run, version)));
   // Every pool file's port is closed to the right users; a port kept closed until the next sync is not a gap.
   const current = regularText(paths.rulesFile);
-  return { active: dropIns && current !== null && current === expectedRuleset(paths, loadedSets(current)) && tableLoaded(run), problem: "" };
+  const loaded = tableLoaded(run);
+  const active = dropIns && current !== null && current === expectedRuleset(paths, loadedSets(current)) && loaded;
+  return { active, problem: "", ...(!active && (files || loaded) && { leftover: true as const }) };
 }
 
 type PhpPoolsState = PoolIsolationStatus & { enabled: boolean };
 
 function phpPoolsLine(state: PhpPoolsState): string {
-  if (state.problem) return `${badge("Not applied", "warn")} <span>${esc(state.problem)}</span>`;
-  if (state.active) return `${badge("On", "ok")} <span>Each PHP-FPM pool accepts connections only from Nginx and its own site user.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>PHP-FPM pool isolation is off.</span>`;
+  if (!state.problem) return mismatchLine(state.enabled, state.active, state.leftover);
+  const label = state.enabled ? "Not applied" : state.leftover ? "Not removed" : "";
+  return `${label && `${badge(label, "warn")} `}<span>${esc(state.problem)}</span>`;
 }
 
 type Options = { phpPools?: PoolIsolationOptions };
@@ -363,10 +370,7 @@ export const PHP_POOLS_TWEAK = tweak<{ isolatePhpPools: boolean }, Options, { ph
   row: ({ phpPools }, locked) => switchRow("set-php-pools", {
     key: "isolatePhpPools",
     title: "Isolate PHP pools",
-    description: [
-      "Limits each site's PHP-FPM pool to Nginx and that site's own user to prevent cross-site PHP execution.",
-      "Tools that connect to a site's PHP-FPM pool from another account, such as a monitoring agent, stop working.",
-    ],
+    description: "Stops one site from running PHP as another. Tools that reach a site's PHP-FPM from another account, such as a monitoring agent, stop working.",
     checked: phpPools.enabled,
     extra: statusLine(phpPoolsLine(phpPools)),
   }, locked),

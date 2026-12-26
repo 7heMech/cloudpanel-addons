@@ -25,12 +25,17 @@ async function readState() {
   }
 }
 
-function fwPost(path, body) {
-  return call(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body === undefined ? {} : body),
-  });
+async function fwPost(path, body) {
+  try {
+    return await call(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body === undefined ? {} : body),
+    });
+  } finally {
+    // A poll changes nothing until it is granted, and would restart a read slower than the polls.
+    if (/^\/api\/(hetzner|netcup(?!\/poll)|panel-|protocols)/.test(path)) fwProviderReads = {};
+  }
 }
 
 function fwEl(tag, className, text) {
@@ -50,7 +55,7 @@ async function busyPost(path, body) {
   try {
     return { reply: await fwPost(path, body), error: '' };
   } catch (error) {
-    return { reply: null, error: error.message };
+    return { reply: null, error: error.message, data: error.data };
   } finally {
     busy(false);
   }
@@ -85,7 +90,7 @@ async function change(path, body, failedAs) {
   }
   if (state.ok && seq === repaintSeq) {
     repaintView(card || CLP_ROOT.getElementById('clp-content'), state.html);
-    if (!card) loadPanelGate();
+    if (!card) loadPending();
   }
   if (failure) {
     notify(failedAs + failure, 'error', fwPageLink(failure));
@@ -100,7 +105,7 @@ async function repaint() {
   const state = await readState();
   if (state.ok && seq === repaintSeq) {
     repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-    loadPanelGate();
+    loadPending();
   }
   return state;
 }
@@ -122,7 +127,12 @@ async function loadPanelGate() {
   if (!card || !card.hasAttribute('data-pending')) return;
   const swap = function (html) {
     const current = CLP_ROOT.getElementById('panel-gate-card');
-    if (current && current.hasAttribute('data-pending') && html) current.outerHTML = html;
+    if (!current || !current.hasAttribute('data-pending') || !html) return;
+    const more = current.querySelector('.pa-more');
+    const open = more && more.open;
+    current.outerHTML = html;
+    const swapped = CLP_ROOT.getElementById('panel-access-more');
+    if (open && swapped) swapped.open = true;
   };
   if (panelGateRead && Date.now() - panelGateRead.at < 60000) {
     swap(panelGateRead.html);
@@ -136,9 +146,70 @@ async function loadPanelGate() {
     swap(reply.html);
   } catch (error) {
     if (generation !== panelGateGeneration) return;
-    const status = card.querySelector('.pa-pending');
-    if (status) status.textContent = 'What Cloudflare Access needs could not be read: ' + error.message;
+    const problem = 'How the panel can be reached could not be read: ' + error.message;
+    const lines = card.querySelectorAll('.pa-pending');
+    if (!lines.length) return notify(problem, 'error');
+    lines.forEach(function (line) { line.textContent = problem; });
+    const more = lines[0].closest('details');
+    if (more) more.open = true;
   }
+}
+
+// What Hetzner and netcup said within the last minute, which a repaint reuses;
+// a change that could alter it starts over.
+let fwProviderReads = {};
+
+/** Fills in a connected provider's card, which the page draws without waiting for the provider. */
+async function loadProvider(provider) {
+  const pending = function () {
+    const card = CLP_ROOT.getElementById(provider + '-card');
+    return card && card.querySelector('[data-pending]');
+  };
+  if (!pending()) return;
+  let read = fwProviderReads[provider];
+  if (!read || Date.now() - read.at > 60000) {
+    read = fwProviderReads[provider] = { at: Date.now(), reply: call('/api/' + provider) };
+  }
+  let reply;
+  let failure = '';
+  try { reply = await read.reply; } catch (error) { failure = error.message; }
+  if (fwProviderReads[provider] !== read) return loadProvider(provider);
+  if (!pending()) return;
+  if (failure) {
+    delete fwProviderReads[provider];
+    pending().textContent = 'Could not be read: ' + failure;
+    CLP_ROOT.getElementById(provider + '-note').hidden = true;
+    markSitesTab('bad');
+    return;
+  }
+  const template = document.createElement('template');
+  template.innerHTML = reply.html;
+  const fresh = Array.from(template.content.children);
+  if (!fresh.length) {
+    [provider + '-note', provider + '-card'].forEach(function (id) { CLP_ROOT.getElementById(id).remove(); });
+  }
+  // A dialog already open keeps what was typed into it.
+  fresh.forEach(function (node) {
+    const current = CLP_ROOT.getElementById(node.id);
+    if (current && !current.open) current.replaceWith(node);
+  });
+  if (reply.attention) markSitesTab(reply.attention);
+}
+
+function markSitesTab(tone) {
+  const tab = CLP_ROOT.querySelector('[data-section-tab="sites"]');
+  const dot = tab.querySelector('.section-dot');
+  if (dot && (tone !== 'bad' || dot.classList.contains('tone-bad'))) return;
+  if (dot) dot.remove();
+  const mark = fwEl('span', 'section-dot tone-' + tone);
+  mark.setAttribute('aria-hidden', 'true');
+  tab.insertBefore(mark, tab.querySelector('.section-count'));
+}
+
+function loadPending() {
+  loadPanelGate();
+  loadProvider('hetzner');
+  loadProvider('netcup');
 }
 
 async function setDomains(domains, enabled) {
@@ -203,11 +274,15 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-// `scopes`, for a new token, ticks what the control that asked for one needs.
-function fwEditCloudflare(id, scopes) {
+// `scope`, from a control that sets up Cloudflare Access or the tunnel, asks for that in place of the edge defaults.
+function fwEditCloudflare(id, scope) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps, scopes: scopes });
+  const picks = data.tokenScopes;
+  const filled = cfFillConnectionDialog('fw-cf', {
+    id: id, connection: connection, serverIps: data.serverIps, picks: picks,
+    scopes: scope && picks ? picks.page.filter(function (each) { return each !== 'edge'; }).concat(scope) : undefined,
+  });
   if (filled) filled.dialog.showModal();
 }
 
@@ -326,8 +401,6 @@ async function startNetcupConnect() {
   const problem = byId('nc-connect-error');
   const sign = sent.reply.data;
   byId('nc-connect-code').textContent = sign.userCode;
-  const codeLine = byId('nc-connect-code-line');
-  if (codeLine) codeLine.hidden = sign.enterCode === false;
   byId('nc-connect-link').href = sign.verificationUri;
   status.textContent = 'Waiting for netcup…';
   status.hidden = false;
@@ -362,12 +435,13 @@ async function startNetcupConnect() {
     if (!owns && netcupSignIn) return;
     stopNetcupConnect(run);
     if (owns && dialog.open) dialog.close();
+    fwProviderReads = {};
     const seq = ++repaintSeq;
     const state = await readState();
     if (netcupSignIn || netcupLatest !== run) return;
     if (state.ok && seq === repaintSeq) {
       repaintView(CLP_ROOT.getElementById('clp-content'), state.html);
-      loadPanelGate();
+      loadPending();
     }
     replyNotice(Object.assign(state, { reply: data }));
     return;
@@ -493,14 +567,21 @@ function setCloud(input, provider) {
   });
 }
 
-// Root reads how this request came in, which Only through its domain locks to.
-function choosePanelAccess(level) {
-  return oneReview(function () {
+/** A change to Panel access; one that was refused or called off dropped the card's read, so it starts again. */
+function changePanelGate(path, body) {
+  return oneReview(async function () {
     forgetPanelGate();
-    return reviewedSwitch('/api/panel-gate', { level: level }, async function (review) {
+    const seq = repaintSeq;
+    await reviewedSwitch(path, body, async function (review) {
       return await showReview(review) ? {} : null;
     });
+    if (seq === repaintSeq) loadPanelGate();
   });
+}
+
+// Root reads how this request came in, which Only through its domain locks to.
+function choosePanelAccess(level) {
+  return changePanelGate('/api/panel-gate', { level: level });
 }
 
 function setPanelAccess(input) {
@@ -516,12 +597,7 @@ function applyPanelDetection() {
 }
 
 function setPanelTunnel(enabled) {
-  return oneReview(function () {
-    forgetPanelGate();
-    return reviewedSwitch('/api/panel-tunnel', { enabled: enabled }, async function (review) {
-      return await showReview(review) ? {} : null;
-    });
-  });
+  return changePanelGate('/api/panel-tunnel', { enabled: enabled });
 }
 
 // --- Cloudflare edge defaults ----------------------------------------------
@@ -654,7 +730,12 @@ async function fwConfirmEdge() {
   const dialog = CLP_ROOT.getElementById('fw-edge-review-dialog');
   const sent = await busyPost('/api/edge/confirm', { token: fwEdgeReviewToken });
   if (sent.error) {
-    if (dialog && dialog.open) dialog.close();
+    // A review refused while Cloudflare asks to wait stays open, to confirm after that.
+    if (sent.data && sent.data.reviewEnded) {
+      if (dialog && dialog.open) dialog.close();
+      fwEdgeReviewToken = '';
+      await repaint();
+    }
     return notify('Could not apply Cloudflare edge changes: ' + sent.error, 'error');
   }
   const data = sent.reply && sent.reply.data;
@@ -669,7 +750,7 @@ async function fwConfirmEdge() {
 
 function firewallReady() {
   paintFleetSelection();
-  loadPanelGate();
+  loadPending();
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', firewallReady);

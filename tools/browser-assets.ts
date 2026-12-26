@@ -4,11 +4,13 @@ import { compress, embedFile } from "./embedded";
 
 // What the code imports as text. A stylesheet's `@import`s are inlined
 // everywhere; the binary's build also minifies scripts and stylesheets, and
-// embeds every text in one compressed pack. Script names are kept: page markup
-// and other scripts call the scripts' top-level functions by name.
+// embeds every text in one compressed pack. Only a script's local names are
+// shortened: page markup and other scripts call its top-level functions by name.
 
 export const ROOT = resolve(import.meta.dir, "..");
-const transpiler = new Bun.Transpiler({ loader: "js", minifyWhitespace: true });
+/** Bun's types leave out `minify`, which also shortens local names and joins statements. */
+const TRANSPILER_OPTIONS: Bun.TranspilerOptions & { minify: boolean } = { loader: "js", minify: true };
+const transpiler = new Bun.Transpiler(TRANSPILER_OPTIONS);
 
 /** Large vendored browser scripts embedded via `with { type: "file" }` and pre-gzipped with libdeflate, whose level 12 any gzip reader takes. */
 export const PREGZIPPED_VENDOR_ASSETS = [

@@ -33,7 +33,8 @@
   var domainInput = form.querySelector('input[id$="_domainName"]');
   var adminInput = form.querySelector('input[id$="_adminUserName"]');
   var twoFactorBox = document.getElementById('clp-wp-two-factor');
-  // { source: 'wordpress.org' | 'upload', slug, name, icon?, activate, id?, pending? }
+  // { source: 'wordpress.org' | 'upload' | 'default', slug, name, icon?, activate, id?, zip?, pending? }
+  // 'default' is a zip kept among the server's default plugins, named by `zip`.
   var chosen = [];
   var saved = false;
   var timer = null;
@@ -134,7 +135,7 @@
       var text = element('span', 'clp-wp-plugin-item-text');
       text.title = item.name;
       text.appendChild(element('span', 'clp-wp-plugin-name', item.name));
-      text.appendChild(element('span', 'clp-wp-plugin-source', item.pending ? 'Uploading…' : item.source === 'upload' ? 'Uploaded zip' : 'WordPress.org'));
+      text.appendChild(element('span', 'clp-wp-plugin-source', item.pending ? 'Uploading…' : item.source === 'wordpress.org' ? 'WordPress.org' : 'Uploaded zip'));
       row.appendChild(text);
       if (!item.pending) {
         // Automation installs it on every new site, so the form leaves it out and has nothing to activate.
@@ -328,23 +329,23 @@
   // --- defaults --------------------------------------------------------------
 
   function fromDefault(plugins) {
-    return plugins.map(function (plugin) { return { source: 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, activate: plugin.activate }; });
+    return plugins.map(function (plugin) { return { source: plugin.zip ? 'default' : 'wordpress.org', slug: plugin.slug, name: plugin.name, icon: plugin.icon, zip: plugin.zip, activate: plugin.activate }; });
   }
 
-  // The WordPress.org plugins on the form: what a default holds, since an uploaded zip is for one site.
-  function directory() {
+  // What a default can hold: a zip uploaded on this form is for one site.
+  function keepable() {
     return chosen.filter(function (item) { return !item.pending && item.source !== 'upload'; });
   }
 
   // What saving sends: automation installs the others, so a default cannot hold them.
   function savable() {
-    return directory().filter(function (item) { return !isAutomatic(item); })
-      .map(function (item) { return { slug: item.slug, name: item.name, icon: item.icon, activate: item.activate }; });
+    return keepable().filter(function (item) { return !isAutomatic(item); })
+      .map(function (item) { return { slug: item.slug, name: item.name, icon: item.icon, zip: item.zip, activate: item.activate }; });
   }
 
   function same(plugins, other) {
     return plugins.length === other.length && plugins.every(function (plugin, index) {
-      return plugin.slug === other[index].slug && plugin.activate === other[index].activate;
+      return plugin.slug === other[index].slug && plugin.zip === other[index].zip && plugin.activate === other[index].activate;
     });
   }
 
@@ -353,7 +354,7 @@
     if (!defaults) { defaultsLine.hidden = true; return; }
     var mine = defaults.account;
     var current = mine || defaults.server;
-    var matches = same(directory(), current);
+    var matches = same(keepable(), current);
     origin.textContent = note || (matches && (mine || current.length) ? (mine ? 'Your default' : 'Server default') : '');
     saveButton.hidden = matches;
     resetButton.hidden = !mine;
@@ -387,7 +388,7 @@
     }, 'Your default could not be saved');
   });
 
-  // The server's default replaces the WordPress.org plugins; an uploaded zip is this site's alone and stays.
+  // The server's default replaces all but a zip uploaded here, which is this site's alone.
   if (resetButton) resetButton.addEventListener('click', function () {
     if (chosen.some(function (item) { return item.pending; })) {
       showError('Wait for the upload to finish, then reset.');
@@ -399,7 +400,7 @@
       var taken = uploads.map(function (item) { return item.slug.toLowerCase(); });
       var room = MAX - uploads.length;
       chosen = fromDefault(defaults.server).filter(function (item) {
-        if (taken.indexOf(item.slug) !== -1) return false;
+        if (taken.indexOf(item.slug.toLowerCase()) !== -1) return false;
         if (isAutomatic(item)) return true;
         return room-- > 0;
       }).concat(uploads);
@@ -469,8 +470,9 @@
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         domain: domain,
-        plugins: ready.filter(function (item) { return item.source !== 'upload'; }).map(function (item) { return { slug: item.slug, activate: item.activate }; }),
+        plugins: ready.filter(function (item) { return item.source === 'wordpress.org'; }).map(function (item) { return { slug: item.slug, activate: item.activate }; }),
         uploads: ready.filter(function (item) { return item.source === 'upload'; }).map(function (item) { return { id: item.id, activate: item.activate }; }),
+        defaults: ready.filter(function (item) { return item.source === 'default'; }).map(function (item) { return { id: item.zip, activate: item.activate }; }),
         twoFactor: twoFactor ? { user: admin } : undefined
       })
     }).then(function (data) {

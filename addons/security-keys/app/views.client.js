@@ -34,6 +34,8 @@ function filterKeys() {
     ? keys + ' key' + (keys === 1 ? '' : 's') + ' for ' + users + ' user' + (users === 1 ? '' : 's') + ' shown'
     : summary.dataset.all;
   CLP_ROOT.getElementById('sk-none').hidden = keys > 0;
+  const elsewhere = CLP_ROOT.getElementById('sk-elsewhere');
+  if (elsewhere) elsewhere.hidden = keys === 0 || elsewhere.dataset.host === location.host;
 }
 
 async function skPost(path, body, done, onError) {

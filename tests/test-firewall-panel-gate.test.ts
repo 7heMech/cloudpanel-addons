@@ -4,10 +4,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "../lib/command";
-import { acquireFileLock } from "../lib/file-lock";
+import { acquireFileLock, withFileLockSync } from "../lib/file-lock";
 import {
   applyPanelGate, applySitesGate, cleanUpPanelGate, keepPanelGateNginx, panelGateActionNeeded, panelGateOffLocally, panelGateSummary, panelGateView,
-  repairPanelGate, setPanelGate, withdrawPanelGate, type GateOptions, type GateReview,
+  repairPanelGate as repairNginx, setPanelGate, syncPanelGate, withdrawPanelGate, type GateOptions, type GateReview, type PanelGateView,
 } from "../addons/firewall/panel-gate";
 import {
   domainLockMisfit, hasPanelGate, hasSitesGate, hopMarkMisfit, panelGateMisfit, peerGeo, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark,
@@ -23,6 +23,17 @@ import { cleanUpServerAccess, gateClosedAtProvider, runFirewallCommand, switchPa
 import { log } from "../lib/log";
 import { FIREWALL_ACTIONS } from "../addons/firewall/setup";
 import { actionItems } from "../manager/setup";
+
+/** A repair and the pass it queues, one after the other. */
+async function repairPanelGate(options: GateOptions): Promise<string | null> {
+  const lines: (string | null)[] = [];
+  let failure: unknown;
+  for (const half of [repairNginx, syncPanelGate]) {
+    try { lines.push(await half(options)); } catch (error) { failure ??= error; }
+  }
+  if (failure) throw failure;
+  return lines.filter(Boolean).join("; ") || null;
+}
 
 const uid = process.getuid!();
 const gid = process.getgid!();
@@ -165,6 +176,7 @@ function box(): Box {
         operationLockDir: join(dir, "locks"),
         certDir: join(dir, "certs"),
         cloudflareDir: join(dir, "cloudflare"),
+        cloudflareLockFile: join(dir, "cloudflare.lock"),
         panelDb: join(dir, "panel.db"),
         customDomain: join(dir, "custom-domain"),
         customDomainVhost: join(dir, "sites", "custom-domain.conf"),
@@ -817,7 +829,7 @@ describe("Only through its domain", () => {
     expect(ready).toContain(`This page came in through a Cloudflare Tunnel at <strong>${HOST}</strong>.`);
     const unmarked = await card(seenAt(null, null, true));
     expect(unmarked).toMatch(/value="domain" disabled/);
-    expect(unmarked).toContain("Run clp-addons repair as root");
+    expect(unmarked).toContain("<code>clp-addons repair</code>");
     expect(unmarked).not.toContain("Open at");
     await choose(b, "domain", PROXIED);
     const on = await card(PROXIED);
@@ -829,6 +841,35 @@ describe("Only through its domain", () => {
     expect(moved).toContain('onclick="applyPanelDetection()">Apply</button>');
     await choose(b, "domain", DIRECT, PASSED);
     expect(await card(DIRECT)).toContain("not through Cloudflare. Anyone who knows the name can reach the sign-in there.");
+  });
+});
+
+describe("the card's choices", () => {
+  const card = (over: Partial<PanelGateView> = {}) => {
+    const html = panelGateCard({
+      level: "open", on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [],
+      problems: ["The token lacks something."], drift: [], checkedAt: null, leftover: false, editUrl: null, ...over,
+    });
+    const fold = html.indexOf('<details class="pa-more"');
+    const values = (part: string) => [...part.matchAll(/name="panel-access" value="(\w+)"/g)].map((match) => match[1]);
+    return { html, shown: values(html.slice(0, fold)), more: values(html.slice(fold)) };
+  };
+  const here = { plan: { domain: HOST, route: "proxied" as const, custom: true } };
+
+  test("Open shows the strongest one that can be chosen, and folds the rest", () => {
+    expect(card({ here })).toMatchObject({ shown: ["open", "domain"], more: ["access"] });
+    expect(card({ here, problems: [] })).toMatchObject({ shown: ["open", "access"], more: ["domain"] });
+    // With neither ready, the one that says where to open the page.
+    expect(card({ here: { problem: "Open this page at the domain.", elsewhere: true } })).toMatchObject({ shown: ["open", "domain"], more: ["access"] });
+    expect(card({ here }).html.match(/Recommended/g)).toHaveLength(1);
+  });
+
+  test("a locked level shows alone, and none is recommended before the page's request is read", () => {
+    expect(card({ level: "domain", on: true, domain: HOST, route: "proxied", here })).toMatchObject({ shown: ["domain"], more: ["open", "access"] });
+    expect(card({ level: "access", on: true, here })).toMatchObject({ shown: ["access"], more: ["open", "domain"] });
+    const pending = card({ pending: true });
+    expect(pending).toMatchObject({ shown: ["open"], more: ["domain", "access"] });
+    expect(pending.html).not.toContain("Recommended");
   });
 });
 
@@ -875,7 +916,7 @@ describe("turning it on", () => {
     expect(hasPanelGate(panelVhost(b), HOST)).toBe(true);
     // Nginx asks for the certificate only once Cloudflare reports it deployed.
     const writes = b.cf.calls.map((call) => `${call.method} ${call.path}`);
-    expect(writes.filter((call) => call.startsWith("GET") && call.endsWith(`/hostnames/${HOST}`))).toHaveLength(3);
+    expect(writes.filter((call) => call.startsWith("GET") && call.endsWith(`/hostnames/${HOST}`))).toHaveLength(5);
     expect(writes.indexOf(`PUT /zones/${b.zoneId}/origin_tls_client_auth/hostnames`)).toBeLessThan(writes.findIndex((call) => call.startsWith("POST /accounts/")));
     expect(b.commands.map((command) => command.join(" "))).toEqual([
       "nginx -t", "systemctl reload nginx", `nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`, "systemctl reload clp-nginx",
@@ -1100,6 +1141,50 @@ describe("keeping it and turning it off", () => {
     expect(view.checkedAt).not.toBeNull();
     writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
     expect((await panelGateView(b.options)).drift).toContain("Port 8443 answers more than loopback; the next repair puts the rule back.");
+  });
+
+  test("a second policy on the Access app is reported", async () => {
+    const b = box();
+    await turnOn(b);
+    const app = b.cf.accessApps.get(readGateState(b.options).appId!)!;
+    app.policies = [...app.policies as { id: string }[], { id: crypto.randomUUID() }];
+    await repairPanelGate(b.options);
+    expect(readGateState(b.options).drift).toEqual([expect.stringContaining("has another policy beside the one that lists the panel users")]);
+  });
+
+  test("an origin-pull certificate the hostname already has is never replaced", async () => {
+    const b = box();
+    const own = { hostname: HOST, cert_id: crypto.randomUUID(), enabled: true, status: "active", cert_status: "active", polls: 0 };
+    b.cf.originHosts.set(`${b.zoneId}:${HOST}`, own);
+    b.cf.originCerts.set(own.cert_id, { id: own.cert_id, zone: b.zoneId, certificate: "someone else's" } as never);
+    await expect(turnOn(b)).rejects.toThrow("already has an origin-pull certificate of its own in Cloudflare");
+    expect(b.cf.writes()).toEqual([]);
+    expect([...b.cf.originHosts.values()]).toEqual([own]);
+
+    // Nor does one Cloudflare is done with stand in the way.
+    for (const over of [{ status: "pending_deletion" }, { cert_id: crypto.randomUUID() }]) {
+      const gone = box();
+      const cert = crypto.randomUUID();
+      gone.cf.originCerts.set(cert, { id: cert, zone: gone.zoneId, certificate: "someone else's" } as never);
+      const answer = { hostname: HOST, cert_id: cert, enabled: false, status: "active", cert_status: "active", ...over };
+      const real = gone.options.fetch!;
+      let reads = 0;
+      gone.options.fetch = (async (input: never, init?: RequestInit) => {
+        const url = String((input as Request).url ?? input);
+        if ((init?.method ?? "GET") === "GET" && url.endsWith(`/hostnames/${HOST}`) && reads++ < 2) return Response.json({ success: true, errors: [], result: answer });
+        return real(input, init!);
+      }) as typeof real;
+      expect((await turnOn(gone)).reply).toMatchObject({ notice: expect.stringContaining("is on") });
+    }
+
+    // One of ours, from a gate whose state was lost, is.
+    const lost = box();
+    await turnOn(lost);
+    rmSync(lost.options.paths!.stateFile!);
+    lost.cf.calls.length = 0;
+    writeFileSync(join(lost.dir, "panel", "cloudpanel.conf"), PANEL);
+    writeFileSync(join(lost.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN);
+    expect((await turnOn(lost)).reply).toMatchObject({ notice: expect.stringContaining("is on") });
   });
 
   test("the drift names a missing Access app and origin pulls that are off", async () => {
@@ -1391,6 +1476,65 @@ describe("review fixes", () => {
     expect(JSON.stringify(b.cf.accessPolicies.get(state.policyId)!.include)).toContain("new@example.com");
   });
 
+  test("Cloudflare is asked without a lock repair needs, and an answer about a gate changed meanwhile is dropped", async () => {
+    const b = box();
+    await turnOn(b);
+    const calls = b.cf.calls.length;
+    repairNginx(b.options);
+    expect(b.cf.calls.length).toBe(calls);
+
+    let asked = 0;
+    b.cf.failOn = () => {
+      asked++;
+      withFileLockSync(join(b.options.paths!.operationLockDir!, "operation.lock"), 0, "operation lock held", () => {});
+      withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+      return false;
+    };
+    await syncPanelGate(b.options);
+    expect(asked).toBeGreaterThan(0);
+    expect(readGateState(b.options).drift).toEqual([]);
+
+    b.cf.accessApps.clear();
+    b.cf.failOn = () => { if (readGateState(b.options).on) withdrawPanelGate(b.options); return false; };
+    expect(await syncPanelGate(b.options)).toBeNull();
+    const state = readGateState(b.options);
+    expect(state).toMatchObject({ on: false, leftover: true });
+    expect(state.drift).toBeUndefined();
+  });
+
+  test("Cloudflare not answering ends the cleanup of a gate turned off before it takes a lock, and part way at its first unanswered call", async () => {
+    const b = box();
+    await turnOn(b);
+    withdrawPanelGate(b.options);
+    const api = b.options.fetch!;
+    let unanswered = 0;
+    let from = 0;
+    const slow = (at: number) => {
+      unanswered = 0;
+      from = at;
+      let calls = 0;
+      b.options.fetch = async (url, init) => {
+        if (calls++ < from) return api(url, init);
+        unanswered++;
+        if (!from) withFileLockSync(b.options.paths!.lockFile!, 0, "gate lock held", () => {});
+        throw new Error("connection timed out");
+      };
+    };
+    for (const at of [0, 1]) {
+      slow(at);
+      await expect(syncPanelGate(b.options)).rejects.toThrow("Panel access: Cloudflare still has some of Cloudflare Access");
+      expect(unanswered).toBe(1);
+      expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
+    }
+    // Nor when the connection it was made with is gone, so another has to be found first.
+    writeFileSync(b.options.paths!.stateFile!, JSON.stringify({ ...readGateState(b.options), connectionId: "gone" }), { mode: 0o600 });
+    slow(0);
+    await expect(syncPanelGate(b.options)).rejects.toThrow("the request failed; check the address and the network");
+    expect(unanswered).toBe(1);
+    b.options.fetch = api;
+    expect(await syncPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+  });
+
   test("a certificate upload and an app create whose replies were lost are still undone", async () => {
     const b = box();
     b.cf.loseReplyOn = (method, path) => method === "POST" && path.endsWith("/hostnames/certificates");
@@ -1409,7 +1553,7 @@ describe("review fixes", () => {
   test("waiting for the deployment asks again after a 5xx, and ends on the clock", async () => {
     const b = box();
     let polls = 0;
-    b.cf.failOn = (method, path) => method === "GET" && path.endsWith(`/hostnames/${HOST}`) && polls++ === 0;
+    b.cf.failOn = (method, path) => method === "GET" && path.endsWith(`/hostnames/${HOST}`) && polls++ === 2;
     expect((await turnOn(b)).reply).toMatchObject({ notice: expect.stringContaining("is on") });
 
     const slow = box();
@@ -1418,7 +1562,7 @@ describe("review fixes", () => {
     slow.options.now = () => clock;
     slow.options.sleep = async () => { clock += 60_000; };
     await expect(turnOn(slow)).rejects.toThrow("has not finished deploying");
-    expect(slow.cf.calls.filter((call) => call.path.endsWith(`/hostnames/${HOST}`) && call.method === "GET").length).toBeLessThanOrEqual(5);
+    expect(slow.cf.calls.filter((call) => call.path.endsWith(`/hostnames/${HOST}`) && call.method === "GET").length).toBeLessThanOrEqual(7);
   });
 
   test("the turn-off review names no hostname it does not know, and does not promise the deletions", async () => {
@@ -1801,8 +1945,9 @@ describe("Server access", () => {
     expect(readGateState(b.options)).toMatchObject({ on: false, leftover: true });
     expect(attached(fake)).toContain("clp-addons-open-panel");
     // Repair takes the lines out first, and only then the certificate and what Cloudflare has.
+    await expect(syncPanelGate(b.options)).rejects.toThrow("are kept until repair takes that out");
     b.failing.clear();
-    expect(await repairPanelGate(b.options)).toBe("Panel access: Cloudflare Access's objects are deleted");
+    expect(await repairPanelGate(b.options)).toBe("Panel access put back: the custom domain's vhost as Open has it; Panel access: Cloudflare Access's objects are deleted");
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
     expect(existsSync(certFile(b))).toBe(false);
   });
@@ -1841,17 +1986,100 @@ describe("the page's script", () => {
     return { client, said };
   }
 
-  test("a failed read of what Cloudflare Access needs changes only its own status, not Only through its domain's notice", async () => {
+  test("Connect Cloudflare asks for what the button sets up in place of the edge defaults", () => {
+    const asked: { id: string; scopes?: string[] }[] = [];
+    const tokenScopes = { page: ["dns", "edge"], connections: {} };
+    const edit = new Function("CLP_ROOT", "cfFillConnectionDialog", "document",
+      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\n${source}\nreturn fwEditCloudflare;`)(
+      { getElementById: (id: string) => id !== "fw-cf-connection-dialog" ? null : ({ dataset: { fwCf: JSON.stringify({ connections: [], serverIps: [], tokenScopes }) } }), querySelector: () => null },
+      (_prefix: string, options: { id: string; scopes?: string[] }) => { asked.push(options); return null; },
+      { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
+    ) as (id: string, scope?: string) => void;
+    edit("");
+    edit("", "panelGate");
+    edit("", "panelTunnel");
+    expect(asked.map((options) => options.scopes)).toEqual([undefined, ["dns", "panelGate"], ["dns", "panelTunnel"]]);
+  });
+
+  test("a failed read says so on its own status, opens Other choices when it sits there, and leaves Only through its domain's notice", async () => {
     const domainNotice = { textContent: "This page came in through a Cloudflare Tunnel at panel.example.com instead." };
-    const pending = { textContent: "Checking what it needs in Cloudflare…" };
+    const more = { open: false };
+    const pending = { textContent: "Checking what it needs in Cloudflare…", closest: () => more };
     const card = {
       hasAttribute: (name: string) => name === "data-pending",
-      querySelector: (selector: string) => selector === ".pa-pending" ? pending : selector === '[role="status"]' ? domainNotice : null,
+      querySelector: (selector: string) => selector === '[role="status"]' ? domainNotice : null,
+      querySelectorAll: (selector: string) => selector === ".pa-pending" ? [pending] : [],
     };
     const { client } = harness({ "panel-gate-card": card }, () => Promise.resolve({}));
     await client.loadPanelGate();
-    expect(pending.textContent).toBe("What Cloudflare Access needs could not be read: Cloudflare could not be reached");
+    expect(pending.textContent).toBe("How the panel can be reached could not be read: Cloudflare could not be reached");
+    expect(more.open).toBe(true);
     expect(domainNotice.textContent).toBe("This page came in through a Cloudflare Tunnel at panel.example.com instead.");
+  });
+
+  test("a provider's card is read once a minute, again after a change to it, and never painted from a read older than the change", async () => {
+    const reads: ((value: unknown) => void)[] = [];
+    let now = 0;
+    const clock = spyOn(Date, "now").mockImplementation(() => now);
+    let pending: { textContent: string } | null = { textContent: "Reading Hetzner…" };
+    const painted: string[] = [];
+    const card = { id: "hetzner-card", querySelector: () => pending, replaceWith: (node: { text: string }) => { painted.push(node.text); pending = null; } };
+    const client = new Function(
+      "call", "CLP_ROOT", "document", "notify", "busy", "clearNotice", "repaintView",
+      `function paintFleetSelection() {}\n${source}\nreturn { loadProvider, fwPost };`,
+    )(
+      (path: string, init?: { method?: string }) => init?.method === "POST" ? Promise.resolve({}) : new Promise((resolve) => { if (path === "/api/hetzner") reads.push(resolve); }),
+      { getElementById: (id: string) => id === "hetzner-card" ? card : null },
+      {
+        readyState: "loading", addEventListener() {},
+        createElement: () => { const node = { innerHTML: "", content: { get children() { return [{ id: "hetzner-card", text: node.innerHTML }]; } } }; return node; },
+      },
+      () => {}, () => {}, () => {}, () => {},
+    ) as { loadProvider: (provider: string) => Promise<void>; fwPost: (path: string) => Promise<void> };
+
+    const first = client.loadProvider("hetzner");
+    await client.fwPost("/api/hetzner/switch");
+    reads[0]!({ html: "before the change" });
+    await Bun.sleep(0);
+    expect(painted).toEqual([]);
+    reads[1]!({ html: "after it" });
+    await first;
+    expect(painted).toEqual(["after it"]);
+
+    pending = { textContent: "Reading Hetzner…" };
+    await client.fwPost("/api/policy");
+    await client.fwPost("/api/netcup/poll");
+    await client.loadProvider("hetzner");
+    expect(reads).toHaveLength(2);
+    expect(painted).toEqual(["after it", "after it"]);
+
+    pending = { textContent: "Reading Hetzner…" };
+    now += 60_001;
+    const expired = client.loadProvider("hetzner");
+    expect(reads).toHaveLength(3);
+    reads[2]!({ html: "a minute later" });
+    await expired;
+    expect(painted.at(-1)).toBe("a minute later");
+    clock.mockRestore();
+  });
+
+  test("a provider's card that cannot be asked for says so on the card, above the sites and on the Sites tab", async () => {
+    const pending = { textContent: "Reading Hetzner…" };
+    const note = { hidden: false };
+    const marks: string[] = [];
+    const tab = { querySelector: () => null, insertBefore: (mark: { className: string }) => { marks.push(mark.className); } };
+    const client = new Function(
+      "call", "CLP_ROOT", "document",
+      `function paintFleetSelection() {}\n${source}\nreturn { loadProvider };`,
+    )(
+      () => Promise.reject(new Error("the gateway did not answer")),
+      { getElementById: (id: string) => id === "hetzner-card" ? { querySelector: () => pending } : note, querySelector: () => tab },
+      { readyState: "loading", addEventListener() {}, createElement: () => ({ className: "", setAttribute() {} }) },
+    ) as { loadProvider: (provider: string) => Promise<void> };
+    await client.loadProvider("hetzner");
+    expect(pending.textContent).toBe("Could not be read: the gateway did not answer");
+    expect(note.hidden).toBe(true);
+    expect(marks).toEqual(["section-dot tone-bad"]);
   });
 
   test("a second choice while one is being reviewed is refused, so one confirmation cannot carry both", async () => {

@@ -46,7 +46,7 @@ interface Fixture {
   writeWrapper: (bytes: string) => void;
 }
 
-function fixture(version: string | null = "2.5.4-3"): Fixture {
+function fixture(): Fixture {
   const dir = tempDir();
   const uid = process.getuid!();
   const wrapper = join(dir, "clpctlWrapper");
@@ -54,11 +54,11 @@ function fixture(version: string | null = "2.5.4-3"): Fixture {
   const writeWrapper = (bytes: string) => writeFileSync(wrapper, bytes, { mode: 0o700 });
   return {
     dir, wrapper, backup, writeWrapper,
-    options: { version, paths: { wrapper, backup, rootUid: uid } },
+    options: { paths: { wrapper, backup, rootUid: uid } },
   };
 }
 
-test("a known CloudPanel wrapper on a known version is replaced, and its original saved", () => {
+test("a known CloudPanel wrapper is replaced, and its original saved", () => {
   const f = fixture();
   f.writeWrapper(ORIGINAL);
   expect(clpctlGuardStatus(true, f.options)).toMatchObject({ active: false, applicable: true, wrapper: "known-original" });
@@ -71,17 +71,6 @@ test("a known CloudPanel wrapper on a known version is replaced, and its origina
 
   // Applying again changes nothing.
   expect(applyClpctlGuard(f.options)).toEqual({ changed: false, active: true });
-});
-
-test("a CloudPanel version this release does not know leaves the wrapper in place", () => {
-  const f = fixture("2.6.0-1");
-  f.writeWrapper(ORIGINAL);
-  const result = applyClpctlGuard(f.options);
-  expect(result.changed).toBe(false);
-  expect(result.active).toBe(false);
-  expect(result.reason).toContain("2.6.0-1");
-  expect(readFileSync(f.wrapper, "utf8")).toBe(ORIGINAL);
-  expect(clpctlGuardStatus(true, f.options).applicable).toBe(false);
 });
 
 test("a wrapper whose bytes we do not recognise is never touched", () => {
@@ -175,12 +164,12 @@ test("an unrecognised wrapper keeps its saved original instead of being stranded
   expect(readFileSync(f.backup, "utf8")).toBe(ORIGINAL);
 });
 
-test("a known original on a known version reads as off, not as a version mismatch", () => {
+test("a known original reads as off, not as one it cannot replace", () => {
   const f = fixture();
   f.writeWrapper(ORIGINAL);
   const status = clpctlGuardStatus(false, f.options);
   expect(status).toMatchObject({ enabled: false, active: false, applicable: true, wrapper: "known-original" });
-  expect(status.reason).not.toContain("newer");
+  expect(status.reason).toBe("CloudPanel's original wrapper is in place");
 });
 
 // --- the hardened wrapper's own checks, run through bash ---------------------

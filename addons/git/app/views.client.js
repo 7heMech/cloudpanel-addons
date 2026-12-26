@@ -87,7 +87,7 @@ async function deployGitSite(domain) {
   clearNotice();
   await gitAction(async () => {
     const body = await sendJson('/api/deployments', { domain: domain });
-    watchJob(body.data.job, null, gitJobFinished);
+    followGitJob(body.data.job);
     return {};
   }, 'Deployment started for ' + domain + '.', 'Could not start the deployment: ');
 }
@@ -120,7 +120,7 @@ async function deployGitSelected() {
     failed.push('Could not refresh deployments: ' + e.message);
   }
   busy(false);
-  jobs.forEach(function (id) { watchJob(id, null, gitJobFinished); });
+  jobs.forEach(followGitJob);
   if (failed.length) notify('Some deployments did not start. ' + failed.join(' '), 'error');
   else notify('Started ' + plural(domains.length, 'deployment') + '.', 'ok');
 }
@@ -172,13 +172,61 @@ async function gitJobFinished(job) {
   }
 }
 
+// The fleet shows no log, so one request asks about every running deployment
+// instead of a stream for each.
+const fleetJobs = new Set();
+let fleetPolling = false;
+
+function followGitJob(id) {
+  if (CLP_ROOT.querySelector('[data-git-domain]')) {
+    watchJob(id, null, gitJobFinished);
+    return;
+  }
+  fleetJobs.add(id);
+  if (fleetPolling) return;
+  fleetPolling = true;
+  pollUntil(async function () {
+    try {
+      await checkFleetJobs();
+    } catch (error) {
+      // That ends the polling; a deployment started after signing in again starts it anew.
+      if (error.signedOut) fleetPolling = false;
+      throw error;
+    }
+    fleetPolling = fleetJobs.size > 0;
+    return !fleetPolling;
+  }, 4000);
+}
+
+async function checkFleetJobs() {
+  // A repaint would close it.
+  if (CLP_ROOT.querySelector('dialog[open]')) return;
+  // One followed from here on may have started after the list was read.
+  const asked = new Set(fleetJobs);
+  const running = new Set();
+  const ended = [];
+  (await call('/api/jobs')).jobs.forEach(function (job) {
+    if (!asked.has(job.id)) return;
+    if (job.state === 'done' || job.state === 'failed') ended.push(job);
+    else running.add(job.id);
+  });
+  const settled = Array.from(asked).filter(function (id) { return !running.has(id); });
+  if (!settled.length) return;
+  await refreshGit();
+  settled.forEach(function (id) { fleetJobs.delete(id); });
+  const failed = ended.filter(function (job) { return job.state === 'failed'; });
+  if (failed.length) {
+    notify(failed.map(function (job) { return 'Deployment failed for ' + job.domain + ': ' + (job.error || job.step); }).join('; '), 'error');
+  } else if (ended.length) {
+    notify(ended.length === 1 ? 'Deployment completed for ' + ended[0].domain + '.' : ended.length + ' deployments completed.', 'ok');
+  }
+}
+
 function initGit() {
   initGitWebhookUrl();
   const watch = CLP_ROOT.getElementById('job-watch');
-  if (watch) watchJob(watch.getAttribute('data-job'), null, gitJobFinished);
-  CLP_ROOT.querySelectorAll('tr[data-job]').forEach(function (row) {
-    watchJob(row.getAttribute('data-job'), null, gitJobFinished);
-  });
+  if (watch) followGitJob(watch.getAttribute('data-job'));
+  CLP_ROOT.querySelectorAll('tr[data-job]').forEach(function (row) { followGitJob(row.getAttribute('data-job')); });
 }
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initGit);

@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeWpToolsAction, reconcileWpCron, wpPoliciesActive, type WpToolsActionOptions } from "../addons/wp-tools/action";
-import { readWpCronState, requireWpCronSettled, wpCronMinute, type WpCronResult, type WpCronState } from "../addons/wp-tools/wp-cron";
+import { readWpCronState, requireWpCronSettled, wpCronCommand, wpCronMinute, type WpCronResult, type WpCronSite, type WpCronState } from "../addons/wp-tools/wp-cron";
 import type { WpCommand } from "../addons/wp-tools/wp-cli";
 import { dashboardBody } from "../addons/wp-tools/app/views";
 import { emptyMainwpState, mainwpView } from "../addons/wp-tools/mainwp";
@@ -113,7 +113,8 @@ test("turning on queues a pass that gives every WordPress site a CloudPanel cron
   const result = await reconcileWpCron(options());
   expect(result).toEqual({ added: 2, removed: 0, checked: 2, pending: 0, failed: [] });
   const [job] = jobs(1);
-  const [php, wp, ...rest] = job!.command.split(" ");
+  const start = /^sleep [1-5]?\d; flock -no ~ nice -n 10 /.exec(job!.command)![0];
+  const [php, wp, ...rest] = job!.command.slice(start.length).split(" ");
   expect(php).toBe("/usr/bin/php8.2");
   expect(wp).toMatch(WP);
   expect(rest.join(" ")).toBe(`--path=${join(root, "home/shop/htdocs/shop.example.com")} --url=https://shop.example.com cron event run --due-now --quiet`);
@@ -146,7 +147,7 @@ test("later passes keep a changed schedule, follow the site's PHP version and pu
   await reconcileWpCron(options());
   const [job] = jobs(1);
   expect(job!.minute).toBe("*");
-  expect(job!.command.startsWith("/usr/bin/php8.4 ")).toBe(true);
+  expect(job!.command).toContain(" /usr/bin/php8.4 ");
   expect(crontab("shop")).toBe(`MAILTO=""\n* * * * * shop ${job!.command}\n`);
 
   sql(`DELETE FROM cron_job WHERE id = ${id};`);
@@ -155,6 +156,53 @@ test("later passes keep a changed schedule, follow the site's PHP version and pu
   expect(commands).toEqual([]);
   expect(jobs(1)).toHaveLength(1);
   expect(state().sites["shop.example.com"]!.job).toBe(jobs(1)[0]!.id);
+});
+
+test("the job an earlier release candidate wrote is brought up to date in place, with its schedule, and removed with the switch", async () => {
+  await act("wp-cron-settings", "--enabled=true");
+  await reconcileWpCron(options());
+  const [current] = jobs(1);
+  const earlier = current!.command.replace(/^.* nice -n 10 /, "");
+  const backdate = () => {
+    sql(`UPDATE cron_job SET minute = '*/10', command = '${earlier}' WHERE id = ${current!.id};`);
+    writeFileSync(join(root, "cron.d", "shop"), `MAILTO=""\n*/10 * * * * shop ${earlier}\n`);
+  };
+  backdate();
+  await reconcileWpCron(options());
+  expect(jobs(1)).toEqual([expect.objectContaining({ id: current!.id, minute: "*/10", command: current!.command })]);
+  expect(crontab("shop")).toBe(`MAILTO=""\n*/10 * * * * shop ${current!.command}\n`);
+  expect(state().sites["shop.example.com"]!.status).toBe("server");
+
+  backdate();
+  await act("wp-cron-settings", "--enabled=false");
+  await reconcileWpCron(options());
+  expect(jobs(1)).toEqual([]);
+});
+
+test("sites start at seconds of their own, and a run is skipped while the last one is going", async () => {
+  const command = (domain: string) => wpCronCommand({ domain, phpVersion: "8.4", root: `/home/shop/htdocs/${domain}` } as WpCronSite, "/usr/local/bin/wp");
+  const starts = new Set(Array.from({ length: 200 }, (_, i) => `${wpCronMinute(`site-${i}.example.com`)} ${command(`site-${i}.example.com`).split(";")[0]}`));
+  expect(starts.size).toBeGreaterThan(120);
+  // What CloudPanel's own form accepts.
+  const longest = command(`${"a".repeat(40)}.example.com`);
+  expect(longest.length).toBeLessThan(255);
+  expect(longest).not.toMatch(/clp|root|ubuntu|www-data/);
+
+  // The start itself, as cron's shell runs it, with a marker in place of WP-CLI.
+  const home = join(root, "home", "shop");
+  const line = command("shop.example.com").replace(/^sleep \d+/, "sleep 0").replace(/\/usr\/bin\/php.*$/, "sh -c 'echo ran >> ran; sleep 1'");
+  const run = () => Bun.spawn(["/bin/sh", "-c", line], { cwd: home, env: { PATH: process.env.PATH!, HOME: home } }).exited;
+  const first = run();
+  await Bun.sleep(400);
+  expect(await run()).toBe(1);
+  expect(await first).toBe(0);
+  expect(await run()).toBe(0);
+  expect(readFileSync(join(home, "ran"), "utf8")).toBe("ran\nran\n");
+  expect(readdirSync(home).sort()).toEqual(["htdocs", "ran"]);
+
+  // What a run leaves in the background does not hold up the next ones.
+  const leaves = line.replace(/sh -c .*$/, "sh -c 'sleep 3 > /dev/null 2>&1 &'");
+  for (let i = 0; i < 2; i++) expect(await Bun.spawn(["/bin/sh", "-c", leaves], { cwd: home, env: { PATH: process.env.PATH!, HOME: home } }).exited).toBe(0);
 });
 
 test("a site with a WP-Cron job of its own keeps it, and gets ours if it goes", async () => {
@@ -268,7 +316,7 @@ test("a site that fails is retried with WP-CLI and shown on the page", async () 
     domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null }, wpCron: state(), wpCronError: "",
   });
   expect(html).toContain('id="wp-cron" type="checkbox" aria-label="Run WP-Cron from the server" checked');
-  expect(html).toContain("Cron job on 1 site");
+  expect(html).toContain("Runs on 1 site.");
   expect(html).toContain("blog.example.com: WP-CLI failed: Error: Error establishing a database connection.");
 
   commands = [];

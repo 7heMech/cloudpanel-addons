@@ -9,11 +9,17 @@ site using a lossless encoding of its lowercase domain, so a second click
 focuses the shell already open without confusing dots with hyphens; Shift-click
 opens another. On a phone it is a tab.
 
-Addons → Terminal lists each site with its user under the domain, and counts
+Addons → Terminal lists each site with its user under the domain, never cutting
+a long domain short, since it says whose shell opens. It counts
 them beside the title the way Panel Tweaks counts the Sites page. From six
 sites a search appears, focused on a desktop, and Enter opens the only match.
 A worker refusal (see below) shows as "Couldn't open a terminal" with Try
 again, not as a session that ended.
+
+The window's bar has a badge only while Connecting or Reconnecting. Connected is
+the normal state, told to screen readers alone, and the card over an ended,
+moved or refused session says so itself. On a phone this leaves the room to the
+domain and to "as root", which is never cut.
 
 The text-size buttons stay together on every screen, with a gap before reset
 beside the theme switch to reduce accidental resets.
@@ -195,16 +201,20 @@ can start after.
 
 ## xterm.js
 
-`@xterm/xterm`, `@xterm/addon-fit` and `@xterm/addon-webgl` are vendored
-unmodified under `addons/terminal/app/vendor/` with their licence and the
+`@xterm/xterm` 6.0.0, `@xterm/addon-fit` and `@xterm/addon-webgl` 0.19.0 are
+vendored under `addons/terminal/app/vendor/` with their licence and the
 tarball's integrity hash, and served from versioned paths with a year-long
-cache. The build pre-gzips `xterm.js` and `addon-webgl.js` at level 9 into
-`$bunfs`, keeps `addon-fit.js` as inline text, and minifies `xterm.css` like
-every other stylesheet. `staticAssetResponse` sends the gzipped bytes when
-`Accept-Encoding` allows gzip and decompresses them on demand otherwise. The popup is
-the one page whose content security policy allows `'self'` scripts and styles.
-Its xterm scripts load at the end of the body, so the window and its
-Connecting badge draw while they download; the stylesheet stays in the head.
+cache. `xterm.js` and `addon-webgl.js` are the packages' own `lib/xterm.mjs` and
+`lib/addon-webgl.mjs`, much smaller than the `.js` builds beside them. The code
+is unchanged; it is wrapped in a strict function whose last line sets the global
+the `.js` build would, so both stay classic scripts. Each file's header names
+its source. The build pre-gzips both into `$bunfs`, keeps `addon-fit.js` as
+inline text, and minifies `xterm.css` like every other stylesheet.
+`staticAssetResponse` sends the gzipped bytes when `Accept-Encoding` allows gzip
+and decompresses them on demand otherwise. The popup is the one page whose
+content security policy allows `'self'` scripts and styles. Its xterm scripts
+load at the end of the body, so the window and its Connecting badge draw while
+they download; the stylesheet stays in the head.
 
 The popup draws with the WebGL renderer, since xterm's default DOM renderer
 cannot keep up with a full-screen program such as `htop` redrawing every cell.

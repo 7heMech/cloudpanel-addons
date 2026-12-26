@@ -218,6 +218,14 @@ export async function staticAssetResponse(
   return policyResponse(gzipped ? Bun.gunzipSync(bytes) : bytes, contentType, { ...policy, headers });
 }
 
+/**
+ * For an answer that shows a lasting secret beside text a stranger can choose:
+ * compressed, its size would tell someone watching the connection how alike the
+ * two are (BREACH). CloudPanel's Nginx gzips any answer without a
+ * `Content-Encoding` and ignores `no-transform`, which is for Cloudflare.
+ */
+export const UNCOMPRESSED = { "Cache-Control": "no-store, no-transform", "Content-Encoding": "identity" };
+
 export function htmlResponse(body: string, policy: ResponsePolicy | number = {}): Response {
   return policyResponse(body, "text/html; charset=utf-8", policy);
 }

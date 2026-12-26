@@ -5,14 +5,13 @@
 // site are named only by a WordPress.org slug of a strict pattern or by the id
 // root gave an upload. A site manager's `new-site*` calls carry --as-user, and
 // root holds them to the administrator's `new-site-settings` switch and to
-// directory plugins. Default plugins are WordPress.org slugs only.
+// directory plugins and the zips an administrator put among the server's defaults.
 export const WP_TOOLS_VERBS = {
   sites: { web: "admin" },
   // From CloudPanel's own site pages, for anyone who can open them; a
   // non-administrator is named with --as-user and held to their own sites.
   "sign-in": { web: "panel-user" },
   "site-kind": { web: "panel-user" },
-  remove: { web: "admin" },
   "varnish-settings": { web: "admin" },
   "mainwp-settings": { web: "admin" },
   "domain-link-settings": { web: "admin" },

@@ -64,9 +64,9 @@ export const PRESETS: Preset[] = [
   },
 ];
 
-/** Presets offered in the editor: omit Mailcow until a Mailcow server is linked. */
+/** Presets offered in the editor: omit Mailcow until a Mailcow server is linked, and DMARC, which has its own section there. */
 export function presetsFor(mailcowLinked: boolean): Preset[] {
-  return mailcowLinked ? PRESETS : PRESETS.filter((preset) => !preset.mailcow);
+  return PRESETS.filter((preset) => preset.id !== "dmarc" && (mailcowLinked || !preset.mailcow));
 }
 
 /** A profile built from one role's presets. */

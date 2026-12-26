@@ -351,17 +351,30 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
     oom: { inPlace: true }, varnishMb: 512, memcachedMb: 64,
   };
   const html = dashboardView({ ...base, memory });
-  expect(html).toContain("Sizing off</span>");
-  expect(html).toContain("The profile is saved; MySQL sizing and Cap Redis are both off.");
+  expect(html).toContain("MySQL and Redis are shown at the profile&#x27;s sizes, but both switches below are off.");
+  expect(html).toContain(">Pending</span>");
   expect(html).toContain("CloudPanel's values come back at MySQL's next restart.");
   expect(html).toContain(`with Redis's own limit of ${plan.redisMb} MB`);
   expect(html).toMatch(/data-setting="memory-oom"[^>]* checked/);
   expect(html).not.toMatch(/data-setting="memory-(?:mysql|redis)"[^>]* checked/);
 
   const enabled = dashboardView({ ...base, memory: { ...memory, settings: { ...memory.settings, redis: true } } });
-  expect(enabled).not.toContain("Sizing off</span>");
+  expect(enabled).toContain("MySQL is shown at the profile&#x27;s size, but its switch below is off.");
   expect(enabled).toContain(`Using 1 MB of ${plan.redisMb} MB`);
   expect(enabled).not.toContain("with Redis's own limit");
+});
+
+test("no Memory row describes itself as on while its switch is off", async () => {
+  const { memoryCard } = await import("../addons/resource-limits/app/memory-view");
+  const card = memoryCard({
+    settings: { ...DEFAULT_MEMORY, mysql: false, redis: false, oom: false }, plan: memoryPlan(3819, "balanced"),
+    mysql: { installed: true, inPlace: false, pending: false },
+    redis: { installed: true, maxmemoryMb: 0, policy: "noeviction", usedMb: 212, capped: false, problem: "" },
+    oom: { inPlace: false }, varnishMb: 512, memcachedMb: 64,
+  }, []);
+  for (const key of ["mysql", "redis", "oom"]) expect(card).toContain(`id="tweak-note-memory-${key}"><p>With this on, `);
+  expect(card).toContain("Using 212 MB, with no limit.");
+  expect(card).toContain('<p class="st-status">With this off, the kernel usually kills MySQL first, the largest process.</p>');
 });
 
 test("Restart MySQL is offered only while MySQL's settings wait for a restart", () => {
@@ -509,8 +522,9 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
     current: { ...STOCK_PROFILE, maxChildren: 3 }, categoryId: null, categoryName: null, drifted: false,
   };
   const categorised = { ...site, categoryId: "lite", categoryName: "Lite" };
+  expect(memoryCard(memory, [categorised])).not.toContain("switch below is off");
   expect(memoryCard(memory, [categorised])).toContain("PHP worst case <b>768 MB</b>");
-  expect(memoryCard(memory, [categorised])).toContain(">Fits</span>");
+  expect(memoryCard(memory, [categorised])).toContain("Every PHP worker at its memory_limit fits in RAM.");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: -1 }])).toContain("1 site has an unlimited or unreadable memory_limit");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: null }])).toContain(">Unknown</span>");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: 4096 }])).toContain("Lower Lite&#x27;s worker limit");
@@ -519,6 +533,13 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
   expect(memoryCard(memory, [stock])).toContain("63 GB of it is 1 site on CloudPanel&#x27;s 250 workers: give it a category in <a href=\"#sites\">PHP sites</a>.");
   expect(memoryCard(memory, [drifted])).toContain("put it back in its category in <a href=\"#sites\">PHP sites</a>.");
   expect(memoryCard(memory, [stock, drifted])).toContain("2 sites on CloudPanel&#x27;s 250 workers: give them a category, or put them back in theirs, in <a href=\"#sites\">PHP sites</a>.");
+  // A pool edited by hand is not on CloudPanel's workers, so it must not hide the category to lower.
+  const edited = { ...drifted, current: { ...STOCK_PROFILE, maxChildren: 6 } };
+  const standard = { ...site, categoryId: "standard", categoryName: "Standard", memoryLimitMb: 4096 };
+  expect(memoryCard(memory, [edited, standard])).toContain("Lower Standard&#x27;s worker limit");
+  expect(memoryCard(memory, [edited, standard])).not.toContain("250 workers");
+  const loose = { ...site, current: { ...STOCK_PROFILE, maxChildren: 100 } };
+  expect(memoryCard(memory, [loose])).toContain("Give the sites without a category one in <a href=\"#sites\">PHP sites</a>.");
   // Services that alone take more than RAM are over by their whole deficit, PHP or not.
   const crowded = { ...memory, varnishMb: memory.plan.ramMb };
   expect(memoryCard(crowded, [])).toContain(">4.5 GB over</span>");

@@ -62,6 +62,9 @@ test("sendmail's refusals map to temporary and permanent SMTP replies", async ()
   const session = ["HELO x\r\nMAIL FROM:<>\r\nRCPT TO:<a@r.test>\r\nDATA\r\nSubject: x\r\n\r\nbody\r\n.\r\nQUIT\r\n"];
   const later = await converse(session, () => ({ code: 75, said: "sendmail: queue file write error\n" }));
   expect(later.lines).toContain("451 4.3.0 sendmail: queue file write error");
+  // Postfix exits the same for a held staging copy's login, which is not for later.
+  const held = await converse(session, () => ({ code: 75, said: "sendmail: fatal: User addon-stg(1001) is not allowed to submit mail\n" }));
+  expect(held.lines).toContain("554 5.7.1 sendmail: fatal: User addon-stg(1001) is not allowed to submit mail");
   expect(later.envelopes[0]!.mailFrom).toBe("");
   const never = await converse(session, () => ({ code: 77, said: "sendmail: fatal: not allowed\x1b[0m" }));
   expect(never.lines).toContain("554 5.7.1 sendmail: fatal: not allowed[0m");

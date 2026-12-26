@@ -14,8 +14,8 @@
 
   // --- which columns are on ---------------------------------------------
   //
-  // A phone has room for two values beside each other, and which two is a
-  // question about this screen rather than about the box: the answer is kept
+  // A phone has room for two or three values beside each other, and which ones
+  // is a question about this screen rather than about the box: the answer is kept
   // per browser, and a narrow screen keeps a different one from a wide one, so
   // a desktop losing the runtime column is not a phone's decision. What a
   // column costs is the same either way -- every one of them is in the reply
@@ -142,21 +142,10 @@
     table.classList.add("clp-tweaks-table");
     scroll(table);
     labelNativeCells(rows);
-    copyDetails(rows);
     if (COLUMNS_ON) {
       tagged = true;
       paintColumns(chosen);
     }
-    placeTypes(rows);
-    var pendingTypePlacement = null;
-    window.addEventListener("resize", function () {
-      if (pendingTypePlacement) cancelAnimationFrame(pendingTypePlacement);
-      pendingTypePlacement = requestAnimationFrame(function () {
-        pendingTypePlacement = null;
-        placeTypes(rows);
-      });
-    });
-    if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placeTypes(rows); });
     if (document.documentElement.classList.contains("clp-tweaks-menu")) buildMenus(rows);
 
     // A certificate ssl.client.js installed after creating the site.
@@ -169,10 +158,9 @@
           for (var s = 0; s < sites.length; s++) {
             if (sites[s].domain === event.detail) rows[i].site.certificate = sites[s].certificate;
           }
-          current.replaceWith(sslCell(rows[i].site));
-          copyDetails([rows[i]]);
-          placeTypes([rows[i]]);
+          current.replaceWith(sslCell(rows[i].site, rows[i].domain));
         }
+        if (resort) resort();
       });
     });
 
@@ -193,7 +181,9 @@
     wanted.then(function (payload) {
       if (!payload || payload.ok !== true || !payload.data) {
         forgetPanel();
-        return shown ? undefined : noToolbar();
+        if (shown) return;
+        columnsFollow(false);
+        return noToolbar();
       }
       var fresh = cutToRows(payload.data, rows);
       storePanel(fresh);
@@ -273,8 +263,6 @@
         }
       }
       nameApplications(rows);
-      copyDetails(rows);
-      placeTypes(rows);
       // The applications, the search and the sort chosen so far follow the new cells.
       if (refilter) refilter();
       if (resort) resort();
@@ -296,10 +284,8 @@
       columnsFollow(Boolean(tweaks.sitesTable));
       var appHead = table.querySelector('thead th[data-col="app"]');
       if (appHead) appHead.textContent = tweaks.sitesTable ? "Application" : appHeading;
-      if (!tweaks.sitesTable) { placeTypes(rows); return noToolbar(); }
+      if (!tweaks.sitesTable) return noToolbar();
       addColumns(rows, Boolean(tweaks.diskUsage));
-      copyDetails(rows);
-      placeTypes(rows);
       addCount(rows);
       buildToolbar(rows);
       buildColumnPicker(Boolean(tweaks.diskUsage));
@@ -353,120 +339,14 @@
             if (c === 1) cells[c].setAttribute("data-col", "user");
           }
         }
-        // Keep the native column for the desktop table. The mobile copy moves
-        // between the hostname and a detail heading without moving either.
-        if (!cells[2]) continue;
-        var tag = document.createElement("span");
-        tag.className = "clp-tweaks-mobile-type";
-        tag.setAttribute("data-col", "app");
-        tag.textContent = cells[2].textContent;
-        cells[0].appendChild(tag);
-      }
-    }
-
-    // A single mobile group keeps the detail columns aligned across the full
-    // card width. Copy only data; the hostname link and controls stay live.
-    function copyDetails(rows) {
-      for (var i = 0; i < rows.length; i++) {
-        var domain = rows[i].el.querySelector(".clp-tweaks-domain");
-        var group = domain.querySelector(".clp-tweaks-details");
-        var tag = domain.querySelector(".clp-tweaks-mobile-type");
-        if (!group) {
-          group = document.createElement("div");
-          group.className = "clp-tweaks-details";
-          domain.appendChild(group);
-        }
-        // A previous placement may have put Application inside a heading that is
-        // about to be rebuilt.
-        if (tag && group.contains(tag)) domain.insertBefore(tag, group);
-        group.textContent = "";
-        var cells = rows[i].el.querySelectorAll("td[data-label]");
-        for (var c = 0; c < cells.length; c++) {
-          var copy = document.createElement("div");
-          copy.className = cells[c].className;
-          copy.setAttribute("data-label", cells[c].getAttribute("data-label"));
-          copy.setAttribute("data-col", cells[c].getAttribute("data-col"));
-          if (cells[c].title) copy.title = cells[c].title;
-          var heading = document.createElement("div");
-          heading.className = "clp-tweaks-detail-heading";
-          var label = document.createElement("span");
-          label.className = "clp-tweaks-detail-label";
-          label.textContent = cells[c].getAttribute("data-label");
-          heading.appendChild(label);
-          copy.appendChild(heading);
-          var value = document.createElement("div");
-          value.className = "clp-tweaks-detail-value";
-          for (var n = 0; n < cells[c].childNodes.length; n++) value.appendChild(cells[c].childNodes[n].cloneNode(true));
-          copy.appendChild(value);
-          group.appendChild(copy);
-        }
-      }
-    }
-
-    // Application never receives a width and never makes the hostname or metadata
-    // columns narrower. It uses the hostname row only when both full values fit
-    // there; otherwise it moves into the spare end of the right detail heading.
-    // Every row is reset, then measured, then written, so the page is laid out
-    // once rather than once a row. A wide screen shows no such label, and a row
-    // never placed is already as it wants it.
-    function placeTypes(rows) {
-      var narrow = narrowNow();
-      var items = [];
-      for (var i = 0; i < rows.length; i++) {
-        if (!narrow && !rows[i].placed) continue;
-        var domain = rows[i].el.querySelector(".clp-tweaks-domain");
-        var host = domain && domain.querySelector("a");
-        var tag = domain && domain.querySelector(".clp-tweaks-mobile-type");
-        var group = domain && domain.querySelector(".clp-tweaks-details");
-        if (!domain || !host || !tag || !group) continue;
-        domain.classList.remove("clp-tweaks-type-at-host");
-        domain.classList.remove("clp-tweaks-type-beside-last-host-line");
-        tag.classList.remove("clp-tweaks-type-in-empty-field");
-        domain.insertBefore(tag, group);
-        tag.title = tag.textContent.trim();
-        rows[i].placed = narrow;
-        if (narrow) items.push({ domain: domain, host: host, tag: tag, group: group });
-      }
-
-      for (var m = 0; m < items.length; m++) measure(items[m]);
-      for (var w = 0; w < items.length; w++) write(items[w]);
-
-      function measure(item) {
-        if (window.getComputedStyle(item.tag).display === "none") return;
-        item.shown = true;
-        var domain = item.domain;
-        var range = document.createRange();
-        range.selectNodeContents(item.host);
-        var lines = range.getClientRects();
-        var hostWidth = lines.length === 1 ? lines[0].width : Infinity;
-        var tagWidth = item.tag.getBoundingClientRect().width;
-        item.atHost = hostWidth + tagWidth + 4 <= domain.clientWidth;
-        if (item.atHost) return;
-        var domainRect = domain.getBoundingClientRect();
-        item.besideLastLine = lines.length === 2 && lines[1].right + 4 <= domainRect.right - tagWidth;
-        item.visible = [];
-        var fields = item.group.children;
-        for (var f = 0; f < fields.length; f++) {
-          if (fields[f].getClientRects().length) item.visible.push(fields[f]);
-        }
-      }
-
-      function write(item) {
-        if (!item.shown) return;
-        var visible = item.visible;
-        var tag = item.tag;
-        if (item.atHost) {
-          item.domain.classList.add("clp-tweaks-type-at-host");
-          return;
-        }
-        if (item.besideLastLine) item.domain.classList.add("clp-tweaks-type-beside-last-host-line");
-        if (visible.length > 1) {
-          var heading = visible[1].querySelector(".clp-tweaks-detail-heading");
-          if (heading) heading.appendChild(tag);
-        } else {
-          tag.classList.add("clp-tweaks-type-in-empty-field");
-          item.group.appendChild(tag);
-        }
+        // On a phone a tap anywhere on the row opens the site, so the
+        // certificate's own link is repeated among the actions.
+        if (!COLUMNS_ON) continue;
+        var tab = document.createElement("a");
+        tab.className = "clp-tweaks-ssl-tab";
+        tab.href = certificatesUrl(rows[i].domain);
+        tab.textContent = "SSL/TLS";
+        cells[cells.length - 1].appendChild(tab);
       }
     }
 
@@ -487,8 +367,6 @@
         var cell = rows[i].el.children[2];
         var name = applicationName(rows[i].site);
         if (cell && name) cell.textContent = name;
-        var tag = rows[i].el.querySelector(".clp-tweaks-mobile-type");
-        if (tag && name) tag.textContent = name;
       }
     }
 
@@ -552,6 +430,8 @@
       return Math.floor((at - Date.now()) / 86400000);
     }
 
+    function certificatesUrl(domain) { return "/site/" + encodeURIComponent(domain) + "/certificates"; }
+
     // CloudPanel gives every new site a self-signed certificate, so reporting
     // that as covered would mark the whole fleet green. It is named as the
     // placeholder it is; only a certificate a browser accepts counts down. An
@@ -560,7 +440,7 @@
     function sslCell(site, domain) {
       var td = cell("SSL", "ssl");
       function show(link, value) {
-        link.href = "/site/" + encodeURIComponent(domain) + "/certificates";
+        link.href = certificatesUrl(domain);
         td.appendChild(link);
         td.setAttribute("data-value", value);
         return td;
@@ -612,6 +492,7 @@
       var disk = site && site.disk;
       if (!disk) {
         td.textContent = "—";
+        td.className += " clp-tweaks-muted";
         td.title = "Not measured yet. Use Measure now, or wait for the next scheduled sweep.";
         td.setAttribute("data-value", "-1");
         return td;
@@ -654,6 +535,7 @@
     // column of them is to see which sites are unlike the rest.
     function switchCell(label, key, on) {
       var td = cell(label, key);
+      td.className = "clp-tweaks-switch";
       if (on) {
         td.textContent = "On";
         td.setAttribute("data-value", "1");
@@ -689,6 +571,30 @@
         row.el.insertBefore(switchCell("Cloudflare", "cloudflare", row.site && row.site.cloudflareOnly), actionCell);
         row.el.insertBefore(switchCell("Varnish", "varnish", row.site && row.site.varnish), actionCell);
       }
+    }
+
+    function popover(button, menu) {
+      function show(on) {
+        menu.hidden = !on;
+        button.setAttribute("aria-expanded", String(on));
+      }
+      button.addEventListener("click", function (event) {
+        event.preventDefault();
+        event.stopPropagation();
+        show(menu.hidden);
+      });
+      document.addEventListener("click", function (event) {
+        if (!menu.hidden && !menu.contains(event.target)) show(false);
+      });
+      document.addEventListener("keydown", function (event) {
+        if (event.key !== "Escape" && event.key !== "Esc") return;
+        if (menu.hidden) return;
+        // Taken back only from inside the menu, so Escape pressed elsewhere on
+        // the page does not pull focus to this button.
+        var inside = button === document.activeElement || menu.contains(document.activeElement);
+        show(false);
+        if (inside) button.focus();
+      });
     }
 
     // --- the column picker -------------------------------------------------
@@ -761,7 +667,6 @@
           boxes[b].checked = chosen[boxes[b].getAttribute("data-column")] !== false;
         }
         paintColumns(chosen);
-        placeTypes(rows);
         paintCount();
       }
 
@@ -770,35 +675,11 @@
           chosen[key] = box.checked;
           writeChoice(narrowNow(), chosen);
           paintColumns(chosen);
-          placeTypes(rows);
           paintCount();
         });
       }
 
-      function close() {
-        menu.hidden = true;
-        button.setAttribute("aria-expanded", "false");
-      }
-
-      button.addEventListener("click", function (event) {
-        event.preventDefault();
-        event.stopPropagation();
-        var open = !menu.hidden;
-        menu.hidden = open;
-        button.setAttribute("aria-expanded", open ? "false" : "true");
-      });
-      document.addEventListener("click", function (event) {
-        if (!menu.hidden && !holder.contains(event.target)) close();
-      });
-      document.addEventListener("keydown", function (event) {
-        if (event.key !== "Escape" && event.key !== "Esc") return;
-        if (menu.hidden) return;
-        // Taken back only from inside the menu, so Escape pressed elsewhere on
-        // the page does not pull focus to this button.
-        var inside = holder.contains(document.activeElement);
-        close();
-        if (inside) button.focus();
-      });
+      popover(button, menu);
 
       // A window dragged across the breakpoint is a different screen with a
       // different answer, so the other one is read back and the boxes follow.
@@ -1016,7 +897,9 @@
     function buildToolbar(rows) {
       var search = document.getElementById("clp-tweaks-search");
       var picker = document.getElementById("clp-tweaks-type");
-      if (!search || !picker) return;
+      var options = document.getElementById("clp-tweaks-options");
+      if (!search || !picker || !options) return;
+      popover(options, document.getElementById("clp-tweaks-panel"));
       // With a mouse, the filter's list is drawn like the Columns menu
       // (sites.css), and it is held at its widest option as the options below
       // arrive; see select-width.client.js, which targets.ts puts ahead of
@@ -1067,6 +950,8 @@
         var total = rows.length - standIns;
         empty.textContent = total === 0 ? "No sites besides redirects." : "No site matches that search.";
         empty.hidden = shown !== 0;
+        // On a phone the filter is behind this button, so it says when one is set.
+        options.classList.toggle("clp-tweaks-filtered", Boolean(kind));
         paintCount(shown, total);
       }
 
@@ -1102,8 +987,6 @@
     // --- sorting ----------------------------------------------------------
 
     function sortKey(row, index, numeric) {
-      // The hostname cell also carries the mobile type label.
-      if (index === 0) return row.domain.toLowerCase();
       var cells = row.el.children;
       var td = cells[index];
       if (!td) return numeric ? 0 : "";
@@ -1113,7 +996,11 @@
 
     function makeSortable(rows) {
       var headCells = table.querySelectorAll("thead th");
+      var sorter = document.getElementById("clp-tweaks-sort");
       var order = {};
+      var runs = {};
+      // A phone has no headings to tap, so it sorts from a list.
+      sorter.addEventListener("change", function () { runs[sorter.value](); });
       for (var i = 0; i < headCells.length; i++) {
         var th = headCells[i];
         if (i === headCells.length - 1) continue;
@@ -1125,8 +1012,11 @@
       }
 
       function bind(th, index) {
-        function run() {
-          var direction = order[index] === "asc" ? "desc" : "asc";
+        var listed = { ssl: ["SSL expiry"], disk: ["Largest disk", "desc"], created: ["Newest", "desc"],
+          cloudflare: ["Cloudflare", "desc"], varnish: ["Varnish", "desc"] }[th.getAttribute("data-col")] || [th.textContent];
+        sorter.add(new Option(listed[0], String(index)));
+        runs[index] = function () { run(listed[1] || "asc"); };
+        function run(direction) {
           order = {};
           order[index] = direction;
           sortBy(direction);
@@ -1148,14 +1038,16 @@
             headCells[h].classList.remove("clp-tweaks-desc");
             headCells[h].removeAttribute("aria-sort");
           }
+          sorter.value = String(index);
           th.classList.add(direction === "asc" ? "clp-tweaks-asc" : "clp-tweaks-desc");
           th.setAttribute("aria-sort", direction === "asc" ? "ascending" : "descending");
         }
-        th.addEventListener("click", run);
+        function flip() { run(order[index] === "asc" ? "desc" : "asc"); }
+        th.addEventListener("click", flip);
         th.addEventListener("keydown", function (event) {
           if (event.key === "Enter" || event.key === " ") {
             event.preventDefault();
-            run();
+            flip();
           }
         });
       }

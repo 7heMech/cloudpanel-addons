@@ -6,12 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR,
-  parseCloudflareRanges, readCloudflareRanges, rulesSignature, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
+  parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
 import { followPanelGate } from "../addons/firewall/server-access";
+import { withFileLock } from "../lib/file-lock";
 import { dashboardView } from "../addons/firewall/app/views";
 import { HetznerApi, hetznerServerId } from "../addons/firewall/hetzner-api";
 import type { HetznerRule } from "../addons/firewall/hetzner-api";
+import { providerReply } from "../addons/firewall/app/views";
 import { FakeHetzner } from "./fixtures/hetzner-api";
 
 const uid = process.getuid!();
@@ -248,10 +250,12 @@ describe("rules", () => {
     const server = await connected(fake);
     await turn(server, true);
     const calls = fake.calls.length;
-    expect(await syncHetzner("ranges", server.options)).toBeNull();
-    expect(fake.calls).toHaveLength(calls);
+    expect(hetznerListChanged(server.options)).toBe(false);
     writeFileSync(join(server.dir, "ips"), CLOUDPANEL_IPS.replace("allow 131.0.72.0/22;\n", ""));
-    expect(await syncHetzner("ranges", server.options)).toBe("1 Hetzner firewall set to Cloudflare's list");
+    expect(hetznerListChanged(server.options)).toBe(true);
+    expect(fake.calls).toHaveLength(calls);
+    expect(await syncHetzner("repair", server.options)).toBe("1 Hetzner firewall set to Cloudflare's list");
+    expect(hetznerListChanged(server.options)).toBe(false);
     expect(fake.firewalls.find((firewall) => firewall.name === "clp-addons-cloudflare-web")!.rules[0]!.source_ips).not.toContain("131.0.72.0/22");
   });
 
@@ -905,6 +909,28 @@ describe("port 8443 follows the Panel gate", () => {
     }
   });
 
+  test("repair leaves 8443 as it is when Panel access changes while it waits, and holds Hetzner's lock no longer than its own part", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    const before = attachedNames(fake);
+    expect(before).toContain("clp-addons-open-panel");
+    gate(server, true);
+    const writes = fake.writes().length;
+    let done = false;
+    let synced: Promise<string | null>;
+    await withFileLock(server.options.gate!.paths!.lockFile!, 0, "gate lock held", async () => {
+      synced = syncHetzner("repair", server.options).finally(() => { done = true; });
+      // It has taken Hetzner's lock by now, and gives it up only to wait for the gate's.
+      await withFileLock(server.options.paths!.lockFile!, 10, "Hetzner's lock held", async () => {});
+      expect(done).toBe(false);
+      gate(server, false);
+    });
+    expect(await synced!).toBeNull();
+    expect(fake.writes()).toHaveLength(writes);
+    expect(attachedNames(fake)).toEqual(before);
+  });
+
   test("nothing is attached just to close 8443", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
@@ -1241,7 +1267,7 @@ describe("port 8443 follows the Panel gate", () => {
     expect(failure).toContain("are missing; the rules of clp-addons-cloudflare-web were not changed");
     expect(failure).toContain("Hetzner: clp-addons-open-panel attached, so port 8443 follows Panel access");
     expect(attachedNames(fake)).toEqual(["clp-addons-cloudflare-web", "clp-addons-open-panel", MIRROR]);
-    await expect(syncHetzner("ranges", server.options)).rejects.toThrow("the Hetzner firewalls were not changed");
+    expect(() => hetznerListChanged(server.options)).toThrow("the Hetzner firewalls were not changed");
   });
 });
 
@@ -1420,8 +1446,8 @@ describe("off Hetzner Cloud", () => {
       panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
-      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
-      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [], dnsEnabled: false },
+      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
+      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     });
     expect(html).not.toContain('id="hetzner-card"');
     expect(html).not.toContain("Hetzner Cloud Firewall");
@@ -1439,7 +1465,7 @@ describe("off Hetzner Cloud", () => {
   });
 });
 
-describe("the Server access tab", () => {
+describe("the dashboard tabs", () => {
   const page = (hetzner: Parameters<typeof dashboardView>[0]["hetzner"]) => dashboardView({
     sites: [], autoEnableNewSites: false,
     visitorIp: { enabled: true, applied: true, problem: "" },
@@ -1448,29 +1474,30 @@ describe("the Server access tab", () => {
     panelGate: { level: "open", on: false, hostname: null, domain: null, route: null, customDomain: null, domainProblems: [], pending: false, problems: [], drift: [], editUrl: null, checkedAt: null, leftover: false },
     hetzner,
     netcup: { state: "absent" },
-    cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
-    cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [], dnsEnabled: false },
+    cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
+    cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
   });
   const tabs = (html: string) => [...html.matchAll(/data-section-tab="([^"]+)">([^<]+)/g)].map((match) => `${match[1]}:${match[2]}`);
   const panel = (html: string, id: string) => html.match(new RegExp(`data-section-panel="${id}"[^>]*>([\\s\\S]*?)</section>`))![1]!;
 
-  test("holds Panel access and the provider card, with Protocols its own tab", async () => {
+  test("the provider card sits with the sites, and Panel access and Protocols have tabs of their own", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
     await turn(server, true);
     const html = page(await hetznerView(server.options));
-    expect(tabs(html)).toEqual(["sites:Cloudflare only", "edge:Cloudflare edge", "server-access:Server access", "protocols:Protocols"]);
-    const access = panel(html, "server-access");
-    expect(access).toContain('id="panel-gate-card"');
-    expect(access).toContain('id="hetzner-card"');
-    expect(access).toContain('Port 8443 follows <a href="#panel-gate-card">Panel access</a>: <span class="hz-fw-name">clp-addons-open-panel</span> lets anyone reach it.');
-    expect(access).not.toContain('id="hetzner-panel"');
+    expect(tabs(html)).toEqual(["sites:Sites", "edge:Cloudflare edge", "panel-access:Panel access", "protocols:Protocols"]);
+    const sites = panel(html, "sites");
+    expect(sites).toContain('id="hetzner-card"');
+    expect(sites).toContain('Port 8443 follows <a href="#panel-gate-card">Panel access</a>: <span class="hz-fw-name">clp-addons-open-panel</span> lets anyone reach it.');
+    expect(sites).not.toContain('id="hetzner-panel"');
+    expect(sites).toContain(`<a href="#hetzner-card">Hetzner's firewall</a> already admits only Cloudflare on ports 80 and 443 for every site.`);
+    expect(sites).not.toContain('id="panel-gate-card"');
     expect(panel(html, "protocols")).not.toContain('id="hetzner-card"');
-    expect(panel(html, "sites")).toContain("Hetzner's firewall already admits only Cloudflare on ports 80 and 443 for every site.");
-    expect(panel(html, "server-access")).toContain('id="panel-access-open" name="panel-access" value="open"');
+    expect(panel(html, "panel-access")).toContain('id="panel-gate-card"');
+    expect(panel(html, "panel-access")).toContain('id="panel-access-open" name="panel-access" value="open"');
   });
 
-  test("the Cloudflare only tab says nothing of a provider whose other firewall still lets anyone in", async () => {
+  test("the Sites tab says nothing of a provider whose other firewall still lets anyone in", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
     await turn(server, true);
@@ -1480,7 +1507,7 @@ describe("the Server access tab", () => {
     expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
   });
 
-  test("the Cloudflare only tab says nothing of a provider whose own firewall is out of date, open, or read against no list", async () => {
+  test("the Sites tab says nothing of a provider whose own firewall is out of date, open, or read against no list", async () => {
     const fake = new FakeHetzner(TOKEN);
     const server = await connected(fake);
     await turn(server, true);
@@ -1495,10 +1522,35 @@ describe("the Server access tab", () => {
     ]) expect(panel(page(unsure), "sites")).not.toContain("already admits only Cloudflare");
   });
 
-  test("off a provider it holds Panel access alone, and the Cloudflare only tab says nothing of a provider", () => {
+  test("a provider not read yet shows its switch as last seen, and its answer brings the card, the note and the tab's mark", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    const html = page({ state: "pending", web: true });
+    const card = html.slice(html.indexOf('id="hetzner-card"'), html.indexOf('id="hz-connect-dialog"'));
+    expect(card).toContain("checked disabled");
+    expect(card).toContain("data-pending>Reading Hetzner…");
+    expect(card).toContain("removeHetznerToken()");
+    expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
+    expect(page({ state: "pending", web: false })).toContain('id="hetzner-note" hidden');
+
+    const view = await hetznerView(server.options);
+    if (view.state !== "connected") throw new Error("expected a connected view");
+    const reply = providerReply("hetzner", view);
+    for (const part of ['id="hetzner-note"', "already admits only Cloudflare", 'id="hetzner-card"', 'id="hetzner-web"', 'id="hz-connect-dialog"']) expect(reply.html).toContain(part);
+    expect(reply.html).not.toContain("data-pending");
+    expect(reply.attention).toBeUndefined();
+    expect(providerReply("hetzner", { ...view, sshClosed: [22] }).attention).toBe("warn");
+    expect(providerReply("hetzner", { state: "error", connected: true, error: "timed out" })).toMatchObject({ attention: "bad", html: expect.stringContaining('id="hetzner-note" hidden') });
+    // Disconnected in another tab meanwhile: the page's "Reading" note goes too.
+    expect(providerReply("hetzner", { state: "disconnected", serverId: SERVER, serverName: "cp" }).html).toContain('id="hetzner-note" hidden></p>');
+    expect(providerReply("hetzner", { state: "absent" })).toEqual({ html: "", attention: undefined });
+  });
+
+  test("off a provider there is no provider card, and the Sites tab says nothing of a provider", () => {
     const html = page({ state: "absent" });
-    expect(tabs(html)).toContain("server-access:Server access");
-    expect(panel(html, "server-access")).toContain('id="panel-gate-card"');
+    expect(tabs(html)).toContain("panel-access:Panel access");
+    expect(panel(html, "panel-access")).toContain('id="panel-gate-card"');
     expect(html).not.toContain('id="hetzner-card"');
     expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
   });

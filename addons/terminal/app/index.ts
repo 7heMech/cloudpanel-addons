@@ -19,10 +19,10 @@ import FIT_JS from "./vendor/addon-fit.js" with { type: "text" };
 import WEBGL_JS_PATH from "./vendor/addon-webgl.js" with { type: "file" };
 
 const ASSETS: Record<keyof typeof XTERM_ASSETS, { kind: "file" | "text"; value: string }> = {
-  "xterm-6.0.0/xterm.js": { kind: "file", value: XTERM_JS_PATH },
+  "xterm-6.0.0-mjs/xterm.js": { kind: "file", value: XTERM_JS_PATH },
   "xterm-6.0.0/xterm.css": { kind: "text", value: XTERM_CSS },
   "addon-fit-0.11.0/addon-fit.js": { kind: "text", value: FIT_JS },
-  "addon-webgl-0.19.0/addon-webgl.js": { kind: "file", value: WEBGL_JS_PATH },
+  "addon-webgl-0.19.0-mjs/addon-webgl.js": { kind: "file", value: WEBGL_JS_PATH },
 };
 
 // The popup is the one page that loads scripts and a stylesheet from this

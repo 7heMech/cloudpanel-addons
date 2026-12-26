@@ -1,21 +1,17 @@
 // A site's SSL/TLS page:
-// 1. Passively shows pending Cloudflare nameservers to anyone who can open the
-//    site via /api/site (even when delegated DNS access is Off).
-// 2. When the signed-in user is an admin or holds delegated DNS Read / Site
-//    Write access, upgrades the slot to a compact DNS & SSL readiness card
-//    linking to the DNS site tab, with quick Sync DNS and Retry Let's Encrypt
-//    actions when Site Write is granted.
+// 1. An admin, or an account with delegated DNS Read / Site Write access, gets
+//    a compact DNS & SSL readiness card linking to the DNS site tab, with quick
+//    Sync DNS and Retry Let's Encrypt actions when Site Write is granted.
+// 2. Anyone else who can open the site sees pending Cloudflare nameservers,
+//    via /api/site.
 (function () {
   var box = document.currentScript.previousElementSibling;
   if (!box || !box.hasAttribute('data-clp-dns-site')) return;
   // Written in by the server when the snippet is rendered, never read from the page.
   var addonUrl = DNS_ADDON_URL;
   var domain = box.getAttribute('data-domain') || '';
-  var statusUrl = domain ? addonUrl + '/api/site?domain=' + encodeURIComponent(domain) : '';
-  var upgraded = false;
 
   function renderPassive(data) {
-    if (upgraded) return;
     if (!data || !data.zone || data.status === 'active' || !data.nameServers.length) return;
     box.textContent = '';
     var alert = document.createElement('div');
@@ -40,7 +36,6 @@
   }
 
   function renderCard(detail, canWrite) {
-    upgraded = true;
     box.textContent = '';
     if (!detail || !detail.connected) return;
 
@@ -173,31 +168,25 @@
     box.appendChild(card);
   }
 
-  // Passive nameserver notice for every viewer.
-  if (statusUrl) {
-    fetch(statusUrl, { credentials: 'same-origin' })
+  function read(path) {
+    return fetch(addonUrl + path + 'domain=' + encodeURIComponent(domain), { credentials: 'same-origin' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (reply) { if (reply && reply.ok) renderPassive(reply.data); })
-      .catch(function () {});
+      .then(function (reply) { return reply && reply.ok && reply.data ? reply.data : null; })
+      .catch(function () { return null; });
   }
 
-  // Delegated / admin DNS & SSL status card.
-  if (domain) {
-    fetch('/addons/api/my-access?domain=' + encodeURIComponent(domain), { credentials: 'same-origin' })
-      .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (reply) {
-        var access = reply && reply.ok ? reply.data : null;
-        if (!access || access.domainOwned === false) return;
-        var level = access.admin ? 'write' : (access.grants && access.grants.dns) || 'off';
-        if (level !== 'read' && level !== 'write') return;
-        return fetch(addonUrl + '/api/site/detail?cached=1&domain=' + encodeURIComponent(domain), { credentials: 'same-origin' })
-          .then(function (r) { return r.ok ? r.json() : null; })
-          .then(function (detailReply) {
-            if (detailReply && detailReply.ok && detailReply.data) {
-              renderCard(detailReply.data, level === 'write');
-            }
-          });
-      })
-      .catch(function () {});
-  }
+  if (!domain) return;
+  var granted = box.hasAttribute('data-admin') ? Promise.resolve('write') : clpMyAccess(domain).then(function (access) {
+    if (!access || access.domainOwned === false) return 'off';
+    return access.admin ? 'write' : (access.grants && access.grants.dns) || 'off';
+  });
+  granted.then(function (level) {
+    if (level !== 'read' && level !== 'write') return null;
+    return read('/api/site/detail?cached=1&').then(function (detail) {
+      if (detail) renderCard(detail, level === 'write');
+      return detail;
+    });
+  }).then(function (detail) {
+    if (!detail) return read('/api/site?').then(renderPassive);
+  }).catch(function () {});
 })();

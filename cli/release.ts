@@ -1,11 +1,12 @@
-import { sha256 } from "../lib/baseline";
+import { digestOf } from "../lib/baseline";
 import { errorMessage } from "../lib/errors";
 import { existsSync, readFileSync } from "node:fs";
 import { bundleFromJSON } from "@sigstore/bundle";
 import type { TrustedRoot } from "@sigstore/protobuf-specs";
 import { getTrustedRoot } from "@sigstore/tuf";
 import { Verifier, toSignedEntity, toTrustMaterial } from "@sigstore/verify";
-import { RELEASE_FALLBACK, REPO, SIGSTORE_DIR } from "../lib/paths";
+import { CLOUDPANEL_RANGE_ASSET } from "../lib/cloudpanel-version";
+import { CLI_ARTIFACT, packedName, RELEASE_FALLBACK, REPO, SIGSTORE_DIR } from "../lib/paths";
 import { RELEASE_KEYS } from "../lib/release-keys";
 import { SIGNATURE_ASSET, releaseMessage, verifyReleaseSignature } from "../lib/release-signature";
 import { VERSION_TAG_RE, isPrerelease, newestRelease } from "../lib/semver";
@@ -13,10 +14,21 @@ import { fatal, log, type OnProgress } from "../lib/log";
 
 const API = "https://api.github.com";
 const BUNDLES_ASSET = "attestations.jsonl";
+const SUMS_ASSET = "SHA256SUMS";
+/** How long GitHub may take to begin an answer before RELEASE_FALLBACK is used. */
+const GITHUB_ANSWER_MS = 15_000;
+/** The Worker stores a file it does not have yet before it begins to answer. */
+const FALLBACK_ANSWER_MS = 60_000;
+const FALLBACK_HOST = new URL(RELEASE_FALLBACK).host;
 
 interface ResolvedRelease {
   tag: string;
+  /** From RELEASE_FALLBACK these are the files a release can have; one it lacks answers 404. */
   assets: Map<string, string>;
+  /** GitHub did not answer once, so the rest of this release comes from RELEASE_FALLBACK. */
+  fallback?: boolean;
+  /** Every file asked for, so each is downloaded once however many checks read it. */
+  files?: Map<string, Promise<Download>>;
 }
 
 const PROGRESS_EVERY_MS = 1000;
@@ -35,7 +47,7 @@ export function formatBytes(bytes: number): string {
 function formatByteProgress(received: number, total: number): string {
   if (!total) return formatBytes(received);
   const { scale, unit, digits } = byteUnit(total);
-  return `${Math.floor((received / total) * 100)}% (${(received / scale).toFixed(digits)} of ${(total / scale).toFixed(digits)} ${unit})`;
+  return `${(received / scale).toFixed(digits)} of ${(total / scale).toFixed(digits)} ${unit}`;
 }
 
 const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
@@ -43,36 +55,34 @@ const GITHUB_DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
 /** Rate limited or failing, as opposed to an answer such as 404. */
 const unanswered = (status: number) => status === 403 || status === 429 || status >= 500;
 
-async function get(url: string, method = "GET"): Promise<Response | null> {
+async function get(url: string, answerMs = FALLBACK_ANSWER_MS): Promise<Response | null> {
+  const late = new AbortController();
+  const timer = setTimeout(() => late.abort(), answerMs);
   try {
     return await fetch(url, {
-      method,
       redirect: "follow",
       headers: { "User-Agent": "clp-addons" },
-      signal: AbortSignal.timeout(300_000),
+      signal: AbortSignal.any([late.signal, AbortSignal.timeout(300_000)]),
     });
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 type Transfer = { bytes: Buffer } | { status: number; statusText: string } | null;
+interface Download { url: string; result: Transfer }
 
 /** null when the connection failed, before or during the body. */
-async function transfer(url: string, onProgress?: OnProgress): Promise<Transfer> {
-  const response = await get(url);
+async function transfer(url: string, onProgress?: OnProgress, answerMs?: number): Promise<Transfer> {
+  const response = await get(url, answerMs);
   if (!response) return null;
   if (!response.ok) return { status: response.status, statusText: response.statusText };
   try {
-    if (!onProgress) return { bytes: Buffer.from(await response.arrayBuffer()) };
-    if (!response.body) {
-      const bytes = Buffer.from(await response.arrayBuffer());
-      onProgress(formatByteProgress(bytes.length, bytes.length), true);
-      return { bytes };
-    }
+    if (!onProgress || !response.body) return { bytes: Buffer.from(await response.arrayBuffer()) };
     const parsedLength = Number(response.headers.get("content-length"));
     const total = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : 0;
-    const progress = (received: number) => formatByteProgress(received, total);
     const chunks: Uint8Array[] = [];
     let received = 0;
     let shownAt = Date.now();
@@ -81,28 +91,46 @@ async function transfer(url: string, onProgress?: OnProgress): Promise<Transfer>
       received += chunk.length;
       if (Date.now() - shownAt >= PROGRESS_EVERY_MS) {
         shownAt = Date.now();
-        onProgress(progress(received), false);
+        onProgress(formatByteProgress(received, total), false);
       }
     }
-    onProgress(progress(received), true);
     return { bytes: Buffer.concat(chunks) };
   } catch {
     return null;
   }
 }
 
-/** A GitHub release file comes from RELEASE_FALLBACK when GitHub cannot answer. */
-async function download(url: string, onProgress?: OnProgress): Promise<Buffer> {
-  let result = await transfer(url, onProgress);
-  if ((!result || ("status" in result && unanswered(result.status))) && url.startsWith(GITHUB_DOWNLOAD)) {
-    const fallback = `${RELEASE_FALLBACK}/${url.slice(GITHUB_DOWNLOAD.length)}`;
-    log.warn(`GitHub did not answer; downloading ${fallback}`);
-    result = await transfer(fallback, onProgress);
-    url = fallback;
+function sayFallback(): void {
+  log.step(`GitHub did not answer, so this comes from ${FALLBACK_HOST}`);
+}
+
+/** Never rejects, so files can be started side by side and read later. */
+function start(rel: ResolvedRelease, name: string, onProgress?: OnProgress): Promise<Download> {
+  const files = rel.files ??= new Map();
+  let file = files.get(name);
+  if (!file) files.set(name, file = download(rel, rel.assets.get(name)!, onProgress));
+  return file;
+}
+
+async function download(rel: ResolvedRelease, asset: string, onProgress?: OnProgress): Promise<Download> {
+  if (asset.startsWith(GITHUB_DOWNLOAD) && !rel.fallback) {
+    const result = await transfer(asset, onProgress, GITHUB_ANSWER_MS);
+    if (result && !("status" in result && unanswered(result.status))) return { url: asset, result };
+    if (!rel.fallback) sayFallback();
+    rel.fallback = true;
   }
-  if (!result) fatal(`download failed: could not reach ${url}`);
-  if ("status" in result) fatal(`download failed: ${result.status} ${result.statusText} for ${url}`);
-  return result.bytes;
+  const url = asset.replace(GITHUB_DOWNLOAD, `${RELEASE_FALLBACK}/`);
+  return { url, result: await transfer(url, onProgress) };
+}
+
+/** null when the release does not have the file. */
+async function read(rel: ResolvedRelease, name: string): Promise<Buffer | null> {
+  if (!rel.assets.has(name)) return null;
+  const { url, result } = await start(rel, name);
+  if (!result) fatal(`could not download ${name}: no answer from ${url}`);
+  if ("bytes" in result) return result.bytes;
+  if (result.status === 404 && url.startsWith(RELEASE_FALLBACK)) return null;
+  fatal(`could not download ${name}: ${result.status} ${result.statusText} for ${url}`);
 }
 
 /** null when GitHub cannot answer: unreachable, as from an IPv6-only server, rate limited, or failing. */
@@ -115,7 +143,7 @@ async function github(path: string): Promise<unknown | null> {
         "X-GitHub-Api-Version": "2022-11-28",
         "User-Agent": "clp-addons",
       },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(GITHUB_ANSWER_MS),
     });
   } catch {
     return null;
@@ -146,23 +174,22 @@ async function githubRelease(requested: string | undefined, allowPrerelease: boo
   return newest;
 }
 
-/** The release as RELEASE_FALLBACK serves it: its files are the ones SHA256SUMS lists, and the attestations or signature it has. */
+/** The release as RELEASE_FALLBACK serves it, with the files this server could ask for. */
 async function fallbackRelease(requested: string | undefined, allowPrerelease: boolean): Promise<GithubRelease> {
   let tag = requested;
   if (!tag) {
     const response = await get(`${RELEASE_FALLBACK}/latest${allowPrerelease ? "?channel=prerelease" : ""}`);
-    if (!response) fatal(`neither GitHub nor ${RELEASE_FALLBACK} could be reached`);
-    if (!response.ok) fatal(`GitHub could not be reached, and ${RELEASE_FALLBACK}/latest returned ${response.status}`);
+    if (!response) fatal(`could not reach github.com or ${FALLBACK_HOST}; check this server's internet connection, then try again`);
+    if (!response.ok) fatal(`GitHub did not answer, and ${RELEASE_FALLBACK}/latest returned ${response.status}; try again later`);
     tag = (await response.text()).trim();
     if (!VERSION_TAG_RE.test(tag)) fatal(`${RELEASE_FALLBACK}/latest did not name a release`);
   }
-  const names = [...parseSums((await download(`${RELEASE_FALLBACK}/${tag}/SHA256SUMS`)).toString("utf-8")).keys()];
-  const proofs = await Promise.all([BUNDLES_ASSET, SIGNATURE_ASSET].map(async (name) => (await get(`${RELEASE_FALLBACK}/${tag}/${name}`, "HEAD"))?.ok ? [name] : []));
+  const names = [SUMS_ASSET, BUNDLES_ASSET, SIGNATURE_ASSET, CLOUDPANEL_RANGE_ASSET, packedName(CLI_ARTIFACT), CLI_ARTIFACT];
   return {
     tag_name: tag,
     draft: false,
     prerelease: isPrerelease(tag),
-    assets: ["SHA256SUMS", ...proofs.flat(), ...names].map((name) => ({ name, browser_download_url: `${RELEASE_FALLBACK}/${tag}/${name}` })),
+    assets: names.map((name) => ({ name, browser_download_url: `${RELEASE_FALLBACK}/${tag}/${name}` })),
   };
 }
 
@@ -172,7 +199,7 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
   if (requested && !VERSION_TAG_RE.test(requested)) fatal(`'${requested}' is not a release tag; expected something like v1.0.0`);
   let release = await githubRelease(requested, allowPrerelease);
   if (!release) {
-    log.warn(`GitHub did not answer; asking ${RELEASE_FALLBACK}`);
+    sayFallback();
     release = await fallbackRelease(requested, allowPrerelease);
   }
   if (release.draft) fatal(`release ${release.tag_name} is a draft`);
@@ -184,7 +211,7 @@ export async function resolveRelease(requested?: string, allowPrerelease = false
     fatal(`release ${release.tag_name} is a prerelease; pass --allow-prerelease to install it`);
   }
   const assets = new Map(release.assets.map((asset) => [asset.name, asset.browser_download_url]));
-  if (!assets.has("SHA256SUMS")) fatal(`release ${release.tag_name} has no SHA256SUMS asset`);
+  if (!assets.has(SUMS_ASSET)) fatal(`release ${release.tag_name} has no ${SUMS_ASSET} asset`);
   return { tag: release.tag_name, assets };
 }
 
@@ -202,52 +229,68 @@ export interface FetchedArtifact {
   bytes: Buffer;
 }
 
-export interface FetchVerifiedOptions {
-  /** Skip download progress and checksum-verified output for small metadata files. */
-  quiet?: boolean;
-  /** Parsed SHA256SUMS cache reused across calls for the same release. */
-  sums?: Map<string, string>;
+async function readSums(rel: ResolvedRelease): Promise<Map<string, string>> {
+  const bytes = await read(rel, SUMS_ASSET);
+  if (!bytes) fatal(`release ${rel.tag} was not found on ${FALLBACK_HOST}`);
+  return parseSums(bytes.toString("utf-8"));
 }
 
-/** `onProgress` reports each download as it starts, about once a second, and once more as it ends. */
-export async function fetchVerified(
-  rel: ResolvedRelease,
-  names: string[],
-  onStep = log.step,
-  onProgress: OnProgress = log.progress,
-  options: FetchVerifiedOptions = {},
-): Promise<FetchedArtifact[]> {
-  let sums = options.sums;
-  if (!sums || sums.size === 0) {
-    onStep(`fetching checksums for ${rel.tag}`);
-    const fetched = parseSums((await download(rel.assets.get("SHA256SUMS")!)).toString("utf-8"));
-    if (sums) {
-      for (const [name, digest] of fetched) sums.set(name, digest);
-    } else {
-      sums = fetched;
-    }
-  }
+/** `names` of the release, each matching its SHA256SUMS line. */
+export async function fetchVerified(rel: ResolvedRelease, names: string[]): Promise<FetchedArtifact[]> {
+  for (const name of [SUMS_ASSET, ...names]) if (!rel.assets.has(name)) fatal(`release ${rel.tag} has no asset named ${name}`);
+  for (const name of [SUMS_ASSET, ...names]) void start(rel, name);
+  const sums = await readSums(rel);
   const artifacts: FetchedArtifact[] = [];
   for (const name of names) {
-    const url = rel.assets.get(name);
-    if (!url) fatal(`release ${rel.tag} has no asset named ${name}`);
     const expected = sums.get(name);
-    if (!expected) fatal(`SHA256SUMS for ${rel.tag} does not list ${name}`);
-    let bytes: Buffer;
-    if (options.quiet) {
-      bytes = await download(url);
-    } else {
-      onProgress(`downloading ${name}`, false);
-      bytes = await download(url, (progress, done) => onProgress(`downloading ${name}: ${progress}`, done));
+    if (!expected) fatal(`${SUMS_ASSET} for ${rel.tag} does not list ${name}`);
+    const bytes = await read(rel, name);
+    if (!bytes) fatal(`release ${rel.tag} has no asset named ${name}`);
+    if (digestOf(bytes) !== expected) {
+      fatal(`checksum mismatch for ${name}: the download is damaged or was changed\n  expected ${expected}\n  actual   ${digestOf(bytes)}`);
     }
-    const actual = sha256(bytes);
-    if (actual !== expected) {
-      fatal(`checksum mismatch for ${name}\n  expected ${expected}\n  actual   ${actual}`);
-    }
-    if (!options.quiet) log.ok(`${name} checksum verified`);
     artifacts.push({ name, bytes });
   }
   return artifacts;
+}
+
+/**
+ * `names` ready to install, and the release's CloudPanel range if it states
+ * one. The files and Sigstore's keys arrive side by side, but nothing is
+ * returned before every checksum and the provenance of every file hold.
+ */
+export async function fetchRelease(
+  rel: ResolvedRelease,
+  names: string[],
+  options: { skipAttestation?: boolean; onProgress?: OnProgress; trustedRoot?: () => Promise<TrustedRoot> } = {},
+): Promise<{ artifacts: FetchedArtifact[]; range: string | null }> {
+  const { skipAttestation = false, onProgress = log.progress, trustedRoot = sigstoreTrustedRoot } = options;
+  onProgress(`Downloading ${rel.tag}`, false);
+  const smallest = (name: string) => rel.assets.has(packedName(name)) ? packedName(name) : name;
+  const startBinaries = () => {
+    for (const name of names) if (rel.assets.has(smallest(name))) void start(rel, smallest(name), (progress) => onProgress(`Downloading ${progress}`, false));
+  };
+  startBinaries();
+  for (const name of [SUMS_ASSET, CLOUDPANEL_RANGE_ASSET, ...skipAttestation ? [] : [BUNDLES_ASSET]]) if (rel.assets.has(name)) void start(rel, name);
+  const keys = skipAttestation ? null : trustedRoot();
+  keys?.catch(() => {});
+
+  const sums = await readSums(rel);
+  // The Worker's list is a guess: a release older than the packed binary or the range has neither.
+  for (const name of [CLOUDPANEL_RANGE_ASSET, ...names.map(packedName)]) {
+    if (!sums.has(name) && rel.assets.get(name)?.startsWith(RELEASE_FALLBACK)) rel.assets.delete(name);
+  }
+  startBinaries();
+  const range = rel.assets.has(CLOUDPANEL_RANGE_ASSET) ? [CLOUDPANEL_RANGE_ASSET] : [];
+  const fetched = await fetchVerified(rel, [...range, ...names.map(smallest)]);
+  onProgress(`Downloaded ${rel.tag} (${formatBytes(fetched.reduce((total, { bytes }) => total + bytes.length, 0))})`, true);
+  await verifyAttestation(rel, fetched, skipAttestation, () => keys!);
+  // Tens of MB nothing reads again.
+  rel.files = undefined;
+  return {
+    artifacts: unpackArtifacts(rel, fetched, names, sums),
+    range: range.length ? fetched[0]!.bytes.toString("utf-8") : null,
+  };
 }
 
 /**
@@ -301,18 +344,18 @@ export async function verifyAttestation(
   releaseKeys: readonly string[] = RELEASE_KEYS,
 ): Promise<void> {
   if (skip) {
-    log.warn("provenance verification skipped; checksums alone cannot detect substitution");
+    log.warn("Skipped checking who built this release, as asked; checksums alone cannot detect a swapped file");
     return;
   }
   const unavailable = await verifyProvenance(rel, artifacts, trustedRoot);
   if (unavailable === null) return;
-  const signatureUrl = rel.assets.get(SIGNATURE_ASSET);
-  if (!signatureUrl) fatal(unavailable);
-  log.warn(`${unavailable}; trying ${SIGNATURE_ASSET}`);
-  const sums = await download(rel.assets.get("SHA256SUMS")!);
-  const signature = (await download(signatureUrl)).toString("utf-8");
+  const signature = await read(rel, SIGNATURE_ASSET);
+  if (!signature) fatal(unavailable);
+  log.step(`${unavailable}; checking the release signature instead`);
+  const sums = await read(rel, SUMS_ASSET);
+  if (!sums) fatal(`release ${rel.tag} has no ${SUMS_ASSET} asset`);
   try {
-    verifyReleaseSignature(signature, releaseMessage(rel.tag, sums), releaseKeys);
+    verifyReleaseSignature(signature.toString("utf-8"), releaseMessage(rel.tag, sums), releaseKeys);
   } catch (error) {
     fatal(`${unavailable}\n  ${SIGNATURE_ASSET} does not verify: ${errorMessage(error)}`);
   }
@@ -320,9 +363,9 @@ export async function verifyAttestation(
   for (const artifact of artifacts) {
     const expected = listed.get(artifact.name);
     if (!expected) fatal(`signed SHA256SUMS for ${rel.tag} does not list ${artifact.name}`);
-    if (sha256(artifact.bytes) !== expected) fatal(`${artifact.name} does not match the signed SHA256SUMS for ${rel.tag}`);
-    log.ok(`${artifact.name} matches the release signature`);
+    if (digestOf(artifact.bytes) !== expected) fatal(`${artifact.name} does not match the signed SHA256SUMS for ${rel.tag}`);
   }
+  log.ok("Checked: it carries the project's own release signature");
 }
 
 /** Resolves to null once every artifact is attested, or to why the attestation cannot decide. */
@@ -331,9 +374,9 @@ async function verifyProvenance(
   artifacts: FetchedArtifact[],
   trustedRoot: () => Promise<TrustedRoot>,
 ): Promise<string | null> {
-  const bundlesUrl = rel.assets.get(BUNDLES_ASSET);
-  if (!bundlesUrl) return `release ${rel.tag} has no ${BUNDLES_ASSET} asset`;
-  const lines = (await download(bundlesUrl)).toString("utf-8").split("\n").filter((line) => line.trim());
+  const attestations = await read(rel, BUNDLES_ASSET);
+  if (!attestations) return `release ${rel.tag} has no ${BUNDLES_ASSET} asset`;
+  const lines = attestations.toString("utf-8").split("\n").filter((line) => line.trim());
   let bundles: { dsseEnvelope?: { payload?: string } }[];
   try {
     bundles = lines.map((line) => JSON.parse(line));
@@ -347,9 +390,10 @@ async function verifyProvenance(
     return `could not load Sigstore's trusted keys: ${errorMessage(error)}`;
   }
 
-  const verifiedNames: string[] = [];
+  // One attestation names every file of a release.
+  const verifiedBundles = new Set<object>();
   for (const artifact of artifacts) {
-    const digest = sha256(artifact.bytes);
+    const digest = digestOf(artifact.bytes);
     const candidates = bundles.filter((candidate) => {
       const statement = statementOf(candidate);
       return statement?.predicateType === "https://slsa.dev/provenance/v1" &&
@@ -358,8 +402,10 @@ async function verifyProvenance(
     if (!candidates.length) return `provenance verification failed for ${artifact.name}: no attestation names these bytes under this name`;
     let failure = "";
     const verified = candidates.some((bundle) => {
+      if (verifiedBundles.has(bundle)) return true;
       try {
         verifier.verify(toSignedEntity(bundleFromJSON(bundle)), provenancePolicy(rel.tag));
+        verifiedBundles.add(bundle);
         return true;
       } catch (error) {
         failure = errorMessage(error);
@@ -367,10 +413,28 @@ async function verifyProvenance(
       }
     });
     if (!verified) fatal(`provenance verification failed for ${artifact.name}: ${failure}`);
-    verifiedNames.push(artifact.name);
   }
-  for (const name of verifiedNames) log.ok(`${name} provenance verified`);
+  log.ok("Checked: it is the release GitHub built");
   return null;
+}
+
+/** `names` out of verified `artifacts`; one that came gzipped is checked against the plain file's own SHA256SUMS line. */
+export function unpackArtifacts(rel: ResolvedRelease, artifacts: FetchedArtifact[], names: string[], sums: Map<string, string>): FetchedArtifact[] {
+  return names.map((name) => {
+    const plain = artifacts.find((artifact) => artifact.name === name);
+    if (plain) return plain;
+    const packed = artifacts.find((artifact) => artifact.name === packedName(name));
+    if (!packed) fatal(`release ${rel.tag} did not contain ${name}`);
+    let bytes: Buffer;
+    try {
+      const plain = Bun.gunzipSync(packed.bytes as Uint8Array<ArrayBuffer>);
+      bytes = Buffer.from(plain.buffer, plain.byteOffset, plain.byteLength);
+    } catch (error) {
+      fatal(`could not unpack ${packed.name}: ${errorMessage(error)}`);
+    }
+    if (digestOf(bytes) !== sums.get(name)) fatal(`checksum mismatch for ${name} unpacked from ${packed.name}`);
+    return { name, bytes };
+  });
 }
 
 export function loadLocal(dir: string, names: string[]): FetchedArtifact[] {
@@ -384,8 +448,7 @@ export function loadLocal(dir: string, names: string[]): FetchedArtifact[] {
     const bytes = readFileSync(path);
     const expected = sums.get(name);
     if (!expected) fatal(`${sumsPath} does not list ${name}`);
-    const actual = sha256(bytes);
-    if (actual !== expected) fatal(`checksum mismatch for ${name}`);
+    if (digestOf(bytes) !== expected) fatal(`checksum mismatch for ${name}`);
     artifacts.push({ name, bytes });
   }
   log.warn("installing from a local build; provenance was verified by the caller");

@@ -25,6 +25,7 @@ function options(extra: Partial<WpToolsActionOptions> = {}): WpToolsActionOption
       jobsDir: join(root, "jobs"), jobsLockFile: join(root, "wp-jobs.lock"), uploadsDir: join(root, "uploads"),
       pluginsLockFile: join(root, "wp-plugins.lock"), newSiteAccessState: join(root, "new-site-access.json"),
       pluginDefaultsState: join(root, "plugin-defaults.json"), pluginDefaultsLockFile: join(root, "wp-plugin-defaults.lock"),
+      defaultZipsDir: join(root, "default-plugins"),
     },
     ...extra,
   };
@@ -240,6 +241,8 @@ test("a finished new site's row is no row of the Sites table, whose search and p
   const table = html.slice(html.indexOf("wp-new-site-table"));
   expect(table).toContain("shop.example.com");
   expect(table.slice(0, table.indexOf("</table>"))).not.toContain("data-domain");
+  expect(html).toContain("<h2>Plugins on new sites</h2>");
+  expect(dashboardHtml([])).not.toContain("Plugins on new sites");
 });
 
 // --- the manager's routes -------------------------------------------------
@@ -434,7 +437,7 @@ test("a submit made before the defaults answer waits for them", async () => {
   // Resubmitted, the form goes with the defaults on it.
   late.submit();
   await settle();
-  expect(late.sent.find((call) => call.path === "/api/new-site")?.body).toEqual({ domain: "new.example.test", plugins: [{ slug: "wordpress-seo", activate: true }], uploads: [] });
+  expect(late.sent.find((call) => call.path === "/api/new-site")?.body).toEqual({ domain: "new.example.test", plugins: [{ slug: "wordpress-seo", activate: true }], uploads: [], defaults: [] });
 
   // Defaults that cannot be loaded say so, and the form still works without them.
   const failed = formScript({}, (path) => path === "/api/my-new-site-defaults" ? new Error("the default plugins cannot be read") : undefined);
@@ -482,7 +485,7 @@ test("a default plugin automation now installs is shown as such, left out of wha
   await settle();
   expect(only.submit()).toBe(true);
   await settle();
-  expect(only.sent.find((call) => call.path === "/api/new-site")?.body).toEqual({ domain: "new.example.test", plugins: [], uploads: [] });
+  expect(only.sent.find((call) => call.path === "/api/new-site")?.body).toEqual({ domain: "new.example.test", plugins: [], uploads: [], defaults: [] });
 });
 
 test("Reset fills the row from the server's default, keeping uploaded zips and never naming a plugin twice", async () => {
@@ -523,6 +526,26 @@ test("Reset fills the row from the server's default, keeping uploaded zips and n
   expect(uploading.shown("clp-wp-plugins-reset")).toBe(false);
 });
 
+test("a zip among the server's defaults is sent by its id, and can be kept in an own default", async () => {
+  const zip = "d".repeat(32);
+  const acme = { slug: "acme-payments", name: "Acme Payments 1.2.3", activate: true, zip };
+  const saves: unknown[] = [];
+  const form = formScript({}, defaultsOf({ server: [yoast, acme], account: null, automatic: [] }, (body) => {
+    saves.push(body);
+    return { server: [yoast, acme], account: [acme], automatic: [] };
+  }));
+  await settle();
+  expect(form.rows()).toEqual(["Yoast SEO", "Acme Payments 1.2.3"]);
+  form.remove("Yoast SEO");
+  form.click("clp-wp-plugins-save");
+  await settle();
+  expect(saves).toEqual([{ plugins: [acme] }]);
+  expect(form.submit()).toBe(true);
+  await settle();
+  expect(form.sent.find((call) => call.path === "/api/new-site")?.body)
+    .toEqual({ domain: "new.example.test", plugins: [], uploads: [], defaults: [{ id: zip, activate: true }] });
+});
+
 test("Create still waits for an upload in progress when defaults are on the form", async () => {
   const form = formScript({}, defaultsOf({ server: [yoast], account: null, automatic: [] }), { admin: true });
   await settle();
@@ -537,7 +560,7 @@ test("Create still waits for an upload in progress when defaults are on the form
 
 // --- the admin page's defaults editor -------------------------------------
 
-function dashboardHtml(server: { slug: string; name: string; activate: boolean }[], automatic: string[] = []): string {
+function dashboardHtml(server: { slug: string; name: string; activate: boolean; zip?: string }[], automatic: string[] = []): string {
   return dashboardBody({
     sites: [], varnish: { enabled: automatic.includes("clp-varnish-cache"), sites: {} }, varnishError: "",
     mainwp: emptyMainwpState() as never, mainwpError: "", domainLink: { signIn: true }, domainLinkError: "",
@@ -564,6 +587,7 @@ interface AdminClient {
   setDefaultActivate: (input: unknown) => Promise<void>;
   findDefault: () => Promise<void>;
   jobFinished: (job: unknown) => Promise<void>;
+  uploadDefault: (input: unknown) => Promise<void>;
   defaultPlugins: () => { slug: string; name: string; activate: boolean; automatic: boolean }[];
 }
 
@@ -597,7 +621,7 @@ function adminScript(
       const attrs: Record<string, string> = {};
       if (match[3]!.includes("data-activate")) attrs["data-activate"] = "";
       if (match[3]!.includes("data-automatic")) attrs["data-automatic"] = "";
-      return Object.assign(node(), { dataset: { slug: match[1]!, name: match[2]! }, attrs });
+      return Object.assign(node(), { dataset: { slug: match[1]!, name: match[2]!, zip: /data-zip="([^"]+)"/.exec(match[3]!)?.[1] }, attrs });
     });
     // Replacing #wp-dashboard innerHTML recreates #wp-default-results empty and hidden.
     results.children = [];
@@ -624,7 +648,7 @@ function adminScript(
   const api = new Function(
     "CLP_BASE", "CLP_ROOT", "document", "call", "busy", "notify", "clearNotice", "repaintView", "followJobProgress", "plural",
     "announce", "focusLost", "followedJobs",
-    `${source}\nreturn { addDefault, removeDefault, setDefaultActivate, findDefault, jobFinished, defaultPlugins };`,
+    `${source}\nreturn { addDefault, removeDefault, setDefaultActivate, findDefault, jobFinished, uploadDefault, defaultPlugins };`,
   )(
     "/addons/wp-tools",
     rootEl,
@@ -757,6 +781,46 @@ test("an older dashboard refresh from jobFinished cannot overwrite a newer defau
   await secondJob;
   expect(admin.domSlugs()).toEqual(["wordpress-seo", "contact-form-7"]);
   expect(admin.api.defaultPlugins().map((plugin) => plugin.slug)).toEqual(["wordpress-seo", "contact-form-7", "woocommerce"]);
+});
+
+test("a zip uploaded on the page becomes a default, or takes the place of the same plugin's", async () => {
+  const old = { slug: "acme-payments", name: "Acme Payments 1.0", activate: false, zip: "a".repeat(32) };
+  const id = "b".repeat(32);
+  let uploaded = { id, slug: "acme-payments", name: "Acme Payments", version: "2.0" };
+  let refuse = false;
+  const posts: any[] = [];
+  const discarded: unknown[] = [];
+  const admin = adminScript(dashboardHtml([yoast, old]), async (path, opts) => {
+    if (path === "/api/plugin-upload") return { ok: true, data: { upload: uploaded } };
+    if (path === "/api/plugin-discard") { discarded.push(JSON.parse(opts!.body!).id); return { ok: true }; }
+    if (path === "/api/dashboard") return { ok: true, data: { html: dashboardHtml(posts[posts.length - 1]) } };
+    if (refuse) throw new Error("another default is being saved");
+    posts.push(JSON.parse(opts!.body!).plugins);
+    return { ok: true, data: { pluginDefaults: { server: posts[posts.length - 1], automatic: [] } } };
+  });
+  const pick = (name = "acme.zip", size = 1024) =>
+    admin.api.uploadDefault({ files: [{ name, size }], value: name, closest: () => ({ classList: { add() {}, remove() {} } }) });
+  const said = () => admin.notifications[admin.notifications.length - 1]?.text;
+
+  await pick("acme.tar.gz");
+  expect(said()).toBe("acme.tar.gz is not a .zip file.");
+  await pick("acme.zip", 32 * 1024 * 1024 + 1);
+  expect(said()).toBe("acme.zip is larger than 32 MB.");
+  expect(posts).toEqual([]);
+
+  await pick();
+  expect(posts).toEqual([[yoast, { slug: "acme-payments", name: "Acme Payments 2.0", zip: id, activate: false }]]);
+  expect(said()).toBe("Acme Payments 1.0 is replaced by Acme Payments 2.0.");
+  expect(discarded).toEqual([]);
+
+  uploaded = { id: "c".repeat(32), slug: "wordpress-seo", name: "Yoast SEO Premium", version: "" };
+  await pick();
+  expect(said()).toBe("Yoast SEO from WordPress.org is already a default plugin. Remove it first to use the zip.");
+  uploaded = { id: "e".repeat(32), slug: "beta-tools", name: "Beta Tools", version: "" };
+  refuse = true;
+  await pick();
+  expect(posts).toHaveLength(1);
+  expect(discarded).toEqual(["c".repeat(32), "e".repeat(32)]);
 });
 
 test("the search says in its list that nothing matched or that WordPress.org failed, and shows each result's icon", async () => {

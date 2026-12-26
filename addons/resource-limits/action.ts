@@ -106,19 +106,19 @@ export const PRESET_CATEGORIES: PoolCategory[] = [
   {
     id: "lite",
     name: "Lite",
-    description: "Most sites, and safe across a whole fleet. Workers run only while requests need them, up to 3 at once per site.",
+    description: "Most sites, and safe across a whole fleet.",
     profile: { ...STOCK_PROFILE, pm: "ondemand", maxChildren: 3, processIdleTimeout: 10, maxRequests: 200, requestTerminateTimeout: 300 },
   },
   {
     id: "standard",
     name: "Standard",
-    description: "Sites with steady parallel traffic. Workers still run on demand, up to 8 at once per site.",
+    description: "Sites with steady parallel traffic.",
     profile: { ...STOCK_PROFILE, pm: "ondemand", maxChildren: 8, processIdleTimeout: 10, maxRequests: 200, requestTerminateTimeout: 300 },
   },
   {
     id: "pro",
     name: "Pro",
-    description: "Peak concurrency. Keeps 1–3 workers warm and allows 12 at once per site, so assign it sparingly.",
+    description: "Peak concurrency. Every site in it keeps workers running, so assign it sparingly.",
     profile: { ...STOCK_PROFILE, pm: "dynamic", maxChildren: 12, startServers: 2, minSpareServers: 1, maxSpareServers: 3, maxRequests: 200, requestTerminateTimeout: 300 },
   },
 ];

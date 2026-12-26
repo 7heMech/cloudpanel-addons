@@ -13,7 +13,7 @@ import { isIP } from "node:net";
 import { failAction } from "../../lib/action";
 import { dnsName, quoteTxt, unquoteTxt } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
-import { type ApiFetch, ProviderError, ProviderHttp } from "../../lib/provider-http";
+import { type ApiFetch, isTransient, ProviderError, ProviderHttp } from "../../lib/provider-http";
 import type {
   DnsProvider, DnsRecord, DnsZone, ProviderCapabilities, ProviderCheckResult, RecordOp, RecordWrite,
 } from "./provider";
@@ -369,7 +369,7 @@ export class PowerDnsProvider implements DnsProvider {
         : [];
       return { active: true, status: "active", accounts, zones, error: null };
     } catch (error) {
-      return { active: false, status: "error", accounts: [], zones: [], error: errorMessage(error) };
+      return { active: false, status: "error", accounts: [], zones: [], error: errorMessage(error), ...(isTransient(error) ? { transient: true as const } : {}) };
     }
   }
 

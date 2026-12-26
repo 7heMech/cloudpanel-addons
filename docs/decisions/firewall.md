@@ -29,16 +29,21 @@ back the database.
 
 ## Dashboard
 
-The page uses `.section-shell` to split Cloudflare only, Cloudflare edge,
-Server access, and Protocols. Server access holds Panel access and the
-Hetzner or netcup card, omitting a provider card when the provider is absent
-and unconfigured; Setup's `#panel-gate-card`, `#hetzner-card` and
-`#netcup-card` links open it. Unconnected Cloudflare edge shows
-a focused first-run connect card. Bulk selection confirms changed-site counts
-and warns when enabling on unproxied sites, while per-site switches apply
-immediately. A site change repaints only the Cloudflare-only card, without
-asking Cloudflare or the providers again. Controls stay disabled until a fresh
-server repaint returns; failed repaints report completion as possibly stale.
+The page uses `.section-shell` to split Sites, Cloudflare edge, Panel access,
+and Protocols. Sites holds everything that decides who reaches the sites: the
+per-site switches, the new-site policy, visitor IPs, and the Hetzner or netcup
+card, omitted when the provider is absent and unconfigured. Port 8443 follows
+Panel access, so that card links to the other tab. Links to
+`#panel-gate-card`, `#hetzner-card` and `#netcup-card` open the tab that holds
+them. What an unavailable Panel access level needs is plain text with its
+button; amber is for something wrong with the level in force. Unconnected
+Cloudflare edge shows a focused first-run connect card. Its zone list puts
+conflicts and zones to review first, then errors, pending and in sync, each by
+name. Bulk selection confirms changed-site counts and warns when enabling on
+unproxied sites, while per-site switches apply immediately. A site change
+repaints only the Cloudflare-only card, without asking Cloudflare or the
+providers again. Controls stay disabled until a fresh server repaint returns;
+failed repaints report completion as possibly stale.
 
 ## New-site policy
 
@@ -153,7 +158,12 @@ expression, enabled state, or parameters drifted from planning. Only active,
 prior, or tracked endpoints are read so rule-only tokens avoid 403 errors.
 `trackedManagedRules` in `cloudflare-edge-status.json` tracks managed rules by
 zone ID independently of reachable zones and clears only after a live read
-proves removal, preserving cleanup across transient outages.
+proves removal, preserving cleanup across transient outages. A run
+tracks the rules it is about to write before it writes any, so one cut short
+leaves none unknown. Rules turned off, paused or moved from DNS
+are noted as `cleanupKeys` before the change takes effect, and tracked on every
+zone the next run reaches until a read settles them. They stay noted while a
+connection cannot be read, as its zones may hold them.
 
 ### Approve-once flow and destructive/conflict guards
 
@@ -168,16 +178,46 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    Root builds a 15-minute review with random token and SHA-256 plan digest
    covering target zone, ruleset, and rule IDs plus live rule states.
    Approving needs every saved connection readable and, where they list zones,
-   at least one zone read, so no zone gets defaults its review did not show; a
-   later change to approved defaults needs one connection. Confirming re-reads Cloudflare, checks config
+   at least one zone read; a later change to approved defaults needs one
+   connection. A review plans for about 900 of Cloudflare's 1,200 calls: reading its
+   zones, reading them again on confirming, and as many again to write them.
+   Rule changes can take more; what does not fit waits as below. That is 75 zones
+   at four reads each, those waiting for a decision first. It says how many are
+   left, and the checks after it read those: they apply safe changes and hold
+   destructive ones and conflicts. Confirming re-reads the same zones, checks config
    hash and digest, applies non-blocked zones, sets `approved:
-   true` with `approvedDigest`, and logs writes. A change that protects a zone
+   true` with `approvedDigest`, and logs writes. When none of those zones can be
+   reached any more it approves nothing. After a change to the defaults, also a
+   saved draft, a zone not compared with them shows as Pending until a check does. A change that protects a zone
    less needs [step-up](security.md#step-up) when it is confirmed.
 3. **Automatic upkeep.** While `approved` and `approvedDigest` match,
    `edge-check`, 15-minute repair, and `newSites` apply safe defaults to new
-   zones and to zones changed in Cloudflare since, without per-site review. A
+   zones and to zones changed in Cloudflare since, without per-site review;
+   `newSites` reads only zones no check has seen. Cloudflare allows 1,200 calls in five minutes
+   for all of a user's tokens, and a zone takes up to four, so a check reads at
+   most 150 zones, new ones first and then those read longest ago, and five at
+   a time, as Cloudflare also allows 200 calls a second from one address. Up to 150,
+   each is read every 15 minutes, and up to 300 every 30; the rest keep their
+   last status, and the page says how many were read earlier. Zones Cloudflare
+   did not answer for and the others take turns, so ones that keep failing never
+   hold up the rest, also when the limit ends a check early, and a refused permission
+   counts as granted only once every zone answered after the refusal. A
    zone not seen before waits while any connection cannot be read, as that one
    may hold a zone of the same name.
+   Zone reads stop when Cloudflare asks to wait, or when its `Ratelimit` headers
+   say less than a quarter of the limit is left, which stays for DNS and other
+   servers. That limit belongs to a connection, so its zones take no place of those of
+   others in a review or check; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
+   No new zone read starts after 90 seconds, so reads that hang end well before
+   the page's four minutes. Listing the zones comes first and is not bounded by it. An operator's review of a single zone may use what is left of
+   the limit; an automatic check may not.
+   Zones not reached keep their last status, and the page shows Cloudflare's
+   wait. Saving or confirming before it ends says until when to wait and writes
+   nothing; the review stays open to confirm later, with its full 15 minutes after
+   the wait, also when it expired up to 15 minutes before, and closes once it has ended.
+   A wait that starts between writes is not a zone's error: the next check
+   applies the safe ones left, and destructive ones have to be confirmed again.
+   A review of a single zone of which nothing was written yet stays open too.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a
@@ -187,18 +227,21 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    while multiple, compound, or competing foreign rules block until resolved in
    Cloudflare. Saved `zoneChoices` resolve before single-candidate fallback so
    outages never switch accounts. Guarded zones raise Setup Action needed and
-   apply only after per-zone confirmation. Editing approved defaults requires a
+   apply only after per-zone confirmation, and stay listed with the error while
+   a timeout, 429 or 5xx keeps Cloudflare from being read. Editing approved defaults requires a
    fleet review; pausing disables enforcement immediately without writes.
 
 ### Token permissions and upgrade migration
 
 `Zone Settings: Edit`, `Config Rules: Edit`, and `Zone WAF: Edit` in
-`lib/cloudflare/tokens.ts` are required on Firewall when active or while
-`trackedManagedRules` awaits cleanup as `pendingRuleCleanup`, and optional on
-DNS. `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs
-to DNS, Redirects, and Manager. The shared Connect Cloudflare dialog lets
-operators combine checkboxes for DNS records, redirect domains, Cloudflare edge
-defaults, Panel access, and the tunnel to the panel.
+`lib/cloudflare/tokens.ts` are required on Firewall once the defaults are
+approved, where active or while `trackedManagedRules` awaits cleanup as
+`pendingRuleCleanup`, and optional before that and on DNS.
+`readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs to DNS,
+Redirects, and Manager. `firewallPermissionScopes` there requires Cloudflare
+Access's and the tunnel's permissions only on the connection each was set up
+with. A token with the edge scope asks for all three whatever the defaults use;
+see [DNS](dns.md) for the shared Connect Cloudflare dialog.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
@@ -237,6 +280,12 @@ means either locked level, `level: "domain"` marks Only through its domain,
 and `on` without a level is Cloudflare Access, as earlier state has it. Any
 level moves to any other after a review. Each level's Nginx write strips the
 other's lines, so the two never coexist.
+
+The card shows the level in force. At Open it adds one more, marked
+Recommended: Cloudflare Access when nothing it needs is missing, else Only
+through its domain, with what choosing it takes. The rest wait in a closed Other
+choices, so ways a server does not use do not read as steps left to do. Until
+the page's request is read, nothing is recommended.
 
 Both locked levels prepend a marked block in `cloudpanel.conf` returning 444
 if `$realip_remote_addr` is not `127.0.0.1`, `::ffff:127.0.0.1` or `::1`, using
@@ -371,7 +420,9 @@ listens on 80 and 443 and proxies to `https://127.0.0.1:8443/`.
   `clientAuth`, never a CA, with `O_EXCL` mode `0600` in root-only
   `/etc/clp-addons/panel-gate/`, uploads it to
   `/zones/{zone}/origin_tls_client_auth/hostnames/certificates`, and binds it
-  to the custom domain alone. Zone-level shared origin pulls are never used.
+  to the custom domain alone. Zone-level shared origin pulls are never used, and
+  a hostname that already presents a certificate the addon did not make is
+  refused.
 - **Custom domain TLS check.** Adds `ssl_client_certificate` and
   `ssl_verify_client on;` tagged `# clp-addons:panel-gate` after `server_name`.
   SNI and Host mismatches return 421; missing SNI hits `default.conf`'s
@@ -460,7 +511,7 @@ clean-up, which finds an application whose id was never saved by its name. If Cl
 hostname is not locked and is refused by port 8443's Host check; Setup flags
 it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
-repair separately checks Cloudflare drift and syncs active user emails into the
+the pass repair queues checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
 for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
 
@@ -488,7 +539,9 @@ deleting a row would change what Open restores.
 `panel-tunnel.ts` sets up a tunnel for CloudPanel's custom domain on a server
 without one. It is a way in, not a level: Only through its domain then detects it
 as it does any tunnel. The card offers nothing when the page came through a tunnel
-or the domain's record already points at one.
+or the domain's record already points at one. The offer sits in Other choices and
+is optional; it says so when the page or the domain's record shows it already
+comes through Cloudflare's proxy. A tunnel that exists stays in view.
 
 - **Straight to 8443.** The remote-managed route goes to `https://localhost:8443`
   with `noTLSVerify`, as that certificate is self-signed and the connection stays on
@@ -593,8 +646,8 @@ put back and what went on stays, `clp-addons-rules-<id>` included. A failed
 undo does not stop the rest. An open firewall stranded beside its Cloudflare
 role triggers a card warning and repair removal.
 
-Repair checks owned firewalls every 15 minutes; anchor repair skips API calls
-when the parsed IP-list hash matches `hetzner.json`. Disabling Firewall leaves
+Repair's queued pass checks owned firewalls every 15 minutes; anchor repair
+queues it only when the parsed IP-list hash differs from `hetzner.json`. Disabling Firewall leaves
 Hetzner firewalls intact so ports are not unexpectedly closed or opened, except
 that 8443 follows Panel access going to Open.
 
@@ -636,10 +689,31 @@ attached is unknown.
 
 `hetzner.json` caches switch state and `seenAt` under the Hetzner lock for
 offline `hetznerSetupState`. Setup marks `hetzner-firewall` and
-`netcup-firewall` `hostSpecific` and raises Action needed when `seenAt` is over
+`netcup-firewall` `hostSpecific`, lists them as not applying until
+`usesCloudflare` finds a saved Cloudflare connection or a Cloudflare-only site,
+and raises Action needed when `seenAt` is over
 one hour old, representing four missed 15-minute repairs.
 
 ## Provider firewalls
+
+Repair and the anchor watcher hold the operation lock, which addon toggles,
+template changes, and Panel access wait for, so neither asks a provider
+anything. They keep the vhosts, ufw, and the tunnel themselves, then queue
+`provider-sync` with `queueAddonPass` when Cloudflare Access, the edge
+defaults, Hetzner, or netcup is in use. `syncProviders` runs those four in that
+order outside the operation lock, each with its own. It reads Cloudflare before
+taking Panel access's lock and drops the answer if the level changed meanwhile;
+only deleting Access's leftovers holds that lock while Cloudflare answers. That
+waits while the vhost still asks for the certificate, starts only once
+Cloudflare has answered a call made before the lock, which is also when the
+connection to use is chosen, and stops at the first call without a reply. Hetzner and netcup are read without Panel access's lock;
+only when port 8443 is out of line does the pass release the provider's lock,
+take Panel access's and then the provider's, and read both again, so the level
+cannot change until 8443 follows it. Disabling Firewall stops the pass before
+it opens anything, while holding both provider locks: a pass cut off between a
+request to close 8443 and its end could close it after it was opened again, and
+one cut off while signing in at netcup could lose the new sign-in. A watcher that finds the pass running leaves the list to the
+next repair.
 
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review
@@ -647,6 +721,11 @@ safeguards, card views, and Setup state. Each provider maps firewalls to a
 `Guard` evaluated first-match-wins over port subranges, source-port ranges
 where client connections span 1024 to 65535 and port 0 matches nothing, and
 address intervals, erring safe on unreadable rules.
+
+The page never waits for either. With a saved credential, `list` returns only
+the switch as last seen, and the browser reads the card through the `hetzner`
+or `netcup` action, reusing the answer for a minute until a change to a
+provider, Panel access, or the protocols.
 
 ### Port 8443 at the provider
 
@@ -678,7 +757,7 @@ provider, both ways, so a provider never closes 8443 at Open or opens it at a
 locked level; closing needs no review because the panel already drops every
 non-loopback connection to 8443. A provider failure leaves the Panel access
 change in place: its notice says so, the card lists the difference, and
-repair, which runs Panel access before the providers, retries. Repair follows
+repair's queued pass, which runs Panel access before the providers, retries. It follows
 Panel access even when Cloudflare's list cannot be read, leaving only the Cloudflare
 role's rules. Following refuses, shown on the card and in repair, when it would
 close any other watched port or HTTP/3, take `clp-addons-rules-<id>` off while
@@ -748,7 +827,9 @@ and removing it only once netcup confirms no addon policy remains attached.
 Chrony and ntpd are left untouched with a review note.
 
 Without labels, owned policies match by name plus description prefix
-`Managed by clp-addons`, storing list mtime as `; Cloudflare's list of <time>`.
+`Managed by clp-addons`, storing list mtime as `, Cloudflare list of <time>`. netcup
+refuses a description with HTML's special characters, an apostrophe included, so
+none the addon writes there has one.
 A policy claiming a newer list is kept only if every rule matches the role's
 ports, falls inside this server's Cloudflare ranges, includes both families and
 ICMP and ICMPv6, and allows UDP exclusively from all six pinned NTP addresses;

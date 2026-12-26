@@ -63,3 +63,29 @@ test("MySQL sizing keeps progress visible until the reply and explains that a re
     ]);
   }
 });
+
+test("bulk assign counts a site that drifted from the chosen category as one that changes", async () => {
+  const source = readFileSync(join(import.meta.dir, "../addons/resource-limits/app/views.client.js"), "utf8");
+  const run = async (rows: Record<string, string>[]) => {
+    const notes: string[] = [], details: string[][] = [], sent: string[][] = [];
+    const picker = { value: "lite", selectedIndex: 0, options: [{ textContent: "Lite" }] };
+    const stubs = `send = async (_path, body) => { sent.push(body.domains); return true; };`;
+    await new Function("selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
+      `function paintFleetSelection() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
+      () => rows.map((dataset) => ({ dataset })), sent,
+      (message: string) => notes.push(message),
+      async (options: { details: string[] }) => { details.push(options.details); return true; },
+      (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`,
+      { getElementById: () => picker, querySelector: () => null, querySelectorAll: () => [] },
+      { addEventListener() {} },
+    );
+    return { notes, details, sent };
+  };
+  const drifted = { domain: "a.example.com", categoryId: "lite", drifted: "true" };
+  const there = { domain: "b.example.com", categoryId: "lite", drifted: "false" };
+  expect((await run([there])).notes).toEqual(["Those sites are already there; nothing to change."]);
+  const one = await run([drifted]);
+  expect(one.notes).toEqual([]);
+  expect(one.sent).toEqual([["a.example.com"]]);
+  expect((await run([drifted, there])).details[0]![0]).toBe("1 of the 2 selected sites change; the rest are already there.");
+});

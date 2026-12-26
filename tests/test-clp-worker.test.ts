@@ -155,6 +155,8 @@ describe("/releases", () => {
     expect(await (await call("/releases/v2.2.0/clp-addons-linux-x64")).text()).toBe("binary");
     expect(calls.filter((c) => c.url.startsWith(GITHUB)).map((c) => c.url)).toEqual([`${GITHUB}/v2.2.0/clp-addons-linux-x64`]);
     expect(cache.store.has("https://clp.7he.dev/releases/v2.2.0/clp-addons-linux-x64")).toBe(true);
+    expect((await call("/releases/v2.2.0/clp-addons-linux-arm64.gz")).status).toBe(200);
+    expect((await call("/releases/v2.2.0/cloudpanel.json.gz")).status).toBe(404);
     const head = await call("/releases/v2.2.0/clp-addons-linux-x64", { method: "HEAD" });
     expect(head.status).toBe(200);
     expect((await call("/releases/v2.2.0/SHA256SUMS", { method: "POST" })).status).toBe(405);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   createJobDir, createJobLog, diagnostic, failJob, JobFailure, jobCommonFields, jobDir, jobGet, jobSet,
   jobTimestamp, JOB_ID_RE, listJobIds, newJobId, pruneJobs, queueAddonPass, queueJob, readJobLog,
-  recordJobFailure, setJobStep, startJobTranscript, startJobUnit,
+  MAX_JOB_LOG_BYTES, recordJobFailure, setJobStep, startJobTranscript, startJobUnit,
 } from "../lib/job-store";
 import { stdio } from "../lib/stdio";
 
@@ -119,7 +119,17 @@ describe("the shared job record", () => {
     withJobsDir((jobsDir) => {
       const dir = createJobDir(jobsDir, "20260911T160031Z-35e759");
       writeFileSync(join(dir, "log"), `${"x".repeat(1024 * 1024)}\nwanted`);
-      expect(readJobLog(dir, 1)).toBe("wanted");
+      expect(readJobLog(dir)).toBe("wanted");
+    });
+  });
+
+  it("shows what a progress display printed last, however long it printed no newline", () => {
+    withJobsDir((jobsDir) => {
+      const dir = createJobDir(jobsDir, "20260911T160031Z-35e759");
+      writeFileSync(join(dir, "log"), `start\r\nstep 1\rstep 2\r\n${"10%\r".repeat(1024 * 1024)}99%\r`);
+      expect(readJobLog(dir)).toBe("99%");
+      writeFileSync(join(dir, "log"), "start\r\nstep 1\rstep 2\r\n10%\r99%");
+      expect(readJobLog(dir)).toBe("start\nstep 2\n99%");
     });
   });
 });
@@ -221,6 +231,11 @@ describe("starting transient job units", () => {
       expect(capturedArgs).toContain("--property=IOSchedulingClass=best-effort");
       expect(capturedArgs).toContain("--property=IOSchedulingPriority=7");
       expect(capturedArgs).toContain("--property=OOMScoreAdjust=500");
+      expect(capturedArgs.slice(capturedArgs.indexOf("--") + 1)[0]).toBe("/usr/local/bin/clp-addons");
+      startJobUnit({ addon: "instatic", id: "20260911T160031Z-35e759", description: "test job", actionBinary: "/usr/local/bin/clp-addons", turnLock: "/run/turn.lock" });
+      expect(capturedArgs.slice(capturedArgs.indexOf("--") + 1)).toEqual([
+        "/usr/bin/flock", "--close", "/run/turn.lock", "/usr/local/bin/clp-addons", "action", "instatic", "run", "--job", "20260911T160031Z-35e759",
+      ]);
     } finally {
       Bun.spawnSync = origSpawnSync;
     }
@@ -291,6 +306,42 @@ describe("what a runner writes", () => {
       expect(readFileSync(log, "utf8")).toBe("[stager] copying files\n");
       expect(jobGet(dir, "step")).toBe("copying files");
       expect(written).toEqual(["after\n"]);
+    });
+  });
+
+  it("keeps the newest output of a job that prints without end, in whole lines", () => {
+    withJobsDir((jobsDir) => {
+      const log = createJobLog(createJobDir(jobsDir, "20260911T160031Z-35e759"));
+      const transcript = startJobTranscript(log);
+      const lines = 700_000;
+      try {
+        for (let from = 0; from < lines; from += 5_000) {
+          diagnostic(Array.from({ length: 5_000 }, (_, i) => `✓ line ${from + i}\n`).join(""));
+          expect(statSync(log).size).toBeLessThanOrEqual(MAX_JOB_LOG_BYTES);
+        }
+        const kept = readFileSync(log, "utf8").trimEnd().split("\n");
+        expect(kept.shift()).toContain("earlier output was removed");
+        expect(kept.length).toBeGreaterThan(200_000);
+        expect(kept).toEqual(Array.from({ length: kept.length }, (_, i) => `✓ line ${lines - kept.length + i}`));
+
+        // A write that alone is over the half leaves nothing older before its own end.
+        const large = Array.from({ length: 200_000 }, (_, i) => `new line ${String(i).padStart(20, "0")}\n`);
+        diagnostic(large.join(""));
+        const newest = readFileSync(log, "utf8").split("\n").slice(1, -1);
+        expect(newest).toEqual(large.slice(-newest.length).map((line) => line.trimEnd()));
+        // One a little under it is joined to whole older lines only.
+        diagnostic(`${"x".repeat(MAX_JOB_LOG_BYTES / 2 - 40)}\n`);
+        expect(readFileSync(log, "utf8").split("\n")[1]).toMatch(/^(new line \d{20}|x+)$/);
+
+        // One write larger than the whole log, without a line break to cut at.
+        diagnostic("✓".repeat(MAX_JOB_LOG_BYTES));
+        const text = readFileSync(log, "utf8");
+        expect(statSync(log).size).toBeLessThanOrEqual(MAX_JOB_LOG_BYTES);
+        expect(text.endsWith("✓✓✓")).toBe(true);
+        expect(text).not.toContain("\ufffd");
+      } finally {
+        transcript.stop();
+      }
     });
   });
 

@@ -81,3 +81,6 @@ jobs:
 
       - name: Smoke check the compiled binary
         run: bun run smoke:binary
+
+      - name: Check sizes against their limits
+        run: bun run sizes

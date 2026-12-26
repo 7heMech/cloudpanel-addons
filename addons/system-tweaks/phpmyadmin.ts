@@ -16,7 +16,7 @@ import { ROOT_UID, nginxLayout } from "../../lib/paths";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { COMMAND_MS, REAL_IP_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow, unknown, type Status } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 // The /addons/ proxy's baseline in cli/inject.ts leaves this block out with withoutPhpMyAdminRules.
@@ -89,6 +89,8 @@ export interface PhpMyAdminStatus {
   active: boolean;
   /** Why the vhost could not be read or changed. */
   problem: string;
+  /** Not in force, but some of it is still on the server. */
+  leftover?: true;
 }
 
 function target(options: PhpMyAdminOptions) {
@@ -115,7 +117,8 @@ export function phpMyAdminStatus(options: PhpMyAdminOptions = {}): PhpMyAdminSta
     const { content } = trustedVhost(vhost, uid, groupWritable);
     const wanted = withPhpMyAdminRules(content);
     if (wanted === null) return { active: false, problem: NO_ANCHOR };
-    return { active: wanted === content, problem: "" };
+    const active = wanted === content;
+    return { active, problem: "", ...(!active && content.includes("# clp-addons:phpmyadmin:") && { leftover: true as const }) };
   } catch (error) {
     return { active: false, problem: errorMessage(error) };
   }
@@ -145,11 +148,12 @@ export function applyPhpMyAdmin(enabled: boolean, options: PhpMyAdminOptions = {
 
 type PhpMyAdminState = PhpMyAdminStatus & { enabled: boolean };
 
-function phpMyAdminLine(state: PhpMyAdminState): string {
-  if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  if (state.active) return `${badge("On", "ok")} <span>phpMyAdmin restrictions are active.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>phpMyAdmin restrictions are off.</span>`;
+function phpMyAdminLine(state: PhpMyAdminState): Status {
+  if (state.problem === NO_ANCHOR) {
+    return { text: `${badge(state.enabled ? "Not applied" : "Unavailable", "warn")} <span>The panel's Nginx file is not laid out as clp-addons expects, so it is left alone.</span>`, why: state.problem };
+  }
+  if (state.problem) return unknown(state.problem);
+  return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
 /** Keep basic auth outside phpMyAdmin and hide its example, setup and version files. */
@@ -175,10 +179,7 @@ export const PHPMYADMIN_TWEAK = tweak<{ protectPhpMyAdmin: boolean }, { phpMyAdm
   row: ({ phpMyAdmin }, locked) => switchRow("set-phpmyadmin", {
     key: "protectPhpMyAdmin",
     title: "Lock down phpMyAdmin",
-    description: [
-      "Hardens phpMyAdmin access rules and hides unused phpMyAdmin files.",
-      "Signing in to phpMyAdmin from a site's Databases page works as before.",
-    ],
+    description: "Stops crafted phpMyAdmin addresses from getting around the panel's basic auth, and hides phpMyAdmin files nobody needs.",
     checked: phpMyAdmin.enabled,
     extra: statusLine(phpMyAdminLine(phpMyAdmin)),
   }, locked),

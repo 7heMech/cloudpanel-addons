@@ -16,13 +16,14 @@ import {
   discoverCloudflareApi, INACTIVE_ZONES, indexActiveZones, readTokenAccess, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey,
   type CloudflareConnection, type CloudflareConnectionReport, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
+import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import { errorMessage } from "../../lib/errors";
 import { type ApiFetch, ProviderError, redact } from "../../lib/provider-http";
 import type { Policy, Redirect } from "./model";
 import {
   describeRedirect, foundRedirect, isOurRedirectRef, PLACEHOLDER, REDIRECT_PHASE, redirectAction, redirectHosts,
-  redirectRuleState, standInHosts, wantedRedirectRule, type FoundRedirect,
+  losesTargetQuery, redirectRuleState, standInHosts, wantedRedirectRule, type FoundRedirect,
 } from "./rules";
 import type { StandIns } from "./stand-in";
 
@@ -304,7 +305,7 @@ export class RedirectsRun {
       if (!api || !token) return { ...base, error: "No token is saved for this connection" };
       const checked = await discoverCloudflareApi(api, readTokens, [token]);
       if (checked.verified) this.verified.set(connection.id, checked.verified);
-      if (!checked.active) return { ...base, status: checked.status, error: checked.error };
+      if (!checked.active) return { ...base, status: checked.status, error: checked.error, ...(checked.transient ? { transient: true } : {}) };
       return {
         ...base,
         active: true,
@@ -408,7 +409,7 @@ export class RedirectsRun {
     this.zones.set(key, state);
     try {
       const [records, ruleset] = await Promise.all([
-        state.records ?? api.records(ref.zone.id),
+        state.records ?? api.records(ref.zone.id, PERMISSIONS.dns.label),
         state.rulesetLoaded ? Promise.resolve(state.ruleset) : api.entrypoint(ref.zone.id, REDIRECT_PHASE),
       ]);
       state.records = records;
@@ -736,6 +737,7 @@ export class RedirectsRun {
         const before = [
           action ? describeRedirect(action) : found.rule.expression,
           / and not starts_with\(http\.request\.uri\.path, "\/\.well-known\/acme-challenge\/"\)\s*$/.test(found.rule.expression) && "except Let's Encrypt checks",
+          losesTargetQuery(found.rule) && "loses the target's own query",
           !found.rule.enabled && "disabled",
           !isOurRedirectRef(found.rule.ref, redirect.source) && "another tool's rule, taken over in place",
         ].filter(Boolean).join(" · ");
@@ -888,13 +890,14 @@ export class RedirectsRun {
     state.ruleset = updated;
     state.rulesetLoaded = true;
     const action = found.state === "update" ? redirectAction(found.rule) : null;
+    const lost = found.state === "update" && losesTargetQuery(found.rule) ? " · loses the target's own query" : "";
     this.logged(
       [redirect.source],
       state.ref.zone.name,
       found.state,
       "Cloudflare redirect rule",
       `${hosts.join(" and ")}: ${describeRedirect(redirect)}`,
-      action ? describeRedirect(action) : undefined,
+      action ? `${describeRedirect(action)}${lost}` : undefined,
     );
   }
 
@@ -1137,18 +1140,20 @@ export class RedirectsRun {
     }
   }
 
-  /** Whole-host redirect rules in every Cloudflare zone the connections reach, each zone read through its first connection. */
+  /** Whole-host redirect rules in every Cloudflare zone the connections reach, each zone read through the first connection that may. */
   async findRedirects(): Promise<{ redirects: FoundRedirect[]; notes: string[] }> {
-    const zones = new Map<string, ZoneRef>();
+    const zones = new Map<string, ZoneRef[]>();
     for (const ref of this.zoneRefs) {
-      if (!INACTIVE_ZONES.has(ref.zone.status) && !zones.has(ref.zone.id)) zones.set(ref.zone.id, ref);
+      if (!INACTIVE_ZONES.has(ref.zone.status)) zones.set(ref.zone.id, [...zones.get(ref.zone.id) ?? [], ref]);
     }
-    const read = await Promise.all([...zones.values()].map(async (ref): Promise<{ ref: ZoneRef; rules: CfRuleset["rules"] } | { ref: ZoneRef; error: string }> => {
-      try {
-        return { ref, rules: (await this.apis.get(ref.connectionId)!.entrypoint(ref.zone.id, REDIRECT_PHASE))?.rules ?? [] };
-      } catch (error) {
-        return { ref, error: errorMessage(error) };
+    const read = await Promise.all([...zones.values()].map(async (refs): Promise<{ ref: ZoneRef; rules: CfRuleset["rules"] } | { ref: ZoneRef; error: string }> => {
+      let first = "";
+      for (const ref of refs) {
+        try {
+          return { ref, rules: (await this.apis.get(ref.connectionId)!.entrypoint(ref.zone.id, REDIRECT_PHASE))?.rules ?? [] };
+        } catch (error) { first ||= errorMessage(error); }
       }
+      return { ref: refs[0]!, error: first };
     }));
     const redirects = new Map<string, FoundRedirect>();
     const failed = new Map<string, string[]>();

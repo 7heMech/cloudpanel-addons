@@ -250,6 +250,14 @@ test("routing a site binds every login, relays by sender, closes loopback, and i
   expect(file(b, "local-senders")).toBe("root *\npostfix *\nclp *\nexample example @example.com @www.example.com\n" +
     "shop shop @shop.test noreply@shop.test\napp app @app.test\n");
   expect(file(b, "login-fallback")).toBe("/^(.+)$/ $1\n");
+  // SMTP says nothing of who is sending, so it may not name a sender that is relayed. The logins are
+  // in a hash table, which Postfix also finds `example+anything` in.
+  const refusal = "REJECT this server sends for that address only from its own site";
+  expect(b.settings.get("smtpd_sender_restrictions"))
+    .toBe(`check_sender_access regexp:${join(b.postfixDir, "clp-addons-smtp-senders")}, check_sender_access hash:${join(b.postfixDir, "clp-addons-smtp-logins")}`);
+  expect(file(b, "smtp-senders")).toBe(`/@app\\.test$/ ${refusal}\n/@example\\.com$/ ${refusal}\n/@www\\.example\\.com$/ ${refusal}\n`);
+  expect(file(b, "smtp-logins")).toBe(`example@cp-stg ${refusal}\napp@cp-stg ${refusal}\n`);
+  expect(b.commands).toContain(`postmap hash:${join(b.postfixDir, "clp-addons-smtp-logins")}`);
 
   for (const sapi of ["8.2/fpm", "8.2/cli", "8.3/cli"]) {
     expect(readFileSync(join(b.phpRoot, sapi, "conf.d", "99-clp-addons-smtp.ini"), "utf8")).toContain("sendmail_path = /usr/local/bin/clp-addons smtp-submit -t -i");
@@ -425,7 +433,11 @@ test("a site created onto another profile's domain is blocked, and nothing else 
     .toMatchObject({ profileId: null, sender: null, blocked: "www.example.com sends as news.test through Postmark" });
   const html = dashboardContent(await act(b, "list") as SmtpState);
   expect(html).toContain("Blocked: www.example.com sends as news.test through Postmark");
-  expect(html).toContain("example · PHP 8.2 · also sends as news.test");
+  expect(html).toContain("example · PHP 8.2</span>");
+  expect(html).toContain("Also sends as news.test</span>");
+  // What to fix sits under the Mail choice it undoes, and a click on that heading puts it first.
+  expect(html).toMatch(/<\/select><span class="hint smtp-problem">Blocked: /);
+  expect(html).toContain('data-sort-mail="0 Don&#x27;t handle"');
   expect(file(b, "local-senders")).toContain("\nnews news\n");
   expect(JSON.parse(readFileSync(join(b.ruleDir, "2004.json"), "utf8"))).toEqual({ version: 1, site: "news.test", sender: null, allowed: [] });
 
@@ -496,6 +508,17 @@ test("new sites join the default profile, and stopping all routing restores Post
   expect(existsSync(join(b.dir, "original.json"))).toBe(false);
 });
 
+test("the operator's own sender restrictions follow ours, and come back when routing stops", async () => {
+  const b = box(SITES);
+  b.settings.set("smtpd_sender_restrictions", "permit_mynetworks, reject_unknown_sender_domain");
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
+  expect(b.settings.get("smtpd_sender_restrictions")).toStartWith("check_sender_access regexp:");
+  expect(b.settings.get("smtpd_sender_restrictions")).toEndWith("clp-addons-smtp-logins, permit_mynetworks, reject_unknown_sender_domain");
+  await act(b, "assign", { domains: ["shop.test"], profileId: null });
+  expect(b.settings.get("smtpd_sender_restrictions")).toBe("permit_mynetworks, reject_unknown_sender_domain");
+});
+
 test("a sendmail the operator already put on the default PATH is left alone", async () => {
   const b = box(SITES);
   writeFileSync(b.sendmailLink, "#!/bin/sh\n");
@@ -515,7 +538,7 @@ test("the test mail goes through the site's own path and reports what the rewrit
     replyTo: "orders@example.com", recipient: "me@inbox.test", delivery: null });
   expect(file(b, "transports")).toBe("/^noreply@example\\.com$/ discard:\n/@example\\.com$/ discard:\n/@www\\.example\\.com$/ discard:\n");
   const html = dashboardContent(await act(b, "list") as SmtpState);
-  expect(html).toContain('<span class="hint">Discarded</span>');
+  expect(html.match(/<tr data-domain="www\.example\.com"[\s\S]*?<\/tr>/)![0]).toContain('<td data-label="From" class="wide-cell"></td>');
   expect(html).not.toContain("noreply@<wbr>example.com");
 
   // Plain sendmail keeps the From the app wrote; only the envelope is the profile's.
@@ -609,6 +632,19 @@ test("a site whose pool sets its own sendmail_path is flagged, and only relayed 
   expect(tests).toEqual([["www.example.com", true], ["shop.test", false], ["app.test", true]]);
 });
 
+test("a site's From names what the app decides in words", async () => {
+  const state = await act(box(SITES), "list") as SmtpState;
+  const shown = (sender: string) => {
+    const html = dashboardContent({ ...state, sites: [{ ...state.sites[0]!, profileId: "postmark", sender }] });
+    return html.match(/class="wide-cell">(.*?)<\/td>/)![1];
+  };
+  expect(shown("{from.local}@example.com")).toBe("Any name at example.com");
+  expect(shown("{from.local}@{from.domain}")).toBe("Any name at its own domains");
+  expect(shown("noreply@{from.domain}")).toBe("noreply at its own domains");
+  expect(shown("noreply@example.com")).toBe("noreply@<wbr>example.com");
+  expect(shown("{from.local}-shop@example.com")).toBe('<span class="mono">{from.local}-shop@<wbr>example.com</span>');
+});
+
 test("Don't send is the one discard choice: built in, and not a profile to edit", async () => {
   const b = box(SITES);
   await expect(act(b, "save-profile", { name: "Staging", relay: null })).rejects.toThrow("needs an SMTP server");
@@ -631,6 +667,14 @@ test("with no sites and no default the page is the setup checklist alone, which 
   expect(empty).toContain('id="smtp-profile-dialog"');
   expect(empty.match(/id="smtp-default"/g)).toHaveLength(1);
   expect(empty).toContain('<option value="dont-send"');
+  // With no sites there is no Mail column or Profiles tab to point at.
+  expect(empty).toContain("Choose where new sites' mail goes");
+  expect(empty).not.toContain("Mail column");
+  const lone = box([]);
+  await act(lone, "set-default", { profileId: "dont-send" });
+  const discarding = dashboardContent(await act(lone, "list") as SmtpState);
+  expect(discarding).toContain("Pick it under Profiles.");
+  expect(discarding).not.toContain("Mail column");
   // Sites can be discarded before any relay exists, so they bring the tabs.
   const fresh = dashboardContent(await act(box(SITES), "list") as SmtpState);
   expect(fresh).toContain("Set up SMTP Relay");

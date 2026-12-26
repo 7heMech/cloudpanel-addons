@@ -1155,6 +1155,9 @@ export function writeSync<T extends SeenState>(file: string, rootUid: number, ch
   writeState(file, { ...readSync<T>(file, rootUid), ...change }, rootUid);
 }
 
+/** A provider with a saved credential, before it is asked: `web` is the sites switch as last seen. */
+export interface CloudPendingView { state: "pending"; web: boolean }
+
 export interface CloudSetupState { cloud: boolean; token: boolean; seen: { web?: boolean }; seenAt: number | null }
 
 /** The firmware's vendor, which names the provider on its virtual servers; "" when it does not say. */

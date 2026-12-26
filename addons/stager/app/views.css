@@ -6,7 +6,9 @@
 .secret .kv dd { font-family: var(--mono); font-size: 14px; }
 .credential-fields { border-top: 1px solid var(--border); padding-top: 25px; margin-top: 25px; }
 .credential-fields h2 { margin: 0 0 20px; }
-.danger-note { border-left: 3px solid var(--bad); padding-left: 14px; }
+.hint.clone-mail { margin-top: 16px; }
+.promote-effects dd { font-size: 14px; }
+.promote-effects .mono { white-space: nowrap; }
 .job-arrow { margin: 0; }
 .job-step { margin-top: 8px; }
 .job-step:empty { display: none; }
@@ -16,5 +18,5 @@
 
 @media (max-width: 940px) {
   .fleet-table.stager-jobs td:is(.state-cell, .started-cell) { flex: 0 1 auto; align-self: center; }
-  .fleet-table.stager-jobs td:is(.state-cell, .started-cell)::before { display: inline; margin: 0 6px 0 0; }
+  .fleet-table.stager-jobs td:is(.wide-cell, .state-cell, .started-cell)::before { display: inline; margin: 0 6px 0 0; }
 }

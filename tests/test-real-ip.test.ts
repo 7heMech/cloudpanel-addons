@@ -41,7 +41,7 @@ test("real-IP protection accepts root-owned panel config and preserves both inst
   const panel = statSync(b.panelConf);
   expect(realIpStatus(b.options)).toEqual({ trustsAnyAddress: true, problem: "" });
   expect(applyRealIp(true, b.options)).toBe(true);
-  expect(realIpStatus(b.options)).toEqual({ trustsAnyAddress: false, problem: "" });
+  expect(realIpStatus(b.options)).toEqual({ trustsAnyAddress: false, problem: "", leftover: true });
   expect(b.nginx.commands).toEqual([
     "nginx -t", "systemctl reload nginx", `nginx -t -c ${b.panelConf}`, "systemctl reload clp-nginx",
   ]);

@@ -19,6 +19,10 @@ export const DNS_VERBS = {
   "set-panel-host": { web: "admin" },
   "remove-records": { web: "admin" },
   "forget-records": { web: "admin" },
+  "undo-takeover": { web: "admin" },
+  "dismiss-takeover": { web: "admin" },
+  "leave-unmanaged": { web: "admin" },
+  "keep-published": { web: "admin" },
   "add-domain": { web: "admin" },
   "remove-domain": { web: "admin" },
   // Called from the page a new site lands on and from its SSL/TLS page, by

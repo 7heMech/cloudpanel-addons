@@ -1,4 +1,3 @@
-import { CLIPBOARD } from "../../../lib/clipboard";
 import { esc } from "../../../lib/app-http";
 import {
   createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
@@ -7,6 +6,7 @@ import {
 import { mountPath } from "../../../lib/mount";
 import type { SanitizedSite } from "../../../lib/gateway-protocol";
 
+import { commandBlock } from "../../../lib/notices";
 import { OPEN_JS } from "../../../lib/root-shell";
 import FLEET_JS from "./fleet.client.js" with { type: "text" };
 import FLEET_STYLE from "./fleet.css" with { type: "text" };
@@ -19,10 +19,10 @@ const BASE = mountPath("terminal");
 
 /** Versioned, so the year-long cache on them is safe across an upgrade. */
 export const XTERM_ASSETS = {
-  "xterm-6.0.0/xterm.js": "text/javascript; charset=utf-8",
+  "xterm-6.0.0-mjs/xterm.js": "text/javascript; charset=utf-8",
   "xterm-6.0.0/xterm.css": "text/css; charset=utf-8",
   "addon-fit-0.11.0/addon-fit.js": "text/javascript; charset=utf-8",
-  "addon-webgl-0.19.0/addon-webgl.js": "text/javascript; charset=utf-8",
+  "addon-webgl-0.19.0-mjs/addon-webgl.js": "text/javascript; charset=utf-8",
 } as const;
 
 export const { layout } = createAddonChrome({
@@ -58,15 +58,14 @@ function rootButton(root: RootAccess, user: string): string {
       <button class="btn" type="button" onclick="clpOpenTerminal(CLP_BASE, '', event.shiftKey)">Root terminal</button>`;
   }
   return `
-      <button class="btn" type="button" onclick="CLP_ROOT.getElementById('root-allow-dialog').showModal()">Root terminal</button>
-      <dialog id="root-allow-dialog" aria-labelledby="root-allow-title">
+      <button class="btn" type="button" onclick="const dialog = CLP_ROOT.getElementById('root-allow-dialog'); dialog.showModal(); dialog.querySelector('.copy-button').focus()">Root terminal</button>
+      <dialog id="root-allow-dialog" aria-labelledby="root-allow-title" aria-describedby="root-allow-steps">
         <div class="dialog-header"><h2 id="root-allow-title">Ask root for access</h2></div>
-        <p>Root runs this on the server:</p>
-        <div class="copy-block">
-          <pre id="root-allow-command">clp-addons terminal root allow ${esc(user)}</pre>
-          <button class="btn copy-button" type="button" onclick="copyText('root-allow-command', 'Command')" title="Copy command" aria-label="Copy command">${CLIPBOARD}</button>
+        <div id="root-allow-steps">
+          <p>Turn on 2FA for your account first, under <a href="/security">Account → Security</a>.</p>
+          <p>Then root runs this on the server:</p>
         </div>
-        <p class="hint">Turn on 2FA for your account first, under <a href="/security">Account → Security</a>.</p>
+        ${commandBlock(`clp-addons terminal root allow ${user}`)}
         <form method="dialog" class="actions dialog-actions">
           <button class="btn" type="submit">Close</button>
         </form>
@@ -153,7 +152,7 @@ export function popupPage(domain: string | null): string {
 </div>
 <div class="term-keys" aria-label="Extra keys">${keys}</div>`;
   const assets = Object.keys(XTERM_ASSETS).map((path) => `${BASE}/assets/${path}`);
-  return renderToolWindow(`${domain ?? "root"} — Terminal`, content, {
+  return renderToolWindow(domain === null ? "Root terminal" : `${domain} terminal`, content, {
     base: BASE,
     css: domain === null ? POPUP_STYLE + SECOND_FACTOR_STYLE : POPUP_STYLE,
     script: domain === null ? `${SECOND_FACTOR_JS}\n${POPUP_JS}` : POPUP_JS,

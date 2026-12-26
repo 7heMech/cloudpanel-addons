@@ -4,20 +4,22 @@ import { hasSite, readPanelSiteDomains, withPanelDb } from "../../lib/panel-db";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, copyFileSync, cpSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, constants, openSync,
-  readFileSync, readSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync,
+  chmodSync, closeSync, constants, copyFileSync, cpSync, existsSync, fchmodSync, fstatSync, lstatSync, mkdirSync,
+  mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync,
+  statSync, writeFileSync, writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { basename, dirname, join } from "node:path";
 import {
-  at, copyFileAt, copyFileNoFollow, copyTreeNoFollow, mkdirNoFollow, openFileNoFollow, readFileNoFollow, removeNoFollow, withDirNoFollow,
+  at, copyFileAt, copyFileNoFollow, copyTreeNoFollow, mkdirNoFollow, openFileNoFollow, readFileNoFollow, removeNoFollow, withDirNoFollow, type CopiedFiles,
 } from "../../lib/no-follow";
 import {
   ActionCommandFailure, ActionFailure, emitActionOk, failAction, parseActionFlags, parseDelegatedFlags,
   reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { commandFailure, runCommand } from "../../lib/command";
+import { diskShortage, diskUse } from "../../lib/disk-space";
 import { normalizeIdentityHostname, validateDomain } from "../../lib/panel-identity";
 import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../../lib/site-user";
 import { isDirectory as isDir, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
@@ -25,8 +27,8 @@ import { validateFlag, validatePort, validateTag } from "../../lib/validate";
 import { tryAcquireFileLockSync, withFileLock } from "../../lib/file-lock";
 import { unitActive } from "../../lib/systemd";
 import {
-  diagnostic, emitJob, forwardCommandOutput, jobCommonFields, jobGet, jobSet, jobTimestamp,
-  jobViews, markJobDone, markJobRunning, pruneJobs, queueJob, recordJobFailure, requireJobDir,
+  diagnostic, emitJob, forwardCommandOutput, jobCommonFields, jobDir, jobGet, jobIsLive, jobSet, jobTimestamp,
+  jobViews, listJobIds, markJobDone, markJobRunning, pruneJobs, queueJob, recordJobFailure, requireJobDir,
   runStdoutAsDiagnostic, setJobStep, startJobTranscript, validateJobId as validJobId, watchJob,
   type JobTranscript, type PruneJobsResult,
 } from "../../lib/job-store";
@@ -55,7 +57,9 @@ export interface InstaticJobView {
   /** Absent on records written before it was kept. */
   certificate?: "issued" | "failed" | "none";
   /** Records written before updates were jobs are creations. */
-  kind: "create" | "update";
+  kind: InstaticJobKind;
+  /** Where a finished snapshot or deletion put its archive. */
+  archive?: string;
   /** The version an update started from. */
   fromTag?: string;
   state: "queued" | "running" | "done" | "failed" | "unknown";
@@ -147,6 +151,28 @@ function certificateOf(dir: string): Pick<InstaticJobView, "certificate"> {
   return value === "issued" || value === "failed" || value === "none" ? { certificate: value } : {};
 }
 
+const JOB_KINDS = { create: "the creation", update: "an update", snapshot: "a snapshot", delete: "the deletion" } as const;
+type InstaticJobKind = keyof typeof JOB_KINDS;
+
+/** Creations are recorded without a kind. */
+function jobKind(dir: string): InstaticJobKind {
+  const kind = jobGet(dir, "kind");
+  return Object.hasOwn(JOB_KINDS, kind) ? kind as InstaticJobKind : "create";
+}
+
+function jobConflict(domain: string): (dir: string, state: string) => string | null {
+  return (dir, state) => jobGet(dir, "domain") === domain ? `${JOB_KINDS[jobKind(dir)]} of ${domain} is already ${state}` : null;
+}
+
+/** Refuses at once what would otherwise wait for a running job's lock until the page gives up. */
+function refuseWhileJobRuns(domain: string, paths: InstaticActionPaths): void {
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    const refusal = jobConflict(domain)(dir, jobGet(dir, "state"));
+    if (refusal && jobIsLive("instatic", paths.jobsDir, id)) failAction(refusal);
+  }
+}
+
 function jobJson(dir: string, id: string): InstaticJobView {
   const common = jobCommonFields(dir);
   const state = (["queued", "running", "done", "failed"].includes(common.state)
@@ -159,7 +185,8 @@ function jobJson(dir: string, id: string): InstaticJobView {
     tag: jobGet(dir, "tag"),
     tls: jobGet(dir, "tls") === "yes",
     ...certificateOf(dir),
-    kind: jobGet(dir, "kind") === "update" ? "update" : "create",
+    kind: jobKind(dir),
+    ...(jobGet(dir, "archive") ? { archive: jobGet(dir, "archive") } : {}),
     ...(jobGet(dir, "fromTag") ? { fromTag: jobGet(dir, "fromTag") } : {}),
     state,
     step: common.step,
@@ -1054,10 +1081,56 @@ export function makeSnapshot(dir: string, out: string, sources?: SnapshotSources
   }
 }
 
+/** Refuses when there is no room for a copy of an instance's data and uploads in each of `places`. */
+function requireRoomFor(storage: SnapshotSources, places: string[]): void {
+  const bytes = diskUse(storage.dataDir) + diskUse(storage.uploadsDir);
+  const shortage = diskShortage(places.map((path) => ({ path, bytes })));
+  if (shortage) failAction(`${shortage}; nothing was changed`);
+}
+
+/**
+ * What a failed replacement goes back to: a directory of the data, the uploads
+ * and the key. The uploads are copied while the site still serves, so once it
+ * is stopped `finish` copies only what changed since, and compresses nothing.
+ */
+function startRollbackCopy(dir: string, storage: SnapshotSources): { finish(out: string): void; discard(): void } {
+  const stage = mkdtempSync(join(dir, ".snapshot-"));
+  const payload = join(stage, "payload");
+  const copied: CopiedFiles = new Map();
+  const discard = () => {
+    try { rmSync(stage, { recursive: true, force: true }); }
+    catch (error) { diagnostic(`[instatic] WARN: could not remove ${stage}, which repair tries again: ${errorMessage(error)}\n`); }
+  };
+  const copyUploads = () => {
+    // The site's user may have put a link in the way since the last check.
+    checkStorage(storage);
+    if (isDirectory(storage.uploadsDir)) {
+      withDirNoFollow(storage.uploadsDir, (from) => withDirNoFollow(payload, (into) => copyTreeNoFollow(from, into, "uploads", copied)));
+    } else rmSync(join(payload, "uploads"), { recursive: true, force: true });
+  };
+  try {
+    mkdirSync(payload, { mode: 0o700 });
+    copyUploads();
+  } catch (error) {
+    discard();
+    throw error;
+  }
+  return {
+    finish(out) {
+      copyUploads();
+      mkdirSync(join(payload, "data"));
+      if (!snapshotData(storage.dataDir, join(payload, "data"))) throw new Error("its database could not be copied");
+      if (!copyFileNoFollow(storage.envFile, join(payload, "instatic.env"))) throw new Error("its key file is gone");
+      renameSync(payload, out);
+    },
+    discard,
+  };
+}
+
 export function pruneSnapshots(dir: string): void {
   if (!isDirectory(dir)) return;
   const files = readdirSync(dir)
-    .filter((name) => !name.startsWith(".") && name.endsWith(".tar.gz"))
+    .filter((name) => !name.startsWith(".") && (name.endsWith(".tar.gz") || /^pre-(?:update|migration)-/.test(name)))
     .map((name) => {
       const path = join(dir, name);
       try {
@@ -1068,7 +1141,7 @@ export function pruneSnapshots(dir: string): void {
     })
     .filter((item): item is { path: string; mtime: number } => item !== null)
     .sort((a, b) => b.mtime - a.mtime);
-  for (const file of files.slice(5)) rmSync(file.path, { force: true });
+  for (const file of files.slice(5)) rmSync(file.path, { recursive: true, force: true });
 }
 
 /** The server's local time as `date +%Y%m%d%H%M%S` writes it, for snapshot names; UTC for job records. */
@@ -1139,7 +1212,7 @@ async function cmdCreate(action: ParsedInstaticAction, paths: InstaticActionPath
       jobsDir: paths.jobsDir,
       fields: { domain, port: String(port), tag, tls },
       step: "queued",
-      conflict: (dir, state) => jobGet(dir, "domain") === domain ? `creation of ${domain} is already ${state}` : null,
+      conflict: jobConflict(domain),
       description: `clp-addons: creating Instatic site ${domain}`,
       actionBinary: paths.actionBinary,
       name: "creation",
@@ -1278,16 +1351,9 @@ function copyStorage(source: SnapshotSources, destination: SnapshotSources, uplo
   if (isRegularFile(source.envFile)) copyFileNoFollow(source.envFile, destination.envFile);
 }
 
-function restoreLocalSnapshot(snapshot: string, storage: SnapshotSources, dir: string): void {
-  const stage = mkdtempSync(join(dir, ".rollback-"));
-  try {
-    const restored = runCommand("tar", ["-xzf", snapshot, "-C", stage]);
-    if (!restored.ok) throw commandFailure("tar", restored);
-    removeStorage(storage);
-    copyStorage({ dataDir: join(stage, "data"), uploadsDir: join(stage, "uploads"), envFile: join(stage, "instatic.env") }, storage);
-  } finally {
-    rmSync(stage, { recursive: true, force: true });
-  }
+function restoreLocalSnapshot(snapshot: string, storage: SnapshotSources): void {
+  removeStorage(storage);
+  copyStorage({ dataDir: join(snapshot, "data"), uploadsDir: join(snapshot, "uploads"), envFile: join(snapshot, "instatic.env") }, storage);
 }
 
 /** After a rollback that did not finish: nothing starts the site until an operator has. */
@@ -1331,11 +1397,20 @@ async function replaceInstance(
   const keepStopped = updating && !wasSupervised && (stateBefore === "exited" || stateBefore === "created");
   if (containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
 
+  // Moving older storage copies it once more, into the site user's home.
+  if (updating || storage.legacy) requireRoomFor(storage, storage.legacy ? [dir, dirname(dirname(dirname(destination.dataDir)))] : [dir]);
   if (updating) {
     step(`pulling ${REGISTRY_IMAGE}:${tag}`);
     const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
     forwardCommandOutput(pull);
     if (!pull.ok) failAction(`failed to pull ${REGISTRY_IMAGE}:${tag}`);
+  }
+
+  let rollbackCopy: ReturnType<typeof startRollbackCopy> | undefined;
+  if (updating || storage.legacy) {
+    step("copying the uploads");
+    try { rollbackCopy = startRollbackCopy(dir, storage); }
+    catch (error) { failAction(`could not copy the uploads of ${domain}: ${errorMessage(error)}; nothing was changed`); }
   }
 
   let snapshot = "";
@@ -1352,13 +1427,15 @@ async function replaceInstance(
       if (!result.ok) throw commandFailure("docker stop", result);
       stopped = true;
     }
-    if (updating || storage.legacy) {
+    if (rollbackCopy) {
       step("snapshotting the stopped instance");
       const snapshots = join(dir, "snapshots");
       mkdirSync(snapshots, { recursive: true, mode: 0o700 });
       chmodSync(snapshots, 0o700);
-      snapshot = join(snapshots, `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}.tar.gz`);
-      if (!makeSnapshot(dir, snapshot, storage)) failAction(`could not snapshot ${domain}; refusing to continue`);
+      const out = join(snapshots, `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}`);
+      try { rollbackCopy.finish(out); }
+      catch (error) { failAction(`could not snapshot ${domain}: ${errorMessage(error)}; refusing to continue`); }
+      snapshot = out;
     }
     if (present) {
       const result = runCommand("docker", ["rename", name, `${name}-prev`]);
@@ -1388,7 +1465,7 @@ async function replaceInstance(
     const problems = rollback([
       renamed && (() => restoreName(name)),
       !copied && candidate && updating && snapshot !== "" && (() => {
-        restoreLocalSnapshot(snapshot, storage, dir);
+        restoreLocalSnapshot(snapshot, storage);
         enforceOwnership(storage, owner);
       }),
     ]);
@@ -1400,6 +1477,8 @@ async function replaceInstance(
     }
     if (paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
     failAction(`${errorMessage(error)}; previous instance preserved`, { failedTag: tag, restoredTag: previousTag, logs });
+  } finally {
+    rollbackCopy?.discard();
   }
 
   const removed = !renamed || runDiagnostic("docker", ["rm", `${name}-prev`]);
@@ -1432,17 +1511,63 @@ async function cmdUpdate(action: ParsedInstaticAction, paths: InstaticActionPath
   const id = queueJob({
     addon: "instatic",
     jobsDir: paths.jobsDir,
-    fields: { kind: "update", domain, port: readMeta("port", meta), tag, fromTag },
+    fields: { kind: "update", domain, port: readMeta("port", meta), tag, fromTag, instanceCreatedAt: readMeta("createdAt", meta) },
     step: "queued",
-    conflict: (dir, state) => jobGet(dir, "domain") === domain
-      ? `${jobGet(dir, "kind") === "update" ? "an update" : "the creation"} of ${domain} is already ${state}`
-      : null,
+    conflict: jobConflict(domain),
     description: `clp-addons: updating Instatic site ${domain} to ${tag}`,
     actionBinary: paths.actionBinary,
     name: "update",
     forwardOutput: true,
+    // Updating several sites at once would have them all down together, and slow each other's start past its health check.
+    turnLock: join(paths.lockDir, "instatic-updates.lock"),
   });
   emitActionOk({ job: id, domain, tag, status: "queued" });
+}
+
+/** Copying and compressing a site's uploads can outlast any web request. */
+function queueArchiveJob(kind: "snapshot" | "delete", domain: string, paths: InstaticActionPaths): void {
+  const meta = join(instanceDir(domain, paths), "meta.json");
+  if (!isRegularFile(meta)) failAction(`no such instance: ${domain}`);
+  const id = queueJob({
+    addon: "instatic",
+    jobsDir: paths.jobsDir,
+    fields: { kind, domain, port: readMeta("port", meta), tag: readMeta("tag", meta), instanceCreatedAt: readMeta("createdAt", meta) },
+    step: "queued",
+    conflict: jobConflict(domain),
+    description: `clp-addons: ${kind === "delete" ? "deleting" : "taking a snapshot of"} Instatic site ${domain}`,
+    actionBinary: paths.actionBinary,
+    name: kind === "delete" ? "deletion" : "snapshot",
+    forwardOutput: true,
+  });
+  emitActionOk({ job: id, domain, status: "queued" });
+}
+
+/** By its creation time, as another instance can be made at this domain while a job waits. */
+function requireQueuedInstance(jDir: string, domain: string, paths: InstaticActionPaths): void {
+  if (readMeta("createdAt", join(instanceDir(domain, paths), "meta.json")) !== jobGet(jDir, "instanceCreatedAt")) {
+    failAction(`${domain} is not the instance this was asked for; nothing was changed`);
+  }
+}
+
+function runArchiveJob(jDir: string, kind: "snapshot" | "delete", paths: InstaticActionPaths): void {
+  const domain = jobGet(jDir, "domain");
+  const transcript = startJobTranscript(join(jDir, "log"));
+  markJobRunning(jDir);
+  const step = (text: string) => setStep(jDir, text);
+  try {
+    requireQueuedInstance(jDir, domain, paths);
+    jobSet(jDir, "archive", kind === "delete"
+      ? deleteInstaticInstance({ domain, confirm: domain }, paths, step)
+      : takeSnapshot(domain, paths, step));
+    setStep(jDir, kind === "delete" ? "deleted" : "snapshot saved");
+    markJobDone(jDir);
+    emitActionOk({ domain, archive: jobGet(jDir, "archive"), status: "done" });
+  } catch (error) {
+    recordJobFailure("instatic", jDir, errorMessage(error), { finishedAt: true });
+    throw error;
+  } finally {
+    transcript.stop();
+  }
 }
 
 async function runUpdateJob(jDir: string, paths: InstaticActionPaths): Promise<void> {
@@ -1451,6 +1576,7 @@ async function runUpdateJob(jDir: string, paths: InstaticActionPaths): Promise<v
   const transcript = startJobTranscript(join(jDir, "log"));
   markJobRunning(jDir);
   try {
+    requireQueuedInstance(jDir, domain, paths);
     await replaceInstance(
       { verb: "update", domain, port: "", tag, confirm: "", tls: "no", job: "", isAsync: false, asUser: "", accessLevel: "" },
       paths,
@@ -1615,10 +1741,12 @@ async function cmdRecreate(action: ParsedInstaticAction, paths: InstaticActionPa
   else await replaceInstance(action, paths);
 }
 
+/** Returns the final archive's path. */
 export function deleteInstaticInstance(
   action: Pick<ParsedInstaticAction, "domain" | "confirm">,
   paths: InstaticActionPaths,
-): void {
+  step: (text: string) => void = (text) => diagnostic(`[instatic] ${text}\n`),
+): string {
   const { domain, confirm } = action;
   if (!confirm) failAction("missing --confirm");
   if (domain !== confirm) failAction("--confirm must equal --domain");
@@ -1644,7 +1772,7 @@ export function deleteInstaticInstance(
     if (!proxy.ok) failAction(`refusing to delete a changed CloudPanel site: ${proxy.reason}`);
   }
 
-  diagnostic("[instatic] archiving instance data before deletion\n");
+  step("archiving instance data before deletion");
   mkdirSync(paths.backupDir, { recursive: true });
   chmodSync(paths.backupDir, 0o700);
   const backup = join(paths.backupDir, `${domain}-deleted-${dateStamp()}.tar.gz`);
@@ -1657,6 +1785,7 @@ export function deleteInstaticInstance(
   if (containers.stderr) diagnostic(containers.stderr);
   if (!containers.ok) failAction("cannot query Docker; data preserved");
   const supervised = isSupervised(domain, paths.systemdDir);
+  step("removing the site");
   endSupervision(domain, paths.systemdDir);
   if (containers.stdout.split(/\r?\n/).some((line) => line === name)) {
     const removed = runCommand("docker", ["rm", "-f", name]);
@@ -1678,25 +1807,96 @@ export function deleteInstaticInstance(
     removeNoFollow(nativeArchive);
   }
   rmSync(dir, { recursive: true, force: true });
+  return backup;
 }
 
 function cmdDelete(action: ParsedInstaticAction, paths: InstaticActionPaths): void {
+  if (action.isAsync) {
+    if (action.domain !== action.confirm) failAction("--confirm must equal --domain");
+    return queueArchiveJob("delete", action.domain, paths);
+  }
   deleteInstaticInstance(action, paths);
   emitActionOk({ domain: action.domain, status: "deleted" });
 }
 
 function cmdSnapshot(action: ParsedInstaticAction, paths: InstaticActionPaths): void {
   const { domain } = action;
+  if (action.isAsync) return queueArchiveJob("snapshot", domain, paths);
+  emitActionOk({ domain, snapshot: takeSnapshot(domain, paths) });
+}
+
+function takeSnapshot(domain: string, paths: InstaticActionPaths, step: (text: string) => void = () => {}): string {
   const dir = instanceDir(domain, paths);
   if (!isDirectory(dir)) failAction(`no such instance: ${domain}`);
+  const storage = instanceStorage(domain, paths);
+  checkStorage(storage);
+  // The copy, and the archive made of it.
+  requireRoomFor(storage, [dir, dir]);
   mkdirSync(join(dir, "snapshots"), { recursive: true });
   chmodSync(join(dir, "snapshots"), 0o700);
   const out = join(dir, "snapshots", `snapshot-${dateStamp()}.tar.gz`);
-  const storage = instanceStorage(domain, paths);
-  checkStorage(storage);
+  step("copying and compressing the site's data");
   if (!makeSnapshot(dir, out, storage)) failAction(`snapshot failed for ${domain}`);
   pruneSnapshots(join(dir, "snapshots"));
-  emitActionOk({ domain, snapshot: out });
+  return out;
+}
+
+/** Whether a process works in `dir`, as a tar that outlived the action that started it does. */
+function inUse(dir: string, procDir: string): boolean {
+  const within = realpathSync(dir);
+  const leadsIn = (link: string) => {
+    try {
+      const target = readlinkSync(link);
+      return target === within || target.startsWith(`${within}/`);
+    } catch (error) {
+      if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+      throw error;
+    }
+  };
+  try {
+    return readdirSync(procDir).filter((pid) => /^\d+$/.test(pid)).some((pid) => {
+      const process = join(procDir, pid);
+      let files: string[] = [];
+      try { files = readdirSync(join(process, "fd")); }
+      catch (error) { if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error; }
+      return leadsIn(join(process, "cwd")) || files.some((fd) => leadsIn(join(process, "fd", fd)));
+    });
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Removes the working copies of snapshots and rollbacks that were killed, and
+ * answers how many. Never `.restore-*`: after a failed restore that holds the
+ * only copy of the previous data.
+ */
+export function sweepUnfinishedCopies(options?: InstaticActionOptions): number {
+  const paths = pathsFor(options);
+  let removed = 0;
+  for (const domain of listInstanceDirs(paths.dataBaseDir)) {
+    const dir = join(paths.dataBaseDir, domain);
+    const copies = () => readdirSync(dir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^\.(?:snapshot|rollback|run-env)-/.test(entry.name))
+      .map((entry) => join(dir, entry.name));
+    try {
+      if (!copies().length) continue;
+      const lock = tryAcquireFileLockSync(join(paths.lockDir, `${domain}.lock`));
+      if (!lock) continue;
+      try {
+        for (const copy of copies()) {
+          if (inUse(copy, paths.procDir)) continue;
+          rmSync(copy, { recursive: true, force: true });
+          removed++;
+        }
+      } finally {
+        lock.release();
+      }
+    } catch (error) {
+      diagnostic(`[instatic] WARN: could not clear an unfinished copy of ${domain}: ${errorMessage(error)}\n`);
+    }
+  }
+  return removed;
 }
 
 export function nativeBackupPath(domain: string, paths: InstaticActionPaths): string {
@@ -2023,7 +2223,12 @@ function cmdLogs(action: ParsedInstaticAction): void {
 async function cmdRun(action: ParsedInstaticAction, paths: InstaticActionPaths): Promise<void> {
   const id = action.job;
   const jDir = requireJobDir(paths.jobsDir, id);
-  if (jobGet(jDir, "kind") === "update") return runUpdateJob(jDir, paths);
+  // A job runs once: by a second run, the domain can hold another instance.
+  const state = jobGet(jDir, "state");
+  if (state !== "queued") failAction(`the job is already ${state || "gone"}`);
+  const kind = jobKind(jDir);
+  if (kind === "update") return runUpdateJob(jDir, paths);
+  if (kind !== "create") return runArchiveJob(jDir, kind, paths);
   const domain = jobGet(jDir, "domain");
   const port = Number(jobGet(jDir, "port"));
   const tag = jobGet(jDir, "tag");
@@ -2066,6 +2271,9 @@ function cmdPrune(paths: InstaticActionPaths): void {
 const INSTATIC_WRITE_VERBS = new Set<InstaticVerb>([
   "create", "update", "delete", "start", "stop", "restart", "recreate", "snapshot",
 ]);
+
+/** Answered within a page request, which waiting for a job's lock would outlast. */
+const LIFECYCLE_VERBS = new Set<InstaticVerb>(["start", "stop", "restart", "recreate"]);
 
 function authorizeInstaticAction(
   action: ParsedInstaticAction,
@@ -2141,8 +2349,9 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
     const owned = authorizeInstaticAction(action, paths, options);
 
     // `job` and `watch-job` read a log the running job is still appending to,
-    // so they never take the job lock `run` holds for the whole creation.
-    if (action.verb === "list" || action.verb === "jobs" || action.verb === "job" || action.verb === "watch-job" || action.verb === "prune" || action.verb === "backup") {
+    // so they never take the job lock `run` holds for the whole creation. The
+    // container's log is read whatever else is running.
+    if (action.verb === "logs" || action.verb === "list" || action.verb === "jobs" || action.verb === "job" || action.verb === "watch-job" || action.verb === "prune" || action.verb === "backup") {
       await dispatch(action, paths, owned);
     } else if (action.verb === "run") {
       const lock = join(paths.lockDir, `job-${action.job}.lock`);
@@ -2155,8 +2364,16 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
           `another operation is already running for ${domain}`, () => dispatch(action, paths, owned));
       });
     } else {
+      const refuse = () => {
+        if (action.isAsync || action.verb === "update" || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
+      };
+      refuse();
       const lock = join(paths.lockDir, `${action.domain}.lock`);
-      await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, () => dispatch(action, paths, owned));
+      await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, async () => {
+        // One may have been queued while this waited.
+        refuse();
+        await dispatch(action, paths, owned);
+      });
     }
     return 0;
   } catch (error) {

@@ -3,14 +3,16 @@
 // the Child; and withdraw only what that added.
 
 import { errorMessage } from "../../lib/errors";
-import { existsSync, readFileSync } from "node:fs";
+import { compareAscii } from "../../lib/compare";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
 import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
 import PHP from "./mainwp.php" with { type: "text" };
 import GUARD from "./mainwp-guard.php" with { type: "text" };
-import { HOSTING_TOOLS_LOADER_PHP } from "./hosting-tools";
+import { GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LOADER_FILE } from "./hosting-tools";
 
 export const MAINWP_CHILD_PLUGIN = "mainwp-child";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -59,6 +61,8 @@ interface MainwpRecord {
   reconnect?: number;
   /** The site has the guard, which a pass removes once nothing enforces the connection. */
   guard?: boolean;
+  /** How a connected site was last found, which passes compare without starting its WordPress. */
+  found?: { key: string; files: string; asked: string };
 }
 
 export interface MainwpState {
@@ -144,6 +148,8 @@ interface Pass {
 
 /** How many sites one pass asks the Dashboard about, which bounds its reply. */
 const BATCH = 64;
+/** How long a connected site goes without a look inside its WordPress while nothing outside it has changed. */
+const RECHECK_MS = 6 * 60 * 60_000;
 /** Stopping part-way leaves a connection to Retry, so a started enrollment runs to the end. */
 const ENROLL_MS = 60_000;
 const HEX64 = /^[a-f0-9]{64}$/;
@@ -210,6 +216,7 @@ function isRecord(value: unknown): value is MainwpRecord {
   if (record.phase !== undefined && !["install", "connect", "restored", "cleanup", "child"].includes(record.phase)) return false;
   if (record.reconnect !== undefined && !(Number.isSafeInteger(record.reconnect) && record.reconnect > 0)) return false;
   if (record.guard !== undefined && typeof record.guard !== "boolean") return false;
+  if (record.found !== undefined && !(isStringMap(record.found) && HEX64.test(record.found.key) && typeof record.found.files === "string" && typeof record.found.asked === "string")) return false;
   const owns = record.ownedPlugin || record.ownedConnection || record.phase !== undefined;
   return record.snapshot === undefined ? !owns : isSnapshot(record.snapshot);
 }
@@ -321,7 +328,7 @@ async function childStatus(pass: Pass, site: WpSite): Promise<ChildStatus> {
   return status;
 }
 
-async function dashboardRecords(pass: Pass, domains: string[]): Promise<Record<string, Connection | null>> {
+async function dashboardRecords(pass: Pick<Pass, "run" | "options" | "deadline" | "dashboard">, domains: string[]): Promise<Record<string, Connection | null>> {
   const reply = await bridge<{ sites?: Record<string, unknown> }>(pass, pass.dashboard!, { op: "dashboard-status", domains });
   const records: Record<string, Connection | null> = {};
   for (const domain of domains) {
@@ -384,25 +391,30 @@ function forget(record: MainwpRecord): void {
   record.ownedConnection = false;
 }
 
-async function startPass(run: MainwpRun, options: WpOptions, state: MainwpState, selected: WpSite[]): Promise<Pass> {
+function newPass(run: MainwpRun, options: WpOptions, state: MainwpState): Pass {
   // Keep periodic passes short; Check now has time to refresh the whole fleet.
   const deadline = run.deadline ?? Date.now() + (run.dueOnly ? 25_000 : 90_000);
-  const pass: Pass = { run, options, deadline, state, result: emptyResult(), connections: {}, dashboardError: "", recoveryFailed: new Set() };
-  await recoverAuthentication(pass, selected);
-  if (state.remote) return pass;
+  return { run, options, deadline, state, result: emptyResult(), connections: {}, dashboardError: "", recoveryFailed: new Set() };
+}
+
+/** Reads the Dashboard's records of the sites this pass has not asked about, unless it failed already. */
+async function askDashboard(pass: Pass, domains: string[], deadline = pass.deadline): Promise<void> {
+  const { run, state } = pass;
+  if (state.remote || pass.dashboardError) return;
   if (!state.dashboard) {
     // A deleted Dashboard leaves nothing there to remove, so cleanup carries on.
     if (!state.cleanup) pass.dashboardError = "choose a MainWP Dashboard first";
-    return pass;
+    return;
   }
-  pass.dashboard = run.sites.find((site) => site.domain === state.dashboard);
+  pass.dashboard ??= run.sites.find((site) => site.domain === state.dashboard);
+  const unasked = domains.filter((domain) => !(domain in pass.connections));
+  if (!unasked.length && Object.keys(pass.connections).length) return;
   try {
     if (!pass.dashboard) throw new Error(`the MainWP Dashboard ${state.dashboard} is not a WordPress site the addon can use`);
-    pass.connections = await dashboardRecords(pass, selected.map((site) => site.domain));
+    Object.assign(pass.connections, await dashboardRecords({ ...pass, deadline }, unasked));
   } catch (error) {
     pass.dashboardError = message(error);
   }
-  return pass;
 }
 
 /** Whether an operator asked for these sites, which lets a pass connect them. */
@@ -425,6 +437,58 @@ function dueSites(run: MainwpRun, state: MainwpState): WpSite[] {
   });
 }
 
+/**
+ * The guard this release writes, and the inode, size and times of the files a
+ * connected site has, through any link. Throws when one is not where it is
+ * expected, as when `wp-config.php` moves the plugins folder: such a site has to be visited.
+ */
+function siteFiles(site: WpSite): string {
+  return [GUARD_HASH, ...[`wp-content/plugins/${MAINWP_CHILD_PLUGIN}/${MAINWP_CHILD_PLUGIN}.php`, GUARD_FILE, LOADER_FILE].map((file) => {
+    const info = statSync(join(site.root, file));
+    return `${info.ino}:${info.size}:${info.ctimeMs}`;
+  })].join(" ");
+}
+
+function unchangedOutside(site: WpSite, record: MainwpRecord | undefined): boolean {
+  if (record?.status !== "connected" || record.phase || !record.guard || !record.found) return false;
+  const age = Date.now() - Date.parse(record.checkedAt);
+  if (!(age >= 0 && age < RECHECK_MS)) return false;
+  try { return record.found.files === siteFiles(site); } catch { return false; }
+}
+
+/**
+ * The timer's sites that need their WordPress started, those the Dashboard was
+ * asked about first. A connected one does not while its files are the same and
+ * the Dashboard, asked once per batch, still has its key. The first question
+ * covers the sites to visit in any case. Another follows only if one as slow as
+ * the last fits in half the pass, so that visits keep the rest; the sites not
+ * asked about go first in the next pass.
+ */
+async function changedSites(pass: Pass, due: WpSite[]): Promise<WpSite[]> {
+  const found = (site: WpSite) => pass.state.sites[site.domain]!.found!;
+  const settled = due.filter((site) => unchangedOutside(site, pass.state.sites[site.domain]))
+    .sort((a, b) => compareAscii(found(a).asked, found(b).asked));
+  const same = new Set(settled.map((site) => site.domain));
+  const queue = [...due.filter((site) => !same.has(site.domain)).slice(0, BATCH), ...settled];
+  const until = Date.now() + (pass.deadline - Date.now()) / 2;
+  let took = 0;
+  for (let start = 0; start < queue.length && (start === 0 || Date.now() + Math.max(took, 2_000) <= until); start += BATCH) {
+    const batch = queue.slice(start, start + BATCH);
+    const began = Date.now();
+    await askDashboard(pass, batch.map((site) => site.domain), start === 0 ? pass.deadline : until);
+    took = Date.now() - began;
+    // Nothing is known to have changed then, and visiting them would only repeat this.
+    if (pass.dashboardError) break;
+    for (const site of batch.filter((candidate) => same.has(candidate.domain))) {
+      if (pass.connections[site.domain]?.key === found(site).key) found(site).asked = new Date().toISOString();
+      else same.delete(site.domain);
+    }
+  }
+  const changed = due.filter((site) => !same.has(site.domain));
+  const asked = (site: WpSite) => site.domain in pass.connections;
+  return [...changed.filter(asked), ...changed.filter((site) => !asked(site))];
+}
+
 export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanup = false): Promise<MainwpResult> {
   const state = readMainwpState(run.statePath);
   prune(state, run.domains);
@@ -433,20 +497,26 @@ export async function syncMainwp(run: MainwpRun, options: WpOptions = {}, cleanu
     state.cleanup = true;
   }
   saveMainwpState(run.statePath, state);
-  const due = leastRecentlyChecked(dueSites(run, state), state.sites);
-  let result = emptyResult();
+  let due = leastRecentlyChecked(dueSites(run, state), state.sites);
+  const pass = newPass(run, options, state);
+  const result = pass.result;
+  const interrupted = due.filter((site) => needsAuthRecovery(state.sites[site.domain])).slice(0, BATCH);
+  await recoverAuthentication(pass, interrupted);
+  due = [...interrupted, ...due.filter((site) => !interrupted.includes(site))];
+  const timer = run.dueOnly && enforcing(state);
+  if (timer) due = await changedSites(pass, due);
   if (due.length || state.retired.length) {
-    const interrupted = due.filter((site) => needsAuthRecovery(state.sites[site.domain]));
-    const other = due.filter((site) => !needsAuthRecovery(state.sites[site.domain]));
-    const selected = [...interrupted, ...other].slice(0, BATCH);
-    const pass = await startPass(run, options, state, selected);
-    result = pass.result;
+    const selected = due.slice(0, BATCH);
+    await askDashboard(pass, selected.map((site) => site.domain));
     result.pending = due.length - selected.length;
     for (const [index, site] of selected.entries()) {
       options.onProgress?.({ completed: index, total: selected.length, site: site.domain });
       await visit(pass, site);
     }
     await retire(pass);
+  }
+  if (timer && pass.dashboardError && !result.failed.some((line) => line.endsWith(pass.dashboardError))) {
+    result.failed.push(`${state.dashboard}: ${pass.dashboardError}`);
   }
   if (state.cleanup && ownedCount(state) === 0) state.cleanup = false;
   saveMainwpState(run.statePath, state);
@@ -495,8 +565,12 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
     status: "error", seen: false, ownedPlugin: false, ownedConnection: false,
     ...pass.state.sites[site.domain], checkedAt: new Date().toISOString(), error: "",
   };
+  delete record.found;
   pass.state.sites[site.domain] = record;
   try {
+    // Before WordPress reads them, so that whatever changes during the visit is looked at in the next one.
+    let files = "";
+    try { files = siteFiles(site); } catch { /* without them, the next pass visits the site again */ }
     if (record.snapshot && record.phase === "cleanup") await restoreAuth(pass, site, record);
     const status = await childStatus(pass, site);
     if (!enforcing(pass.state)) {
@@ -508,13 +582,18 @@ async function visit(pass: Pass, site: WpSite): Promise<void> {
       await setGuard(pass, site, record, true);
     }
     // Cleanup restores the child without the Dashboard; only its record there waits.
-    if (pass.dashboardError && !pass.state.cleanup) throw new Error(pass.dashboardError);
+    if (pass.dashboardError && !pass.state.cleanup && !(site.domain in pass.connections)) throw new Error(pass.dashboardError);
     if (pass.state.cleanup) await cleanupSite(pass, site, record, status);
     else if (status.multisite) record.status = "unsupported";
     else if (pass.state.remote) await checkChildOnly(pass, site, record, status);
     else await checkSite(pass, site, record, status);
     if (enforcing(pass.state) && record.status === "connected" && !status.guard) {
       await setGuard(pass, site, record, true);
+    }
+    const connected = pass.connections[site.domain];
+    if (enforcing(pass.state) && record.status === "connected" && connected) {
+      record.guard = true;
+      if (files) record.found = { key: connected.key, files, asked: record.checkedAt };
     }
   } catch (error) {
     record.status = "error";
@@ -633,6 +712,7 @@ async function connect(pass: Pass, site: WpSite, record: MainwpRecord, status: C
       record.connection = fresh;
     }
     record.status = "connected";
+    pass.connections[site.domain] = fresh;
     pass.result.connected++;
   } catch (error) {
     // A takeover that did not land leaves the site with the connection it had.
@@ -806,7 +886,10 @@ export async function configureMainwp(
     state.remote = false;
     state.dashboard = dashboard!;
     // Those connections were to the previous Dashboard; the next check finds this one's.
-    for (const record of Object.values(state.sites)) if (record.status === "connected") record.status = "not-connected";
+    for (const record of Object.values(state.sites)) {
+      delete record.found;
+      if (record.status === "connected") record.status = "not-connected";
+    }
   }
   if (enabled && !state.remote && !run.sites.some((site) => site.domain === state.dashboard)) throw new Error("choose a MainWP Dashboard first");
   state.enabled = enabled;

@@ -37,7 +37,9 @@ zone:
    churn. With keep path on, the target uses
    `concat("<target>", http.request.uri.path)`, so a target that keeps the path
    cannot contain a query string and drops a trailing slash. With keep path off,
-   the target is a static URL.
+   the target is a static URL, except that one with a query of its own that also
+   keeps the visitor's uses `concat("<target>&", http.request.uri.query)`:
+   Cloudflare's own `preserve_query_string` would replace the target's query.
 2. Proxied `AAAA 100::` placeholder records at each host the redirect answers
    for (`source` and `www.<source>` when `source` is the zone apex, or `source`
    alone for a subdomain).
@@ -131,8 +133,15 @@ before marking the certificate job done. Failed attempts retry after 15 minutes,
 Redirects starts in Ask first mode. Until the operator connects Cloudflare or
 adds a redirect, the page renders a focused first-run card without absent
 Cloudflare controls. Once configured, the page uses `.section-shell` with
-Redirects, Settings, and Activity sections, and cuts tables longer than ten rows
-on phones behind a Show all button (`tbody[data-phone-cut="redir-list"]`).
+Redirects, Settings, and Activity sections. From six redirects on, the card's
+header has a search over domains and targets; phones put it under the buttons.
+The columns sort, Status by what needs attention first. The list ends its page,
+so phones show it whole.
+
+A row shows only what differs or needs something. Under the target it names a
+status other than 301, or a path or query string that is dropped; under the
+status, what to do about it. Details has the rest: the status code, what is kept,
+the zone and its connection.
 
 In Automatic mode, any change that alters what Redirects writes (turning on
 Automatic, saving or taking over redirects, choosing a zone, or releasing a held
@@ -278,12 +287,13 @@ In `lib/cloudflare/tokens.ts`, `Single Redirect: Edit` (`dynamic_redirect`)
 belongs to `consumer: "redirects"`. Redirects' token template requires `DNS:
 Edit` (for placeholder records), `Single Redirect: Edit`, `Zone: Read`, and
 `API Tokens: Read`. The shared Connect Cloudflare dialog
-(`lib/cloudflare/connect-dialog.ts`) lets operators select any combination of
-DNS records, Redirect domains, and Panel access. When Redirects is enabled with
-active Cloudflare connections and auto-mode redirects under those zones (or
-refused redirect permissions), `addons/redirects/setup.ts` reports missing
-`DNS: Edit` or `Single Redirect: Edit` permissions under Setup's Action needed
-band.
+(`lib/cloudflare/connect-dialog.ts`) opens with Redirects' scope and those of
+the other enabled addons ticked. `redirectsUse` in `addons/redirects/setup.ts`
+says which connections Redirects works through: those with a redirect that goes
+through Cloudflare in one of their zones, or already refused `Single Redirect:
+Edit` while there is such a redirect. The page requires both permissions of
+those connections only, and lists them as optional for the rest; Setup's Action
+needed band reports what an active one of them lacks.
 
 ## Migration from DNS
 

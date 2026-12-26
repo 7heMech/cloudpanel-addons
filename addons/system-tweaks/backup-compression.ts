@@ -5,18 +5,19 @@
  * the next invocation sees the change. Database dumps and other tar users
  * keep CloudPanel's implementation.
  *
- * Only the source and command builder checked on staging are accepted. The
- * replacement is reversible without a saved copy: removing our exact block
- * must reproduce the pinned original hash before we write anything.
+ * It goes by what CloudPanel's code does (`panel-code.ts`), not by its version
+ * or bytes, which differ on every distro. The replacement is reversible without
+ * a saved copy: removing our exact block must leave the checked code before we
+ * write anything.
  */
 import { errorMessage } from "../../lib/errors";
-import { createHash } from "node:crypto";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { failAction } from "../../lib/action";
+import { panelCodeFingerprint } from "./panel-code";
 import { tweak } from "./tweak";
 
 export interface BackupCompressionSettings { enabled: boolean; level: number; threads: number }
@@ -36,22 +37,30 @@ export function validBackupCompression(value: unknown): value is BackupCompressi
 
 export const DEFAULT_BACKUP_COMPRESSION_PATHS = {
   remoteCommand: "/home/clp/htdocs/app/files/src/Command/RemoteBackupCreateCommand.php",
+  tarCreator: "/home/clp/htdocs/app/files/src/Backup/TarCreator.php",
   tarCommand: "/home/clp/htdocs/app/files/src/System/Command/TarCreateCommand.php",
+  command: "/home/clp/htdocs/app/files/src/System/Command.php",
+  commandExecutor: "/home/clp/htdocs/app/files/src/System/CommandExecutor.php",
+  process: "/home/clp/htdocs/app/files/src/System/Process.php",
 };
 
-// cloudpanel 2.5.4-3+clp-bookworm. The tar builder is shared, and never edited.
-const REMOTE_SHA256 = "85c77872f48e4232430e1f0045410f4fdb2ed4474efefe90739f3b1ccaccf9f0";
-const TAR_SHA256 = "4f7595b87027846e444272e8fdf675f63fc151e32229922639f70f38b73b6e8c";
+/** What the code this was checked against does, by file: the backup command, the call the block below stands in for, then what that block runs. */
+const CHECKED_CODE: Record<keyof typeof DEFAULT_BACKUP_COMPRESSION_PATHS, string> = {
+  remoteCommand: "0398d65259cf2cdbde1a5d94e2acbcc9fd5a61a25d40db3b3c75516d71a6440b",
+  tarCreator: "2b6ac4b8a969e26d368e5c8948a23bb0cebebfc8f96c0f1d83d7e7749a72aa9a",
+  tarCommand: "e1caac7d1f5cc55f89edc7e2ae36647ad25b3b1dbba90144ea0047bc7025504c",
+  command: "3b4563d6a0ab80450f515a1b8fdf0bf245f20ffc18d8d99e565d24af402ac20d",
+  commandExecutor: "e820b1b8909d2f97ed23563e4920038cf3c966f77cc47f5daa0dbcfab1c1800c",
+  process: "5cc2b23226c63c418820cb9b84d1de05e107e9c99831d2d7a0bb6b202218b4eb",
+};
 const ORIGINAL_CALL = "$tarCreator->create($sources, $destinationFile, $excludes);";
 const MARKER = "/* clp-addons:backup-zstd:";
 
 export interface BackupCompressionOptions {
   paths?: Partial<typeof DEFAULT_BACKUP_COMPRESSION_PATHS>;
   run?: (command: string, args: string[]) => CommandResult;
-  /** Fixture fingerprints; production uses the pinned CloudPanel files. */
-  fingerprints?: { remote: string; tar: string };
-  /** Package version without its distro suffix; detected otherwise. */
-  version?: string | null;
+  /** Fixture fingerprints; production uses CloudPanel's. */
+  checkedCode?: typeof CHECKED_CODE;
 }
 
 export interface BackupCompressionStatus extends BackupCompressionSettings {
@@ -59,17 +68,23 @@ export interface BackupCompressionStatus extends BackupCompressionSettings {
   supported: boolean;
   installed: boolean;
   problem: string;
+  /** The compressed command is in place, though not as the settings ask. */
+  leftover?: true;
 }
 
 function context(options: BackupCompressionOptions) {
   return {
     paths: { ...DEFAULT_BACKUP_COMPRESSION_PATHS, ...options.paths },
     run: options.run ?? ((command: string, args: string[]) => runCommand(command, args, 5_000)),
-    hashes: options.fingerprints ?? { remote: REMOTE_SHA256, tar: TAR_SHA256 },
+    checked: options.checkedCode ?? CHECKED_CODE,
   };
 }
 
-const hash = (source: string) => createHash("sha256").update(source).digest("hex");
+/** Whether the file still does what was checked. One this cannot read counts as changed. */
+function unchanged(source: string, fingerprint: string): boolean {
+  try { return panelCodeFingerprint(source) === fingerprint; }
+  catch { return false; }
+}
 
 /**
  * Fixed PHP and bounded integers only; no user-supplied shell options. A
@@ -110,18 +125,16 @@ function inspect(options: BackupCompressionOptions) {
     applied = settings;
     original = original.replace(backupCompressionBlock(settings, long), ORIGINAL_CALL);
   }
-  if (hash(original) !== ctx.hashes.remote || original.split(ORIGINAL_CALL).length !== 2) {
-    throw new Error("CloudPanel's remote backup code is not a version this tweak supports; the file is left in place");
+  if (original.split(ORIGINAL_CALL).length !== 2 || !unchanged(original, ctx.checked.remoteCommand)) {
+    throw new Error("CloudPanel's remote backup code is not what this tweak was checked against; the file is left in place");
   }
   return { ...ctx, source, original, applied };
 }
 
-function supportProblem(ctx: ReturnType<typeof inspect>, options: BackupCompressionOptions): string {
-  const version = options.version !== undefined ? options.version
-    : ctx.run("dpkg-query", ["-W", "-f=${Version}", "cloudpanel"]).stdout.trim().split("+")[0];
-  if (version !== "2.5.4-3") return `CloudPanel ${version || "version unknown"} has not been checked for this tweak`;
-  if (hash(readSource(ctx.paths.tarCommand).text) !== ctx.hashes.tar) return "CloudPanel's tar command has changed; compression is paused";
-  return "";
+function supportProblem(ctx: ReturnType<typeof inspect>): string {
+  const helpers = ["tarCreator", "tarCommand", "command", "commandExecutor", "process"] as const;
+  return helpers.every((name) => unchanged(readSource(ctx.paths[name]).text, ctx.checked[name]))
+    ? "" : "CloudPanel's code for running tar has changed; compression is paused";
 }
 
 function replaceSource(ctx: ReturnType<typeof inspect>, next: string): void {
@@ -135,10 +148,11 @@ export function backupCompressionStatus(settings: BackupCompressionSettings, opt
   const installed = context(options).run("/usr/bin/zstd", ["--version"]).ok;
   try {
     const ctx = inspect(options);
-    const problem = supportProblem(ctx, options);
+    const problem = supportProblem(ctx);
+    const active = !!ctx.applied && !problem && installed && ctx.applied.level === settings.level && ctx.applied.threads === settings.threads;
     return {
-      ...settings, installed, supported: !problem,
-      active: !!ctx.applied && !problem && installed && ctx.applied.level === settings.level && ctx.applied.threads === settings.threads,
+      ...settings, installed, supported: !problem, active,
+      ...(ctx.applied && !active && { leftover: true as const }),
       problem: problem || (installed ? "" : "Install zstd on the server to enable compression"),
     };
   } catch (error) {
@@ -161,7 +175,7 @@ export function reconcileBackupCompression(settings: BackupCompressionSettings, 
   if (settings.enabled) {
     let problem: string;
     try {
-      problem = supportProblem(ctx, options) || (ctx.run("/usr/bin/zstd", ["--version"]).ok ? "" : "Install zstd on the server to enable compression");
+      problem = supportProblem(ctx) || (ctx.run("/usr/bin/zstd", ["--version"]).ok ? "" : "Install zstd on the server to enable compression");
     } catch (error) { problem = errorMessage(error); }
     if (problem) {
       // A dependency changed while our known block was still installed. Give
@@ -219,7 +233,7 @@ export const BACKUP_COMPRESSION_TWEAK = tweak<{ backupCompression: BackupCompres
     run: ({ options, settings }) => { reconcileBackupCompression({ ...settings.backupCompression, enabled: false }, options.backupCompression); },
   },
   restore: {
-    // It refuses once CloudPanel moves past the supported version; activation must still finish.
+    // It refuses backup code it does not recognize; activation must still finish.
     run: ({ options, settings }) => { reconcileBackupCompression(settings.backupCompression, options.backupCompression); },
     warning: (error) => `remote backup compression waits for the next repair: ${error}`,
   },

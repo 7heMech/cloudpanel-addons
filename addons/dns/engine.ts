@@ -10,6 +10,7 @@ import { errorMessage } from "../../lib/errors";
 import { getDomain } from "tldts";
 import type { Addresses } from "./addresses";
 import type { TokenAccess } from "../../lib/cloudflare/access";
+import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import {
   INACTIVE_ZONES, indexActiveZones, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
@@ -18,6 +19,7 @@ import { type ApiFetch, ProviderError } from "../../lib/provider-http";
 import { failAction } from "../../lib/action";
 import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
+import { dmarcLoss, dmarcParentLoss, isDmarcRow, isPublishedDmarc, readDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
 import { PowerDnsProvider } from "./powerdns";
 import {
@@ -25,9 +27,10 @@ import {
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, ZoneRecordIndex,
+  canonical, claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, wildcardSource, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
+import { best, judge, rowsAsPublished, type Comparison, type SiteFit } from "./takeover";
 import { wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
 import {
   isSafeVerificationTxtRecord, MAX_VERIFICATION_TXT_RECORDS, txtRecordKey,
@@ -71,6 +74,8 @@ export interface ConnectionReport {
   refused?: string[];
   /** Permissions the run saw work, never stored. */
   allowed?: string[];
+  /** The provider could not be asked, so the last check stands; never stored. */
+  transient?: true;
 }
 
 interface ZoneRef {
@@ -111,12 +116,21 @@ export interface SitePlan {
   certificateNames: string[];
   /** A new site whose other changes wait for an administrator's review. */
   held?: true;
+  /** The connection DNS would create this entry's zone through, while no connection reaches one. */
+  newZoneIn?: string;
   /** The panel hostname. */
   panel?: true;
   /** The zone wildcard that covers this entry's own address records, when explicit ones are omitted. */
   wildcard?: string;
   /** Why a matching wildcard in the zone cannot cover this entry (RFC 4592). */
   wildcardBlocked?: string;
+  /** The DMARC the domain has, in a few words, once its zone is read. */
+  dmarc?: string;
+}
+
+/** Whether DNS has a zone to create through a connection, or is set to put new ones there; until then its token needs no permission for it. */
+export function createsZones(policy: Pick<Policy, "createIn">, plans: Record<string, Pick<SitePlan, "newZoneIn">>, connectionId: string): boolean {
+  return policy.createIn?.connectionId === connectionId || Object.values(plans).some((plan) => plan.newZoneIn === connectionId);
 }
 
 export interface ManagedRecords {
@@ -140,6 +154,10 @@ export interface RunContext {
   panelDomain?: string;
   /** Each connection's token as the last check read it, for a run that does not read it again. */
   tokens?: Record<string, TokenAccess | undefined>;
+  /** What DNS wrote or found as wanted at each domain, as last recorded. */
+  managed?: Record<string, ManagedRecords>;
+  /** Plan what an administrator is about to be shown, in which nothing waits for a review. */
+  review?: boolean;
   /** Plan and enforce only the panel hostname without touching other sites or their zone settings (works in Ask first too). */
   panelOnly?: boolean;
 }
@@ -153,7 +171,7 @@ export const PANEL_PROFILE_ID = "panel-hostname";
 export function panelProfile(proxied: boolean): Profile {
   const row = (type: "A" | "AAAA", content: string) => ({ type, name: "{domain}", content, proxied, ttl: 1, priority: null, apexOnly: false });
   return {
-    id: PANEL_PROFILE_ID, name: "Panel hostname", role: "http", records: [row("A", "{ipv4}"), row("AAAA", "{ipv6}")], mailcow: false,
+    id: PANEL_PROFILE_ID, name: "CloudPanel's domain", role: "http", records: [row("A", "{ipv4}"), row("AAAA", "{ipv6}")], mailcow: false,
   };
 }
 
@@ -270,6 +288,10 @@ export class DnsRun {
   private sourceDkim: MailcowDkim | null | { error: string } | undefined;
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, Diff>();
+  /** `_dmarc` names where a site's plan gives up DMARC nobody was shown, which wait for a review. */
+  private readonly unseenDmarc = new Map<string, Set<string>>();
+  /** The DMARC losses an administrator confirmed; null while their review is being planned. */
+  private confirmed: Set<string> | null;
   /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
   private readonly protectedNames = new Map<string, string[]>();
   private readonly providers = new Map<string, DnsProvider>();
@@ -301,6 +323,7 @@ export class DnsRun {
     this.powerdnsBackoff = { until: context.backoff.powerdns ?? 0 };
     this.mailcowBackoff = { until: context.backoff.mailcow };
     this.held = new Set(context.policy.held);
+    this.confirmed = context.review ? null : new Set();
     const powerdnsConnections = context.policy.powerdns ?? [];
     this.connectionMeta = [
       ...context.policy.connections.map((connection) => ({ id: connection.id, label: connection.label, provider: "cloudflare" as const })),
@@ -371,7 +394,7 @@ export class DnsRun {
         return { ...report, error: connection.provider === "powerdns" ? "No API key is saved for this connection" : "No token is saved for this connection" };
       }
       const checked = await provider.discover(readTokens);
-      if (!checked.active) return { ...report, status: checked.status, error: checked.error };
+      if (!checked.active) return { ...report, status: checked.status, error: checked.error, ...(checked.transient ? { transient: true } : {}) };
       const zoneNames = [...new Set(checked.zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
       return {
         ...report,
@@ -561,6 +584,95 @@ export class DnsRun {
     ]);
   }
 
+  /** Reads the zones of sites with no role, for `fit`. */
+  async loadZones(domains: string[]): Promise<void> {
+    const refs = new Map<string, ZoneRef>();
+    for (const domain of domains) {
+      const resolved = this.resolve(domain);
+      if (resolved.kind === "zone" && resolved.ref.zone.status === "active") refs.set(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id), resolved.ref);
+    }
+    await Promise.all([...refs.values()].map((ref) => this.loadZone(ref)));
+  }
+
+  // -------------------------------------------------------------------------
+  // Sites with no role
+  // -------------------------------------------------------------------------
+
+  /** Null while nothing can be told: no connection reaches the site's zone, or it could not be read. */
+  private compare(domain: string, profile: Profile): (Comparison & { ops: RecordOp[]; render: (rows: Profile["records"]) => RecordWrite[]; autoTtl: number }) | null {
+    const resolved = this.resolve(domain);
+    const state = resolved.kind === "zone" ? this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id)) : undefined;
+    if (resolved.kind !== "zone" || !state?.records || state.error) return null;
+    const provider = this.providers.get(resolved.ref.connectionId)!;
+    // Mailcow is asked only once the records point at it, so its key does not count here.
+    const rows = profile.mailcow ? { ...profile, records: profile.records.filter((row) => !/\{mailcow\.(?:selector|dkim)\}/.test(row.name + row.content)) } : profile;
+    const render = (records: Profile["records"]) => normalizeRenderedForProvider(
+      renderProfile({ ...rows, records }, this.vars(domain, resolved.ref.zone.name, profile), this.tunneledPanelNames(state.records!)), provider);
+    const rendered = render(rows.records);
+    const diff = diffRecords(rendered, state.records, { publishedIndex: this.publishedIndexFor(state) });
+    const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, zoneDmarc(resolved.ref.zone.name, state.records!)));
+    // Records of its own are what serve a name, whatever a wildcard says.
+    const elsewhere = (name: string) => {
+      const web = (records: readonly RecordWrite[]) => records.filter((record) => record.name === name && WEB_TYPES.has(record.type));
+      const own = web(this.publishedIndexFor(state).byName.get(name) ?? []);
+      const wanted = web(rendered.records);
+      return own.length > 0 && wanted.length > 0
+        && !own.some((record) => wanted.some((row) => row.type === record.type && canonical(row.type, row.content) === canonical(record.type, record.content)));
+    };
+    return {
+      ...judge(profile, diff.matched, Object.keys(diff.covered).filter((name) => !elsewhere(name)).length, diff.ops, diff.problems, changes),
+      ...elsewhere(domain) && { state: "none" as const, difference: "" },
+      ops: diff.ops, render: (records) => render(records).records, autoTtl: provider.capabilities.autoTtl ? 1 : provider.defaultTtl,
+    };
+  }
+
+  /**
+   * Which profiles the zone of a site with no role already holds. A site whose
+   * web records fit none is left alone, whatever its mail: it is served
+   * elsewhere. Null while its zone could not be read. Call after `loadZones`.
+   */
+  fit(domain: string, mailToo: boolean): SiteFit | null {
+    const none = (note: string, read = false): SiteFit => ({ state: "none", read, http: null, mail: null, changes: [], title: "", note });
+    const resolved = this.resolve(domain);
+    if (resolved.kind === "unreachable") return null;
+    if (resolved.kind === "choose") return none("In more than one connection");
+    if (resolved.kind === "missing") {
+      const kinds = new Set(this.connections.map((connection) => connection.provider ?? "cloudflare"));
+      return none(`Not in ${kinds.size === 1 ? PROVIDER_LABELS[[...kinds][0]!] : "a connected DNS provider"}`);
+    }
+    if (resolved.ref.zone.status !== "active") return none(`Zone ${resolved.ref.zone.status}`);
+    const state = this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id));
+    if (!state?.records || state.error) return null;
+    const choose = (profiles: Iterable<Profile>) => best([...profiles].flatMap((profile) => {
+      if (profile.mailcow && (!this.mailcow || !this.context.policy.mailcow.host)) return [];
+      return this.compare(domain, profile) ?? [];
+    }));
+    const http = choose(this.httpProfilesById.values());
+    if (!http) {
+      const at = state.records.find((record) => record.name === domain && WEB_TYPES.has(record.type));
+      return none(at ? `Points to ${at.content}` : "", true);
+    }
+    const mail = mailToo ? choose(this.mailProfilesById.values()) : null;
+    const roles = [http, ...mail ? [mail] : []];
+    const near = roles.filter((role) => role.state === "near");
+    return {
+      state: near.length ? "near" : "match", read: true, http: http.profile.id, mail: mail?.profile.id ?? null, note: "",
+      changes: near.flatMap((role) => role.changes),
+      title: `${(near.length ? near : roles).map((role) => role.profile.name).join(" and ")}, ${near.length ? `but ${near.map((role) => role.difference).join(" and ")}` : "every record matches"}`,
+    };
+  }
+
+  /** `profile` changed to what a site has published, and how it differs; null once it does not come near. */
+  asPublished(domain: string, profile: Profile): { profile: Profile; difference: string } | null {
+    const compared = this.compare(domain, profile);
+    if (!compared || compared.state === "none") return null;
+    if (compared.state === "match") return { profile, difference: "" };
+    const { ipv4, ipv6 } = this.vars(domain, domain, profile);
+    const records = rowsAsPublished(profile.records, profile.records.map((row) => compared.render([row])[0] ?? null), compared.ops,
+      { domain, ipv4, ipv6, autoTtl: compared.autoTtl });
+    return { profile: { ...profile, records }, difference: compared.difference };
+  }
+
   // -------------------------------------------------------------------------
   // Planning
   // -------------------------------------------------------------------------
@@ -713,6 +825,7 @@ export class DnsRun {
       ...site.panel && { panel: true as const },
     };
     this.diffs.delete(site.domain);
+    this.unseenDmarc.delete(site.domain);
     this.protectedNames.delete(site.domain);
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
@@ -752,13 +865,14 @@ export class DnsRun {
 
     if (resolved.kind === "missing") {
       const { createIn } = resolved;
+      if (createIn) plan.newZoneIn = createIn.connectionId;
       const account = createIn && this.connections.find((c) => c.id === createIn.connectionId)?.accounts.find((a) => a.id === createIn.accountId);
       const createProvider = createIn ? this.providers.get(createIn.connectionId) : undefined;
       if (!createIn) {
         const onlyCloudflare = this.connections.every((connection) => (connection.provider ?? "cloudflare") === "cloudflare");
         plan.problems.push(resolved.accounts
           ? `${resolved.name} is not in ${onlyCloudflare ? "Cloudflare" : "any connected DNS provider"}; choose the account for new zones under Settings`
-          : `${resolved.name} is not in ${onlyCloudflare ? "Cloudflare" : "any connected DNS provider"}, and no connection reaches an account to create it in`);
+          : `${resolved.name} is not in ${onlyCloudflare ? "Cloudflare" : "any connected DNS provider"}, and no connection reaches an account to create it in${onlyCloudflare ? `; that takes a token with ${PERMISSIONS.zone.label} and ${PERMISSIONS.accounts.label}` : ""}`);
       } else if (!account || !createProvider || !createProvider.capabilities.createZone) {
         plan.problems.push("The account for new zones is not reachable; choose another under Settings");
       } else {
@@ -805,6 +919,7 @@ export class DnsRun {
       zoneClaims: ctx?.zoneClaims,
     });
     this.diffs.set(site.domain, diff);
+    if (!site.panel) plan.dmarc = this.dmarcText(site.domain, resolved.ref.zone.name, publishedIndex, diff);
     if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);
     this.noteWildcard(plan, diff, site.domain);
@@ -813,9 +928,13 @@ export class DnsRun {
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
     }
-    for (const op of diff.ops) {
-      const change = this.recordChange(op, diff, provider.capabilities.proxy);
-      plan.changes.push(plan.held && !pointsOwnName(site.domain, op, state.records) ? { ...change, waits: true } : change);
+    const parent = zoneDmarc(resolved.ref.zone.name, state.records);
+    const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
+    const unseen = new Set(diff.ops.filter((op, index) => this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
+    this.unseenDmarc.set(site.domain, unseen);
+    for (const [index, op] of diff.ops.entries()) {
+      const waits = (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
+      plan.changes.push(waits ? { ...changes[index]!, waits: true } : changes[index]!);
     }
     this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
     if (site.panel) return plan;
@@ -852,6 +971,18 @@ export class DnsRun {
       ...(addresses.some((record) => record.name === www) || (httpNames.has(www) && diff.covered[www]) || wwwByOwnWildcard ? [www] : []),
     ];
     return plan;
+  }
+
+  /** A domain's own DMARC, or else its zone's, which it follows. */
+  private dmarcText(domain: string, zone: string, published: ZoneRecordIndex<DnsRecord>, diff: Diff): string {
+    const at = (name: string) => published.byName.get(`_dmarc.${name}`)?.find(isPublishedDmarc);
+    const own = at(domain);
+    const record = own ?? at(zone);
+    if (!record) return "None";
+    const fields = readDmarc(record.content);
+    const forSubdomains = own ? undefined : fields?.kept.find((tag) => /^sp\s*=/i.test(tag));
+    const says = record.type !== "TXT" ? `Hosted at ${record.content}` : forSubdomains ?? (fields ? `p=${fields.policy}` : "No level");
+    return says + (!own ? `, from ${zone}` : diff.kept.includes(own) ? ", the domain's own" : "");
   }
 
   private noteWildcard(plan: SitePlan, diff: Diff, domain: string): void {
@@ -893,12 +1024,38 @@ export class DnsRun {
     plan.changes.push({ action: "note", subject: source, detail: `Stops answering for ${domain}, which then has no address; an HTTP role gives it one` });
   }
 
-  private recordChange(op: RecordOp, diff?: Diff, proxy = true): Change {
+  private recordChange(op: RecordOp, diff?: Diff, proxy = true, parent?: { zone: string; record: DnsRecord }): Change {
     const subject = `${op.record.type} ${op.record.name}`;
     const opts = { proxy };
-    if (op.action === "update") return { action: "update", subject, detail: describeRecord(op.record, opts), before: describeRecord(op.current!, opts) };
+    const replacing = op.current && isPublishedDmarc(op.current) ? diff?.wanted.find((record) => record.name === op.current!.name && isDmarcRow(record)) : undefined;
+    const loss = replacing ? dmarcLoss(op.current!, replacing)
+      : parent && op.action === "create" && op.record.name !== parent.record.name && isDmarcRow(op.record) ? dmarcParentLoss(parent.zone, parent.record, op.record) : null;
+    const warning = loss ? { warning: loss } : {};
+    if (op.action === "update") return { action: "update", subject, detail: describeRecord(op.record, opts), before: describeRecord(op.current!, opts), ...warning };
     const covered = op.action === "delete" ? diff?.covered[op.record.name] : undefined;
-    return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts) };
+    return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts), ...warning };
+  }
+
+  /** Marks the DMARC losses in `plans`, which an administrator was shown and confirmed, as theirs to write. */
+  confirm(plans: SitePlan[]): void {
+    this.confirmed = new Set(plans.flatMap((plan) => plan.changes.filter((change) => change.warning).map((change) => lossKey(plan.domain, change))));
+  }
+
+  /**
+   * Whether a change gives up DMARC that nobody confirmed. Where the record is
+   * tracked as DNS's own, a change to it is an edit to put back.
+   */
+  private isUnseenLoss(plan: SitePlan, change: Change, name: string): boolean {
+    if (!change.warning || plan.mode !== "enforce" || !this.confirmed || this.confirmed.has(lossKey(plan.domain, change))) return false;
+    const own = this.context.managed?.[plan.domain];
+    return !(own && inZone(own, plan.zone)
+      && own.records.some((record) => record.name === name && isPublishedDmarc(record)));
+  }
+
+  /** The operations of a site's last plan that may be written now. */
+  private writable(domain: string, published: readonly DnsRecord[]): RecordOp[] {
+    const unseen = this.unseenDmarc.get(domain);
+    return this.diffs.get(domain)!.ops.filter((op) => (!this.held.has(domain) || pointsOwnName(domain, op, published)) && !unseen?.has(op.record.name));
   }
 
   private markClashes(plans: SitePlan[]): void {
@@ -1119,13 +1276,13 @@ export class DnsRun {
    */
   async enforce(
     domains: string[],
-    options: { allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
+    options: { createZones?: boolean; allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
   ): Promise<void> {
     const scope = new Set(domains);
     const ready = () => this.planAll(domains)
       .filter((plan) => plan.mode === "enforce" && !plan.problems.length && scope.has(plan.domain));
 
-    await this.createZones(ready());
+    if (options.createZones !== false) await this.createZones(ready());
     const targets = ready().filter((plan) => plan.zone);
     if (!targets.length) return;
 
@@ -1141,6 +1298,8 @@ export class DnsRun {
       // then wildcard-blocked explicit sites, then wildcard-covered sites that delete redundant records.
       const ordered = after.filter((candidate) => planZoneKey(candidate) === key)
         .sort((a, b) => (this.writeOrder(a) - this.writeOrder(b)) || (b.domain.length - a.domain.length));
+      // Once a write gets no answer, the zone's other sites would each wait as long for theirs.
+      let unanswered: ProviderError | null = null;
       for (const plan of ordered) {
         try {
           // Re-planned against live zone records only so subdomain sites hand off only when a wildcard is already published and unobstructed.
@@ -1148,7 +1307,7 @@ export class DnsRun {
           const fresh = this.planSite(entry);
           if (fresh.problems.length) continue;
           const diff = this.diffs.get(plan.domain)!;
-          const scoped = fresh.held ? diff.ops.filter((op) => pointsOwnName(plan.domain, op, state.records!)) : diff.ops;
+          const scoped = this.writable(plan.domain, state.records!);
           const ops = options.allowRecordName
             ? scoped.filter((op) => {
                 const allowed = options.allowRecordName!(op.record.name)
@@ -1157,8 +1316,10 @@ export class DnsRun {
                 return allowed;
               })
             : scoped;
+          if (unanswered && ops.length) throw unanswered;
           await this.applyRecords(state, ops, plan.domain, diff);
         } catch (error) {
+          if (error instanceof ProviderError && error.unanswered) unanswered = error;
           this.fail(plan.domain, error);
         }
       }
@@ -1194,6 +1355,12 @@ export class DnsRun {
       for (const op of ops) given.add(key(op.record));
       await this.applyRecords(state, ops, plan.domain, diff);
     }
+  }
+
+  /** The zone `domain` needs, when no connection has it. */
+  missingZone(domain: string): string | null {
+    const resolved = this.resolve(domain);
+    return resolved.kind === "missing" ? resolved.name : null;
   }
 
   private async createZones(plans: SitePlan[]): Promise<void> {
@@ -1297,18 +1464,31 @@ export class DnsRun {
   // What the run leaves behind
   // -------------------------------------------------------------------------
 
-  /** The records an enforcing site has exactly as wanted, to recognise them once the site is gone. */
-  managed(plans: SitePlan[]): Record<string, ManagedRecords> {
+  /**
+   * The records an enforcing site has exactly as wanted, to recognise them once
+   * the site is gone. A DMARC record tracked in `earlier` stays tracked, unchanged,
+   * after its profile's row was edited.
+   */
+  managed(plans: SitePlan[], earlier: Record<string, ManagedRecords> = {}): Record<string, ManagedRecords> {
     const result: Record<string, ManagedRecords> = {};
     for (const plan of plans) {
       const diff = this.diffs.get(plan.domain);
-      if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff || !diff.matched.length) continue;
+      if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff) continue;
+      const tracked = earlier[plan.domain];
+      const before = tracked && inZone(tracked, plan.zone) ? tracked.records : [];
+      // One DNS is still to put back stays its own, so a write that failed is tried again rather than reviewed.
+      const toPutBack = before.filter((record) => isPublishedDmarc(record) && diff.ops.some((op) => op.record.name === record.name) && !diff.matched.some((current) => current.name === record.name && isPublishedDmarc(current)));
+      // Beside a loss that waits for a review, a record that matches is not DNS's own yet.
+      const unseen = this.unseenDmarc.get(plan.domain);
+      const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
+      const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
+      if (!records.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {
         zoneId: plan.zone.id,
         zoneName: plan.zone.name,
         connectionId: state.ref.connectionId,
-        records: diff.matched.map((record) => ({ ...record })),
+        records: records.map((record) => ({ ...record })),
       };
     }
     return result;
@@ -1488,7 +1668,7 @@ export class DnsRun {
     const diff = this.diffs.get(domain);
     const records = this.zoneStateFor(domain)?.state.records;
     if (!diff || !records) return { added: [] };
-    const scoped = this.held.has(domain) ? diff.ops.filter((op) => pointsOwnName(domain, op, records)) : diff.ops;
+    const scoped = this.writable(domain, records);
     const ops = allowRecordName
       ? scoped.filter((op) => allowRecordName(op.record.name) && (!op.current || allowRecordName(op.current.name)))
       : scoped;
@@ -1579,6 +1759,18 @@ function pointsOwnName(domain: string, op: RecordOp, published: readonly DnsReco
   if (op.action === "create") return own || !published.some((record) => record.name === op.record.name);
   return own && (!op.current || address(op.current.type));
 }
+
+/** The one DMARC value a zone publishes at its own name, which its subdomains follow. */
+function zoneDmarc(zone: string, records: readonly DnsRecord[]): { zone: string; record: DnsRecord } | undefined {
+  const found = records.filter((record) => record.type === "TXT" && record.name === `_dmarc.${zone}` && isPublishedDmarc(record));
+  return found.length === 1 ? { zone, record: found[0]! } : undefined;
+}
+
+/** Whether tracked records are in `zone`. A PowerDNS zone's id is its name, which another server's zone can have too. */
+const inZone = (tracked: ManagedRecords, zone: ZoneView | null): boolean =>
+  tracked.zoneId === zone?.id && (zone.provider !== "powerdns" || tracked.connectionId === zone.connectionId);
+
+const lossKey = (domain: string, change: Change): string => JSON.stringify([domain, change.action, change.subject, change.before ?? change.detail, change.warning]);
 
 /** Whether a new site's certificate can be requested now, and if not, why. */
 export function readiness(plan: SitePlan | undefined): { ready: boolean; reason: string; zone?: string; nameServers?: string[] } {

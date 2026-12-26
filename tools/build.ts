@@ -3,7 +3,7 @@ import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { minifyAssetsPlugin } from "./browser-assets";
 import { noopDebugPlugin, packedTriePlugin, sigstorePlugin } from "./dependency-plugins";
 import { CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET } from "../lib/cloudpanel-version";
-import { CLI_ARTIFACT, cliArtifactForArch } from "../lib/paths";
+import { CLI_ARTIFACT, cliArtifactForArch, packedName } from "../lib/paths";
 
 // AOT compiles only for the host platform, so release builds target the host
 // and releases build each architecture on its own runner. recon showed avx2 on
@@ -158,6 +158,9 @@ export async function buildBinary(options: BuildOptions = {}): Promise<BuildResu
     throw: true,
   });
   moveSourceMap(outfile, CLI_ARTIFACT);
+
+  // What install.sh and `clp-addons update` download.
+  writeFileSync(packedName(outfile), Bun.gzipSync(await Bun.file(outfile).bytes(), { level: 12, library: "libdeflate" }));
 
   // The CloudPanel versions this release supports, published beside the binary
   // so `clp-addons update` can warn about a release before downloading it.

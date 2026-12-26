@@ -77,6 +77,7 @@ export function siteInfoSnippet(url: string, signIn: boolean): string {
 }
 
 import NEW_SITE_STYLE from "./new-site.css" with { type: "text" };
+import NEW_SITE_DONE_STYLE from "./new-site-done.css" with { type: "text" };
 import NEW_SITE_SCRIPT from "./new-site.client.js" with { type: "text" };
 import NEW_SITE_DONE_SCRIPT from "./new-site-done.client.js" with { type: "text" };
 import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
@@ -108,7 +109,7 @@ export function newSiteFormSnippet(url: string, settings: WpNewSiteAccess): stri
                   <label class="col-form-label" for="clp-wp-plugin-search">Plugins</label>
                   <div class="clp-wp-plugins-defaults" id="clp-wp-plugins-defaults" hidden>
                     <span class="clp-wp-plugins-origin" id="clp-wp-plugins-origin" role="status"></span>
-                    <button type="button" class="clp-wp-plugins-link" id="clp-wp-plugins-save"{% if is_granted('ROLE_ADMIN') %} title="WordPress.org plugins only: an uploaded zip is for this site alone"{% endif %} hidden>Save as my default</button>
+                    <button type="button" class="clp-wp-plugins-link" id="clp-wp-plugins-save"{% if is_granted('ROLE_ADMIN') %} title="A zip uploaded here is for this site alone; add it to the server's default plugins in WordPress Tools to keep it"{% endif %} hidden>Save as my default</button>
                     <button type="button" class="clp-wp-plugins-link" id="clp-wp-plugins-reset" hidden>Reset to server default</button>
                   </div>
                 </div>
@@ -150,7 +151,7 @@ export function newSiteDoneSnippet(url: string, settings: WpNewSiteAccess): stri
         <div class="alert alert-info" role="status" hidden></div>
         <div class="card clp-wp-sign-in" hidden></div>
       </div>
-      <style>${NEW_SITE_STYLE}</style>
+      <style>${NEW_SITE_DONE_STYLE}</style>
       <script>${NEW_SITE_DONE_SCRIPT}</script>
       {% endif %}`;
 }

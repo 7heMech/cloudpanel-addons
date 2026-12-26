@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { ActionFailure } from "./action";
 import { acquireFileLock, acquireFileLockSync, type FileLockHandle } from "./file-lock";
 import { LOCK_DIR } from "./paths";
-import { fatal } from "./log";
+import { Fatal } from "./log";
 
 // Enabling, disabling, repairing, updating and uninstalling all rewrite the
 // config files, the units, the Twig templates and the Nginx fragments, none of
@@ -48,8 +48,11 @@ function busy(holder: string | null): string {
   return `clp-addons ${operation} has been running ${since}; try again when it has finished`;
 }
 
+/** The lock was not to be had, so nothing of the operation has run. */
+export class OperationBusy extends Fatal {}
+
 function asFatal(error: unknown): never {
-  if (error instanceof ActionFailure) fatal(error.message);
+  if (error instanceof ActionFailure) throw new OperationBusy(error.message);
   throw error;
 }
 

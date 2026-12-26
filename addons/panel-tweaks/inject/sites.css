@@ -1,9 +1,5 @@
 
-/* CloudPanel nests a second .container-fluid.container-limited-width inside
-   layout.html.twig's own wrapper on Sites, shaving 24px off the width, and
-   .sites-container adds 10px of top padding that pushes the heading below
-   Dashboard's. Drop both so Sites matches Dashboard and Addons. */
-body .container-limited-width > .container-limited-width { padding-left: 0; padding-right: 0; }
+/* 10px that push the heading below Dashboard's and Addons'. */
 body .sites-container { padding-top: 0; }
 
 /* The check a chosen column or option is marked with, as a mask painted in
@@ -106,7 +102,10 @@ html.dark .clp-tweaks-columns-menu { border-color: var(--clp-border-color, #a8b3
   background: var(--clp-bg-secondary, #1c1f26); color: var(--clp-text, #fff); }
 .clp-tweaks-count { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
   min-height: 28px; margin-left: 12px; padding: 0 10px; border: 1px solid currentColor; border-radius: 99px;
-  color: #9bacb6; font-size: 14px; font-weight: 600; line-height: 1; vertical-align: bottom; }
+  color: #9bacb6; font-size: 14px; font-weight: 600; line-height: 1;
+  /* Its digits stand on the title's baseline; half of what the title's 30px
+     capitals have over them puts it on the title's middle line. */
+  vertical-align: .571cap; }
 /* A font's line box holds more room above its digits than below them, more in
    some fonts than others, so the digits are centred by their own height. */
 .clp-tweaks-count > span { text-box: trim-both cap alphabetic; }
@@ -117,15 +116,24 @@ html.dark .clp-tweaks-columns-menu { border-color: var(--clp-border-color, #a8b3
 .clp-tweaks-table th.clp-tweaks-asc::after { content: "\2191"; opacity: 1; }
 .clp-tweaks-table th.clp-tweaks-desc::after { content: "\2193"; opacity: 1; }
 .clp-tweaks-table .clp-tweaks-badge { display: inline-block; vertical-align: top; padding: 2px 8px; border: 1px solid currentColor;
-  border-radius: 4px; font-size: 12px; line-height: 1.4; white-space: nowrap; text-decoration: none; transition: background-color .15s; }
+  border-radius: 4px; font-size: 13px; line-height: 17px; white-space: nowrap; text-decoration: none; transition: background-color .15s; }
 .clp-tweaks-table a.clp-tweaks-badge:hover { background: rgba(127, 143, 153, .08); text-decoration: none; }
 .clp-tweaks-table a.clp-tweaks-badge:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(0, 120, 212, .3); }
-.clp-tweaks-table .clp-tweaks-ok, .clp-tweaks-table a.clp-tweaks-ok:hover { color: #23774b; }
 .clp-tweaks-table .clp-tweaks-warn, .clp-tweaks-table a.clp-tweaks-warn:hover { color: #936319; }
-.clp-tweaks-table .clp-tweaks-none, .clp-tweaks-table a.clp-tweaks-none:hover { color: #9bacb6; }
+html.dark .clp-tweaks-table .clp-tweaks-warn, html.dark .clp-tweaks-table a.clp-tweaks-warn:hover { color: #e5bc76; }
+/* Every certificate has the same box: a grey one is fine, amber is expiring or
+   expired, dashed is not one a browser accepts. */
+.clp-tweaks-table .clp-tweaks-ok, .clp-tweaks-table a.clp-tweaks-ok:hover { border-color: #ced4da; color: inherit; }
+html.dark .clp-tweaks-table .clp-tweaks-ok, html.dark .clp-tweaks-table a.clp-tweaks-ok:hover { border-color: #4a515c; }
+.clp-tweaks-table .clp-tweaks-none { border-style: dashed; }
+.clp-tweaks-table .clp-tweaks-none, .clp-tweaks-table a.clp-tweaks-none:hover { color: #5f6b75; }
+html.dark .clp-tweaks-table .clp-tweaks-none, html.dark .clp-tweaks-table a.clp-tweaks-none:hover { color: #9bacb6; }
 .clp-tweaks-table .clp-tweaks-size { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .clp-tweaks-table .clp-tweaks-muted { color: #9bacb6; }
-.clp-tweaks-mobile-type, .clp-tweaks-details, .clp-tweaks-badge-compact { display: none; }
+.clp-tweaks-badge-compact, .clp-tweaks-options, .clp-tweaks-sort, .clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: none; }
+/* A phone's list of controls; a wide screen has them in the toolbar itself. */
+.clp-tweaks-panel { display: contents !important; }
+.clp-tweaks-panel > label:not(.clp-tweaks-sort) { display: contents; }
 .clp-tweaks-empty { padding: 25px; color: #9bacb6; }
 /* CloudPanel pads its cells 32px each side, which is comfortable for four
    columns and overflows the 1200px container at six. The table is also given a

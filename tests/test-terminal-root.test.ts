@@ -269,13 +269,17 @@ test("the page's button opens a root shell only for an allowed administrator, an
   expect(refused).toContain('data-refusal="A root terminal needs 2FA: turn it on in Account → Security."');
   expect(refused).not.toContain("clpOpenTerminal(");
   const other = dashboardView([], { granted: false, problem: null }, "bob");
-  expect(other).toContain('<pre id="root-allow-command">clp-addons terminal root allow bob</pre>');
-  expect(other).toContain("copyText('root-allow-command', 'Command')");
-  expect(other).toContain("Turn on 2FA for your account first");
+  expect(other).toContain('<pre>clp-addons terminal root allow bob</pre>');
+  expect(other).toContain("copyText(this.previousElementSibling, 'Command')");
+  // 2FA comes before the command, which refuses an account without it.
+  expect(other.indexOf("Turn on 2FA for your account first")).toBeGreaterThan(-1);
+  expect(other.indexOf("Turn on 2FA for your account first")).toBeLessThan(other.indexOf("<pre>clp-addons terminal root allow bob"));
   expect(other).not.toContain("clpOpenTerminal(");
   const popup = popupPage(null);
   expect(popup).toContain('data-domain=""');
   expect(popup).toContain('<span class="term-user is-root" id="term-user">as root</span>');
+  expect(popup).toContain("<title>Root terminal</title>");
+  expect(popupPage("www.example.com")).toContain("<title>www.example.com terminal</title>");
   expect(popup).toContain('<form class="card factor-form" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
   expect(popup).toContain('<label class="factor-prompt" for="root-auth-code">');
   expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');
@@ -283,7 +287,7 @@ test("the page's button opens a root shell only for an allowed administrator, an
   expect(popup).not.toContain(".root-auth-code");
   expect(popup).toContain("code.onchange = normalize;");
   // The GPU renderer, loaded after xterm and before the popup's own script uses it.
-  expect(popup).toContain('<script src="/addons/terminal/assets/addon-webgl-0.19.0/addon-webgl.js"></script>');
+  expect(popup).toContain('<script src="/addons/terminal/assets/addon-webgl-0.19.0-mjs/addon-webgl.js"></script>');
   expect(popup).toContain("term.loadAddon(webgl);");
   // Back on the DOM renderer, cells measure differently, so the terminal is refitted.
   expect(popup).toContain("webgl.onContextLoss(function () { webgl.dispose(); fitAddon.fit(); });");
@@ -292,7 +296,7 @@ test("the page's button opens a root shell only for an allowed administrator, an
   const head = popup.slice(0, popup.indexOf("</head>"));
   expect(head).toContain('<link rel="stylesheet" href="/addons/terminal/assets/xterm-6.0.0/xterm.css">');
   expect(head).not.toContain("<script src=");
-  const xterm = popup.indexOf('<script src="/addons/terminal/assets/xterm-6.0.0/xterm.js"></script>');
+  const xterm = popup.indexOf('<script src="/addons/terminal/assets/xterm-6.0.0-mjs/xterm.js"></script>');
   expect(popup.indexOf('id="term-status" role="status">Connecting<')).toBeLessThan(xterm);
   expect(xterm).toBeLessThan(popup.indexOf("const CLP_BASE"));
 });

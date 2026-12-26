@@ -8,7 +8,9 @@ installed on the staging CloudPanel box, and a release's pull request into
 `main` is installed again as it would merge, so a change is observed on a real
 panel before it reaches a release. A pull request into `dev` is not deployed:
 several are often open at once, and the one box should hold `dev` rather than
-whichever of them pushed last. A push to `dev` of a commit already on `main` is
+whichever of them pushed last. That holds for one stacked on the release's pull
+request too: GitHub matches it to the workflow's `main` filter, so the gate job
+checks its own base. A push to `dev` of a commit already on `main` is
 not deployed either: that is `dev` reset to a merged release, which its pull
 request already installed. A change only to the clp.7he.dev Worker, its page
 or docs is not deployed, since it does not change the binary. Trying one first is
@@ -98,21 +100,27 @@ checksummed as a release asset. The tag workflow keeps it for 90 days as the
 `compiled.js:LINE:COLUMN`, `new SourceMap(map).findEntry(LINE - 1, COLUMN - 1)`
 from `node:module` gives the file, line and function.
 
-CI and releases run typecheck, tests, build, and `bun run smoke:binary`
+CI and releases run typecheck, tests, build and `bun run smoke:binary`
 (`tools/smoke-binary.ts`) on both x64 and arm64 Linux runners (`ubuntu-24.04`
 and `ubuntu-24.04-arm`). The smoke check asserts that `bun:ffi.dlopen` is the
 only trim blocker, checks that no repo file uses a removed feature (including
-`intl`), enforces the 50 MiB size budget, and reads the source map's module list
-to refuse a binary that has Node's tty, readline, streams, `fs/promises` or
-`glob`, or `minimatch`. Trimmed probes under `de_DE.UTF-8` and `tr_TR.UTF-8`
-exercise `bun:ffi`, intl-free timezone and sorting helpers, `Bun.serve` without
-`bun-info`, fetching by hostname without c-ares, DNS over UDP and TCP, writes
-larger than a pipe, pre-gzipped `$bunfs` assets, every embedded text and the changed
-packages. The binary itself runs from a directory with hostile `.env` and
-`bunfig.toml` files under `de_DE.UTF-8`. `tools/deploy-stg.ts` refuses to
-install a build whose architecture is not the box's. Script a page runs is
-shipped as its own `.client.js` text rather than read back from a server
-function.
+`intl`), checks that the `.gz` unpacks to the binary, and reads the source map's
+module list to refuse a binary that has Node's tty, readline, streams,
+`fs/promises` or `glob`, or `minimatch`. Trimmed probes under `de_DE.UTF-8` and
+`tr_TR.UTF-8` exercise `bun:ffi`, intl-free timezone and sorting helpers,
+`Bun.serve` without `bun-info`, fetching by hostname without c-ares, DNS over
+UDP and TCP, writes larger than a pipe, pre-gzipped `$bunfs` assets, every
+embedded text and the changed packages. The binary itself runs from a directory
+with hostile `.env` and `bunfig.toml` files under `de_DE.UTF-8`.
+`tools/deploy-stg.ts` refuses to install a build whose architecture is not the
+box's. Script a page runs is shipped as its own `.client.js` text rather than
+read back from a server function.
+
+`bun run sizes` (`tools/sizes.ts`) then holds each size to its own limit: the
+binary and its download per architecture, the embedded texts, the heaviest
+CloudPanel page's additions and an addon page. The limits sit just above the
+current sizes, so growth is a decision: going over one means raising it in the
+same pull request.
 
 `bun run typecheck` runs `bun check --project tsconfig.tools.json`, covering
 the CLI, shared libraries, addons, manager, tools, and tests with the existing
@@ -153,6 +161,15 @@ on; releases from before arm64 builds have no arm64 asset, so an arm64 box
 cannot install them. Updates verify the checksum and repository-bound
 attestation before replacing the binary.
 `--skip-attestation` is an explicit operator override.
+
+`tools/build.ts` also packs each binary as `clp-addons-linux-<arch>.gz`, less
+than half its size. `SHA256SUMS`, the attestation and the offline key's signature
+cover both files. `install.sh` and `update` download the `.gz` when the release
+has one and the plain binary otherwise. An update verifies the `.gz` before
+unpacking it, then checks the result against the plain binary's `SHA256SUMS`
+line; the manifest and the rollback copy record the plain binary. The plain
+binary stays in every release for good: installed versions from before the `.gz`
+ask only for that name.
 
 The binary checks provenance itself with Sigstore's `@sigstore/verify`, the
 checks `gh attestation verify --repo --signer-workflow` makes: a SLSA
@@ -219,10 +236,9 @@ page that changed
 
 `tools/build.ts` writes the same range to `dist/cloudpanel.json`, which the tag
 workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with it.
-`install` reads the range from the binary itself; `update` reads the asset
-before downloading the binary, so it can warn about the release it is about to
-install rather than the one running. The asset is checksummed when it is read
-and its provenance is checked with the binary's before anything is installed.
+`install` reads the range from the binary itself; `update` reads the asset, so it
+can warn about the release it is about to install rather than the one running.
+The asset's checksum and provenance are checked with the binary's before it is read.
 A malformed range and a release from before the asset skip the warning. A
 CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
 own warning naming why: dpkg has not finished installing it, does not list it,
@@ -234,14 +250,20 @@ cannot run on an older CloudPanel, is a separate change made with that release.
 ## Installer
 
 `install.sh` checks the host, downloads the binary for its architecture from
-GitHub's `/releases/latest/download` or the `--version` tag, checks it against
-`SHA256SUMS`, and installs it. It makes no GitHub API call. It then runs
-`clp-addons install --local=DIR` with the addons from `--addons`, if any. With
-none it installs the manager and its CloudPanel hooks with every addon off,
-the state disabling the last addon leaves, and the operator enables addons on
-the Addons page or in the `clp-addons` menu. It never asks, so it needs no
-terminal. The addon names and what each addon needs, such as Docker, live only
-in the binary.
+GitHub's `/releases/latest/download` or the `--version` tag, gzipped when
+`SHA256SUMS` lists that copy, checks it against `SHA256SUMS`, and installs it.
+It makes no GitHub API call. It then runs `clp-addons install --local=DIR` with
+the addons from `--addons`, if any. With none it installs the manager and its
+CloudPanel hooks with every addon off, the state disabling the last addon
+leaves, and the operator enables addons on the Addons page or in the
+`clp-addons` menu. It never asks, so it needs no terminal. The addon names and
+what each addon needs, such as Docker, live only in the binary, so the script
+reads the names from the downloaded one's `--help` and stops at one the release
+does not have, before it replaces anything.
+
+It ends with the pages of the addons it was given, or, given none, with the
+Addons page and the optional guides under `/addons/setup` (left out while root
+has Setup off). It recommends no addon.
 
 Over an installed binary it refuses to go to an older version: an older release
 cannot read all that a newer one saved, and `clp-addons update --version` checks
@@ -263,19 +285,22 @@ Installs and updates download from GitHub first, so GitHub's download counts
 stay whole. When GitHub cannot answer, they use the clp.7he.dev Worker's copy
 at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
 `lib/paths.ts`): when it is unreachable, as from an IPv6-only server since
-GitHub has no IPv6, or answers `403`, `429` or `5xx`. A `404` is an answer and
+GitHub has no IPv6, or answers `403`, `429` or `5xx`. An update also gives up on a
+GitHub whose API has not answered, or whose download has not begun, after fifteen seconds. A `404` is an answer and
 is not retried.
 
 - `install.sh` falls back when the checksum or binary download cannot be
   answered or does not match; a `404` stops it. For `latest` it reads the tag from `/releases/latest`.
 - `resolveRelease` in `cli/release.ts` falls back when GitHub's API cannot
   answer. It takes the tag from `/releases/latest` (with
-  `?channel=prerelease` when pre-releases are allowed) or `--version`, and
-  takes the release's files from what its `SHA256SUMS` lists, plus
-  `attestations.jsonl` and `SHA256SUMS.sig` where the Worker has them, so a
-  release signed with the offline key and never on GitHub can still install.
-- Each download from a GitHub release URL that cannot be answered is fetched
-  again from the Worker.
+  `?channel=prerelease` when pre-releases are allowed) or `--version`, and asks
+  the Worker for every file a release can have. One the Worker lacks answers
+  `404`, so a release signed with the offline key and never on GitHub can still
+  install, and so can one from before the `.gz` or the CloudPanel range.
+- A download from a GitHub release URL that cannot be answered is fetched again
+  from the Worker, and so is every later file of that update without asking
+  GitHub first. It is said once, as a step and not a warning, since it is normal
+  on an IPv6-only server.
 - The daily check asks `/releases/latest` when both `/check` and GitHub's API
   fail.
 
@@ -286,13 +311,14 @@ trusts GitHub's.
 
 ## Default selection
 
-No addon is enabled by default; the installer recommends System Tweaks, which
-holds the security fixes. `update` never adds an addon.
+No addon is enabled by default, and `update` never adds one.
 
 A new install, one with no artifact manifest at all and no addon enabled,
 does lock System Tweaks ([root locks](security.md#root-locks)), before it
 enables any addon, so the panel can switch its protections on but never off,
-and System Tweaks enabled later starts from its defaults. Re-running the installer on an installed box,
+and System Tweaks enabled later starts from its defaults. The installer says so
+only when it enables System Tweaks; otherwise the confirmation before enabling
+it does. Re-running the installer on an installed box,
 and `update`, never add a lock: that box's switches may be off on purpose.
 A manifest that is there but cannot be read still marks an installed box.
 `update` prints a one-line hint to run `clp-addons lock system-tweaks` while
@@ -315,9 +341,10 @@ there.
 
 Each server asks once per UTC day. `clp-addons repair --quiet`, which
 `clp-addons-reconcile.timer` runs as root every fifteen minutes, calls
-`runDailyCheck` in `lib/update-check.ts`; so do `install` and the updated
-binary's half of `update`, which ask at once because the saved answer is for
-another version. The answer goes to `/var/lib/clp-addons/update-check.json`,
+`runDailyCheck` in `lib/update-check.ts`; so does `install`. An update starts that
+repair as it ends, which asks at once because the saved answer is for another
+version; the update does not wait for it, as the notice is gone once the
+installed version is the saved one. The answer goes to `/var/lib/clp-addons/update-check.json`,
 root-owned `0644`, which the manager (user `clp-addons`) reads through the state
 directory's group and the menu reads as root. Neither touches the network, so
 a page view never waits on it and each server makes one counted request a day.
@@ -353,10 +380,11 @@ held-back release is still installed by an explicit `clp-addons update`.
 
 ## Opt-in addon usage sharing
 
-Nothing beyond the check is sent until root says yes, on the Setup page or in its pop-up
-(Share usage or Don't share) or with `clp-addons share-usage on`. Saying yes writes a random
-128-bit install ID to `/var/lib/clp-addons/manager/usage-sharing.json`
-(root-owned `0600`), and the daily check then also carries:
+Nothing beyond the check is sent until root says yes, on the Setup page or in
+the first pop-up (Share usage or Don't share) or with `clp-addons share-usage
+on`. Saying yes writes a random 128-bit install ID to
+`/var/lib/clp-addons/manager/usage-sharing.json` (root-owned `0600`), and the
+daily check then also carries:
 
 ```json
 "usage": {
@@ -396,7 +424,21 @@ The native CloudPanel header asks the manager for update state; it does not
 depend on the updater process's compile-time version. That process can reconcile
 Twig after replacing the binary, so the version-independent header reads
 `GET /addons/api/update` and rechecks restored or refocused pages. The running
-manager is the source of truth.
+manager is the source of truth. It also sends the notice's CSS and markup, only
+when an update waits, so other pages do not carry them. The template and the
+manager can be of different versions for a moment: without that part of the
+answer the header shows no notice, and an older header ignores it.
+
+The files of a release and Sigstore's keys download side by side, and
+`fetchRelease` returns nothing before every checksum and the provenance hold, so
+only verified bytes reach the disk.
+
+The output is for an administrator: one line per stage, and a count instead of a
+line per template block. `--verbose`, or `clp-addons repair` afterwards, names each
+block. Warnings and errors are always whole. The page shows a job's warnings and
+error after its output is gone, so the installed copy leaves its own in a file
+the outgoing process names (`CLP_ADDONS_UPDATE_REPORT`); a release from before
+that file only says that its setup failed.
 
 The installed binary and helper checksums are recorded in a root-owned
 manifest. An update to the version already installed whose checksums all still
@@ -407,7 +449,9 @@ The binary being replaced is hard-linked aside under `/usr/local/libexec` with
 its manifest. The outgoing process outlives the one it hands off to, so it is
 what restores both, restarts the services and names the version the box is left
 running when the replacement fails part-way, the handoff exits non-zero, or the
-manager unit does not come back. The kept-aside binary is checked for being a
+manager unit does not come back. The new binary exits non-zero unless the manager
+answers on its socket within 30 seconds: systemd calls it active before its first
+line has run. The kept-aside binary is checked for being a
 root-owned, non-group-writable executable at the moment it is restored rather
 than trusted for having been written there. Its manifest's checksum is compared
 and a disagreement is reported, not refused: the manifest is rewritten only by
@@ -427,7 +471,8 @@ converges them.
 After replacement, the outgoing process performs no provisioning. It re-runs
 the same update command through the installed binary with an internal flag that
 bounds the handoff. That process generates configuration, units and panel
-integrations from its own definitions, then restarts services last. It does not
+integrations from its own definitions, then restarts services last, in one
+`systemctl` call. It does not
 ask GitHub for the release again when the installed files already match the
 version it was handed: the outgoing process resolved and verified it, and a
 rate limit or a network blip there would roll the whole update back. Re-entering
@@ -440,8 +485,8 @@ disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
-a new release. The manager job records `restarting background services`
-immediately before the manager service is restarted. The browser treats the
+a new release. The manager job records `Restarting the Addons services`
+immediately before it hands over to the new binary. The browser treats the
 expected SSE disconnect as a reconnecting state, waits for `/addons/health` to
 recover (a Stager, Instatic or Git job page waits for its addon's own
 `/health`, the only addon pages that follow a job this way), and then resumes from the on-disk job record. That probe is behind the
@@ -515,19 +560,20 @@ reads, with the same drafts and, for stable, every hyphenated tag left out.
 `/releases/<tag>/<file>` accepts only a tag matching `v1.2.3` or `v1.2.3-rc.4`
 that is a published, non-draft release, and only the asset names a release
 publishes (`SHA256SUMS`, `SHA256SUMS.sig`, `attestations.jsonl`,
-`cloudpanel.json`, `install.sh` and the two binaries); anything else is a `404`
-without a request to GitHub, so the route is no open proxy. The list holds the newest 100 releases, so when it
-is full, a well-formed tag older than all of them is asked of GitHub by name,
-and the answer kept for an hour. A release the cron has marked complete is served
-from R2, with no request to GitHub. Any other release is fetched from this
-repository's release once and kept in the data center's cache for a year, since
-a tag's files never change; a GitHub `404` passes through and other failures
-are a `502`, neither cached. A cached file is served only after the same
-release-list check, so once GitHub stops listing a release (yanked, or back to
-draft), its cached files are a `404` within the list's five minutes; with no
-list at all, the cache still serves. The check costs a cache read of the list,
-and a GitHub request only when that list, or a tag lookup, is stale. Each file is stored in the cache and then read
-back, so a binary streams into the cache rather than through the Worker's
+`cloudpanel.json`, `install.sh` and the two binaries, plain and gzipped);
+anything else is a `404` without a request to GitHub, so the route is no open
+proxy. The list holds the newest 100 releases, so when it is full, a well-formed
+tag older than all of them is asked of GitHub by name, and the answer kept for
+an hour. A release the cron has marked complete is served from R2, with no
+request to GitHub. Any other release is fetched from this repository's release
+once and kept in the data center's cache for a year, since a tag's files never
+change; a GitHub `404` passes through and other failures are a `502`, neither
+cached. A cached file is served only after the same release-list check, so once
+GitHub stops listing a release (yanked, or back to draft), its cached files are
+a `404` within the list's five minutes; with no list at all, the cache still
+serves. The check costs a cache read of the list, and a GitHub request only when
+that list, or a tag lookup, is stale. Each file is stored in the cache and then
+read back, so a binary streams into the cache rather than through the Worker's
 memory. Checksums, and for updates provenance, are checked exactly as for
 GitHub, so the Worker can withhold a release from an update but cannot change
 one it accepts.

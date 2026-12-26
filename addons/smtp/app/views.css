@@ -1,5 +1,4 @@
 @import "../../../lib/assets/fleet-row-selection.css";
-.card-header p.hint { margin:5px 0 0; }
 .smtp-setup { border-color:var(--primary); }
 .smtp-setup h2 { margin:0 0 4px; }
 .smtp-checklist { list-style:none; margin:0; padding:0; counter-reset:step; }
@@ -15,6 +14,8 @@
 .smtp-default-field select { width:auto; min-width:240px; }
 .smtp-profile-tools .btn { white-space:nowrap; }
 .smtp-from-help { margin-top:20px; }
+.smtp-tokens { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0 0 12px; }
+.smtp-tokens dd { margin:0; }
 .smtp-from-help p.hint { margin:0; }
 .smtp-test-result { margin-top:20px; }
 .smtp-test-result strong { display:block; font-weight:600; }
@@ -23,7 +24,8 @@
 #smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
 #smtp-grants-dialog > form > p.hint, #smtp-test-dialog > form > p.hint { margin:0 0 20px; }
 :is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
-.smtp-site-table .mono,.smtp-profile-table .mono { overflow-wrap:anywhere; }
+.smtp-site-table .smtp-problem { color:var(--warn); }
+.smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }
 .smtp-site-table .action-cell .actions { justify-content:flex-end; }
 /* Tables, not cards: a hostname breaks only when it cannot fit its column, and
    a row holding two of them keeps CloudPanel's gutter only at its edges. */
@@ -31,13 +33,13 @@
   .smtp-site-table .site-cell,.smtp-profile-table .wide-cell { overflow-wrap:break-word; }
   :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
   :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
-  .smtp-site-table td select { min-width:340px; }
+  .smtp-site-table .site-cell .smtp-grants { white-space:normal; }
+  .smtp-site-table td select { min-width:240px; }
+  .smtp-site-table td.wide-cell { min-width:174px; }
   .smtp-profile-table .action-cell .actions { justify-content:flex-end; }
 }
-@media (min-width:941px) and (max-width:1200px) {
-  .smtp-site-table td select { min-width:240px; }
-}
-@media (min-width:941px) and (max-width:1100px) {
+/* The narrow desktop, and the wide one with the menu of sections beside the table. */
+@media (min-width:941px) and (max-width:1100px), (min-width:1240px) {
   .fleet-table.smtp-site-table td.site-cell { max-width:240px; }
 }
 .skipped-note { padding:16px 32px 25px; margin:0; }

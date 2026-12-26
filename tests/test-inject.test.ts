@@ -17,7 +17,8 @@ import { tmpdir } from "node:os";
 import { findMasterVhost, inspectTemplates, masterVhostHost, NGINX_PROXY_BLOCK, inspectNginxProxy, reconcile, reconcileNginxProxy, type Injection } from "../cli/inject";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { WP_TOOLS_TARGETS } from "../addons/wp-tools/inject/targets";
-import { headerTarget, siteLayoutTarget } from "../lib/panel-nav";
+import { headerTarget, siteLayoutTarget, twoFactorTarget } from "../lib/panel-nav";
+import { SECURITY_KEYS_TARGETS } from "../addons/security-keys/inject/targets";
 import { MAINTENANCE_TARGETS } from "../addons/maintenance/inject/targets";
 import { DNS_TARGETS } from "../addons/dns/inject/nameservers";
 import type { AddonTarget } from "../lib/addon-target";
@@ -452,6 +453,30 @@ for (const { label, content, detail } of [
 
 // The site tab strip carries blocks from several owners: the addons' tabs, and
 // the manager's rule that keeps the strip on one row once a tab is there.
+test("only an administrator without 2FA reads that new 2FA waits, and Security Keys' card still goes in below", () => {
+  const original = `        <div class="card-body">
+          {% if user.mfa == true %}
+            <a href="{{ path('clp_user_security_disable_mfa', {'token': csrf_token('disable-mfa')}) }}" class="btn btn-red btn-lg">{% trans %}Disable Two-Factor Authentication{% endtrans %}</a>
+          {% else %}
+            <a href="{{ path('clp_user_security_enable_mfa') }}" class="btn btn-blue btn-lg">{% trans %}Enable Two-Factor Authentication{% endtrans %}</a>
+          {% endif %}
+        </div>
+       </div>
+`;
+  const template = "security.html.twig";
+  const { paths, read } = templates(template, original);
+  const card = SECURITY_KEYS_TARGETS.find((target) => target.slug === "account-card")!;
+  reconcile([
+    { addon: "manager", target: { ...twoFactorTarget(), template }, url: "/addons/" },
+    { addon: "security-keys", target: { ...card, template }, url: "/addons/security-keys" },
+  ], paths);
+  const body = read();
+  expect(body.slice(body.indexOf("{% else %}"), body.indexOf('id="clp-security-keys"')))
+    .toMatch(/Enable Two-Factor Authentication[^]+{% if is_granted\('ROLE_ADMIN'\) %}\s+<p [^>]+>New 2FA can confirm protected addon changes after 24 hours\.<\/p>\s+{% endif %}[^]+{% endif %}\n {8}<\/div>/);
+  reconcile([], paths);
+  expect(read()).toBe(original);
+});
+
 test("the site tab strip takes the one-row rule and both tabs, in a stable order", () => {
   const tabTemplate = "tab-container.html.twig";
   const tabOriginal = `<div class="tab-container">

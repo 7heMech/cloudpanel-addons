@@ -26,6 +26,8 @@ async function change(result: { ok: boolean }, options: InstaticDashboardOptions
   return jsonResponse(html === undefined ? result : { ...result, html });
 }
 
+const JOB_TITLES = { create: "Creating", update: "Updating", snapshot: "Snapshot of", delete: "Deleting" };
+
 const MUTATING_VERBS = new Set(["start", "stop", "restart", "recreate", "delete", "snapshot", "update"]);
 
 /** `path` has the mount prefix stripped: /addons/instatic/api/... arrives as /api/... . */
@@ -40,7 +42,7 @@ export async function handle(
   const { admin, canWrite } = authContext(auth ?? null);
   // Creating or deleting an Instatic site creates or removes a CloudPanel site.
   const canCreate = canWrite && (admin || Boolean(auth?.roles.includes("ROLE_SITE_MANAGER")));
-  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete: canCreate, admin };
+  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete: canCreate };
   const page = (title: string, content: string) => layout(title, content, { notice: updateNotice, admin });
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS). It
@@ -73,7 +75,7 @@ export async function handle(
     const res = await instaticService.getJob(id);
     if (!res.ok || !res.data) return new Response("Job not found", { status: 404 });
     const job = res.data.job;
-    return htmlResponse(page(`${job.kind === "update" ? "Updating" : "Creating"} ${job.domain}`, jobView(job, res.data.log)), { csrf: newCsrfToken() });
+    return htmlResponse(page(`${JOB_TITLES[job.kind ?? "create"]} ${job.domain}`, jobView(job, res.data.log)), { csrf: newCsrfToken() });
   }
 
   if (path === "/api/instances" && method === "GET") return jsonResponse({ ok: true, instances: await instaticService.listInstances() });
@@ -152,7 +154,7 @@ export async function handle(
         case "recreate":
           return change(await instaticService.lifecycle(domain, verb), viewOpts);
         case "snapshot":
-          return actionReply(await instaticService.snapshotInstance(domain));
+          return change(await instaticService.snapshotInstance(domain), viewOpts);
         case "delete":
           if (!canCreate) return jsonResponse({ ok: false, error: "deleting Instatic sites requires Site Manager or Administrator" }, 403);
           return change(await instaticService.deleteInstance(domain), viewOpts);

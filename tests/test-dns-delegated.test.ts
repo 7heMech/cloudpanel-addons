@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   MAX_VERIFICATION_TXT_RECORDS, isSafeVerificationTxtRecord, parseVerificationTxtInput,
 } from "../addons/dns/verification-txt";
+import { siteView } from "../addons/dns/app/site-view";
 import { executeDnsAction, sslLockPath, type DnsReply, type SiteDnsDetail } from "../addons/dns/action";
 import { withFileLock } from "../lib/file-lock";
 import { writeAccessPolicy } from "../lib/delegated-access";
@@ -950,6 +951,28 @@ describe("delegated DNS review regressions", () => {
     expect(f.records.some((record) => record.name === "example.com" && record.content === "zone-shared=v2")).toBe(true);
   });
 
+  test("a panel user's own calls never create the zone their site is missing, and an administrator's sync does", async () => {
+    const f = dnsFixture((policy, db) => {
+      policy.knownSiteIds = [10, 11];
+      db.run("UPDATE site SET created_at = ? WHERE id = 10", [new Date().toISOString().slice(0, 19).replace("T", " ")]);
+    });
+    grantWrite(f);
+    const cf = new FakeCloudflare();
+    cf.token("cf-secret-token-value", { owner: "user", accounts: [cf.account("Secret Account Name")], zoneEdit: true });
+    const options = { ...f.options, fetch: routed(cf, new FakeMailcow()) };
+    for (const user of ["bob", "claire"]) {
+      await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", `--as-user=${user}`], options))
+        .rejects.toThrow("The DNS zone example.com does not exist yet; ask an administrator to add it");
+      expect(await executeDnsAction(["provision", "--domain=alpha.example.com", `--as-user=${user}`], options))
+        .toMatchObject({ managed: true, ready: false, reason: "The DNS zone example.com does not exist yet; ask an administrator to add it" });
+    }
+    expect(cf.writes()).toEqual([]);
+    expect(cf.zones).toEqual([]);
+
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], options);
+    expect(cf.zones.map((zone) => zone.name)).toEqual(["example.com"]);
+  });
+
   test("verification TXT mutations fail closed when a sibling role in the same zone cannot be planned, ignoring unrelated zones", async () => {
     const sameZone = dnsFixture((policy, db) => {
       db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");
@@ -1013,17 +1036,25 @@ describe("delegated DNS review regressions", () => {
   test("a manual Let's Encrypt retry waits five minutes and never arms the automatic retries", async () => {
     const f = dnsFixture();
     const issued: string[] = [];
-    const options = { ...f.options, issue: async (domain: string) => { issued.push(domain); return false; } };
+    const started = Date.now();
+    let now = started;
+    // CloudPanel's CLI takes three minutes to give up.
+    const options = { ...f.options, now: () => now, issue: async (domain: string) => { issued.push(domain); now += 3 * 60_000; return false; } };
     await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], options);
     await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
       .rejects.toThrow(/did not issue a certificate/);
     const ssl = readState<Record<string, { done: boolean; attempts: number; manualAttemptAt?: number }>>(join(f.stateDir, "ssl.json"), uid(), () => ({}));
     expect(ssl["alpha.example.com"]).toMatchObject({ done: true, attempts: 0 });
-    expect(typeof ssl["alpha.example.com"]!.manualAttemptAt).toBe("number");
+    expect(ssl["alpha.example.com"]!.manualAttemptAt).toBe(started);
     await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
       .rejects.toThrow(/just retried/);
     await executeDnsAction(["reconcile"], options);
     expect(issued).toEqual(["alpha.example.com"]);
+
+    // Five minutes from the start of the attempt, not from its end.
+    now = started + 5 * 60_000;
+    await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
+      .rejects.toThrow(/did not issue a certificate/);
   });
 
   test("root refuses conflicting flags and the panel hostname even when a site carries its name", async () => {
@@ -1056,4 +1087,29 @@ describe("delegated DNS review regressions", () => {
       expect({ handler, caught: /catch \(err\) \{\s*notify\(\(err && err\.message\)/.test(body) }).toEqual({ handler, caught: true });
     }
   });
+});
+
+test("the site tab names a problem once and offers TXT changes only to who can make them", () => {
+  const problem = "shop.example.com is delegated to other nameservers";
+  const detail: SiteDnsDetail = {
+    domain: "shop.example.com", siteType: "php", httpRole: "Web", mailRole: null, managed: true, automatic: true, connected: true,
+    zone: { name: "example.com", status: "active", nameServers: [], provider: "Cloudflare" },
+    status: { label: "Needs attention", tone: "bad", hint: problem }, ready: false, readyReason: problem,
+    wildcard: null, wildcardBlocked: null, records: [],
+    verificationTxt: [{ id: "t1", name: "shop.example.com", content: "token", ttl: 300 }],
+    ssl: { installed: true, state: "", canRetry: false, certificateNames: [] }, problems: [problem], checkedAt: null, liveRead: true,
+  };
+  const writer = siteView(detail, { canWrite: true });
+  expect(writer.split(problem)).toHaveLength(2);
+  expect(writer).toContain("dnsSiteDeleteTxt(");
+  expect(writer).toContain("dnsSiteAddTxt(");
+  const askNote = "TXT records cannot be changed here until an administrator turns on Automatic";
+  for (const [html, note] of [
+    [siteView({ ...detail, automatic: false }, { canWrite: true }), true],
+    [siteView(detail, { canWrite: false }), false],
+  ] as const) {
+    expect(html).not.toContain(">Actions</th>");
+    expect(html).not.toContain("dnsSiteAddTxt(");
+    expect(html.includes(askNote)).toBe(note);
+  }
 });

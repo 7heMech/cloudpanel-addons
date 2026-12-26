@@ -118,6 +118,9 @@ test("recreate migrates stopped legacy data and keeps metadata at its original p
     const result = action(f, ["recreate", `--domain=${domain}`]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
     const storage = homeStorage(domain, f.paths);
+    // The rollback copy and the new home may be on two disks, and each needs room for one.
+    expect(result.calls.filter((call) => call[0] === "df").map((call) => call.at(-1)))
+      .toEqual([dirname(f.meta), storage.dataDir.slice(0, storage.dataDir.indexOf("/instatic/", f.paths.homeDir.length))]);
     expect(rows(join(storage.dataDir, "instatic.db"))).toEqual(["committed in WAL"]);
     expect(readFileSync(storage.envFile, "utf8")).toContain(key.trim());
     expect(readFileSync(join(storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
@@ -169,6 +172,55 @@ test("failed update rolls back the database, uploads and metadata in the site ho
     const start = result.calls.findLastIndex((call) => call[0] === "docker" && call[1] === "start");
     expect(lastChown).toBeGreaterThan(0);
     expect(lastChown).toBeLessThan(start);
+  } finally { f.cleanup(); }
+});
+
+test("an update copies the uploads while the site serves, and goes back to them as they were when it stopped", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { WRITE_AT_STOP: "late media", FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
+    expect(result.reply.ok).toBe(false);
+    expect(JSON.parse(readFileSync(join(f.root, "calls.jsonl.copied"), "utf8"))).toEqual([["photo.txt"]]);
+    const [snapshot] = readdirSync(join(f.state, "snapshots"));
+    expect(snapshot).toMatch(/^pre-update-0\.0\.18-\d{14}$/);
+    for (const uploads of [join(f.state, "snapshots", snapshot!, "uploads"), f.storage.uploadsDir]) {
+      expect(readdirSync(uploads)).toEqual(["late.txt"]);
+      expect(readFileSync(join(uploads, "late.txt"), "utf8")).toBe("late media");
+    }
+    expect(readFileSync(join(f.state, "snapshots", snapshot!, "instatic.env"), "utf8")).toBe(key);
+    expect(rows(join(f.state, "snapshots", snapshot!, "data", "instatic.db"))).toEqual(["committed in WAL"]);
+    expect(readdirSync(f.state).filter((name) => name.startsWith("."))).toEqual([]);
+  } finally { f.cleanup(); }
+});
+
+test("an update or snapshot the disk has no room for is refused before the site stops", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    // 5% of this disk is 5 GB.
+    for (const argv of [["update", "--domain", domain, "--tag", "1.0.0"], ["snapshot", "--domain", domain]]) {
+      const result = action(f, argv, { DISK_FREE: "5000001000" });
+      expect(result.reply.error).toContain("not enough disk space");
+      expect(result.calls.some((call) => call[0] === "docker" && ["pull", "stop"].includes(call[1]!))).toBe(false);
+      expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
+      expect(readdirSync(dirname(f.meta)).filter((name) => name.startsWith(".snapshot-"))).toEqual([]);
+    }
+    expect(action(f, ["snapshot", "--domain", domain]).reply.ok).toBe(true);
+  } finally { f.cleanup(); }
+});
+
+test("an update whose uploads became a link before the site stopped ends there, without a snapshot of nothing", () => {
+  const f = fixture();
+  try {
+    f.db.close();
+    const victim = join(f.root, "victim");
+    mkdirSync(victim);
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { SWAP_UPLOADS: "stop:link", VICTIM_DIR: victim });
+    expect(result.reply).toMatchObject({ ok: false, error: expect.stringContaining("refusing symlinked storage path") });
+    expect(result.calls.some((call) => call[0] === "docker" && call[1] === "rename")).toBe(false);
+    expect(readdirSync(join(f.state, "snapshots"))).toEqual([]);
+    expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
   } finally { f.cleanup(); }
 });
 
@@ -316,7 +368,7 @@ for (const verb of ["create", "run"]) test(`${verb} provisions the site-home lay
     if (verb === "run") {
       const dir = join(f.paths.jobsDir, job);
       mkdirSync(dir, { recursive: true });
-      for (const [field, value] of Object.entries({ domain, port: "39000", tag: "0.0.18", tls: "no" })) writeFileSync(join(dir, field), value);
+      for (const [field, value] of Object.entries({ state: "queued", domain, port: "39000", tag: "0.0.18", tls: "no" })) writeFileSync(join(dir, field), value);
     }
     const result = action(f, verb === "run" ? [verb, "--job", job] : [verb, "--domain", domain, "--port", "39000", "--tag", "1.0.0"]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
