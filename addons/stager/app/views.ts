@@ -209,7 +209,7 @@ export function siteStagingView(
     <div class="card split-card">
       <div>
         <h2>Promote to ${esc(cloneOf.source)}</h2>
-        <p class="hint">${blocked ? esc(blocked) : `Replaces ${esc(cloneOf.source)}'s ${cloneOf.result?.siteType === "reverse-proxy" ? "pages and media" : databaseOf(cloneOf.result) === "unlisted" ? "files, and any SQLite database in them," : "files"} with ${esc(domain)}'s.${last}`}</p>
+        <p class="hint">${blocked ? esc(blocked) : `Replaces the live site's ${cloneOf.result?.siteType === "reverse-proxy" ? "pages and media" : databaseOf(cloneOf.result) === "unlisted" ? "files, and any SQLite database in them" : "files"}.${last}`}</p>
       </div>
       ${promoteButton}
     </div>`;
@@ -402,28 +402,24 @@ export function promoteView(job: JobView, error?: string, admin = true): string 
     : "";
 
   const database = databaseOf(result);
-  const own = `<span class="mono">wp-config.php</span>, <span class="mono">.env</span> and`;
+  const kept = `<span class="mono">wp-content/uploads</span>, <span class="mono">wp-config.php</span>`;
   const effects: [string, string][] = isInstatic
     ? [
-        ["Replaced", `All of ${esc(live)}'s pages and media. <strong>Anything written there since this clone was taken is overwritten.</strong>`],
-        ["Not changed", `${esc(live)}'s users, plugins, secret key and integration secrets.`],
-        ["Not copied", `${esc(staging)}'s plugins and integration secrets. Install any plugin you added there on ${esc(live)} too.`],
-        ["Kept 14 days", `An Instatic export of ${esc(live)}'s current content, made first.`],
-        ["Afterwards", `Publish ${esc(live)} once in its own admin.`],
+        ["Replaced", `<strong>All pages and media on ${esc(live)}, including anything added since this clone.</strong>`],
+        ["Not changed", "Its users, plugins, secret key and integration secrets."],
+        ["Not copied", "Plugins and integration secrets added on staging. Add them to the live site too."],
+        ["Kept 14 days", "An export of the live site's current content."],
+        ["Afterwards", "Publish the live site once in its Instatic admin."],
       ]
     : [
-        ["Replaced", `${esc(live)}'s files${database === "unlisted" ? ", <strong>and any SQLite database in them</strong>" : ""}, in one move once the whole copy is ready.`],
-        ["Not changed", `${database === "panel" ? `${esc(live)}'s database, with every order, form submission, comment and account added since this clone was taken. Also its` : `${esc(live)}'s`}
-          own ${own} <span class="mono">wp-content/uploads</span>${database === "unlisted" ? ", and any database outside its files" : ""}.`],
-        ["Not copied", `${database === "panel" ? `<strong>Content edited on ${esc(staging)} that lives in its database.</strong> Also its` : `${esc(staging)}'s`}
-          own ${own} uploads${database === "panel" ? ", so the live site never uses the staging database" : ""}.`],
-        ["Kept 14 days", `The replaced files${database === "panel" ? " and a dump of the live database, made first" : ""}.${
-          database === "unlisted" ? " A database is dumped only if CloudPanel lists it for the site." : ""}`],
+        ["Replaced", `${esc(live)}'s files${database === "unlisted" ? ", <strong>and any SQLite database in them</strong>" : ""}.`],
+        ["Not changed", `Its ${database === "panel" ? "database, " : ""}${kept}${database === "unlisted" ? `, <span class="mono">.env</span> and any database outside its files` : ` and <span class="mono">.env</span>`}.`],
+        ["Not copied", `Staging's ${database === "panel" ? "database, with any content edited there, and its uploads" : `uploads${database === "unlisted" ? " and any database outside its files" : ""}`}.`],
+        ["Kept 14 days", `The replaced files${database === "none" ? "" : ", and a dump of the live database if CloudPanel lists one"}.`],
       ];
   const warning = isInstatic
-    ? `${live}'s pages and media are replaced as soon as the import runs. Anything written there since the clone was taken is overwritten.`
-    : `${live} serves ${staging}'s files as soon as the copy is ready.${
-      database === "panel" ? " Its database is not changed." : database === "unlisted" ? " Any SQLite database in its files is replaced too." : ""}`;
+    ? `All pages and media on ${live} are replaced, including anything added since this clone.`
+    : `The live site's files are replaced${database === "unlisted" ? ", with any SQLite database in them" : ""}.${database === "panel" ? " Its database is not changed." : ""}`;
 
   return `
     <div class="form-page">

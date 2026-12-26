@@ -1227,9 +1227,9 @@ describe("the promote pages", () => {
     const html = promoteView(withDatabase);
     expect(html).toContain("Its database is not changed.");
     expect(html).not.toContain("SQLite");
-    expect(html.split("live.example.test's database, with every order").length).toBe(2);
-    expect(html).toContain("Content edited on stg.example.test that lives in its database.");
-    expect(html).toContain("a dump of the live database");
+    expect(html.split("Its database, ").length).toBe(2);
+    expect(html).toContain("Staging's database, with any content edited there, and its uploads.");
+    expect(html).toContain("a dump of the live database if CloudPanel lists one");
     expect(html).toContain('data-live="live.example.test"');
     expect(html).toContain("wp-content/uploads");
     // No credential fields for a site with no second application to sign in to.
@@ -1246,21 +1246,20 @@ describe("the promote pages", () => {
     }));
     expect(html).toContain("promote-src-password");
     expect(html).toContain("promote-dst-password");
-    expect(html).toContain("Publish live.example.test once in its own admin");
-    expect(html).toContain("Anything written there since this clone was taken is overwritten.");
-    expect(html).toContain("Anything written there since the clone was taken is overwritten.");
-    expect(html).not.toContain("live.example.test's database");
-    expect(html).toContain("Install any plugin you added there on live.example.test too.");
+    expect(html).toContain("Publish the live site once in its Instatic admin");
+    expect(html).toContain("<strong>All pages and media on live.example.test, including anything added since this clone.</strong>");
+    expect(html).toContain('data-warning="All pages and media on live.example.test are replaced, including anything added since this clone."');
+    expect(html).not.toContain("database");
+    expect(html).toContain("Plugins and integration secrets added on staging. Add them to the live site too.");
     expect(html).toContain("passwords and authentication codes are used once");
   });
 
   it("promises no dump, and no untouched database, for a PHP site without one in CloudPanel", () => {
     const html = promoteView(mockClone());
     expect(html).toContain("any SQLite database in them");
-    expect(html).toContain("Any SQLite database in its files is replaced too.");
-    expect(html).toContain("dumped only if CloudPanel lists it");
-    expect(html).not.toContain("a dump of the live database");
-    expect(html).not.toContain("live.example.test's database");
+    expect(html).toContain("files are replaced, with any SQLite database in them.");
+    expect(html).toContain("a dump of the live database if CloudPanel lists one");
+    expect(html).not.toContain("Its database");
     expect(html).not.toContain("Its database is not changed.");
     expect(siteStagingView("stg.example.test", [mockClone()], true)).toContain("any SQLite database in them");
     expect(siteStagingView("stg.example.test", [withDatabase], true)).not.toContain("SQLite");
