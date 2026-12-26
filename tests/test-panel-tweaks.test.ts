@@ -437,7 +437,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(page.indexOf("<h2>Sites</h2>")).toBeLessThan(page.indexOf('id="preview-frame"'));
   expect(page.indexOf('id="preview-frame"')).toBeLessThan(page.indexOf("<h2>Whole panel</h2>"));
   expect(page.indexOf("<h2>Whole panel</h2>")).toBeLessThan(page.indexOf("CloudPanel mobile layout"));
-  expect(page).toContain("Shows each site as a card in windows up to 1100px wide.");
+  expect(page).toContain("Shows each site as a card in windows up to 1100px wide,");
   // Measured sizes is unreachable while the table enhancement it belongs to is off.
   expect(page).toContain('data-tweak-parent="sitesTable" aria-label');
   const tableOff = panelTweaksDashboardView({
@@ -446,7 +446,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   expect(tableOff).toContain('data-tweak-parent="sitesTable" disabled');
   const html = panelTweaksLayout("Panel Tweaks", page, { admin: true });
   expect(html).toContain("key === 'diskUsage' && wanted");
-  expect(page).toContain("Switching it on starts a low-priority scan of every site");
+  expect(page).toContain("files and databases, measured about every 6 hours.");
   expect(page).toContain('</div>\n          <div class="tweak-scan"><span class="tweak-scan-summary">Nothing measured yet.</span>');
   expect(html).toContain("parts.summary.textContent = result.measured + ' of ' + total");
   expect(html).toContain("sitesTable && sitesTable.checked && frame");

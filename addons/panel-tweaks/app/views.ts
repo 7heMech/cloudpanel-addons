@@ -39,26 +39,26 @@ const COPY: TweakCopy[] = [
     key: "autoSsl",
     category: "Sites",
     title: "SSL for new sites",
-    description: "Adds a checked Let's Encrypt option to the new-site forms. Once the site is created, its domain gets a certificate while the page is open.",
+    description: "Adds a ticked Let's Encrypt option to the new-site forms. The page must stay open until the certificate is issued.",
   },
   {
     key: "sitesTable",
     category: "Sites",
     title: "Search, sort and extra columns",
-    description: "Adds a site count, search, application filter and sortable extra columns. Column choices are saved per browser.",
+    description: "Adds a search, an application filter and sortable extra columns. Each browser remembers its own columns.",
   },
   {
     key: "diskUsage",
     category: "Sites",
     title: "Measured site sizes",
-    description: "Adds a Disk column with the size of each site's files and databases. Switching it on starts a low-priority scan of every site, repeated about every 6 hours.",
+    description: "Adds a Disk column with the size of each site's files and databases, measured about every 6 hours.",
     parent: "sitesTable",
   },
   {
     key: "sitesMobile",
     category: "Sites",
     title: "Sites list as cards on a phone",
-    description: "Shows each site as a card in windows up to 1100px wide. Off keeps CloudPanel's sideways-scrolling table.",
+    description: "Shows each site as a card in windows up to 1100px wide, instead of a table that scrolls sideways.",
   },
   {
     key: "actionMenu",
@@ -70,7 +70,7 @@ const COPY: TweakCopy[] = [
     key: "panelMobile",
     category: "Panel",
     title: "CloudPanel mobile layout",
-    description: "Fits CloudPanel's header, Dashboard charts, new-site pages, site tabs' tables and Admin Area to phone screens.",
+    description: "Fits CloudPanel's header, Dashboard, site pages and Admin Area to phone screens.",
   },
   {
     key: "currentPage",
@@ -82,13 +82,13 @@ const COPY: TweakCopy[] = [
     key: "deviceTheme",
     category: "Panel",
     title: "Device theme on first visit",
-    description: "Uses the device's theme on the first visit. Afterward, CloudPanel's theme switch takes over.",
+    description: "Uses the device's theme on the first visit. After that, CloudPanel's theme switch decides.",
   },
   {
     key: "branding",
     category: "Branding",
     title: "Theme & Branding",
-    description: "Your own logos, favicon, CSS and footer on every CloudPanel page, the login page included. Switching it off keeps the settings.",
+    description: "Puts your own logos, favicon, CSS and footer on every CloudPanel page, login included. Off keeps what you set.",
   },
 ];
 
