@@ -399,7 +399,7 @@ function dnsPreviewReview(state: DnsState): DnsReview {
 /**
  * Redirects preview state. ?setup shows the focused first-run card, ?ask shows
  * Ask-first mode before Automatic, ?local omits Cloudflare connections, ?many
- * passes the phone list cut.
+ * makes the list long.
  */
 function redirectsPreviewState(url: URL): RedirectsState {
   const setup = url.searchParams.has("setup");

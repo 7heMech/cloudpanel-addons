@@ -4,6 +4,8 @@
 .redir-status .badge:has(+ .hint) { margin-bottom: 4px; }
 
 .redir-tools { display: flex; flex-shrink: 0; gap: 8px; flex-wrap: wrap; }
+.card-header > .fleet-filter { flex: 1 1 200px; max-width: 280px; margin-left: auto; padding: 0; font-weight: 400; }
+.card-header > .fleet-filter > input { max-width: none; min-height: 39px; padding-block: 0; font-size: 14px; }
 .redir-target { display: block; max-width: 155px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px/1.5 var(--mono); }
 .redir-served-cell { white-space: normal; }
 .redir-card-target { display: none; }
@@ -23,7 +25,14 @@ h3.redir-section { margin: 24px 0 12px; }
 .redir-connect-empty { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }
 .redir-connect-empty .hint { margin: 0; flex: 1 1 320px; }
 
+@media (min-width: 941px) and (max-width: 1040px) {
+  .redir-table :is(th, td):not(:first-child) { padding-left: 8px; }
+  .redir-table :is(th, td):not(:last-child) { padding-right: 8px; }
+}
 @media (max-width: 940px) {
+  .card-header:has(> .fleet-filter) { flex-wrap: wrap; }
+  .card-header > .fleet-filter { flex-basis: 100%; max-width: none; margin-left: 0; order: 1; }
+  .card-header > .fleet-filter > input { min-height: 42px; font-size: 16px; }
   .redir-table .redir-card-target { display: inline; font-weight: 400; overflow-wrap: anywhere; }
   .redir-table .redir-card-target > [aria-hidden] { margin-left: 4px; }
   .fleet-table.redir-table td.redir-target-cell { flex-basis: 100%; margin-top: -10px; }
@@ -35,6 +44,7 @@ h3.redir-section { margin: 24px 0 12px; }
 }
 @media (max-width: 760px) {
   .card-header:not(.toolbar):has(> .btn, > .redir-tools) { flex-direction: column; align-items: stretch; }
+  .card-header > .fleet-filter { flex: none; }
   .redir-tools { flex: 1 1 100%; }
   .redir-tools .btn { flex: 1 1 auto; }
   .redir-target { max-width: none; white-space: normal; overflow-wrap: anywhere; }
