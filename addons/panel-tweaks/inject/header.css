@@ -11,7 +11,10 @@ body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { bo
 /* One row down to a phone: the tools drop their labels, as on the addon pages.
    The doubled class outranks the update notice's own rules for the links. */
 @media (min-width: 761px) and (max-width: 1199px) {
-  body .header.header .nav-link-container { display: block; order: 0; flex: 1 1 0; border-top: 0; }
+  /* The panel's longer languages scroll here rather than run under the tools. */
+  body .header.header .nav-link-container { display: block; order: 0; flex: 1 1 0; min-width: 0; border-top: 0;
+    overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
+  body .header.header .nav-link-container::-webkit-scrollbar { display: none; }
   body .header.header .nav-link-container > a { margin-left: 10px; line-height: 75px; }
   body .header .navbar-right > ul > li > a { padding: 0 16px; }
   body .header .navbar-right > ul > li.admin-area > a { font-size: 0; }
