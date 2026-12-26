@@ -475,6 +475,11 @@ Key layout patterns:
   command inside a sentence as a chip a click copies, and `commandsHtml` does so
   for those named in root's own plain-text messages. What an unchosen option
   still needs is plain text, since nothing is wrong.
+- **Something to copy.** A command, path, key, address or log in a block of its
+  own comes from `copyBlock` in `lib/notices.ts`, or `jobLogBlock` for a job's
+  log: Copy is in the block's top right corner, stays there while the text
+  scrolls, says what it copied, and is hidden while the block is empty. A value
+  in a sentence or a list of details is a `copyChip`.
 - **Multi-concern sections.** Pages use `sectionShellHtml` with `.section-shell`
   instead of stacking unrelated tools in one scroll. Their entries are tinted,
   never underlined like CloudPanel's site tabs. From 1240px, where
