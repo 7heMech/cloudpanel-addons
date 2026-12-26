@@ -1,0 +1,60 @@
+.dnsm-plain { font-size:14px; }
+.dnsm-link { padding:0; border:0; background:none; color:var(--link); font:inherit; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+@media (min-width:941px) { .dns-site-table:not(:has(td.action-cell .btn)) .dnsm-plain { white-space:nowrap; } }
+.dns-status .dnsm-plain + .hint { margin-top:2px; }
+.notice.dnsm-quiet { color:var(--text); background:var(--panel); border-color:var(--card-border); }
+.dnsm-strip { display:flex; align-items:center; justify-content:space-between; gap:12px 20px; padding:18px 32px; }
+.dnsm-strip .btn { flex-shrink:0; }
+.notice.dnsm-taken { display:flex; align-items:center; justify-content:space-between; gap:12px 20px; color:var(--text); background:var(--panel); border-color:var(--card-border); }
+.dnsm-taken .hint { display:block; margin-top:4px; }
+.dnsm-taken .actions { flex-shrink:0; flex-wrap:nowrap; }
+.dnsm-list { border-top:1px solid var(--row-border); }
+.dnsm-near { border-top:1px solid var(--row-border); }
+.dnsm-near:first-child, .dnsm-group:first-child { border-top:0; }
+.dnsm-near > summary { display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 16px; padding:14px 32px; cursor:pointer; list-style:none; }
+.dnsm-near > summary::-webkit-details-marker, .dnsm-group summary::-webkit-details-marker { display:none; }
+.dnsm-near > summary::after { content:""; width:7px; height:7px; margin-left:auto; align-self:center; border:solid var(--muted); border-width:0 2px 2px 0; transform:rotate(45deg); flex-shrink:0; }
+.dnsm-near[open] > summary::after { transform:rotate(-135deg); }
+.dnsm-near > summary strong { flex:0 0 260px; font-weight:600; }
+.dnsm-why { flex:1 1 0; font-size:14px; color:var(--muted); }
+.dnsm-near-body { padding:0 32px 18px; }
+.dnsm-near-body .hint { margin:12px 0; }
+.dnsm-group { display:grid; grid-template-columns:20px minmax(0,1fr) auto 104px; align-items:start; gap:4px 16px; padding:14px 32px; border-top:1px solid var(--row-border); }
+.dnsm-group > input { margin:3px 0 0; }
+.dnsm-group summary { cursor:pointer; list-style:none; }
+.dnsm-group summary strong { font-weight:600; }
+.dnsm-group summary .hint { display:block; margin-top:2px; }
+.dnsm-group summary:hover .hint { color:var(--text); }
+.dnsm-group details[open] summary .hint { display:none; }
+.dnsm-group ul { list-style:none; margin:8px 0 0; padding:0; font-size:14px; max-height:320px; overflow:auto; }
+.dnsm-group li { padding:4px 0; }
+.dnsm-group li .hint { margin-left:10px; }
+.dnsm-count { font-size:14px; white-space:nowrap; margin-top:1px; }
+.dnsm-count.badge { font-size:12px; }
+.dnsm-group > .btn { justify-self:end; margin:-4px 0; }
+.dnsm-changes { margin-bottom:20px; }
+.dnsm-choice { display:flex; gap:12px; padding:10px 0; cursor:pointer; }
+#dnsm-dialog .dnsm-choice input { width:16px; height:16px; margin:3px 0 0; min-height:0; padding:0; flex:0 0 16px; }
+.dnsm-choice strong { font-weight:600; }
+.dnsm-choice .hint { display:block; margin-top:2px; }
+.dns-default-field:has(.dnsm-default) { display:grid; grid-template-columns:auto auto; grid-auto-flow:column; grid-template-rows:auto auto; gap:0 12px; }
+.dnsm-default { display:contents; }
+#dnsm-dialog { max-width:760px; }
+.dns-rows td.dns-content:has(.dnsm-row-hint) .dns-content-fields { margin-top:2px; }
+.dnsm-row-hint { display:block; margin:4px 0 2px; font-size:12px; }
+#dnsm-dmarc-section .form-grid { margin-top:16px; }
+.dnsm-dmarc-cell .hint { font-size:14px; }
+@media (min-width:941px) { .dns-site-table td.dnsm-dmarc-cell select { min-width:128px; } }
+@media (max-width:940px) { .fleet-table.dns-site-table td.dnsm-dmarc-cell { flex:1 1 110px; order:2; } }
+@media (max-width:760px) {
+  .dnsm-strip { padding:16px 20px; }
+  .dnsm-near > summary { padding:14px 20px; }
+  .dnsm-near-body { padding:0 20px 18px; }
+  .dnsm-strip, .notice.dnsm-taken { flex-direction:column; align-items:stretch; }
+  .dnsm-taken .actions .btn { flex:1; }
+  .dnsm-near > summary strong { flex:1 1 calc(100% - 40px); }
+  .dnsm-why { flex:1 1 100%; order:3; }
+  .dnsm-group { grid-template-columns:20px minmax(0,1fr) auto; padding:14px 20px; }
+  .dnsm-group > .btn { grid-column:2 / -1; justify-self:start; margin:6px 0 0; }
+  .dnsm-group > span:empty:last-child { display:none; }
+}

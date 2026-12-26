@@ -47,6 +47,7 @@ import { dashboardView as dnsDashboardView, layout as dnsLayout } from "../addon
 import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
 import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
+import { dnsMatchesPreview } from "./preview-dns-matches";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
 import { dashboardView as redirectsDashboardView, layout as redirectsLayout } from "../addons/redirects/app/views";
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
@@ -3430,7 +3431,10 @@ const server = Bun.serve({
           mailcow: "dnsEditMailcow()", server: "dnsEditServer()",
         };
         const opener = dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "";
-        html = onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), { notice, admin: true }), opener);
+        const study = dnsMatchesPreview(dnsState, url);
+        html = study
+          ? onDomReady(dnsLayout("DNS", study.html, { notice, admin: true }), study.opener)
+          : onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), { notice, admin: true }), opener);
       }
     } else if (path === "/addons/redirects/" || path === "/addons/redirects") {
       const redirState = redirectsPreviewState(url);
