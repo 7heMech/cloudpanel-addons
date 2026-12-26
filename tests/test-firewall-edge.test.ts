@@ -1999,6 +1999,9 @@ describe("Only the zones of this server's sites", () => {
     expect(written()).toEqual(new Set([kept.id]));
     expect(edgePageView(options).zones.map((zone) => `${zone.zoneName} ${zone.status}`)).toEqual(["apps.example.com needs_review", "example.com synced"]);
     expect(edgeActionNeeded(options).map(({ reason }) => reason).join()).toContain("apps.example.com has edge changes");
+    // A new site in it does not answer for the ones that were there.
+    domains = [...domains, "new.apps.example.com"];
+    await checkCloudflareEdge(options);
     await checkCloudflareEdge(options);
     expect(written()).toEqual(new Set([kept.id]));
 
@@ -2007,13 +2010,37 @@ describe("Only the zones of this server's sites", () => {
     expect(written()).toEqual(new Set([kept.id, child.id]));
     expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 0, held: 0 });
 
+    // Confirmed once is for good, also after its sites were gone for a while.
+    const all = domains;
+    domains = ["example.com"];
+    await checkCloudflareEdge(options);
+    domains = all;
+    env.cf.settings.set(`${child.id}:ssl`, "full");
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
+
     // A site made since is covered as any new one.
     env.cf.zone("new.example", env.agency);
     domains = [...domains, "new.example"];
     expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
   });
 
-  test("a zone above is not taken for one whose connection cannot be read", async () => {
+  test("approving the defaults for all zones ends asking first", async () => {
+    const env = makeEnv();
+    env.cf.zone("example.com", env.agency);
+    const options = { ...env.options, domains: () => ({ sites: ["example.com"], others: [] }) };
+    await env.connect();
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS), askFirst: ["example.com"],
+    }), { mode: 0o600 });
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 0, held: 1 });
+    const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+    expect(readEdgeConfig(options)).toMatchObject({ approved: true });
+    expect(readEdgeConfig(options).askFirst ?? readEdgeConfig(options).askZones).toBeUndefined();
+  });
+
+  test.each(["for a moment", "for good"])("a zone above is not taken for one whose connection cannot be read %s", async (time) => {
     const env = makeEnv();
     const other = env.cf.account("Other");
     env.cf.token(TOKEN_2, { owner: "user", accounts: [other], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], { [`com.cloudflare.api.account.${other}`]: { "com.cloudflare.api.account.zone.*": "*" } })] });
@@ -2030,9 +2057,12 @@ describe("Only the zones of this server's sites", () => {
     // The parent's own site goes, someone changes the parent, and the child's connection stops answering.
     domains = ["crm.apps.example.com"];
     env.cf.settings.set(`${parent.id}:ssl`, "full");
-    const fetch: typeof options.fetch = (input, init) => new Headers(init?.headers).get("authorization")?.includes(TOKEN_2)
-      ? Promise.reject(new Error("connection reset")) : env.cf.fetch(input, init);
+    const answer = () => time === "for good"
+      ? Promise.resolve(Response.json({ success: false, errors: [{ code: 1000, message: "Invalid API Token" }], result: null }, { status: 401 }))
+      : Promise.reject(new Error("connection reset"));
+    const fetch: typeof options.fetch = (input, init) => new Headers(init?.headers).get("authorization")?.includes(TOKEN_2) ? answer() : env.cf.fetch(input, init);
     env.cf.calls.length = 0;
+    await checkCloudflareEdge({ ...options, fetch });
     await checkCloudflareEdge({ ...options, fetch });
     expect(env.cf.writes()).toEqual([]);
     expect(edgePageView(options).zones.map((zone) => `${zone.zoneName} ${zone.status}`)).toEqual(["apps.example.com error"]);
@@ -2064,6 +2094,11 @@ describe("Only the zones of this server's sites", () => {
     expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
     expect(Object.keys(file().trackedManagedRules)).toHaveLength(1);
     expect(file().leftRules).toEqual({ [gone.id]: ["acme"] });
+
+    // Another rule remembered for it is not lost when one more is added.
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), JSON.stringify({ ...file(), leftRules: { [gone.id]: ["skip"] }, trackedManagedRules: { ...file().trackedManagedRules, [gone.id]: ["acme"] } }), { mode: 0o600 });
+    await checkCloudflareEdge(options);
+    expect(file().leftRules[gone.id].sort()).toEqual(["acme", "skip"]);
 
     // The rule is turned off meanwhile; back with a site, the zone still has it and says so.
     const off = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, acmeFullSsl: false }, approve: true }, options);
@@ -2120,8 +2155,11 @@ describe("Only the zones of this server's sites", () => {
     const before = file().trackedManagedRules;
     expect(Object.keys(before)).toHaveLength(2);
     sites = [];
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), JSON.stringify({ ...file(), cleanupKeys: ["webmail"] }), { mode: 0o600 });
     await checkCloudflareEdge(options);
-    expect(file().trackedManagedRules).toEqual(before);
+    expect(Object.keys(file().trackedManagedRules)).toEqual(Object.keys(before));
+    expect(file().leftRules).toBeUndefined();
+    expect(file().cleanupKeys).toEqual(["webmail"]);
     expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com", "panel.example"]);
   });
 

@@ -87,6 +87,8 @@ export interface EdgeConfig {
   migrationNote: string | null;
   /** Domains DNS did not keep before these defaults moved here approved: a zone with only those asks first. */
   askFirst?: string[];
+  /** The zones that do, by name, until each is confirmed, also when another site joins them. */
+  askZones?: string[];
 }
 
 export interface EdgeChangeView {
@@ -303,6 +305,7 @@ export function readEdgeConfig(options?: EdgeOptions): EdgeConfig {
     zoneChoices: parseZoneChoices(raw.zoneChoices),
     migrationNote,
     ...(Array.isArray(raw.askFirst) ? { askFirst: raw.askFirst.filter((domain) => typeof domain === "string") } : {}),
+    ...(Array.isArray(raw.askZones) ? { askZones: raw.askZones.filter((name) => typeof name === "string") } : {}),
   };
 }
 
@@ -365,6 +368,9 @@ function statusFor(paths: EdgePaths, config: EdgeConfig): EdgeStatusFile {
   return status;
 }
 
+const withRules = (rules: Record<string, EdgeRuleKey[]>, zoneId: string, more: readonly EdgeRuleKey[]): Record<string, EdgeRuleKey[]> =>
+  ({ ...rules, [zoneId]: parseRuleKeys([...rules[zoneId] ?? [], ...more]) });
+
 /**
  * What a run leaves to track. Every zone it reached is tracked for the rules
  * that may be left, until a read settles it, except one without a site here any
@@ -378,8 +384,8 @@ function rulesAfter(status: EdgeStatusFile, discovery: DiscoveryResult, evaluate
   const left = ([zoneId]: [string, unknown]) => discovery.others.has(zoneId);
   return {
     trackedManagedRules: Object.fromEntries(tracked.filter((entry) => !left(entry))),
-    leftRules: { ...status.leftRules, ...Object.fromEntries(tracked.filter(left)) },
-    cleanupKeys: discovery.connectionErrors.length ? keys : [],
+    leftRules: tracked.filter(left).reduce((all, [zoneId, rules]) => withRules(all, zoneId, rules), status.leftRules ?? {}),
+    cleanupKeys: discovery.connectionErrors.length || discovery.noSites ? keys : [],
   };
 }
 
@@ -662,7 +668,7 @@ async function discoverZones(
     }
     // One that waits for a choice still does while a connection that holds it cannot be asked.
     const waiting = status.zones.find((zone) => zone.zoneName === zoneName)?.zoneChoices ?? [];
-    if (waiting.some((option) => reports.some((report) => report.transient && report.id === option.connectionId))) continue;
+    if (waiting.some((option) => reports.some((report) => !report.active && report.id === option.connectionId))) continue;
     const uniqueZoneIds = new Set(list.map((entry) => entry.zone.id));
     if (uniqueZoneIds.size === 1) {
       const best = [...list].sort((a, b) => connScore(b.connection.id) - connScore(a.connection.id))[0]!;
@@ -675,7 +681,7 @@ async function discoverZones(
   for (const { zone } of selected) {
     const left = status.leftRules?.[zone.id];
     if (!left) continue;
-    status.trackedManagedRules = { ...status.trackedManagedRules, [zone.id]: left };
+    status.trackedManagedRules = withRules(status.trackedManagedRules ?? {}, zone.id, left);
     delete status.leftRules![zone.id];
   }
 
@@ -956,7 +962,7 @@ function dueZones(zones: DiscoveredZone[], last: Map<string, EdgeZoneStatus>): D
 
 /** The last status of the zones whose connections could not be asked, or of all while CloudPanel lists no site, but for the names this check settled. */
 function unaskedZones(last: EdgeZoneStatus[], { reports, own, noSites }: DiscoveryResult, settled: EdgeZoneStatus[]): EdgeZoneStatus[] {
-  const errors = new Map(reports.filter((report) => report.transient).map((report) => [report.id, `${report.label}: ${report.error}`]));
+  const errors = new Map(reports.filter((report) => !report.active).map((report) => [report.id, `${report.label}: ${report.error}`]));
   const names = new Set(settled.map((zone) => zone.zoneName));
   return last.flatMap((zone) => {
     const id = [zone.connectionId, ...(zone.zoneChoices ?? []).map((choice) => choice.connectionId)].find((entry) => errors.has(entry));
@@ -1350,6 +1356,7 @@ export async function checkCloudflareEdge(
     let appliedZones = 0;
     const finalEvaluated: EvaluatedZone[] = [];
     const held = new Set<string>();
+    const askZones = new Set(config.askZones);
     if (approved) trackBeforeWriting(paths, status, evaluated);
 
     for (const entry of evaluated) {
@@ -1358,7 +1365,9 @@ export async function checkCloudflareEdge(
       const hasGuarded = entry.changes.some((change) => change.destructive || change.conflict);
       // The connection that could not be read may hold a zone of the same name, which then needs a choice.
       const unsure = isNewZone && discovery.connectionErrors.length > 0 && !config.zoneChoices[entry.discovered.zone.name];
-      const asks = isNewZone && discovery.own.get(entry.discovered.zone.name)!.every((domain) => config.askFirst?.includes(domain));
+      const { name } = entry.discovered.zone;
+      const asks = isNewZone && (config.askZones?.includes(name) || discovery.own.get(name)!.every((domain) => config.askFirst?.includes(domain)));
+      if (asks) askZones.add(name);
       if (asks && approved && !entry.error && entry.changes.length > 0) held.add(zoneKey);
       if (unsure || asks) {
         finalEvaluated.push(entry);
@@ -1403,8 +1412,8 @@ export async function checkCloudflareEdge(
     const zoneStatuses = [...checked, ...kept].sort((a, b) => compareAscii(a.zoneName, b.zoneName));
 
     const nextKnown = [...known].sort();
-    if (nextKnown.join(",") !== config.knownZones.join(",")) {
-      writeEdgeConfig(paths, { ...config, knownZones: nextKnown });
+    if (nextKnown.join(",") !== config.knownZones.join(",") || askZones.size !== (config.askZones?.length ?? 0)) {
+      writeEdgeConfig(paths, { ...config, knownZones: nextKnown, ...(askZones.size ? { askZones: [...askZones].sort() } : {}) });
     }
     writeEdgeStatus(paths, {
       version: 1,
@@ -1520,6 +1529,8 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
         approvedDigest: edgeDefaultsDigest(nextDefaults),
         knownZones,
         migrationNote: null,
+        askFirst: undefined,
+        askZones: undefined,
       });
       const checked = statusesOf(status.zones, evaluated, true, nowIso);
       writeEdgeStatus(paths, {
@@ -1736,8 +1747,14 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
   clearPending(paths);
 
   const approveNow = pending.kind === "zone" ? isApprovedActive(config) : true;
+  const confirmed = pending.kind === "zone" ? discovery.own.get(evaluated[0]!.discovered.zone.name) ?? [] : [];
   const nextConfig: EdgeConfig = pending.kind === "zone"
-    ? { ...config, knownZones: [...known].sort() }
+    ? {
+      ...config,
+      knownZones: [...known].sort(),
+      askFirst: config.askFirst?.filter((domain) => !confirmed.includes(domain)),
+      askZones: config.askZones?.filter((name) => name !== evaluated[0]!.discovered.zone.name),
+    }
     : {
       ...config,
       defaults: pending.nextDefaults,
@@ -1746,6 +1763,8 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       approvedDigest: edgeDefaultsDigest(pending.nextDefaults),
       knownZones: [...known].sort(),
       migrationNote: null,
+      askFirst: undefined,
+      askZones: undefined,
     };
   if (pending.kind !== "zone") rememberTurnedOff(paths, status, config, pending.nextDefaults, discovery);
   writeEdgeConfig(paths, nextConfig);
