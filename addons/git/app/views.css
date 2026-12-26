@@ -23,7 +23,7 @@
 .git-setup-intro h2 { margin: 0 0 8px; }
 .git-output { margin-top: 20px; }
 .git-output summary { cursor: pointer; color: var(--muted); font-size: 14px; }
-.git-output pre { margin: 12px 0 0; }
+.git-output .copy-block { margin-top: 12px; }
 .git-push > p.hint { margin: 0 0 16px; }
 .git-webhook-setup { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--border); }
 .git-webhook-setup > summary { font-size: 14px; font-weight: 600; }
@@ -31,9 +31,9 @@
 .git-hook-steps li + li { margin-top: 6px; }
 .git-hook-label { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
 .key-block { margin-bottom: 12px; }
-.key-block pre { margin: 0; max-height: 140px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.key-block pre { max-height: 140px; }
 .key-block .actions { margin-top: 12px; }
-.hook-curl { margin: 12px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.git-webhook-setup > .copy-block { margin-top: 12px; }
 .git-fleet .toolbar { flex-wrap: wrap; }
 .git-card-branch { display: none; }
 .git-fleet .site-cell { min-width: 170px; }

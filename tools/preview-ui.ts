@@ -87,7 +87,7 @@ import { DEFAULT_BRANDING } from "../addons/panel-tweaks/branding";
 import type { PanelPhpStatus } from "../addons/system-tweaks/panel-php";
 import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with { type: "file" };
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
-import type { JobView, SiteSummary } from "../addons/stager/app/service";
+import type { JobResult, JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
 import { setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
@@ -696,7 +696,7 @@ function maintenancePreviewFleet(url: URL): MaintenanceFleet {
     domain: site.domain, type: site.siteType, user: site.siteUser,
     enabled: maintenanceChanges.enabled.get(site.domain) ?? (index === 0 || site.domain === "new.example.com"),
     customTemplate: index === 1, bypasses: index === 0 ? ["203.0.113.8"] : index === 3 ? ["198.51.100.4", "198.51.100.5"] : [],
-    uncovered: site.domain === "new.example.com" || (index === 0 && url.searchParams.has("uncovered")) ? "Nginx has no vhost for it yet" : null,
+    uncovered: (site.domain === "new.example.com" && !url.searchParams.has("covered")) || (index === 0 && url.searchParams.has("uncovered")) ? "Nginx has no vhost for it yet" : null,
     ...(index === 2 ? { error: "status unavailable" } : {}),
   }));
   return {
@@ -753,7 +753,7 @@ const job: JobView = {
   createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:02Z", finishedAt: "2026-09-10T09:32:10Z",
   result: {
     siteType: "php", siteUser: "staging", phpVersion: "8.2", vhostTemplate: "WordPress",
-    vhostCarried: true, vhostCarriedBy: "template", instatic: null,
+    vhostCarried: true, instatic: null,
     database: { source: "example", name: "staging", user: "staging", password: "preview-only-password" },
     notes: ["The source site's files and database were copied successfully."],
   },
@@ -762,7 +762,7 @@ const stagerInstaticJob: JobView = {
   ...job, source: "pages.example.com", target: "stg.pages.example.com",
   result: {
     siteType: "reverse-proxy", siteUser: "stg-pages", phpVersion: "", vhostTemplate: "Generic",
-    vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+    vhostCarried: true, database: null,
     instatic: { port: 39001, tag: "0.0.18", email: "admin@stg.pages.example.com", password: "preview-only-password" },
     notes: [
       "Publish stg.pages.example.com once in its own admin before using it. Until then /_instatic/assets/* answers 404.",
@@ -1227,7 +1227,8 @@ function previewTheme(html: string, url: URL): string {
  * blocked addresses, and ?nodomain no custom domain. ?db=open|unknown|local|pending
  * picks where MySQL listens (firewalled by default), ?dbremote shows a client
  * connected from elsewhere and ?dbroot root's default password. ?locked shows
- * root's lock, and ?locked=damaged a lock file that cannot be trusted.
+ * root's lock, and ?locked=damaged a lock file that cannot be trusted. ?drift
+ * and ?drift=off show a server that disagrees with its switches.
  */
 function databasePreviewState(url: URL): Exclude<SystemTweaksState["database"], { error: string }> {
   const db = url.searchParams.get("db");
@@ -1264,8 +1265,36 @@ function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimits
   };
 }
 
+/** ?drift is a server that disagrees with its switches or cannot be read, and =off the same with them off. */
+function systemTweaksPreviewDrift(state: SystemTweaksState, enabled: boolean): SystemTweaksState {
+  const wrong = { enabled, active: false, leftover: true as const };
+  return {
+    ...state,
+    updates: { ...state.updates, installed: true, enabled: false, managed: true, overriddenBy: "99local" },
+    panelPhp: { ...panelPhpPreviewStatus(new URL("http://preview/?off")), wanted: "8.4", failure: { php: "8.4", release: "8.4.25-1", at: new Date(Date.now() - 7_200_000).toISOString(), error: "the login page answered 502; the previous configuration was put back" } },
+    uploadProgress: { guard: enabled, fpms: state.uploadProgress.fpms.map((row, index) => index ? { ...row, poolsOn: [], setBy: "clp-addons" } : { ...row, setBy: "default", enabled: true }) },
+    realIp: { blockForged: enabled, trustsAnyAddress: true, problem: "refusing /etc/nginx/nginx.conf: it is writable by others" },
+    phpMyAdmin: { ...wrong, problem: "" },
+    panelCert: { ...panelCertPreviewStatus("shared"), replace: enabled },
+    vhostGuard: { ...state.vhostGuard, ...wrong, stored: { error: "the panel database is not readable" } },
+    phpPools: { ...wrong, problem: "" },
+    fileManagerGuard: { ...wrong, ...(enabled && { outdated: true as const }) },
+    clpctlGuard: { enabled, active: false, applicable: true, wrapper: "ours", reason: "the saved copy of CloudPanel's original wrapper is missing or unrecognised" },
+    telemetry: { enabled, agent: true, blocked: false, problem: "systemd-run failed" },
+    motd: { enabled, script: false, banner: false },
+    loginJails: { ...(state.loginJails as Exclude<SystemTweaksState["loginJails"], { error: string }>), panel: enabled, ssh: enabled, jailsUnknown: "fail2ban did not say which jails it runs: Failed to access socket path" },
+    backupCompression: { ...state.backupCompression, enabled, supported: false, active: false, problem: "CloudPanel's code for running tar has changed; compression is paused" },
+  };
+}
+
 function systemTweaksPreviewState(url: URL): SystemTweaksState {
   if (systemTweaksPreview) return systemTweaksPreview;
+  const drift = url.searchParams.get("drift");
+  if (drift !== null) {
+    const plain = new URL(url);
+    plain.searchParams.delete("drift");
+    return systemTweaksPreviewDrift(systemTweaksPreviewState(plain), drift !== "off");
+  }
   const mode = url.searchParams.get("updates") ?? "outside";
   const scheduleParam = url.searchParams.get("schedule");
   const schedule: UpdateSchedule = validUpdateSchedule(scheduleParam) ? scheduleParam : "hourly";
@@ -1829,7 +1858,7 @@ function twigForSite(block: string, domain: string): string {
 const STAGER_SITES_STYLE = STAGER_TARGETS.find((target) => target.slug === "site-list-style")!;
 
 function unwrapTwig(block: string): string {
-  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
+  return block.replace(/\{% if is_granted\([^%]*%\}/, "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
 }
 
 /**
@@ -2496,6 +2525,7 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, ...ask ? { status: "differs" as const, current: "mail.example.net · priority 10 · TTL 300" } : { status: "ok" as const } },
+      ...url.searchParams.has("extra") ? [{ type: "A", name: `old.${domain}`, content: "198.51.100.7", ttl: 300, proxied: false, priority: null, status: "extra" as const }] : [],
     ],
     verificationTxt: [
       { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },
@@ -3241,7 +3271,7 @@ const server = Bun.serve({
         } : null,
       }), url);
     }
-    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER }), url);
+    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER, job: previewManagerJob }), url);
     // ?disabled on an addon's page goes where it does while it is off; any other unknown address is not found.
     const addonName = path.split("/")[2] ?? "";
     if (url.searchParams.has("disabled") && Object.hasOwn(ADDONS, addonName)) return new Response(null, { status: 303, headers: { Location: `/addons/#addon-${addonName}` } });
@@ -3483,7 +3513,10 @@ const server = Bun.serve({
       html = stagerLayout("New staging site", newCloneView(source, empty ? [] : picker), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/promote") {
       if (!url.searchParams.has("job")) return Response.redirect(new URL("/addons/stager/", url).href, 302);
-      html = stagerLayout("Promote to live", promoteView(currentJob), { notice, admin: isAdmin });
+      // ?instatic draws an Instatic site's promote, which replaces content instead of files, and ?no-database a PHP site without one.
+      html = stagerLayout("Promote to live", promoteView(url.searchParams.has("instatic")
+        ? { ...currentJob, source: "pages.example.com", target: "stg.pages.example.com", result: { ...job.result as JobResult, siteType: "reverse-proxy", database: null } }
+        : url.searchParams.has("no-database") ? { ...currentJob, result: { ...job.result as JobResult, database: null } } : currentJob), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/jobs/preview-job") {
       // ?instatic and ?promoted draw a finished Instatic clone and a finished promote.
       const shown = url.searchParams.has("instatic") ? stagerInstaticJob : url.searchParams.has("promoted") ? stagerPromoteJob : currentJob;

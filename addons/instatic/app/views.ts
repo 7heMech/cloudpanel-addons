@@ -9,6 +9,7 @@ import {
   plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
 
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
@@ -142,7 +143,7 @@ export function dashboardView(
     ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
-      const noMail = i.mail === false && !missing;
+      const noMail = i.mail === false && i.state !== "absent" && !missing;
       const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
         ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span><div class="hint">${esc(running.step)} · <a href="${BASE}/jobs/${esc(running.id)}">Log</a></div>`
@@ -197,7 +198,7 @@ export function dashboardView(
     count: instances.length,
     filters: [
       { value: "behind", label: "Update available" }, { value: "stopped", label: "Not running" },
-      ...instances.some((i) => i.mail === false && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
+      ...instances.some((i) => i.mail === false && i.state !== "absent" && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
       ...valueFilters("Version", "version", instances.map((i) => i.tag)),
     ],
     summary: `${instances.length} sites`,
@@ -214,7 +215,7 @@ ${instances.length === 0 ? "" : MAIL_HINT}
 <dialog id="logs-dialog" aria-labelledby="logs-title">
   <div class="dialog-header"><h2 id="logs-title"></h2></div>
   <p class="hint logs-port" id="logs-port-info"></p>
-  <pre id="logs-body"></pre>
+  ${copyBlock("", "Log", { id: "logs-body", log: true, empty: "Loading\u2026" })}
   <div class="actions dialog-actions">
     <button class="btn" onclick="document.getElementById('logs-dialog').close()">Close</button>
   </div>
@@ -222,12 +223,9 @@ ${instances.length === 0 ? "" : MAIL_HINT}
 
 ${canWrite ? `<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
   <div class="dialog-header"><h2 id="snapshot-title">Snapshot created</h2></div>
-  <p class="hint">The database and instance files were saved to:</p>
-  <div class="snapshot-box">
-    <div class="snapshot-file" id="snapshot-file"></div>
-    <div class="mono hint snapshot-path" id="snapshot-path"></div>
-  </div>
-  <p class="hint">Snapshots include a clean SQLite backup and instance data. Only the five most recent snapshots are kept.</p>
+  <p class="hint">The site's database and files were saved to:</p>
+  <div class="snapshot-box">${copyBlock("", "Path", { id: "snapshot-path" })}</div>
+  <p class="hint">Only the five most recent snapshots are kept.</p>
   <div class="actions dialog-actions">
     <button class="btn btn-primary" onclick="document.getElementById('snapshot-dialog').close()">Done</button>
   </div>
@@ -266,17 +264,16 @@ export function jobView(job: InstaticJobView, logText: string): string {
   const update = kind === "update";
   const archives = kind === "snapshot" || kind === "delete";
   const heading = {
-    create: ["New Instatic site", `Creating an Instatic site at ${esc(job.domain)}.`],
-    update: ["Update", `${esc(job.domain)} from ${esc(job.fromTag ?? "its version")} to ${esc(job.tag)}. A failed update puts the previous version back.`],
-    snapshot: ["Snapshot", `The database and files of ${esc(job.domain)}. Only the five most recent snapshots are kept.`],
-    delete: ["Delete", `${esc(job.domain)} is archived first; if that fails, nothing is deleted.`],
+    create: ["New Instatic site", ""],
+    update: ["Update", `From ${esc(job.fromTag ?? "its version")} to ${esc(job.tag)}. A failed update puts the previous version back.`],
+    snapshot: ["Snapshot", `The site's database and files. Only the five most recent snapshots are kept.`],
+    delete: ["Delete", `The site is archived first; if that fails, nothing is deleted.`],
   }[kind];
   const certificateWarning = done && job.certificate === "failed"
     ? `<div class="notice job-alert">No certificate yet. Point DNS at this server, then issue one under <a href="/site/${encodeURIComponent(job.domain)}/certificates">SSL/TLS</a>.</div>`
     : "";
   const links = archives ? "" : done && update
-    ? `<div class="actions job-links"><a class="btn btn-primary" href="${BASE}/">Back to sites</a>
-          <a class="btn" href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a></div>`
+    ? `<div class="actions job-links"><a class="btn" href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a></div>`
     : done
     ? `<div class="actions job-links">
           <a class="btn btn-primary" href="https://${esc(job.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
@@ -288,7 +285,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
     <div class="page-heading">
       <div>
         <h1>${heading[0]}</h1>
-        <p>${heading[1]}</p>
+        ${heading[1] ? `<p>${heading[1]}</p>` : ""}
       </div>
       <a class="btn" href="${BASE}/">Back to sites</a>
     </div>
@@ -298,10 +295,9 @@ export function jobView(job: InstaticJobView, logText: string): string {
       ${job.error ? `<div class="alert job-alert">${esc(job.error)}</div>` : ""}
       ${certificateWarning}
       <dl class="kv job-timing">
-        <dt>Domain</dt><dd>${done && kind !== "delete" ? `<a href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">${esc(job.domain)}</a>` : esc(job.domain)}</dd>
         <dt>Version</dt><dd>${esc(job.tag)}</dd>
         ${archives ? "" : `<dt>Port</dt><dd class="mono">127.0.0.1:${esc(String(job.port))}</dd>`}
-        ${job.archive ? `<dt>Archive</dt><dd class="mono">${esc(job.archive)}</dd>` : ""}
+        ${job.archive ? `<dt>Archive</dt><dd>${copyChip(job.archive, "Path")}</dd>` : ""}
         ${done && kind === "create" ? `<dt>Certificate</dt><dd>${esc(certificateText(job))}</dd>` : ""}
         <dt>Started</dt><dd>${esc(whenText(job.startedAt || job.createdAt))}</dd>
         ${job.finishedAt ? `<dt>Finished</dt><dd>${esc(whenText(job.finishedAt))}</dd>` : ""}
@@ -310,7 +306,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
     </div>
     <div class="card">
       <div class="card-header"><h2>Log</h2></div>
-      <pre id="job-log">${esc(logText || "(no output yet)")}</pre>
+      ${jobLogBlock(logText)}
     </div>
     ${finished ? "" : `<div id="job-watch" data-job="${esc(job.id)}" hidden></div>`}`;
 }
@@ -328,7 +324,7 @@ export function newInstanceView(available: AvailableTags, fromNewSite = false): 
           available.source === "cache" ? " right now, so this list is from the last successful check" : ""
         }. ${
           available.source === "fallback"
-            ? "The list below is a hardcoded last resort and may be missing newer releases."
+            ? "Newer releases may be missing from this list."
             : ""
         }</div>`;
 
@@ -345,7 +341,7 @@ ${notice}<div class="card">
       <div class="form-field form-field-full">
         <label for="tag" class="required">Instatic version</label>
         <select id="tag" required aria-describedby="tag-hint">${options}</select>
-        <div class="hint" id="tag-hint">Versions are pinned. Review release changes before updating.</div>
+        <div class="hint" id="tag-hint">The site stays on this version until you update it.</div>
       </div>
     </div>
     <div class="check-field">

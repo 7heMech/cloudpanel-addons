@@ -436,14 +436,15 @@ describe("collecting the checklist", () => {
     expect(quiet).toMatch(/data-setup-pick="secure">[\s\S]*?2 steps, 1 done[\s\S]*?Uses X <span class="setup-off">\(off\)<\/span>/);
     expect(quiet).toMatch(/data-setup-pick="staging">[\s\S]*?Uses Stager <span class="setup-off">\(off\)<\/span>/);
     expect(quiet).not.toContain("data-setup-step=");
-    expect(quiet).not.toContain("data-setup-enable=");
+    expect(quiet).not.toContain("Enable in Addons");
     expect(quiet).not.toContain("data-setup-refresh");
 
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
     expect(open).toContain('data-setup-stop="secure"');
     expect(open).toContain("1 of 2 steps finished");
-    expect(open).toContain('data-setup-enable="x"');
+    // Enabling is asked on the Addons page alone, which says what it changes.
+    expect(open).toContain('<a class="btn btn-primary" href="/addons/?clp-setup=enable%3Alogin-jails#addon-x" aria-label="Enable in Addons: X">Enable in Addons</a>');
     expect(open).toContain("One &lt;b&gt;");
     expect(open).toContain("Other guides");
     expect(open).not.toContain('data-setup-start="secure"');
@@ -479,7 +480,7 @@ describe("collecting the checklist", () => {
     expect(open).toContain('data-setup-mark="staging-copy"');
     expect(open).toContain('href="/addons/stager/new?clp-setup=staging-copy"');
     const off = rowOf(guided({ enabledAddons: [] }), "staging-copy");
-    expect(off).toContain('data-setup-enable="stager"');
+    expect(off).toContain('href="/addons/?clp-setup=enable%3Astaging-copy#addon-stager"');
     expect(off).not.toContain("data-setup-mark");
     const marked = guided({ markedIds: ["staging-copy"] });
     expect(rowOf(marked, "staging-copy")).toContain('data-setup-unmark="staging-copy"');
@@ -489,7 +490,7 @@ describe("collecting the checklist", () => {
     expect(finishedGuides({ ...both, skippedIds: [] })).toEqual([]);
     // Off again, a marked step is to do, and the mark waits for the addon.
     const switchedOff = rowOf(guided({ markedIds: ["staging-copy"], enabledAddons: [] }), "staging-copy");
-    expect(switchedOff).toContain('data-setup-enable="stager"');
+    expect(switchedOff).toContain('href="/addons/?clp-setup=enable%3Astaging-copy#addon-stager"');
     expect(switchedOff).not.toContain("Marked as done by you");
     expect(finishedGuides({ ...both, enabledAddons: [] })).toEqual([]);
   });

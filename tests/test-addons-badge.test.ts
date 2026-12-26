@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import APP_UI_CSS from "../lib/assets/app-ui.css" with { type: "text" };
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import { renderLayout } from "../lib/app-ui";
+import type { ManagerJobView } from "../manager/action";
 import type { SetupItem, SetupView, ViewerBadge } from "../manager/setup";
 import MANAGER_INDEX_JS from "../manager/views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "../manager/setup-page.client.js" with { type: "text" };
@@ -98,7 +99,7 @@ describe("the header of an addon page", () => {
     const css = APP_UI_CSS.replace(/\s+/g, " ");
     const nav = [...css.matchAll(/\.clp-addon-primary-nav \{[^}]*?\bgap: ([^;]+);/g)].map((match) => match[1]);
     expect(nav).toEqual(["14.45px", "0"]);
-    expect(css).toMatch(/@media \(width >= 941px\) \{ \.clp-addon-primary-link \{ padding-top: 1px; \}/);
+    expect(css).toMatch(/@media \(width >= 761px\) \{ \.clp-addon-primary-link \{ padding-top: 1px; \}/);
   });
 });
 
@@ -255,12 +256,23 @@ describe("the badge without a reload", () => {
 
   test("and Setup with its buttons stays in place when a job that ran as it opened ends", async () => {
     const before = view([step("login-jails"), step("updates")]);
-    const tab = await open(setupPage(before, null, { user: "ops", version: "2.2.0" }), { script: MANAGER_INDEX_JS + SETUP_PAGE_JS });
+    const job: ManagerJobView = { id: "20261021T120000Z-000001", kind: "enable", addon: "system-tweaks", state: "running", step: "Installing", error: "", createdAt: "", startedAt: "", finishedAt: "" };
+    const tab = await open(setupPage(before, null, { user: "ops", version: "2.2.0", job }), { script: MANAGER_INDEX_JS + SETUP_PAGE_JS });
     const root = tab.page.body.querySelector("#setup-page-root")!;
+    // What runs is said, and stays through a refresh in between.
+    const running = () => tab.page.body.querySelector('[data-manager-job-card="system-tweaks"]');
+    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.2.0", "ops") } });
+    await tab.api.setupRefresh!(null, true);
+    expect(running()!.textContent).toContain("Enabling system-tweaks");
+    // A failed one keeps its card, whose log says why.
+    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.2.0", "ops") } });
+    await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "failed", error: "no space left" });
+    expect(running()).not.toBeNull();
     const after = view([step("login-jails", "done"), step("updates")]);
     tab.answer({ ok: true, data: { badge: badge({ steps: 1 }), html: setupPanelHtml(after, "2.2.0", "ops") } });
     await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "done" });
     expect(tab.requests.some((url) => url.includes("/api/setup?fresh=1"))).toBe(true);
+    expect(running()).toBeNull();
     // The element the clicks are bound to, with the new state in it.
     expect(tab.page.body.querySelector("#setup-page-root")).toBe(root);
     expect(root.listeners.click).toHaveLength(1);

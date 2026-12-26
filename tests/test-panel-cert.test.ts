@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RUN_REPAIR } from "../lib/notices";
 import { runCommand, type CommandResult } from "../lib/command";
-import { panelCertLine, panelCertStatus, replacePanelCert, type PanelCertOptions } from "../addons/system-tweaks/panel-cert";
+import { panelCertDetails, panelCertLine, panelCertStatus, replacePanelCert, type PanelCertOptions } from "../addons/system-tweaks/panel-cert";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -166,15 +166,16 @@ test("the page names the certificate and a custom domain", () => {
   const b = box();
   writeFileSync(join(b.dir, "custom-domain.conf"), "server {}\n");
   writeFileSync(join(b.dir, "clp_custom_domain"), "cp.example.com");
-  const shared = panelCertLine({ ...panelCertStatus(b.options), replace: true });
-  expect(shared).toContain("Shared");
-  expect(shared).toContain(`CloudPanel's default certificate. ${RUN_REPAIR}`);
-  expect(shared).toContain("Your custom domain cp.example.com serves its own certificate on port 443");
+  const shared = { ...panelCertStatus(b.options), replace: true };
+  expect(panelCertLine(shared)).toContain(`CloudPanel's default certificate. ${RUN_REPAIR}`);
+  expect(panelCertDetails(shared)).toContain("Your custom domain cp.example.com has its own certificate on port 443");
   replacePanelCert(b.options);
-  const generated = panelCertLine({ ...panelCertStatus(b.options), replace: true });
-  expect(generated).toContain("made on this server for panel.example.com, 203.0.113.10, 2001:DB8:0:0:0:0:0:10.");
-  expect(generated).toContain("SHA-256 ");
-  expect(panelCertLine({ kind: "own", subject: "CN=panel.example.net", replace: true })).toContain("its own certificate, CN=panel.example.net.");
+  const generated = { ...panelCertStatus(b.options), replace: true };
+  expect(panelCertLine(generated)).toBe("");
+  expect(panelCertDetails(generated)).toContain("<dd>panel.example.com, 203.0.113.10, 2001:DB8:0:0:0:0:0:10</dd>");
+  expect(panelCertDetails(generated)).toContain(`SHA-256 ${generated.fingerprint}`);
+  expect(panelCertDetails({ ...generated, replace: false })).toContain("is no longer replaced before it expires");
+  expect(panelCertDetails({ kind: "own", subject: "CN=panel.example.net", replace: true })).toContain("CN=panel.example.net");
 });
 
 test("a symlink in place of the panel's certificate is refused, not followed", () => {
