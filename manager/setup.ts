@@ -240,11 +240,13 @@ export async function actionItems(source: SetupSource = catalogSource(), options
   const found = await Promise.all(checks.map(async ({ action, addon }) => {
     const result = await within(() => action.check(options), limitMs);
     if ("error" in result) return [];
-    return result.value.map((found, index): ActionItem => ({
+    let shared = 0;
+    return result.value.map((found): ActionItem => ({
       ...typeof found === "string"
         ? { title: action.title ?? "Action needed", reason: found, href: action.href ?? (addon ? `/addons/${addon.name}/` : "/addons/") }
         : found,
-      id: index ? `${action.id}-${index}` : action.id, addon: addon && { name: addon.name, title: addon.title },
+      // Numbered without the private ones, which come and go unseen by the others.
+      id: typeof found !== "string" && "private" in found ? `${action.id}-own` : shared++ ? `${action.id}-${shared - 1}` : action.id, addon: addon && { name: addon.name, title: addon.title },
     }));
   }));
   return found.flat();
@@ -348,7 +350,7 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
   return true;
 }
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 interface Checked { v?: number; gen?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
 const generationFile = (file: string): string => `${file}.gen`;

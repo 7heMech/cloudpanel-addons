@@ -705,6 +705,14 @@ describe("Action needed", () => {
     });
   });
 
+  test("a private notice in the list administrators share is shown only to the one it is about", async () => {
+    const checks = join(dir, "checks.json");
+    const actions = ["alice", "bob"].map((account) => ({ id: "step-up-own", title: `New for ${account}`, reason: "", href: "/security", addon: null, account, private: true }));
+    privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: [] });
+    const seenBy = async (viewer: string) => (await setupView(viewer, join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks })).actions.map(({ title }) => title);
+    expect([await seenBy("alice"), await seenBy("bob"), await seenBy("carol")]).toEqual([["New for alice"], ["New for bob"], []]);
+  });
+
   test("the suggestion to set up 2FA is on the Setup page, and leads nobody there", async () => {
     const notice = spyOn(stepUp, "personalStepUpNotice").mockReturnValue({ title: "Set up 2FA", reason: "Neither", href: "/security", label: "Open" });
     try {
@@ -712,7 +720,7 @@ describe("Action needed", () => {
         const checks = join(dir, "checks.json");
         const shared = { id: "step-up", title: "New admin intruder", reason: "r", href: "/admin/users", addon: null };
         const see = async (actions: unknown[]) => {
-          privateFile(checks, { v: 3, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
+          privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
           return setupView("admin", join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks });
         };
         const alone = await see([]);

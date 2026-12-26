@@ -165,7 +165,7 @@ test("root answers with the release notices, and Got it keeps their keys for tha
   await asRoot(async (run, { setupFile }) => {
     // The one enabled addon; root reads what it checks once a minute.
     const checks = join(setupFile, "../checks.json");
-    writeFileSync(checks, JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
+    writeFileSync(checks, JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
     expect((await run("setup", "--user=ops")).news).toEqual({ since: "2.1.3", seen: [] });
     const after = await run("setup-pref", "--user=ops", "--first-run=seen");
     expect(after.firstRun).toMatchObject({ release: "2.2.0", closed: true });
@@ -180,7 +180,7 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
     const pref = (user: string, change: string) => run("setup-pref", `--user=${user}`, change);
     const marks = ["sites-cloudflare-only", "sites-proxied"];
     // Marks count only while DNS and Firewall are on; root reads what it checks once a minute.
-    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("real-ip")], enabledAddons: ["dns", "firewall"] }));
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("real-ip")], enabledAddons: ["dns", "firewall"] }));
     expect((await pref("ops", "--start=cloudflare")).guides).toEqual(["cloudflare"]);
     expect((await run("setup", "--user=second")).guides).toBeUndefined();
     for (const id of ["dns-connection", "real-ip"]) await pref("ops", `--skip=${id}`);
@@ -209,7 +209,7 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
 
 test("root saves the pop-up's two answers together, and nothing of one it refuses", async () => {
   await asRoot(async (run, { setupFile }) => {
-    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
     const saved: unknown[] = [];
     let broken = false;
     const share = spyOn(usageShare, "saveUsageSharing").mockImplementation(((...args: unknown[]) => {
