@@ -2,9 +2,10 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS,
-  fleetFilterHtml, filterWord, formFieldHtml, plural, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
+  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
+  fleetFilterHtml, filterWord, formFieldHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
+import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
@@ -15,9 +16,10 @@ import {
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
 import { isDmarcRow } from "../dmarc";
+import { decisionKey, withoutDomain } from "../takeover";
 
 const BASE = mountPath("dns");
-const CLIENT = `${FLEET_ROW_SELECTION_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
+const CLIENT = `${FLEET_ROW_SELECTION_JS}\n${ROW_PICKING_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
 const HTTP_NONE = "DNS-only";
 const MAIL_NONE = "None";
 
@@ -100,10 +102,17 @@ function mailProfileRow(profile: DnsState["profiles"][number], mailcowLinked: bo
   </tr>`;
 }
 
+/** Whether a site's records come near a profile, and what to do about it has not been said. */
+function undecided(site: SiteView): boolean {
+  return Boolean(site.fit && site.fit.state !== "none");
+}
+
 /** What one site's DNS amounts to, in a word and a line. */
 export function siteStatus(site: SiteView, automatic: boolean): { label: string; tone: string; hint: string } {
   const plan = site.plan;
-  if (!site.httpProfileId && !site.mailProfileId) return { label: "Not managed", tone: "muted", hint: "" };
+  if (!site.httpProfileId && !site.mailProfileId) {
+    return undecided(site) ? { label: "To decide", tone: "muted", hint: "" } : { label: "Not managed", tone: "muted", hint: site.fit?.note ?? "" };
+  }
   if (site.mailcowMissing && (!plan || !plan.problems.length)) {
     return { label: "Mailcow unlinked", tone: "warn", hint: "Reconnect Mailcow or change its Mail role" };
   }
@@ -150,26 +159,26 @@ function siteRow(
   const show = [
     status.tone === "bad" || site.mailcowMissing ? "attention" : status.tone === "warn" ? "pending" : "",
     filterWord("type", runType),
-    managed ? "" : "unmanaged",
+    managed ? "" : undecided(site) ? "decide" : "unmanaged",
     site.redirectedBy ? "redirected" : "",
   ].filter(Boolean).join(" ");
   const domainEsc = esc(site.domain);
   const runTypeEsc = esc(runType);
-  const sorts = ` data-sort-attention="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}" data-sort-http="${esc(httpName)}" data-sort-mail="${esc(mailName)}" data-sort-type="${runTypeEsc}"`;
+  const sorts = ` data-sort-attention="${undecided(site) ? ATTENTION_RANK.info : ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}" data-sort-http="${esc(httpName)}" data-sort-mail="${esc(mailName)}" data-sort-type="${runTypeEsc}"`;
   const mailWarn = site.mailcowMissing ? '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>' : "";
   const redirected = site.redirectedBy
     ? `<a class="badge tone-warn dns-redirected" href="${mountPath("redirects")}/" title="${esc(`${site.redirectedBy.source} redirects to ${site.redirectedBy.target}`)}">Redirected</a>`
     : "";
   // A DNS-only domain is removed from its Details, so it always has them.
   const details = managed || site.type === "domain";
-  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held || site.plan?.changes.some((change) => change.waits) ? " data-waits" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domainEsc}"></td>
-    <td class="site-cell"><strong>${domainEsc}</strong>${redirected}</td>
+  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held || site.plan?.changes.some((change) => change.waits) ? " data-waits" : ""} aria-selected="false" onclick="toggleSiteSelection(event, this)">
+    <td class="site-cell">${pickBoxHtml(site.domain)}<strong>${domainEsc}</strong>${redirected}</td>
     <td class="type-cell">${runTypeEsc}</td>
     <td data-label="HTTP" class="dns-role-cell dns-http-cell"><select class="dns-role-select${site.httpProfileId ? "" : " dns-role-default"}" aria-label="HTTP role for ${domainEsc}" onchange="dnsAssignHttp(this)">${httpOptions(site.httpProfileId)}</select></td>
     <td data-label="Mail" class="dns-role-cell dns-mail-cell"><select class="dns-role-select${site.mailProfileId ? "" : " dns-role-default"}" aria-label="Mail role for ${domainEsc}" onchange="dnsAssignMail(this)">${mailOptions(site.mailProfileId)}</select>${mailWarn}</td>
-    <td data-label="DNS" class="dns-status">${statusCell(site, state.automatic, status)}</td>
-    <td class="action-cell">${details ? `<button class="btn" type="button" onclick="dnsShowSite('${domainEsc}')">Details</button>` : ""}</td>
+    <td data-label="DNS" class="dns-status"${details ? "" : ' colspan="2"'}>${statusCell(site, state.automatic, status)}</td>${
+      details ? `
+    <td class="action-cell"><button class="btn" type="button" onclick="dnsShowSite('${domainEsc}')">Details</button></td>` : ""}
   </tr>`;
 }
 
@@ -475,7 +484,7 @@ function setupCard(state: DnsState): string {
   return `<div class="card dns-setup" id="dns-connection"><h2>Set up DNS</h2><ol class="dns-checklist">
     ${step(false, "Connect a DNS provider", "Connect Cloudflare (shared with Firewall) or a PowerDNS Authoritative API v1 server.",
       '<div class="actions dns-setup-actions"><button class="btn btn-primary" type="button" onclick="dnsEditConnection(\'\', \'cloudflare\')">Connect Cloudflare</button><button class="btn" type="button" onclick="dnsEditConnection(\'\', \'powerdns\')">Connect PowerDNS</button></div>')}
-    ${step(Boolean(fallback), "Choose the HTTP profile for new sites", "A new site gets its records seconds after CloudPanel creates it. Existing sites are never moved.",
+    ${step(Boolean(fallback), "Choose the HTTP profile for new sites", "A new site gets its records seconds after CloudPanel creates it. Of the sites already here, DNS takes over only those whose records match a profile, and changes none.",
       `<select id="dns-setup-default" aria-label="HTTP profile for new sites" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select>`)}
     ${step(state.automatic, "Turn on Automatic", "Until then DNS previews changes and writes nothing.",
       state.automatic ? '<span class="tone-ok">On</span>' : '<span class="hint">After connecting</span>')}
@@ -492,8 +501,67 @@ function modeBar(state: DnsState): string {
   const waiting = changes.length
     ? ` ${plural(changes.length - zones, "change")}${zones ? ` and ${plural(zones, "new zone")}` : ""} across ${plural(busy, "site")} are waiting.`
     : "";
-  return `<div class="notice dns-mode-bar" id="dns-mode-banner"><span><strong>Ask first.</strong> DNS previews differences and writes nothing until Automatic is on.${waiting}</span>
-    <button class="btn btn-primary" type="button" onclick="dnsSetAutomatic(true)">Review and turn on Automatic</button></div>`;
+  const managed = state.sites.some((site) => site.httpProfileId || site.mailProfileId);
+  return `<div class="notice dns-quiet dns-mode-bar" id="dns-mode-banner"><span><strong>Ask first.</strong> DNS previews differences and writes nothing until Automatic is on.${waiting}</span>
+    <button class="btn${managed ? " btn-primary" : ""}" type="button" onclick="dnsSetAutomatic(true)">Review and turn on Automatic</button></div>`;
+}
+
+/** After DNS took over sites whose records already matched. */
+function takenNotice(state: DnsState): string {
+  if (!state.taken) return "";
+  return `<div class="notice dns-quiet dns-taken"><div><strong>DNS took over ${plural(state.taken.sites, "site")}.</strong> Their records already matched, so nothing in ${providerName(state)} changed.
+      <span class="hint">${state.automatic ? "DNS now puts back later edits to these records." : "Once DNS is Automatic, it puts back later edits to these records."}</span></div>
+      <div class="actions"><button class="btn" type="button" onclick="dnsPost('/api/takeover/undo', {})">Undo</button><button class="btn" type="button" onclick="dnsPost('/api/takeover/dismiss', {})">Dismiss</button></div></div>`;
+}
+
+const DECIDE_VERBS: Record<string, string> = { create: "Adds", update: "Changes", delete: "Removes", note: "Note" };
+
+/** What the profile would write, with `{domain}` for each site's own name. */
+function decideChanges(site: SiteView): string {
+  const text = (value: string) => esc(withoutDomain(value, site.domain).replaceAll(" · ", ", "));
+  return `<dl class="dns-decide-changes">${site.fit!.changes.map((change) => `<div><dt>${DECIDE_VERBS[change.action] ?? change.action}</dt>
+    <dd><span>${text(change.subject)}</span> <span class="hint">${text(change.before ? `${change.before} to ${change.detail}` : change.detail)}</span>${
+      change.warning ? `<span class="tone-warn">${text(change.warning)}</span>` : ""}</dd></div>`).join("")}</dl>`;
+}
+
+/** One decision for every site that differs in the same way; picking some of its sites narrows it to them. */
+function decideCard(state: DnsState): string {
+  const groups = new Map<string, SiteView[]>();
+  for (const site of state.sites) {
+    if (!undecided(site)) continue;
+    const key = decisionKey(site.fit!, site.domain);
+    groups.set(key, [...groups.get(key) ?? [], site]);
+  }
+  if (!groups.size) return "";
+  const names = new Map(state.profiles.map((profile) => [profile.id, profile.name]));
+  const ordered = [...groups.values()].sort((a, b) =>
+    Number(b[0]!.fit!.state === "match") - Number(a[0]!.fit!.state === "match") || b.length - a.length || compareNatural(a[0]!.domain, b[0]!.domain));
+  const total = ordered.reduce((count, sites) => count + sites.length, 0);
+  const unchanged = `Nothing in ${providerName(state)} changes.`;
+  return `<div class="card card-table dns-decide"><div class="pick-head"><h2>To decide <span class="hint">${total}</span></h2></div>
+    ${ordered.map((sites) => {
+      const [first] = sites as [SiteView];
+      const fit = first.fit!;
+      const match = fit.state === "match";
+      const count = fit.changes.filter((change) => change.action !== "note").length;
+      const only = (action: string) => fit.changes.every((change) => change.action === action);
+      const verb = only("create") ? "Adds" : only("delete") ? "Removes" : "Changes";
+      const listed = sites.slice(0, 2).map((site) => site.domain).join(", ") + (sites.length > 2 ? ` and ${sites.length - 2} more` : "");
+      const profiles = [fit.http, fit.mail].flatMap((id) => id ? [names.get(id) ?? id] : []).join(" and ");
+      const scope = `For all ${sites.length} sites. Click a site to decide only for it.`;
+      return `<details class="dns-group" name="dns-group" data-domains="${esc(JSON.stringify(sites.map((site) => site.domain)))}" data-http="${esc(fit.http ?? "")}" data-mail="${esc(fit.mail ?? "")}">
+        <summary><span class="dns-group-title"><strong>${esc(fit.title)}</strong><span class="hint">${esc(listed)}</span></span><span class="dns-group-count">${plural(sites.length, "site")}</span></summary>
+        <div class="dns-group-body">${match ? "" : decideChanges(first)}
+          <div class="dns-choices">
+            <button class="btn" type="button" onclick="dnsDecide(this, 'use')">Use ${esc(profiles)}</button><span class="hint">${match ? unchanged
+              : `${verb} ${plural(count, "record")}${sites.length > 1 ? "<span data-each> for each site</span>" : ""}${state.automatic ? ", after a review" : " once DNS is Automatic"}.`}</span>
+            ${match ? "" : `<button class="btn" type="button" onclick="dnsDecide(this, 'keep')">Keep as they are</button><span class="hint">Saves their records as a new profile. ${unchanged}</span>`}
+            <button class="btn" type="button" onclick="dnsDecide(this, 'leave')">Leave unmanaged</button><span class="hint">DNS does not touch them.</span>
+          </div>
+          ${sites.length > 1 ? `<p class="hint dns-scope" role="status" data-all="${scope}">${scope}</p>
+          <ul class="pick-list">${sites.map((site) => `<li><label><input class="visually-hidden" type="checkbox" autocomplete="off" value="${esc(site.domain)}" onchange="dnsPaintGroup(this.closest('details'))">${esc(site.domain)}</label></li>`).join("")}</ul>` : ""}
+        </div></details>`;
+    }).join("")}</div>`;
 }
 
 const LOG_LABELS: Record<string, string> = { create: "Create", update: "Update", delete: "Delete" };
@@ -547,7 +615,8 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
     else if (status.tone === "warn") sitesHasWarn = true;
     return siteRow(site, state, status, httpNames, mailNames, httpOptions, mailOptions);
   }).join("");
-  const checked = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
+  const noMatch = state.checkedAt && plain.length && !plain.some((site) => site.httpProfileId || site.mailProfileId || undecided(site)) ? "No site's records match a profile. " : "";
+  const checked = `<div class="card-footer"><span class="hint">${noMatch}${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
   const orphans = state.orphans.length ? `<div class="card card-table"><div class="card-header"><div><h2>Records of deleted sites</h2>
       <p class="hint">These sites are gone from CloudPanel. Their records stay in ${providerName(state)} until you remove them.</p></div></div>
       <div class="table-scroll"><table class="fleet-table dns-orphan-table"><tbody>${state.orphans.map((orphan) => `<tr>
@@ -557,30 +626,27 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
           <button class="btn btn-danger" type="button" onclick="dnsRemoveRecords('${esc(orphan.domain)}')">Remove records</button>
         </div></td></tr>`).join("")}</tbody></table></div></div>` : "";
 
-  const sitesPanel = `${waiting}${modeBar(state)}${orphans}
+  const sitesPanel = `${waiting}${modeBar(state)}${takenNotice(state)}${orphans}${decideCard(state)}
     <div class="card card-table dns-site-card">
-    ${plain.length ? `<div class="card-header toolbar">
-        <div class="dns-sites-title"><h2>Sites</h2>${ADD_DOMAIN}</div>
-        ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end actions bulk-assign">
-          <select id="bulk-http" aria-label="HTTP role for selected sites"><option value="" selected>HTTP: keep</option><option value="-">HTTP: ${HTTP_NONE}</option>${httpProfiles
+    ${plain.length ? `${pickHeadHtml({
+        title: "Sites", count: plain.length, idle: ADD_DOMAIN,
+        actions: `<select id="bulk-http" aria-label="HTTP role for selected sites" onchange="dnsReadyToAssign()"><option value="" selected>HTTP: keep</option><option value="-">HTTP: ${HTTP_NONE}</option>${httpProfiles
             .map((profile) => `<option value="${esc(profile.id)}">HTTP: ${esc(profile.name)}</option>`).join("")}</select>
-          <select id="bulk-mail" aria-label="Mail role for selected sites"><option value="" selected>Mail: keep</option><option value="-">Mail: ${MAIL_NONE}</option>${mailProfiles
+          <select id="bulk-mail" aria-label="Mail role for selected sites" onchange="dnsReadyToAssign()"><option value="" selected>Mail: keep</option><option value="-">Mail: ${MAIL_NONE}</option>${mailProfiles
             .map((profile) => `<option value="${esc(profile.id)}">Mail: ${esc(profile.name)}</option>`).join("")}</select>
-          <button class="btn" id="assign-selected" type="button" disabled data-needs-selection onclick="dnsAssignSelected()">Assign selected</button>
-        </div>
-      </div>
+          <button class="btn btn-primary" id="assign-selected" type="button" disabled onclick="dnsAssignSelected()">Assign</button>`,
+      })}
       ${fleetFilterHtml({
         count: plain.length,
         filters: [
           { value: "attention", label: "Needs attention" }, { value: "pending", label: "Changes waiting" }, { value: "unmanaged", label: "Not managed" },
+          ...plain.some(undecided) ? [{ value: "decide", label: "To decide" }] : [],
           ...plain.some((site) => site.redirectedBy) ? [{ value: "redirected", label: "Redirected" }] : [],
           ...valueFilters("Type", "type", plain.map(typeLabel)),
         ],
         summary: plural(plain.length, "domain"),
       })}
       <div class="table-scroll"><table class="fleet-table dns-site-table"><thead><tr>
-        <th class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>
         <th data-sort="domain">Site</th><th data-sort="type">Runs</th><th data-sort="http">HTTP</th><th data-sort="mail">Mail</th><th data-sort="attention">DNS</th><th class="action-cell"></th>
       </tr></thead><tbody>${sites}</tbody></table></div>
       ${FLEET_FOOTER_HTML}

@@ -222,6 +222,44 @@ enforced. Legacy `zone` blocks on `policy.json` are preserved on save until
 `migrateCloudflareEdgeFromDns` finishes, and `cli/repair.ts` skips DNS's repair
 hook if startup migration fails while legacy DNS edge state remains pending.
 
+## Sites with no role
+
+Each full check compares every site with no role with the profiles, by planning
+each profile against the site's zone. A profile fits when nothing would change,
+and comes near when some of its own records are there. DMARC and an SPF record
+that names no sender are on many servers' domains, so they never count alone. A
+site whose web records fit no HTTP profile is served elsewhere and left alone,
+whatever its mail. A zone's wildcard counts as a subdomain's address.
+
+DNS gives a site its roles by itself only the first time it reads the site's
+zone, and only once a full plan for it, Mailcow included, has no change and no
+problem. So nothing is written, in either mode; Automatic then keeps the records
+as they were. Every other site is only offered its profile under To decide:
+
+- one that comes near, also once its records match later;
+- one made after a provider was connected, which follows the New sites defaults;
+- in an install that already had a provider, every site with no role, since
+  nothing there told a site set to None from one nobody had looked at.
+
+`takeover.json` tells the two apart from then on. It lists as unmanaged each site
+whose last role was cleared, by assigning None, deleting a profile or Undo, each
+given None while it had none, and each left with **Leave unmanaged**. Those are
+never offered or taken over again until given a role. The file is separate from
+the policy, so what a check learns leaves an open review valid.
+
+A site stays open, neither offered nor passed over, while its zone cannot be
+read, is pending, is in no connection, or is in more than one; its row says
+which. DNS-only domains, the panel's own names and redirects served at the edge
+are never compared, and a redirect's stand-in takes an HTTP role only.
+
+Under To decide, sites with the same profiles and the same changes share one
+answer. **Use** assigns the profiles, with the review Automatic needs. **Keep as
+they are** reads the zones again, refuses if one no longer differs as the others do,
+saves the profile changed to what is published, and assigns it only if a second
+read then shows no change. **Undo** reverts only sites that still have exactly
+the roles they were given. All of it is for administrators, enforced by the
+server as for the rest of the page.
+
 ## DNS-only domains
 
 Administrators can add up to 500 `MAX_DOMAINS` domains with no CloudPanel site
@@ -517,7 +555,7 @@ disclosure. Provider errors are not logged since they live on the site plan.
 `/var/lib/clp-addons/cloudflare/` stores `connections.json`, `secrets.json`,
 and `status.json`. `/var/lib/clp-addons/dns/` stores `policy.json` including
 PowerDNS settings, `secrets.json` for PowerDNS and Mailcow keys, last check,
-tracked records, pending review, SSL requests, and change log. Every file is
+tracked records, pending review, SSL requests, sites left unmanaged, and change log. Every file is
 root-owned `0600`, written atomically, and refused otherwise. Secrets live in
 request headers only, never args, replies, or logs, and are redacted from error
 text. PowerDNS and Mailcow keys remain bound to their saved URL.

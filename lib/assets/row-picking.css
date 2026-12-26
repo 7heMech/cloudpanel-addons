@@ -1,0 +1,47 @@
+/* The head of a list whose rows are picked with a click, as on the Addons page. */
+.pick-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 60px; padding: 0 32px;
+  border-bottom: 1px solid var(--row-border); border-radius: 4px 4px 0 0; background: var(--panel); }
+.pick-head [hidden] { display: none; }
+.pick-head h2 { margin: 0; font-size: 18px; white-space: nowrap; }
+.pick-head h2 .hint { margin-left: 4px; font-size: 16px; font-weight: 400; }
+.pick-head .btn { padding: 7px 16px; white-space: nowrap; }
+.pick-basket, .pick-actions { display: flex; align-items: center; gap: 4px; }
+.pick-actions { gap: 8px; margin-left: 8px; }
+.pick-count { margin-right: 4px; color: var(--muted); font-size: 14px; white-space: nowrap; }
+.pick-basket .pick-quiet { padding: 7px 10px; }
+.pick-quiet:not(:hover, :focus-visible), html.dark .pick-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
+.pick-actions select { width: auto; min-width: 0; max-width: 190px; padding: 7px 28px 7px 11px; background-position: right 8px center; font-size: 14px; }
+
+.fleet-table tbody tr[aria-selected], .pick-list label { cursor: pointer; }
+.fleet-table tbody tr[aria-selected], .pick-list li { position: relative; }
+.pick-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 4px; margin: 0 -12px; padding: 0; list-style: none; }
+.pick-list label { display: block; margin: 0; padding: 7px 12px; border-radius: 4px; font-size: 14px; overflow-wrap: anywhere; }
+/* On the tint the usual grey is too faint. */
+.fleet-table tbody tr[aria-selected="true"], .pick-list label:has(:checked) { --muted: color-mix(in srgb, var(--text) 45%, gray); background: rgb(38 125 221 / 10%); }
+@media (hover: hover) {
+  .fleet-table tbody tr[aria-selected="false"]:hover, .pick-list label:not(:has(:checked)):hover { background: rgb(127 143 153 / 9%); }
+}
+.fleet-table tbody tr:has(.site-checkbox:focus-visible), .pick-list label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (forced-colors: active) {
+  .fleet-table tbody tr[aria-selected="true"], .pick-list label:has(:checked) { outline: 3px solid Highlight; outline-offset: -3px; }
+}
+
+@media (min-width: 941px) {
+  .card-table:has(> .pick-head[data-picking]) { overflow: visible; }
+  .has-picked > .pick-head { position: sticky; top: 0; z-index: 5; }
+  .pick-head + .fleet-filter { padding-top: 14px; padding-bottom: 14px; }
+}
+@media (max-width: 940px) {
+  .pick-head { padding: 0 20px; }
+  .pick-head + .fleet-filter { padding-top: 16px; }
+  .has-picked .pick-idle { display: block; visibility: hidden; }
+  .pick-basket { position: fixed; right: 12px; bottom: calc(var(--pick-bottom, 0px) + 12px); left: 12px; z-index: 980; display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 4px; padding: 10px 12px 12px; border: 1px solid var(--border); border-radius: 4px;
+    background: var(--panel); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
+  .pick-count { margin: 0 0 0 4px; }
+  .pick-actions { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; }
+  .pick-actions select { width: 100%; max-width: none; text-overflow: ellipsis; }
+  .pick-actions .btn { grid-column: 1 / -1; }
+  /* At its end the page's last line is not under the basket. */
+  .has-picked { margin-bottom: 180px; }
+}

@@ -441,6 +441,20 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect((await env.act("check")).sites.map((entry) => entry.plan!.changes)).toEqual([[], [], []]);
   });
 
+  test("a zone on PowerDNS that already matches is taken over with nothing written", async () => {
+    const env = setupEnv();
+    const rrset = (name: string, type: string, content: string) => ({ name, type, ttl: 300, records: [{ content, disabled: false }] });
+    env.pdns.addZone("alder.example", ["alder.example.", "*.alder.example."].flatMap((name) => [rrset(name, "A", "203.0.113.10"), rrset(name, "AAAA", "2001:db8::10")]));
+    env.pdns.addZone("birch.example", [rrset("birch.example.", "A", "203.0.113.10")]);
+    env.sites.push(makeSite(1, "alder.example"), makeSite(2, "birch.example"), makeSite(3, "cedar.example"));
+    await env.act("save-connection", { provider: "powerdns", label: "Primary NS", url: PDNS_URL, apiKey: PDNS_KEY });
+    const { sites } = await env.act("check");
+    expect(sites.map((site) => [site.httpProfileId, site.fit?.state, site.fit?.note])).toEqual([["web", undefined, undefined], [null, "near", ""], [null, "none", "Not in PowerDNS"]]);
+    const html = dashboardContent(await env.act("list"));
+    expect(html).toContain("so nothing in PowerDNS changed");
+    expect(env.pdns.patches()).toEqual([]);
+  });
+
   test("DMARC on another server waits for a review when a zone of the same name moves there", async () => {
     const pdns2 = new FakePowerDns("pdns-second-key-9876543210");
     const env = setupEnv({ pdns2 });

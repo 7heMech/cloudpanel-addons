@@ -7,7 +7,10 @@ dns:check                          admin
 dns:choose-zone                    admin
 dns:confirm                        admin
 dns:delete-profile                 admin
+dns:dismiss-takeover               admin
 dns:forget-records                 admin
+dns:keep-published                 admin
+dns:leave-unmanaged                admin
 dns:list                           admin
 dns:panel-host-helper              admin
 dns:provision                      panel-user
@@ -28,6 +31,7 @@ dns:site-status                    panel-user
 dns:site-sync                      delegated-write
 dns:site-txt-add                   delegated-write
 dns:site-txt-delete                delegated-write
+dns:undo-takeover                  admin
 dns:zone-account                   admin
 firewall:edge-check                admin
 firewall:edge-confirm              admin step-up lower

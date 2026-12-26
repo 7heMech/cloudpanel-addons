@@ -43,6 +43,7 @@ import {
 import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
 import { PROVIDER_LABELS, type DnsRecord, type ProviderKind } from "./provider";
 import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./presets";
+import { decisionKey, parseDecisions, type Decisions, type SiteFit } from "./takeover";
 import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
@@ -168,6 +169,8 @@ export interface SiteView {
   ssl: string | null;
   /** True when this domain's Mail role uses Mailcow while Mailcow is not connected. */
   mailcowMissing?: true;
+  /** For a site with no role that nobody left so on purpose: how it compares with the profiles. */
+  fit?: SiteFit;
   /** The redirect in Redirects whose source or hosts include this domain. */
   redirectedBy?: { source: string; target: string };
 }
@@ -216,6 +219,8 @@ export interface DnsState {
   /** CloudPanel's custom domain, even when DNS does not manage a panel hostname yet. */
   customDomain: { name: string; issued: boolean } | null;
   panelHost: PanelHostView | null;
+  /** The sites DNS took over that still have the roles it gave them, until undone or dismissed. */
+  taken: { at: string; sites: number } | null;
 }
 
 export interface PanelHostView {
@@ -340,6 +345,8 @@ interface Status {
   connectionIds?: string[];
   /** Zones recently created by DNS, keyed by `connectionId:zoneId`, so provision() after sync-sites knows the zone is new and its nameservers. */
   createdZones?: Record<string, CreatedZoneRecord>;
+  /** How the sites with no role compared with the profiles when last read. */
+  fits?: Record<string, SiteFit>;
 }
 
 interface Pending {
@@ -454,6 +461,14 @@ class Files extends JsonStateDir<Pending, LogLine> {
     const connections = hasSharedCloudflareStore(this.cfPaths) ? status.connections.filter(isPowerDnsReport) : status.connections;
     this.write("status", { ...status, connections });
   }
+
+  /** Null until first written. */
+  decisions(): Decisions | null {
+    const raw = this.read<unknown>("takeover", () => null);
+    return raw === null ? null : parseDecisions(raw);
+  }
+  hasPolicy(): boolean { return this.read<unknown>("policy", () => null) !== null; }
+  saveDecisions(decisions: Decisions): void { this.write("takeover", decisions); }
 
   managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
   saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
@@ -634,6 +649,216 @@ class Action {
     try { before = this.files.policy(); } catch { /* nothing to compare with */ }
     this.files.savePolicy(next);
     this.cleanupManagedForPolicy(next, before);
+    this.noteCleared(next, before);
+    this.forgetFits(next, before);
+  }
+
+  // -------------------------------------------------------------------------
+  // Sites with no role
+  // -------------------------------------------------------------------------
+
+  private decisions(): Decisions {
+    return this.files.decisions() ?? { sites: [], unmanaged: [], offered: [], taken: null };
+  }
+
+  /**
+   * Before this version nothing told a site set to None from one nobody looked
+   * at, so where DNS was already in use every site with no role is only offered
+   * a profile. Runs before anything else can save a policy.
+   */
+  startDecisions(): void {
+    const decisions = this.files.decisions();
+    const policy = this.files.policy();
+    const connected = policy.connections.length + (policy.powerdns?.length ?? 0) > 0;
+    if (decisions && connected) return;
+    const panel = this.panelSites();
+    const sites = panel.map((site) => site.id);
+    // Until a provider is connected, every site there is one to compare on connecting.
+    if (decisions) {
+      if (JSON.stringify(sites) !== JSON.stringify(decisions.sites)) this.files.saveDecisions({ ...decisions, sites });
+      return;
+    }
+    // Firewall may have connected Cloudflare before DNS was first enabled.
+    const used = connected && this.files.hasPolicy();
+    this.files.saveDecisions({
+      sites, unmanaged: [], taken: null, offered: used ? panel.map((site) => site.domain).filter((domain) => !hasRole(policy, domain)) : [],
+    });
+  }
+
+  /** A site whose last role is cleared was cleared on purpose, however that was done; one given a role is decided. */
+  private noteCleared(next: Policy, before?: Policy): void {
+    const sites = new Set(this.panelSites().map((site) => site.domain));
+    const cleared = before ? Object.keys(before.assignments).filter((domain) => sites.has(domain) && hasRole(before, domain) && !hasRole(next, domain)) : [];
+    this.leaveUnmanaged(cleared, next);
+  }
+
+  /** A comparison with a profile that changed says nothing any more; the next check makes a new one. */
+  private forgetFits(next: Policy, before?: Policy): void {
+    const status = this.files.status();
+    const effect = (policy: Policy | undefined, id: string) => { const profile = policy?.profiles.find((candidate) => candidate.id === id); return profile && profileEffect(profile); };
+    const stale = Object.entries(status.fits ?? {}).filter(([, fit]) => [fit.http, fit.mail].some((id) => id !== null && effect(before, id) !== effect(next, id)));
+    if (!stale.length) return;
+    const fits = { ...status.fits };
+    for (const [domain] of stale) delete fits[domain];
+    this.files.saveStatus({ ...status, fits });
+  }
+
+  /** Keeps the lists to current sites with no role, with `domains` among those left so on purpose. */
+  leaveUnmanaged(domains: string[], policy = this.files.policy()): void {
+    const decisions = this.decisions();
+    const sites = new Set(this.panelSites().map((site) => site.domain));
+    const open = (domain: string) => sites.has(domain) && !hasRole(policy, domain);
+    const unmanaged = [...new Set([...decisions.unmanaged, ...domains])].filter(open);
+    const next: Decisions = { ...decisions, unmanaged, offered: decisions.offered.filter((domain) => open(domain) && !unmanaged.includes(domain)) };
+    if (JSON.stringify(next) !== JSON.stringify(decisions)) this.files.saveDecisions(next);
+  }
+
+  /** The sites with no role that may be offered one: not those left so on purpose, nor any at the panel's own names. */
+  private undecided(policy: Policy): string[] {
+    const { unmanaged } = this.decisions();
+    const servesPanel = this.panelNameTest(policy);
+    return this.sites().map((site) => site.domain)
+      .filter((domain) => !hasRole(policy, domain) && !unmanaged.includes(domain) && !servesPanel(domain));
+  }
+
+  /** How each of `domains` compares with the profiles, from zones `run` has read; a site that could not be read is left out. */
+  private fits(run: DnsRun, domains: string[]): Record<string, SiteFit> {
+    const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid) ?? {};
+    const fits: Record<string, SiteFit> = {};
+    for (const domain of domains) {
+      // A redirect's stand-in takes an HTTP role only; mail for it is added in DNS by hand.
+      const fit = run.fit(domain, !isStandInSite(marks[domain], this.site(domain), this.now));
+      if (fit) fits[domain] = fit;
+    }
+    return fits;
+  }
+
+  /**
+   * Compares the sites with no role with the profiles, and gives a site the
+   * roles its records already have the first time its zone is read, once a full
+   * plan shows they change nothing. `policy` is the one `run` plans with.
+   * Nothing is written at a provider. Answers the sites taken over.
+   */
+  private async takeOver(run: DnsRun, policy: Policy, undecided: string[]): Promise<string[]> {
+    const status = this.files.status();
+    const decisions = this.decisions();
+    const read = this.fits(run, undecided);
+    const matching = Object.keys(read).filter((domain) => read[domain]!.state === "match");
+    for (const domain of matching) policy.assignments[domain] = { http: read[domain]!.http, mail: read[domain]!.mail };
+    if (matching.length) await run.load(matching);
+    const plans = matching.length ? new Map(run.planAll(matching, true).map((plan) => [plan.domain, plan])) : new Map<string, SitePlan>();
+    const taken: string[] = [];
+    for (const domain of matching) {
+      const plan = plans.get(domain)!;
+      const settled = !plan.problems.length && !plan.changes.length;
+      if (settled && !decisions.offered.includes(domain)) { taken.push(domain); continue; }
+      delete policy.assignments[domain];
+      const fit = read[domain]!;
+      if (plan.problems.length) read[domain] = { ...fit, state: "none", http: null, mail: null, title: "" };
+      else if (plan.changes.length) read[domain] = { ...fit, state: "near", changes: plan.changes, title: fit.title.replace("every record matches", "but Mailcow is not set up for it") };
+    }
+    const fits = Object.fromEntries(undecided.flatMap((domain) => {
+      const fit = read[domain] ?? status.fits?.[domain];
+      return fit && !taken.includes(domain) ? [[domain, fit]] : [];
+    }));
+    this.files.saveStatus({ ...status, fits });
+    if (taken.length) this.savePolicy(policy);
+    const seen = Object.keys(read).filter((domain) => read[domain]!.read && !taken.includes(domain));
+    const latest = this.decisions();
+    const next: Decisions = {
+      ...latest,
+      offered: [...new Set([...latest.offered, ...seen])],
+      taken: taken.length ? {
+        at: new Date(this.now).toISOString(),
+        sites: { ...latest.taken?.sites, ...Object.fromEntries(taken.map((domain) => [domain, { ...policy.assignments[domain]! }])) },
+      } : latest.taken,
+    };
+    if (JSON.stringify(next) !== JSON.stringify(latest)) this.files.saveDecisions(next);
+    return taken;
+  }
+
+  /** The sites taken over that still have exactly the roles they were given. */
+  private stillTaken(policy: Policy, taken: Decisions["taken"]): string[] {
+    const sites = new Set(this.sites().map((site) => site.domain));
+    return Object.entries(taken?.sites ?? {}).filter(([domain, gave]) => {
+      const has = policy.assignments[domain];
+      return sites.has(domain) && has !== undefined && has.http === gave.http && has.mail === gave.mail;
+    }).map(([domain]) => domain);
+  }
+
+  undoTakeover(): DnsReply {
+    const { taken } = this.decisions();
+    if (!taken) failAction("There is nothing left to undo");
+    const policy = this.files.policy();
+    const domains = this.stillTaken(policy, taken);
+    const next = structuredClone(policy);
+    for (const domain of domains) delete next.assignments[domain];
+    next.held = next.held.filter((domain) => !domains.includes(domain));
+    this.savePolicy(next);
+    this.files.savePending(null);
+    this.dismissTakeover();
+    const changed = Object.keys(taken.sites).filter((domain) => !domains.includes(domain) && hasRole(next, domain)).length;
+    return this.reply({
+      notice: `${domains.length} site${domains.length === 1 ? " is" : "s are"} not managed again. Their records stay as they are.${
+        changed ? ` ${changed} other${changed === 1 ? " was" : "s were"} given other roles since and keep${changed === 1 ? "s" : ""} them.` : ""}`,
+    });
+  }
+
+  dismissTakeover(): void {
+    this.files.saveDecisions({ ...this.decisions(), taken: null });
+  }
+
+  /** Saves what sites that differ alike have as profiles of their own, and gives them those once a fresh read shows nothing would change. */
+  async keepAsPublished(domains: string[]): Promise<DnsReply> {
+    const policy = this.files.policy();
+    const stale = "These sites changed since the last check. Choose Check now, then decide again";
+    const undecided = new Set(this.undecided(policy));
+    if (!domains.length || domains.some((domain) => !undecided.has(domain))) failAction(stale);
+    const run = this.run(policy);
+    await run.discover();
+    await run.loadZones(domains);
+    const fits = this.fits(run, domains);
+    const first = fits[domains[0]!];
+    if (!first || first.state !== "near"
+      || domains.some((domain) => !fits[domain] || decisionKey(fits[domain]!, domain) !== decisionKey(first, domains[0]!))) failAction(stale);
+
+    const next = structuredClone(policy);
+    const made: string[] = [];
+    const roleAs = (id: string | null): string | null => {
+      const profile = policy.profiles.find((candidate) => candidate.id === id);
+      const own = profile && run.asPublished(domains[0]!, profile);
+      if (!own) return null;
+      if (!own.difference) return id;
+      const same = next.profiles.find((candidate) => profileEffect(candidate) === profileEffect(own.profile));
+      if (same) return same.id;
+      if (next.profiles.length >= MAX_PROFILES) failAction(`At most ${MAX_PROFILES} profiles can be created; delete an unused profile first`);
+      const taken = new Set(next.profiles.map((candidate) => candidate.id));
+      const names = new Set(next.profiles.map((candidate) => candidate.name));
+      const label = `${profile.name}, ${own.difference}`;
+      let name = label.slice(0, 40).trimEnd();
+      for (let n = 2; names.has(name); n++) name = `${label.slice(0, 36).trimEnd()} ${n}`;
+      const base = nameSlug(name, "the profile name", 36);
+      let newId = base;
+      for (let n = 2; taken.has(newId); n++) newId = `${base}-${n}`;
+      const saved = parseProfile({ ...own.profile, id: newId, name });
+      this.checkProfile(saved, profile);
+      next.profiles.push(saved);
+      made.push(name);
+      return newId;
+    };
+    const roles = { http: roleAs(first.http), mail: roleAs(first.mail) };
+    for (const domain of domains) next.assignments[domain] = { ...roles };
+
+    const check = this.run(next);
+    await check.discover();
+    await check.load(domains);
+    const plans = check.planAll(domains, true).filter((plan) => domains.includes(plan.domain));
+    const off = plans.find((plan) => plan.problems.length || plan.changes.length);
+    if (off) failAction(off.problems.length ? `${off.domain}: ${off.problems[0]}` : `${off.domain}'s records cannot be kept as a profile; use a profile for it, or leave it unmanaged`);
+    this.savePolicy(next);
+    this.files.savePending(null);
+    await this.record(check, check.planAll(domains, true), domains);
+    return this.reply({ notice: `${domains.length === 1 ? domains[0] : `${domains.length} sites`} kept as published${made.length ? `, with the new profile ${made.join(" and ")}` : ""}.` });
   }
 
   private cleanupManagedForPolicy(next: Policy, before?: Policy): void {
@@ -770,6 +995,9 @@ class Action {
       connectionId: connection.id, accountId: account.id, label: `${account.name || account.id} (${connection.label})`,
     })));
     const managed = this.files.managed();
+    const decisions = this.decisions();
+    const fits = status.fits ?? {};
+    const stillTaken = this.stillTaken(policy, decisions.taken).length;
     const mailcowLinked = isMailcowLinked(policy.mailcow, secrets);
     const mailcowAffected = mailcowLinked ? [] : this.mailcowSites(policy).sort();
     const mailcowAffectedSet = new Set(mailcowAffected);
@@ -786,6 +1014,7 @@ class Action {
       const plan = status.plans[domain];
       const request = ssl[domain];
       const redirect = redirectedBy.get(domain);
+      const fit = siteId !== null && !httpProfileId && !mailProfileId && !decisions.unmanaged.includes(domain) ? fits[domain] : undefined;
       return {
         domain, type,
         httpRole: httpProfileId ? "site" : "dns-only",
@@ -794,6 +1023,7 @@ class Action {
         plan: plan && plan.httpProfileId === httpProfileId && plan.mailProfileId === mailProfileId ? plan : null,
         ssl: httpProfileId && siteId !== null && request && request.siteId === siteId ? request.state : null,
         ...(mailcowAffectedSet.has(domain) ? { mailcowMissing: true as const } : {}),
+        ...(fit ? { fit } : {}),
         ...(redirect ? { redirectedBy: redirect } : {}),
       };
     };
@@ -857,6 +1087,7 @@ class Action {
       log: this.files.log().slice(0, PAGE_LOG),
       customDomain: this.customDomain() ?? null,
       panelHost: this.panelHostView(policy, status.plans, sites, dnsOnly),
+      taken: decisions.taken && stillTaken ? { at: decisions.taken.at, sites: stillTaken } : null,
     };
   }
 
@@ -930,6 +1161,11 @@ class Action {
     if (!chosen.length && domains !== "all") return;
     await run.discover(domains === "all");
     await run.load(chosen);
+    if (domains === "all") {
+      const undecided = this.undecided(policy);
+      await run.loadZones(undecided);
+      await this.takeOver(run, policy, undecided);
+    }
     await this.record(run, run.planAll(domains === "all" ? undefined : chosen, true), domains === "all" ? "all" : chosen);
   }
 
@@ -941,7 +1177,8 @@ class Action {
     const run = this.run(policy);
     await run.discover(true);
     const planned = run.plannedDomains();
-    await run.load(planned);
+    const undecided = this.undecided(policy);
+    await Promise.all([run.load(planned), run.loadZones(undecided)]);
     this.hold(run, policy, this.joined(before, policy).map((site) => site.domain));
     const released = run.releaseHeld();
     if (released.length) {
@@ -949,6 +1186,7 @@ class Action {
       this.savePolicy(policy);
     }
     await run.enforce(planned);
+    await this.takeOver(run, policy, undecided);
     const plans = run.planAll(undefined, true);
     await this.record(run, plans, "all");
     return plans;
@@ -988,6 +1226,15 @@ class Action {
     for (const domain of Object.keys(next.assignments)) {
       // A stand-in left out while Redirects serves it at the edge keeps its roles for when it is back.
       if (!domains.has(domain) && !next.domains.includes(domain) && !hidden.has(domain)) delete next.assignments[domain];
+    }
+    // One made after DNS came into use follows the defaults for new sites, and with none is only offered a profile.
+    const decisions = this.decisions();
+    const later = sites.filter((site) => !decisions.sites.includes(site.id) && !hasRole(next, site.domain)).map((site) => site.domain);
+    if (panel.some((site) => !decisions.sites.includes(site.id))) {
+      this.files.saveDecisions({
+        ...decisions, sites: panel.map((site) => site.id),
+        unmanaged: decisions.unmanaged.filter((domain) => !later.includes(domain)), offered: [...new Set([...decisions.offered, ...later])],
+      });
     }
     next.knownSiteIds = panel.map((site) => site.id);
     next.held = next.held.filter((domain) => next.assignments[domain]);
@@ -2411,6 +2658,11 @@ function profileById(policy: Policy, id: unknown, role?: ProfileRole): Profile {
   return profile;
 }
 
+function hasRole(policy: Policy, domain: string): boolean {
+  const assigned = policy.assignments[domain];
+  return Boolean(assigned?.http || assigned?.mail);
+}
+
 function domainsUsing(policy: Policy, profile: Profile): string[] {
   return Object.entries(policy.assignments)
     .filter(([, assigned]) => profile.role === "http" ? assigned.http === profile.id : assigned.mail === profile.id)
@@ -2516,7 +2768,12 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const summary = hasHttp && hasMail
       ? (!httpId && !mailId ? "not managed" : `HTTP ${httpName}, Mail ${mailName}`)
       : hasHttp ? `HTTP ${httpName}` : `Mail ${mailName}`;
-    return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains, undefined, action.waitingForReview(next, domains));
+    const reply = await action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains, undefined, action.waitingForReview(next, domains));
+    // None chosen for a site that had none is a decision too.
+    const none = sites.filter((domain) => !next.assignments[domain]);
+    if (!none.length) return reply;
+    action.leaveUnmanaged(none);
+    return { ...reply, ...action.state() };
   }
   if (verb === "set-default") {
     const { hasHttp, hasMail, httpId, mailId } = resolveRoleSelection(policy, body);
@@ -2655,6 +2912,7 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
   const wait = verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
   return underDnsLock(action, paths, wait, async () => {
     if ((verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
+    action.startDecisions();
     action.noticeConnections();
     return perform(action, verb, body, provision);
   });
@@ -2696,6 +2954,7 @@ export function sslLockPath(lockFile: string, domain: string): string {
 async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
   const { checked, due } = await underDnsLock(action, paths, 240, async () => {
     if (!existsSync(paths.configFile)) return { checked: 0, due: [] };
+    action.startDecisions();
     action.noticeConnections();
     const plans = await action.check();
     return { checked: action.sites().length, due: action.dueSsl(plans) };
@@ -2742,6 +3001,12 @@ async function retrySiteSsl(action: Action, paths: DnsPaths, provision: SiteVerb
   });
 }
 
+/** Current sites named in a request, each once. */
+function siteList(action: Action, value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length) failAction("Select at least one site");
+  return [...new Set(value.map((domain) => action.site(hostname(domain, "a site")).domain))];
+}
+
 async function perform(
   action: Action, verb: DnsVerb, body: Record<string, unknown>, provision: SiteVerbArguments | null,
 ): Promise<unknown> {
@@ -2768,6 +3033,16 @@ async function perform(
     case "site-txt-delete":
       action.cause = provision!.asUser ? `delegated:${provision!.asUser}` : "Verification TXT";
       return action.siteTxtDelete(provision!.domain, body, Boolean(provision!.asUser));
+    case "undo-takeover":
+      return action.undoTakeover();
+    case "dismiss-takeover":
+      action.dismissTakeover();
+      return action.reply();
+    case "leave-unmanaged":
+      action.leaveUnmanaged(siteList(action, body.domains));
+      return action.reply({ notice: "Left as they are. Choose a role in a site's row to have DNS manage it." });
+    case "keep-published":
+      return action.keepAsPublished(siteList(action, body.domains));
     case "confirm":
       return action.confirm(body.token);
     case "save-connection":
