@@ -445,10 +445,14 @@ describe("what the installed release changed", () => {
     const html = await updatePage(null, "2.5.0").text();
     expect(html).toInclude('id="release-changes"');
     expect(html).toInclude("What changed in v2.5.0");
-    // The page's Changelog button leads to the installed release, until a newer one waits.
-    expect(html).not.toInclude(">Release notes</a>");
+    // The installed release's changelog is linked once, with the list; the button is for one that waits.
+    expect(html).toInclude('releases/tag/v2.5.0" target="_blank" rel="noopener noreferrer">Full changelog</a>');
+    expect(html).not.toInclude(">Changelog</a>");
+    // A release without news of its own lists an earlier one's, so it keeps a link to its own changelog.
+    expect(await updatePage(null, "2.5.1").text()).toInclude('releases/tag/v2.5.1" target="_blank" rel="noopener noreferrer">Changelog</a>');
     const waiting = await updatePage({ current: "2.5.0-rc.2", latest: "2.5.0", hasUpdate: true }, "2.5.0-rc.2").text();
-    expect(waiting).toInclude('releases/tag/v2.5.0-rc.2" target="_blank" rel="noopener noreferrer">Release notes</a>');
+    expect(waiting).toInclude('releases/tag/v2.5.0-rc.2" target="_blank" rel="noopener noreferrer">Full changelog</a>');
+    expect(waiting).toInclude('releases/tag/v2.5.0" target="_blank" rel="noopener noreferrer">Changelog</a>');
     for (const { name, notes } of releaseChanges("2.5.0")!.addons) {
       expect(html).toInclude(`id="release-changes-${name}"`);
       for (const note of notes) expect(html).toInclude(Bun.escapeHTML(note));

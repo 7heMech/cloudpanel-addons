@@ -187,7 +187,7 @@ export function indexPage(
 }
 
 /** What the installed release changed, read or not, so a note read once can be found again. */
-function releaseChangesCard(version: string, linked: boolean): string {
+function releaseChangesCard(version: string): string {
   const changes = releaseChanges(version);
   if (!changes) return "";
   const rows = changes.addons.map(({ name, isNew, notes }) => {
@@ -196,9 +196,7 @@ function releaseChangesCard(version: string, linked: boolean): string {
       <div>${(notes.length ? notes : [description ?? ""]).map((note) => `<p>${esc(note)}</p>`).join("")}</div></li>`;
   }).join("");
   return `<section class="card release-changes" id="release-changes">
-    <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2>${linked
-      // With no update waiting, the page's own Changelog button leads there.
-      ? `<a href="${esc(changelogUrl(releaseLine(version) === changes.release ? version : changes.release))}" target="_blank" rel="noopener noreferrer">Release notes</a>` : ""}</div>
+    <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2><a href="${esc(changelogUrl(releaseLine(version) === changes.release ? version : changes.release))}" target="_blank" rel="noopener noreferrer">Full changelog</a></div>
     <ul class="release-changes-list">${rows}</ul>
   </section>`;
 }
@@ -212,6 +210,9 @@ export function updatePage(
   const update = info?.hasUpdate ? info : null;
   const urgent = update?.urgent === true;
   const live = liveManagerJob(options.job ?? null);
+  const installed = info?.current ?? currentVersion;
+  // A release without news of its own is not the one the list below links to.
+  const linkedBelow = releaseChanges(installed)?.release === releaseLine(installed);
   const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
   <h1 class="visually-hidden">Update CloudPanel Addons</h1>
@@ -220,19 +221,19 @@ export function updatePage(
   <article class="card" data-manager-job-card="update">
     <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>
     <dl class="update-versions">
-      <div><dt>Installed version</dt><dd>v${esc((info?.current ?? currentVersion).replace(/^v/, ""))}</dd></div>
+      <div><dt>Installed version</dt><dd>v${esc(installed.replace(/^v/, ""))}</dd></div>
       <div><dt>Latest release</dt><dd>${info ? `v${esc(info.latest)}` : "Unavailable"}</dd></div>
     </dl>
     ${urgent ? '<p class="notice">This release is marked urgent. Review the changelog and update soon.</p>' : ""}
     ${update ? "<p>The Addons manager restarts briefly during the update.</p>" : ""}
-    <div class="actions update-actions">
-      <a class="btn" href="${esc(changelogUrl(update ? update.latest : info?.current ?? currentVersion))}" target="_blank" rel="noopener noreferrer">Changelog</a>
+    ${update || !linkedBelow ? `<div class="actions update-actions">
+      <a class="btn" href="${esc(changelogUrl(update ? update.latest : installed))}" target="_blank" rel="noopener noreferrer">Changelog</a>
       ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>` : ""}
-    </div>
+    </div>` : ""}
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
     ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
-  ${releaseChangesCard(info?.current ?? currentVersion, update !== null)}
+  ${releaseChangesCard(installed)}
 </div>`;
   // No update notice in the header: its Update button leads here.
   return managerPage("Update CloudPanel Addons", content, null, { ...options, tab: "updates" });
