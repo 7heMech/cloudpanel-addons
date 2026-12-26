@@ -117,6 +117,10 @@ in the dark theme, all white. Twig reads the route, so there is no script and
 the first paint is right. A site's own pages and the new-site forms count as
 Sites; an account page marks neither. The Admin Area's header has no such links.
 
+From 761 to 1199px the tools drop their labels, so the links stay on the logo's
+row with the root terminal shown too. The Admin Area's server details are
+longer, and take a row of their own from 960px down.
+
 Below 760px those rules give the panel's header the shape the addon's own pages
 already use: the logo and the tools in one 64px row of equal cells, the
 navigation on the row beneath. The panel's 75px row and its 25px cell padding
