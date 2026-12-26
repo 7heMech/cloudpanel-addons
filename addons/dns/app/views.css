@@ -43,7 +43,6 @@
 .dns-mailcow-value .hint { display:block; margin-top:2px; }
 .dns-settings-table td:first-child { width:220px; }
 .dns-settings-table .mono { color:var(--muted); font-size:13px; }
-.dns-profile-table .switch-state { font-weight:400; color:var(--muted); min-width:84px; }
 /* The page's own width leaves the table less only where the menu of sections is beside it. */
 @media (max-width:1100px), (min-width:1240px) {
   .fleet-table.dns-site-table td.site-cell { max-width:220px; }

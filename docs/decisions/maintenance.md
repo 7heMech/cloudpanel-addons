@@ -37,8 +37,9 @@ with the redrawn fleet, which the page repaints.
 Above the table one card holds the global override, the page's main control: a
 switch that decides what visitors get for every site at once and changes nothing
 a site has saved, and the global IP bypasses behind a summary that counts them. Its confirmation says
-what visitors get in one sentence and adds only exceptions: turning it on, the
-sites that stay live because Nginx does not cover them; turning it off, those
+what visitors get in one sentence and adds only exceptions: turning it on, each
+site that stays live because Nginx does not cover it, with why, or their number
+from four; turning it off, those
 that stay in maintenance because their own setting is on, or may because it
 could not be read. It says when nothing changes for visitors.
 A site Nginx starts covering while the override is on goes into maintenance, since

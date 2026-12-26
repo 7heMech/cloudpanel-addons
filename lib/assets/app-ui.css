@@ -395,7 +395,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
    input. Nothing sits under a switch, and that margin is what pushes it off
    the centre line of the buttons or cell text it is aligned with. */
 .switch-field { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; font-weight: 600; }
-.switch-field .switch-state { min-width: 26px; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .toolbar .toolbar-end { margin-left: auto; }

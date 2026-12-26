@@ -212,24 +212,22 @@ async function toggleGlobalMaintenance(targetEnabled) {
   // One Nginx flag covers every site Nginx runs the check for, including any
   // whose own setting could not be read.
   const rows = Array.from(CLP_ROOT.querySelectorAll('.maintenance-fleet-table tr[data-domain]'));
-  const covered = rows.filter(function (row) { return row.dataset.show.split(' ').indexOf('uncovered') === -1; });
+  const covered = rows.filter(function (row) { return !row.dataset.uncovered; });
   const inputs = covered.map(function (row) { return row.querySelector('input[data-toggle-domain]'); });
-  const uncovered = rows.length - covered.length;
+  const uncovered = rows.filter(function (row) { return row.dataset.uncovered; });
   const alone = rows.length === 1;
   const details = [];
   let text;
   if (!covered.length) {
     text = 'Nothing changes for visitors now, because Nginx ' + (alone ? 'does not cover the site.' : 'covers none of the sites.');
-    if (targetEnabled) details.push((alone ? 'It' : 'A site') + ' goes into maintenance once Nginx covers it.');
   } else if (targetEnabled) {
-    text = 'Visitors to ' + (alone ? 'the site' : (uncovered ? '' : 'all ') + plural(covered.length, 'site')) + ' see the maintenance page until you turn it off.';
-    if (uncovered) details.push(uncovered === 1 ? '1 other site stays live until Nginx covers it.' : uncovered + ' other sites stay live until Nginx covers them.');
+    text = 'Visitors to ' + (alone ? 'the site' : uncovered.length ? covered.length + ' of ' + rows.length + ' sites' : 'all ' + rows.length + ' sites') + ' see the maintenance page until you turn it off.';
   } else {
     const unread = inputs.filter(function (input) { return input.disabled; }).length;
     const staying = covered.filter(function (row, i) { return !inputs[i].disabled && inputs[i].checked; }).map(function (row) { return row.dataset.domain; });
     const live = covered.length - unread - staying.length;
     if (live) text = (alone ? 'The site' : (live === rows.length ? 'All ' : '') + plural(live, 'site')) + (live === 1 ? ' goes' : ' go') + ' live again.';
-    else text = unread ? (alone ? 'The site goes' : 'Sites go') + ' back to ' + (alone ? 'its' : 'their') + ' own setting.' : 'Nothing changes for visitors.';
+    else text = unread ? (alone ? 'The site goes back to its' : unread === 1 ? '1 site goes back to its' : unread + ' sites go back to their') + ' own setting.' : 'Nothing changes for visitors.';
     if (staying.length) {
       const names = staying.length > 3 ? staying.length + ' sites' : staying.join(', ').replace(/, ([^,]*)$/, ' and $1');
       details.push(names + (staying.length === 1 ? ' stays in maintenance because its own setting is on.' : ' stay in maintenance because their own setting is on.'));
@@ -237,6 +235,9 @@ async function toggleGlobalMaintenance(targetEnabled) {
     if (unread) details.push(unread === 1 ? '1 site may stay in maintenance, because its setting could not be read.'
       : unread + ' sites may stay in maintenance, because their settings could not be read.');
   }
+  // Global means every site, so one it cannot reach is named, with why.
+  if (targetEnabled && uncovered.length > 3) details.push(uncovered.length + ' sites stay live: Nginx does not run the maintenance check for them. The list marks them Not covered.');
+  else if (targetEnabled) uncovered.forEach(function (row) { details.push(row.dataset.domain + ' stays live: ' + row.dataset.uncovered + '.'); });
   const accepted = await confirmAction({
     title: targetEnabled ? 'Turn on global maintenance?' : 'Turn off global maintenance?',
     text: text,
