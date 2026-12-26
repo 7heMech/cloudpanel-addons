@@ -58,7 +58,7 @@ async function startPromote(form) {
   }
   const agreed = await confirmAction({
     title: 'Promote ' + form.dataset.staging + ' to ' + live + '?',
-    text: live + ' serves the replaced files from the moment the switch completes.',
+    text: form.dataset.warning,
     typed: live,
     confirmLabel: 'Promote',
     danger: true,

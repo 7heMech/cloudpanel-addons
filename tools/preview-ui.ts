@@ -87,7 +87,7 @@ import { DEFAULT_BRANDING } from "../addons/panel-tweaks/branding";
 import type { PanelPhpStatus } from "../addons/system-tweaks/panel-php";
 import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with { type: "file" };
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
-import type { JobView, SiteSummary } from "../addons/stager/app/service";
+import type { JobResult, JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
 import { setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
@@ -3489,7 +3489,10 @@ const server = Bun.serve({
       html = stagerLayout("New staging site", newCloneView(source, empty ? [] : picker), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/promote") {
       if (!url.searchParams.has("job")) return Response.redirect(new URL("/addons/stager/", url).href, 302);
-      html = stagerLayout("Promote to live", promoteView(currentJob), { notice, admin: isAdmin });
+      // ?instatic draws an Instatic site's promote, which replaces content instead of files, and ?no-database a PHP site without one.
+      html = stagerLayout("Promote to live", promoteView(url.searchParams.has("instatic")
+        ? { ...currentJob, source: "pages.example.com", target: "stg.pages.example.com", result: { ...job.result as JobResult, siteType: "reverse-proxy", database: null } }
+        : url.searchParams.has("no-database") ? { ...currentJob, result: { ...job.result as JobResult, database: null } } : currentJob), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/jobs/preview-job") {
       // ?instatic and ?promoted draw a finished Instatic clone and a finished promote.
       const shown = url.searchParams.has("instatic") ? stagerInstaticJob : url.searchParams.has("promoted") ? stagerPromoteJob : currentJob;
