@@ -3,7 +3,7 @@ import {
   inspectTemplates, reconcile, reconcileNginxProxy,
 } from "./inject";
 import { TEMPLATES } from "../lib/panel-anchors";
-import { adminHeaderTarget, headerTarget, siteLayoutTarget } from "../lib/panel-nav";
+import { adminHeaderTarget, headerTarget, siteLayoutTarget, twoFactorTarget } from "../lib/panel-nav";
 import { ADDONS, ADDON_NAMES, addonEnabled, enabledAddons } from "../addons/catalog";
 import type { AddonSpec } from "../lib/addon-definition";
 import { errorMessage } from "../lib/errors";
@@ -23,6 +23,7 @@ export function installedInjections(exclude?: string, managerNav = true): Inject
   if (managerNav) {
     injections.push({ addon: "manager", target: headerTarget(), url: "/addons/" });
     injections.push({ addon: "manager", target: adminHeaderTarget(), url: "/addons/" });
+    injections.push({ addon: "manager", target: twoFactorTarget(), url: "/addons/" });
   }
 
   if (installed.some((name) => ADDONS[name]!.targets.some((target) => target.template === TEMPLATES.siteTabs))) {
