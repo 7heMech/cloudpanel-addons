@@ -2035,10 +2035,10 @@ describe("Only the zones of this server's sites", () => {
     const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, options);
     await confirmCloudflareEdge(review!.token, options);
     expect(readEdgeConfig(options)).toMatchObject({ approved: true });
-    expect(readEdgeConfig(options).askFirst ?? readEdgeConfig(options).askZones).toBeUndefined();
+    expect(readEdgeConfig(options)).toMatchObject({ askFirst: [], askZones: [] });
   });
 
-  test("a zone that asks first still does after a review that could not show it", async () => {
+  test.each(["still down", "back"])("a zone that asks first still does after a review that could not show it, its connection %s when confirmed", async (then) => {
     const env = makeEnv();
     const other = env.cf.account("Other");
     env.cf.token(TOKEN_2, { owner: "user", accounts: [other], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)] });
@@ -2056,10 +2056,30 @@ describe("Only the zones of this server's sites", () => {
       ? Promise.reject(new Error("connection reset")) : env.cf.fetch(input, init) };
     const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, down);
     expect(review!.zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
-    await confirmCloudflareEdge(review!.token, down);
+    await confirmCloudflareEdge(review!.token, then === "back" ? options : down);
     env.cf.calls.length = 0;
     expect(await checkCloudflareEdge(options)).toMatchObject({ held: 1 });
     expect(env.cf.writes().filter(({ path }) => path.includes(ask.id))).toEqual([]);
+  });
+
+  test("a zone confirmed through one of two connections does not ask again when the other is back", async () => {
+    const env = makeEnv();
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [env.agency], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)] });
+    const zone = env.cf.zone("ask.example", env.agency);
+    const options = { ...env.options, domains: () => ({ sites: ["ask.example"], others: [] }) };
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS), askFirst: ["ask.example"],
+    }), { mode: 0o600 });
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 0, held: 1 });
+    const down: EdgeOptions = { ...options, fetch: (input, init) => new Headers(init?.headers).get("authorization")?.endsWith(TOKEN)
+      ? Promise.reject(new Error("connection reset")) : env.cf.fetch(input, init) };
+    const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, down);
+    await confirmCloudflareEdge(review!.token, down);
+    env.cf.settings.set(`${zone.id}:ssl`, "full");
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
   });
 
   test.each(["for a moment", "for good"])("a zone above is not taken for one whose connection cannot be read %s", async (time) => {

@@ -163,6 +163,8 @@ interface EdgePendingReview {
   zoneKey?: string;
   /** The zones a review read, so that confirming reads the same ones. */
   zoneKeys?: string[];
+  /** The names of the zones a review of all covered, which stop asking first. */
+  reviewed?: string[];
   expiresAt: number;
 }
 
@@ -696,9 +698,20 @@ async function discoverZones(
   return { zones: selected, ambiguous, others, own, noSites: !sites.length, connectionErrors, reports, checkedTokens, backoff };
 }
 
-/** A review of all zones ends asking first, unless a connection could not be read and so may hold a zone it did not show. */
-const asksAfterReview = ({ askFirst, askZones }: EdgeConfig, { connectionErrors }: DiscoveryResult): Pick<EdgeConfig, "askFirst" | "askZones"> =>
-  connectionErrors.length ? { askFirst, askZones } : { askFirst: undefined, askZones: undefined };
+/** The names of the zones a review of all covers: those it shows, and those it says are read later, but not the ones it could not read. */
+function reviewedZones(discovery: DiscoveryResult, evaluated: readonly EvaluatedZone[]): string[] {
+  const unread = new Set(evaluated.filter(({ error }) => error !== null).map(({ discovered }) => discovered.zone.name));
+  return discovery.zones.map(({ zone }) => zone.name).filter((name) => !unread.has(name));
+}
+
+/** What still asks first once the zones named `reviewed` were confirmed. */
+function asksAfter({ askFirst, askZones }: EdgeConfig, { own }: DiscoveryResult, reviewed: readonly string[]): Pick<EdgeConfig, "askFirst" | "askZones"> {
+  const domains = new Set(reviewed.flatMap((name) => own.get(name) ?? []));
+  return {
+    askFirst: askFirst?.filter((domain) => !domains.has(domain)),
+    askZones: askZones?.filter((name) => !reviewed.includes(name)),
+  };
+}
 
 /** Approving covers every zone with a site here, so it needs every connection; a change to approved defaults needs one that answers. */
 function requireReadableConnections(discovery: DiscoveryResult, approving: boolean): void {
@@ -1535,7 +1548,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
         approvedDigest: edgeDefaultsDigest(nextDefaults),
         knownZones,
         migrationNote: null,
-        ...asksAfterReview(config, discovery),
+        ...asksAfter(config, discovery, reviewedZones(discovery, evaluated)),
       });
       const checked = statusesOf(status.zones, evaluated, true, nowIso);
       writeEdgeStatus(paths, {
@@ -1564,6 +1577,7 @@ export async function saveCloudflareEdge(body: Record<string, unknown>, options:
       nextDefaults,
       approve: true,
       zoneKeys: evaluated.map((entry) => entry.discovered.zoneKey),
+      reviewed: reviewedZones(discovery, evaluated),
       expiresAt: reviewExpiry(discovery.backoff, now()),
     });
     return { review };
@@ -1700,7 +1714,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
     { zoneKey: pending.zoneKey, later, wait: waitBeforeConfirming(discovery, evaluated) },
   );
   if (fresh.digest !== pending.digest) {
-    writePending(paths, { ...pending, token: fresh.review.token, digest: fresh.digest, expiresAt: reviewExpiry(discovery.backoff, now()) });
+    writePending(paths, { ...pending, reviewed: reviewedZones(discovery, evaluated), token: fresh.review.token, digest: fresh.digest, expiresAt: reviewExpiry(discovery.backoff, now()) });
     return { review: fresh.review };
   }
   if (fresh.review.blocked) {
@@ -1752,13 +1766,11 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
   clearPending(paths);
 
   const approveNow = pending.kind === "zone" ? isApprovedActive(config) : true;
-  const confirmed = pending.kind === "zone" ? discovery.own.get(evaluated[0]!.discovered.zone.name) ?? [] : [];
   const nextConfig: EdgeConfig = pending.kind === "zone"
     ? {
       ...config,
       knownZones: [...known].sort(),
-      askFirst: config.askFirst?.filter((domain) => !confirmed.includes(domain)),
-      askZones: config.askZones?.filter((name) => name !== evaluated[0]!.discovered.zone.name),
+      ...asksAfter(config, discovery, evaluated.map(({ discovered }) => discovered.zone.name)),
     }
     : {
       ...config,
@@ -1768,7 +1780,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
       approvedDigest: edgeDefaultsDigest(pending.nextDefaults),
       knownZones: [...known].sort(),
       migrationNote: null,
-      ...asksAfterReview(config, discovery),
+      ...asksAfter(config, discovery, pending.reviewed ?? []),
     };
   if (pending.kind !== "zone") rememberTurnedOff(paths, status, config, pending.nextDefaults, discovery);
   writeEdgeConfig(paths, nextConfig);
