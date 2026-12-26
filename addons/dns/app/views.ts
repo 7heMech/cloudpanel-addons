@@ -14,6 +14,7 @@ import {
   CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
+import { isDmarcRow } from "../records";
 
 const BASE = mountPath("dns");
 const CLIENT = `${FLEET_ROW_SELECTION_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
@@ -68,10 +69,14 @@ function mailcowLine(profile: Profile, mailcowLinked: boolean): string {
     : '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>';
 }
 
+function dmarcLine(profile: Profile): string {
+  return profile.records.some(isDmarcRow) ? '<span class="hint">Adds DMARC only where a domain has none</span>' : "";
+}
+
 function httpProfileRow(profile: DnsState["profiles"][number]): string {
   return `<tr data-profile="${esc(profile.id)}" data-role="http">
     <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}</td>
+    <td data-label="Records">${recordSummary(profile)}${dmarcLine(profile)}</td>
     <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'http')">Edit</button>
@@ -83,7 +88,7 @@ function httpProfileRow(profile: DnsState["profiles"][number]): string {
 function mailProfileRow(profile: DnsState["profiles"][number], mailcowLinked: boolean): string {
   return `<tr data-profile="${esc(profile.id)}" data-role="mail">
     <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}${mailcowLine(profile, mailcowLinked)}</td>
+    <td data-label="Records">${recordSummary(profile)}${dmarcLine(profile)}${mailcowLine(profile, mailcowLinked)}</td>
     <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'mail')">Edit</button>
@@ -681,6 +686,7 @@ const DIALOGS = `
     <div class="dns-rows-wrap"><table class="dns-rows" id="dns-rows-table"><thead><tr><th>Type</th><th>Name</th><th>Content</th><th class="dns-adv">TTL</th><th class="dns-adv">Apex only</th><th class="dns-proxy-col" id="dns-proxy-head">Proxy</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
       <tbody id="dns-rows"></tbody></table></div>
     <p class="hint dns-empty-rows" id="dns-empty-rows" hidden>No records yet. Add one, or start from a preset.</p>
+    <p class="hint dns-mixed-note" id="dns-dmarc-note" hidden>DMARC is added only where a domain has none. Editing it here changes no record already published.</p>
     <p class="hint dns-mixed-note" id="dns-mixed-note" hidden>Proxy applies to Cloudflare zones only. PowerDNS zones use unproxied records and their connection's default TTL when a row is set to Auto.</p>
     <div class="dns-placeholders"><span class="hint">Placeholders, inserted where the cursor is:</span>
       ${PLACEHOLDERS.map(([token, meaning, mailcowOnly]) => `<button class="dns-chip" type="button"${mailcowOnly ? " data-mailcow-chip" : ""} title="${esc(meaning)}" onmousedown="event.preventDefault()" onclick="dnsInsert('${token}')">${token}</button>`).join("")}</div>

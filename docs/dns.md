@@ -46,7 +46,10 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    via an HTTP profile such as **Web**, or **DNS-only** with no web records)
    with an independent Mail role (**None**, **Mailcow**, **Google Workspace**,
    **DMARC**, or any custom Mail profile). Each row is a record every assigned
-   domain gets; **TTL and apex only** shows the less common columns. When no
+   domain gets; **TTL and apex only** shows the less common columns. A DMARC row
+   is added only where a domain has none: a domain keeps its own policy, report
+   address, or CNAME to a hosted service. Editing the row changes no record
+   already published; change those at your DNS provider. When no
    Cloudflare connection is configured, the Proxy column stays hidden; when both
    Cloudflare and PowerDNS are connected, proxy settings apply only to
    Cloudflare zones. Zone-wide Cloudflare SSL/TLS, Always Use HTTPS, Full SSL

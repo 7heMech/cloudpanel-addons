@@ -107,8 +107,8 @@ Ownership comes from rendered names and record kinds, never record comments:
 
 - `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
   whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF, DKIM, or DMARC. Generic `TXT` values are ensured without
-  touching siblings such as verification records.
+  its own kind, SPF or DKIM. Generic `TXT` values are ensured without touching
+  siblings such as verification records.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose
@@ -131,6 +131,18 @@ needed by a managed subdomain. Editing a wildcard site or a blocking sibling
 pulls affected managed subdomains into the same review. A site with a Mail role
 only has no address of its own to write, so when its mail records end the
 wildcard that gave it one, the plan says so in a note.
+
+**DMARC is only added.** A DMARC row, a `v=DMARC1` `TXT` or a `CNAME` at a
+`_dmarc` name, writes only where the name has none. Any published `v=DMARC1`
+`TXT`, several at one name included, and a `CNAME` or `NS` that hands `_dmarc`
+to a hosted service stay as they are in every mode and are no difference, so a
+profile never weakens a policy or drops a report address. Editing the row
+leaves published records alone, those DNS added included: `managed.json` tracks
+records equal to the profile's whoever made them, and PowerDNS keeps no
+comments, so nothing tells DNS's own apart. The profile list and editor say so.
+A record equal to the row is tracked like any other, stays tracked while
+unchanged after the row is edited, and is offered with a deleted site's
+records; one that differed from the start, or was edited since, never is.
 
 **SPF merging.** SPF follows RFC 7208: existing senders, order, `all` or
 `redirect=` ending, and modifiers stay intact while missing profile senders

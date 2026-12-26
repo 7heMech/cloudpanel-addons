@@ -5,8 +5,9 @@
  * A row owns the records it could conflict with at its name, and nothing else:
  * an address row owns that address type and any CNAME, a CNAME owns the whole
  * name, and a TXT row owns only TXT of its own kind (SPF, DKIM or DMARC), so a
- * verification TXT beside an SPF record is never touched. Names no row
- * renders are never read for changes at all.
+ * verification TXT beside an SPF record is never touched. A DMARC row only adds
+ * a missing record: a name keeps the DMARC it has. Names no row renders are
+ * never read for changes at all.
  */
 import { isIP } from "node:net";
 import {
@@ -74,6 +75,18 @@ function txtKind(value: string): TxtKind {
     }
   }
   return "other";
+}
+
+const DMARC_NAME_RE = /(?:^|\.)_dmarc\./i;
+
+/** Whether a row gives its name a DMARC policy: as TXT, or as a CNAME to a service that hosts it. */
+export function isDmarcRow(row: { type: string; name: string; content: string }): boolean {
+  return row.type === "TXT" ? DMARC_RE.test(row.content.trim()) : row.type === "CNAME" && DMARC_NAME_RE.test(row.name);
+}
+
+/** Whether a published record is its name's DMARC, NS records that hand the name to a service included. */
+function isPublishedDmarc(record: Pick<DnsRecord, "type" | "name" | "content">): boolean {
+  return isDmarcRow(record) || (record.type === "NS" && DMARC_NAME_RE.test(record.name));
 }
 
 function subdomainPart(domain: string, zone: string): string {
@@ -357,6 +370,8 @@ export interface Diff {
   ops: RecordOp[];
   /** Records this site already has exactly as wanted, kept for the orphan inventory. */
   matched: DnsRecord[];
+  /** The DMARC a name already had, which the profile's own never replaces. */
+  kept: DnsRecord[];
   /** The records wanted once SPF is merged, for comparing sites and reporting. */
   wanted: RecordWrite[];
   /** Every name the profile writes at or relies on, which no orphan removal may touch. */
@@ -440,13 +455,28 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     }
   }
 
+  const dmarcRows = rendered.records.filter(isDmarcRow);
+  const kept: DnsRecord[] = [];
+  const keptNames = new Set<string>();
+  for (const name of new Set(dmarcRows.map((row) => row.name))) {
+    const existing = (publishedByName.get(name) ?? []).filter(isPublishedDmarc);
+    if (!existing.length) continue;
+    keptNames.add(name);
+    kept.push(...existing);
+    claimsByName.set(name, claimsByName.get(name)!.filter((claim) => claim.kind !== "dmarc" && claim.type !== "CNAME"));
+  }
+  const yields = (record: RecordWrite) => keptNames.has(record.name) && isDmarcRow(record);
+  const isWanted = (record: DnsRecord) => dmarcRows.some((row) => sameRecord(record, row));
+
   const diff: Diff = {
-    ops: [], matched: [], wanted: [], names: [...claimedNames], claims: rendered.claims, waitingDkim: rendered.waitingDkim,
+    ops: [], matched: kept.filter(isWanted), kept: kept.filter((record) => !isWanted(record)), wanted: [], names: [...claimedNames], waitingDkim: rendered.waitingDkim,
+    claims: keptNames.size ? [...claimsByName.values()].flat() : rendered.claims,
     covered: {}, blockedWildcard: {}, problems: [...rendered.problems],
   };
   let wantedHasWildcards = false;
   for (let i = 0; i < rendered.records.length; i++) {
     const record = rendered.records[i]!;
+    if (yields(record)) continue;
     if (!wantedHasWildcards && record.name.startsWith("*.")) wantedHasWildcards = true;
     if (record.type !== "TXT" || !isSpf(record.content)) {
       diff.wanted.push(record);
@@ -568,7 +598,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   if (delegations !== null) {
     for (const name of delegations) {
       const suffix = `.${name}`;
-      if (claimedNames.some((claimName) => claimName === name || claimName.endsWith(suffix))) {
+      if (claimedNames.some((claimName) => (claimName === name || claimName.endsWith(suffix)) && claimsByName.get(claimName)!.length > 0)) {
         diff.problems.push(`${name} is delegated to other nameservers by NS records`);
       }
     }

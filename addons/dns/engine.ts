@@ -26,7 +26,7 @@ import {
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, ZoneRecordIndex,
+  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, wildcardSource, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
 import { wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
@@ -1312,18 +1312,25 @@ export class DnsRun {
   // What the run leaves behind
   // -------------------------------------------------------------------------
 
-  /** The records an enforcing site has exactly as wanted, to recognise them once the site is gone. */
-  managed(plans: SitePlan[]): Record<string, ManagedRecords> {
+  /**
+   * The records an enforcing site has exactly as wanted, to recognise them once
+   * the site is gone. A DMARC record tracked in `earlier` stays tracked, unchanged,
+   * after its profile's row was edited.
+   */
+  managed(plans: SitePlan[], earlier: Record<string, ManagedRecords> = {}): Record<string, ManagedRecords> {
     const result: Record<string, ManagedRecords> = {};
     for (const plan of plans) {
       const diff = this.diffs.get(plan.domain);
-      if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff || !diff.matched.length) continue;
+      if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff) continue;
+      const before = earlier[plan.domain]?.zoneId === plan.zone.id ? earlier[plan.domain]!.records : [];
+      const records = [...diff.matched, ...diff.kept.filter((record) => before.some((tracked) => tracked.id === record.id && sameRecord(record, tracked)))];
+      if (!records.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {
         zoneId: plan.zone.id,
         zoneName: plan.zone.name,
         connectionId: state.ref.connectionId,
-        records: diff.matched.map((record) => ({ ...record })),
+        records: records.map((record) => ({ ...record })),
       };
     }
     return result;

@@ -732,7 +732,7 @@ class Action {
     });
     const managed = this.files.managed();
     const checked = plans.filter((plan) => domains === "all" || domains.includes(plan.domain));
-    const tracked = run.managed(checked);
+    const tracked = run.managed(checked, managed);
     for (const plan of checked) {
       if (tracked[plan.domain]) managed[plan.domain] = tracked[plan.domain]!;
       // A settled enforcing entry handed off to a wildcard has no explicit records left to track.
@@ -1325,7 +1325,7 @@ class Action {
       ...(current !== undefined ? { current } : {}),
     });
     if (diff) {
-      for (const matched of diff.matched) {
+      for (const matched of [...diff.matched, ...diff.kept]) {
         if (ownRecordName(matched.name)) records.push(toRow(matched, "ok"));
       }
       for (const op of diff.ops) {

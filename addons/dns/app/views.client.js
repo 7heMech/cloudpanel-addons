@@ -99,6 +99,14 @@ function dnsRenderRows() {
     body.appendChild(tr);
   });
   CLP_ROOT.getElementById('dns-empty-rows').hidden = dnsRowsState.length > 0;
+  dnsPaintDmarcNote();
+}
+
+/** The same test as `isDmarcRow` in records.ts, for rows still being typed. */
+function dnsPaintDmarcNote() {
+  CLP_ROOT.getElementById('dns-dmarc-note').hidden = !dnsRowsState.some(function (row) {
+    return row.type === 'TXT' ? /^\s*v=DMARC1(?:;|\s|$)/i.test(row.content) : row.type === 'CNAME' && /(?:^|\.)_dmarc\./i.test(row.name);
+  });
 }
 
 function dnsRowChanged(index, target, settled) {
@@ -118,6 +126,7 @@ function dnsRowChanged(index, target, settled) {
   }
   // Only what changes which fields apply redraws the rows, so typing keeps its focus.
   if (settled && (key === 'type' || key === 'proxied')) dnsRenderRows();
+  else dnsPaintDmarcNote();
 }
 
 function dnsAddRow() {

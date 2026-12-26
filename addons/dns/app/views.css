@@ -13,7 +13,7 @@
 .dns-provider-tab { padding:6px 14px; border:1px solid transparent; border-radius:4px; background:transparent; color:var(--muted); font:500 14px/1.3 inherit; cursor:pointer; }
 .dns-provider-tab[aria-selected="true"] { background:var(--primary); color:#fff; font-weight:600; }
 .dns-pdns-create-wrap { margin-top:20px; }
-.dns-mixed-note { margin:10px 0 0; }
+p.dns-mixed-note { margin:10px 0 0; }
 .dns-rows.dns-no-proxy .dns-proxy-col { display:none; }
 /* Automatic is the settled state, not a warning. */
 .notice.dns-mode-on { color:var(--text); background:var(--panel); border-color:var(--card-border); }
