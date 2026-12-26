@@ -11,7 +11,6 @@ export const GIT_ADDON = defineAddon({
   disabling: ["Pushes no longer deploy. Deployed files, repositories and deploy keys stay; to remove a site's repository settings, use Stop deploying in Git Deploy first."],
   changed: [
     { in: "2.5.0", note: "Better protection for static sites, and access is set per user." },
-    { in: "2.1.3", note: "The push-to-deploy URL now works when the panel has basic auth: basic auth no longer applies to that one route, whose token is its credential. The rest of the addon pages keep basic auth." },
   ],
   targets: GIT_TARGETS,
   handler: handle,

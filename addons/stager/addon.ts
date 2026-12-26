@@ -13,8 +13,6 @@ export const STAGER_ADDON = defineAddon({
   disabling: ["Staging sites stay, and mail held from them stays held. To remove one, delete it in CloudPanel, or an Instatic copy in Instatic CMS."],
   changed: [
     { in: "2.5.0", note: "New copies hold their mail, and cloning checks disk space and the database first." },
-    { in: "2.1.3", note: "A clone or promote copies only the files the source site's user can read." },
-    { in: "2.0.0", note: "While SMTP Relay is enabled, new staging copies no longer send mail through PHP's mail() or sendmail." },
   ],
   targets: STAGER_TARGETS,
   handler: handle,

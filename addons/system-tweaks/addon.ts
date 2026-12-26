@@ -27,13 +27,6 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
   added: "2.0.0",
   changed: [
     { in: "2.5.0", note: "Better security and reliability, a clearer page, and a choice of how often updates run." },
-    { in: "2.1.0", note: "Lock settings moved into the Hardening card." },
-    { in: "2.1.0", note: "Sites behind Cloudflare see the visitor's IP; move a vhost's port 8080 IP rules to its first server." },
-    { in: "2.1.0", note: "Lock settings turns every protection on, and only root can unlock. New installs start locked; updates don't." },
-    { in: "2.1.0", note: "SSH logins show a server summary instead of CloudPanel's banner." },
-    { in: "2.1.0", note: "Settings is now Hardening, and adds MySQL on this server only, off by default." },
-    { in: "2.1.0", note: "clp-agent no longer sends CloudPanel your domains and panel users." },
-    { in: "2.0.0", note: "Adds default server hardening protections; accept the panel's new certificate once." },
   ],
   targets: [],
   setup: SYSTEM_TWEAKS_SETUP,

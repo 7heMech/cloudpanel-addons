@@ -46,9 +46,10 @@ ship in, such as `2.5.0`, never an rc. A notice is pending when its release is
 newer than tracking start and at most the installed release's stable line, so
 `2.5.0-rc.3` shows `2.5.0` notices. Unread `added` marks an addon New and
 covers `changed`; unread `changed` entries are listed newest first. An addon has
-one short sentence for a whole release, its key parts only; details and steps are
-in the release notes and the addon's guide. Only System Tweaks sets `recommended`, shown while it is
-disabled.
+one short sentence for a whole release, its key parts only, and none for a
+release before 2.5.0, so an update from any older one shows one sentence.
+Details and steps are in the release notes and the addon's guide. Only System
+Tweaks sets `recommended`, shown while it is disabled.
 
 Tracking starts at `manager/news-since` in the state directory, written once on
 first update with the replaced release, on `install --local` with the
