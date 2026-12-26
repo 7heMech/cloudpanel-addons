@@ -21,8 +21,8 @@ and their code are in [Shared interface](platform.md#shared-interface).
 
 - In a list, a normal state is plain text. A coloured box is for a row to look
   at, work in progress, or a job in the queue.
-- When some values in a column need a box, such as certificates in the Sites
-  list, all of them have it, and only the ones to look at have a colour.
+- Certificates in the Sites list are the exception: every one has a box, and
+  only the ones to look at have a colour.
 - A setting gets a status line only when the server disagrees with the switch,
   something needs doing, or a fact changes what to do. The line says what to do,
   or that nothing needs doing.
@@ -34,8 +34,8 @@ and their code are in [Shared interface](platform.md#shared-interface).
 
 - A card has at most one solid button. When every row has the same main action,
   no row's is solid; the lesser one beside it is plain text.
-- A dialog says the effect in one sentence, then at most two lines, for
-  exceptions only.
+- A dialog says the effect in one sentence, then at most three short lines, for
+  exceptions only. Past three, it gives their number.
 - Something to copy, such as a command, path or log, has Copy inside its block,
   at the top right.
 - An addon is enabled on the Addons page, which says what changes first. Other
@@ -44,12 +44,11 @@ and their code are in [Shared interface](platform.md#shared-interface).
 ## Lists
 
 - What needs a decision comes first, or sorts first.
-- From six rows on, a list has a search. It stands in the card's header where
-  there is room, and on a line of its own on a phone.
+- From six rows on, a list has a search, on a line under the card's header, or
+  in the header when that has only a button or two.
 - A row has a second line only when that row differs or needs something.
-- On a computer, the step or reason stands beside the status. On a phone, the
-  status and the row's button share a line, and the reason has the full width
-  below.
+- On a computer, the step or reason stands beside the status. On a phone it goes
+  below, and never pushes the row's button to a line of its own.
 
 ## Notices
 
