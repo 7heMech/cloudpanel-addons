@@ -52,7 +52,7 @@ const notesOf = (addon: AddonFacts): string[] => (addon.enabled && addon.notice?
 function noticeBadge(addon: AddonFacts): string {
   const isNew = addon.notice?.kind === "new";
   if (!notesOf(addon).length) return isNew ? '<span class="addon-badge addon-news">New</span>' : "";
-  return `<button class="addon-badge" type="button" data-notes aria-label="${isNew ? "New: what" : "What"} changed in ${esc(addon.title)}" aria-expanded="false" aria-controls="notes-of-${esc(addon.name)}" onclick="toggleNotes(this)">${isNew ? "New" : "Changed"}</button>`;
+  return `<button class="addon-badge" type="button" data-notes aria-label="${isNew ? "New" : "Updated"}: what changed in ${esc(addon.title)}" aria-expanded="false" aria-controls="notes-of-${esc(addon.name)}" onclick="toggleNotes(this)">${isNew ? "New" : "Updated"}</button>`;
 }
 
 function itemHtml(addon: AddonFacts, job: ManagerJobView | null): string {

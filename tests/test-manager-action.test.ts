@@ -717,13 +717,13 @@ describe("opened badges", () => {
         const render = (seen: string[]) => indexPage(["dns"], null, { version: current, since: previous, seen }).text();
         const fresh = await render(openedBefore);
         expect(fresh).not.toContain(">New<");
-        expect(fresh).toContain(">Changed</button>");
+        expect(fresh).toContain(">Updated</button>");
         expect(fresh).toContain("New DNS controls.");
         expect(fresh).toContain(`data-news="${key}"`);
         const openedNow = markNewsSeen(["dns"], file, current, previous);
         expect(openedNow).toEqual([key]);
         const seen = await render(openedNow);
-        expect(seen).not.toContain(">Changed</button>");
+        expect(seen).not.toContain(">Updated</button>");
         expect(seen).not.toContain("New DNS controls.");
       }
     } finally {
@@ -763,7 +763,7 @@ describe("the manager index", () => {
       expect(html).toContain(`data-news="${noteKey("stager", "2.0.0", STAGER_NOTE)}"`);
       // New without notes has nothing to open.
       expect(html).toContain('<span class="addon-badge addon-news">New</span>');
-      expect(html).toContain('aria-label="What changed in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">Changed</button>');
+      expect(html).toContain('aria-label="Updated: what changed in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">Updated</button>');
       expect(html).toMatch(new RegExp(`<div class="addon-notes" id="notes-of-stager" hidden><p>${STAGER_NOTE}</p></div>`));
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
