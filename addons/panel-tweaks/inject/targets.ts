@@ -75,6 +75,12 @@ import SITES_MOBILE_STYLE from "./sites-mobile.css" with { type: "text" };
 // The menu uses the otherwise empty far-right end of the values. It is outside
 // the grid, so it cannot change either detail column's starting position.
 import MENU_MOBILE_STYLE from "./menu-mobile.css" with { type: "text" };
+import VARIANT_SHARED_STYLE from "./variants/shared.css" with { type: "text" };
+import VARIANT_1_STYLE from "./variants/v1.css" with { type: "text" };
+import VARIANT_2_STYLE from "./variants/v2.css" with { type: "text" };
+import VARIANT_3_STYLE from "./variants/v3.css" with { type: "text" };
+import VARIANT_4_STYLE from "./variants/v4.css" with { type: "text" };
+import VARIANTS_SCRIPT from "./variants/variants.client.js" with { type: "text" };
 import { ANCHORS, TEMPLATES } from "../../../lib/panel-anchors";
 
 /**
@@ -103,6 +109,28 @@ const SITES_SCRIPT = `(function () {\n${SELECT_WIDTH_JS}\n${SITES_SCRIPT_SOURCE
   .split("MENU_ONLY_CLASS").join(MENU_ONLY_CLASS)
   .split("ROW_ACTION_CLASS").join(ROW_ACTION_CLASS)
   .split("ROW_MENU_CLASS").join(ROW_MENU_CLASS)}\n})();`;
+
+// Phone layouts being compared; the preview's ?variant picks one.
+const VARIANT_STYLES = ["", VARIANT_1_STYLE, VARIANT_2_STYLE, VARIANT_3_STYLE, VARIANT_4_STYLE];
+
+/** The toolbar's controls behind one button on a phone; on a wide screen the wrappers are not there. */
+function variantToolbar(block: string, variant: number): string {
+  if (!VARIANT_STYLES[variant]) return block;
+  return block
+    .replace('<select id="clp-tweaks-type"', `<button type="button" class="form-control clp-v-only clp-v-options" id="clp-v-options"
+              aria-expanded="false" aria-controls="clp-v-panel" aria-label="${variant === 2 ? "Filter" : variant === 3 ? "Filter and sort" : variant === 4 ? "Sort and columns" : "Filter, sort and columns"}">
+              <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5"
+                stroke-linecap="round"><path d="M2 4.5h6M12 4.5h2M2 11.5h2M8 11.5h6"/><circle cx="10" cy="4.5" r="1.8"/><circle cx="6" cy="11.5" r="1.8"/></svg>
+            </button>
+            <div class="clp-v-only clp-v-chips" id="clp-v-chips" role="group" aria-label="Filter"></div>
+            <div class="clp-v-panel" id="clp-v-panel">
+            <label class="clp-v-field"><span>Application</span><select id="clp-tweaks-type"`)
+    .replace("</select>", `</select></label>
+            <label class="clp-v-field clp-v-sort clp-v-only"><span>Sort by</span><select class="form-select" id="clp-v-sort"></select></label>
+            <span class="clp-v-only clp-v-label">Columns</span>`)
+    .replace('<span class="clp-tweaks-summary"', '</div>\n            <span class="clp-tweaks-summary"')
+    .replace("<script>(function () {", () => `<script>(function () {\n${VARIANTS_SCRIPT}`);
+}
 
 /**
  * CloudPanel's header on a screen narrower than the desktop it was drawn on.
@@ -143,7 +171,7 @@ function storedTweaks(): PanelTweaks {
  * there is no Twig and no administrator test to make: the route that serves it
  * is already behind the same gate as every other route the manager has.
  */
-export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), preview = false): string {
+export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), preview = false, variant = 0): string {
   // The cards' rules are sheets of their own, in the same cascade order, so a
   // phone's desktop mode can switch them off whole: see DESKTOP_SITE_JS.
   const narrow = (css: string) => `<style data-clp-tweaks-narrow>${css}</style>`;
@@ -151,6 +179,7 @@ export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), pr
     + (tweaks.sitesMobile ? narrow(SITES_MOBILE_STYLE) : "")
     + (tweaks.actionMenu ? `<style>${MENU_STYLE}</style>` : "")
     + (tweaks.actionMenu && tweaks.sitesMobile ? narrow(MENU_MOBILE_STYLE) : "")
+    + (VARIANT_STYLES[variant] ? narrow(VARIANT_SHARED_STYLE + VARIANT_STYLES[variant]) : "")
     + (tweaks.sitesMobile ? `<script>${DESKTOP_SITE_JS}</script>` : "");
   // Set here rather than when the script below runs, so the rule that hides the
   // panel's own action links is already in force when the table is parsed.
@@ -161,7 +190,7 @@ export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), pr
   // would push the table down, the largest layout shift on the page. The
   // script hides it again on a page whose table it does not recognise.
   const toolbarHidden = tweaks.sitesTable ? "" : " hidden";
-  return `
+  return variantToolbar(`
           ${style}${menuClass}
           <div class="clp-tweaks-toolbar" id="clp-tweaks-toolbar"${toolbarHidden}>
             <input type="search" id="clp-tweaks-search" class="form-control" placeholder="Search sites" aria-label="Search sites">
@@ -188,7 +217,8 @@ export function sitesBlock(url: string, tweaks: PanelTweaks = storedTweaks(), pr
   .replace("SELF_SIGNED_JSON", JSON.stringify(SELF_SIGNED_CERTIFICATE))
   .replace("SITES_TABLE_JSON", JSON.stringify(tweaks.sitesTable))
   .replace("SITES_PREVIEW_JSON", JSON.stringify(preview))
-  .replace("SITES_MOBILE_JSON", JSON.stringify(tweaks.sitesMobile))}</script>`;
+  .replace("SITES_VARIANT_JSON", String(variant))
+  .replace("SITES_MOBILE_JSON", JSON.stringify(tweaks.sitesMobile))}</script>`, variant);
 }
 
 /**

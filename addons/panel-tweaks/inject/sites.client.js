@@ -158,6 +158,15 @@
     });
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(function () { placeTypes(rows); });
     if (document.documentElement.classList.contains("clp-tweaks-menu")) buildMenus(rows);
+    var ordered = rows;
+    var sortTo = function () {};
+    var variant = typeof clpSitesVariant === "function" ? clpSitesVariant(SITES_VARIANT_JSON, table, rows, {
+      chosen: function () { return chosen; },
+      ordered: function () { return ordered; },
+      sort: function (key, direction) { sortTo(key, direction); },
+      standIn: isStandIn,
+      application: function (row) { return applicationName(row.site); }
+    }) : null;
 
     // A certificate ssl.client.js installed after creating the site.
     window.addEventListener("clp-addons:ssl-installed", function (event) {
@@ -172,6 +181,7 @@
           current.replaceWith(sslCell(rows[i].site));
           copyDetails([rows[i]]);
           placeTypes([rows[i]]);
+          if (variant) variant.repaint([rows[i]]);
         }
       });
     });
@@ -275,6 +285,7 @@
       nameApplications(rows);
       copyDetails(rows);
       placeTypes(rows);
+      if (variant) variant.repaint();
       // The applications, the search and the sort chosen so far follow the new cells.
       if (refilter) refilter();
       if (resort) resort();
@@ -305,6 +316,7 @@
       buildColumnPicker(Boolean(tweaks.diskUsage));
       buildDownload(rows, Boolean(tweaks.diskUsage));
       makeSortable(rows);
+      if (variant) variant.ready();
     }
 
     // The added columns can outgrow the panel's fixed-width container, and a
@@ -764,6 +776,7 @@
         paintColumns(chosen);
         placeTypes(rows);
         paintCount();
+        if (variant) variant.repaint();
       }
 
       function bindBox(box, key) {
@@ -773,6 +786,7 @@
           paintColumns(chosen);
           placeTypes(rows);
           paintCount();
+          if (variant) variant.repaint();
         });
       }
 
@@ -932,6 +946,7 @@
         list.hidden = true;
         for (var i = 0; i < actions.length; i++) list.appendChild(actions[i]);
         document.body.appendChild(list);
+        row.menu = list;
 
         var button = document.createElement("button");
         button.type = "button";
@@ -1061,7 +1076,7 @@
         for (var i = 0; i < rows.length; i++) {
           var row = rows[i];
           var haystack = (row.domain + " " + (row.site ? row.site.user + " " + applicationName(row.site) + " " + row.site.runtime : "")).toLowerCase();
-          var visible = !isStandIn(row) && (!needle || haystack.indexOf(needle) !== -1) && (!kind || applicationName(row.site) === kind);
+          var visible = !isStandIn(row) && (!needle || haystack.indexOf(needle) !== -1) && (!kind || applicationName(row.site) === kind) && (!variant || variant.allows(row));
           row.el.hidden = !visible;
           if (visible) shown++;
         }
@@ -1069,6 +1084,7 @@
         empty.textContent = total === 0 ? "No sites besides redirects." : "No site matches that search.";
         empty.hidden = shown !== 0;
         paintCount(shown, total);
+        if (variant) variant.filtered();
       }
 
       search.addEventListener("input", filter);
@@ -1115,6 +1131,8 @@
     function makeSortable(rows) {
       var headCells = table.querySelectorAll("thead th");
       var order = {};
+      var runs = {};
+      sortTo = function (key, direction) { runs[key](direction); };
       for (var i = 0; i < headCells.length; i++) {
         var th = headCells[i];
         if (i === headCells.length - 1) continue;
@@ -1126,8 +1144,9 @@
       }
 
       function bind(th, index) {
-        function run() {
-          var direction = order[index] === "asc" ? "desc" : "asc";
+        runs[index === 0 ? "" : th.getAttribute("data-col")] = run;
+        function run(wantedDirection) {
+          var direction = typeof wantedDirection === "string" ? wantedDirection : order[index] === "asc" ? "desc" : "asc";
           order = {};
           order[index] = direction;
           sortBy(direction);
@@ -1143,6 +1162,7 @@
             if (left > right) return sign;
             return a.domain < b.domain ? -1 : 1;
           });
+          ordered = sorted;
           for (var s = 0; s < sorted.length; s++) tbody.appendChild(sorted[s].el);
           for (var h = 0; h < headCells.length; h++) {
             headCells[h].classList.remove("clp-tweaks-asc");
@@ -1151,6 +1171,7 @@
           }
           th.classList.add(direction === "asc" ? "clp-tweaks-asc" : "clp-tweaks-desc");
           th.setAttribute("aria-sort", direction === "asc" ? "ascending" : "descending");
+          if (variant) variant.filtered();
         }
         th.addEventListener("click", run);
         th.addEventListener("keydown", function (event) {

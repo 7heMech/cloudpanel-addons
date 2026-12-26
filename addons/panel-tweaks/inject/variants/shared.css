@@ -1,0 +1,71 @@
+/* Phone layouts being compared, over sites-mobile.css. Wide screens see the
+   wrappers as if they were not there. */
+.clp-v-only, .clp-v-only.form-control, .clp-v-field.clp-v-only { display: none; }
+.clp-v-panel, .clp-v-field { display: contents; }
+.clp-v-field > span { display: none; }
+@media (max-width: 1100px) {
+  .clp-tweaks-toolbar { position: relative; flex-wrap: nowrap; gap: 8px; margin-bottom: 12px; }
+  .page-header + .page-content { margin-top: 0; }
+  .clp-tweaks-toolbar input[type="search"] { flex: 1 1 0; max-width: none; height: 42px; }
+  .clp-tweaks-toolbar .clp-v-options { position: relative; display: inline-flex; flex: 0 0 44px; align-items: center;
+    justify-content: center; width: 44px; height: 42px; padding: 0; cursor: pointer; }
+  .clp-v-options[aria-expanded="true"], .clp-v-options.is-filtered { border-color: #267ddd; color: #267ddd; }
+  .clp-v-options.is-filtered::after { content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px;
+    border-radius: 50%; background: #267ddd; }
+  .clp-v-panel { position: absolute; z-index: 1031; top: calc(100% + 4px); left: 0; right: 0; display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; max-width: 420px; margin-left: auto; padding: 12px;
+    max-height: min(70vh, 520px); overflow-y: auto; border: 1px solid #eaeaea; border-radius: 6px; background: #fff;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, .16); }
+  .clp-v-panel:not(.is-open) { display: none; }
+  html.dark .clp-v-panel { border-color: var(--clp-border-color); background: var(--clp-bg-secondary, #1c1f26); }
+  .clp-v-field { display: block; min-width: 0; margin: 0 0 12px; }
+  .clp-v-field > span { display: block; margin-bottom: 4px; color: #5f6b75; font-size: 13px; }
+  html.dark .clp-v-field > span { color: #9bacb6; }
+  .clp-tweaks-toolbar .clp-v-field select { width: 100% !important; min-width: 0; height: 42px;
+    padding: 0 26px 0 10px; background-position: right 8px center !important; }
+  .clp-v-field.clp-v-only { display: block; }
+  .clp-tweaks-columns { grid-column: 1 / -1; }
+  .clp-tweaks-columns-button { display: none; }
+  .clp-tweaks-columns .clp-tweaks-columns-menu { position: static; display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 8px; max-height: none; margin: 0 0 8px; padding: 0; border: 0;
+    border-radius: 0; background: none; box-shadow: none; overflow: visible; }
+  .clp-tweaks-columns-menu label { min-height: 42px; padding: 8px 12px; border-radius: 4px; }
+  .clp-tweaks-columns-menu label.clp-tweaks-locked { display: none; }
+  .clp-tweaks-columns-menu label:not(.clp-tweaks-locked):has(input:checked) { margin-bottom: 1px; }
+  .clp-tweaks-columns-reset { grid-column: 1 / -1; min-height: 42px; margin-top: 4px; padding: 8px 12px; }
+  .clp-tweaks-toolbar .clp-tweaks-download { height: 42px; gap: 8px; }
+  .clp-tweaks-toolbar .clp-tweaks-download::after { content: "Download CSV"; font-size: 14px; }
+  .clp-tweaks-toolbar .clp-tweaks-redirects { height: 42px; margin: 0; justify-content: center; font-size: 14px; }
+
+  /* The labelled values these layouts replace. */
+  table.table-sites .clp-tweaks-details, table.table-sites .clp-tweaks-mobile-type { display: none !important; }
+  table.table-sites tr:not([hidden]) { display: flex; align-items: center; min-height: 48px; padding: 0; }
+  table.table-sites td.clp-tweaks-domain { flex: 1 1 0; min-width: 0; padding: 0 0 0 16px !important; font-size: 15px; line-height: 20px; }
+  /* The whole row opens the site. */
+  table.table-sites td.clp-tweaks-domain > a::after { content: ""; position: absolute; inset: 0; }
+  html.clp-tweaks-menu table.table-sites td.clp-tweaks-actions { position: relative; right: auto; bottom: auto; z-index: 1; flex: 0 0 44px;
+    align-self: stretch; width: 44px; height: auto; }
+  .clp-tweaks-menu-button { width: 44px; height: 100%; min-height: 44px; border-radius: 0; }
+  .clp-addons-row-menu { min-width: 200px; }
+  .clp-addons-row-menu > a, .clp-addons-row-menu > button { display: flex; align-items: center; min-height: 44px; font-size: 15px; }
+
+  .clp-v-badge { display: inline-block; padding: 1px 7px; border: 1px solid #ced4da; border-radius: 4px; color: inherit;
+    font-size: 13px; font-weight: 400; line-height: 18px; white-space: nowrap; }
+  html.dark .clp-v-badge { border-color: #a8b3cf55; }
+  .clp-v-badge.is-none { border-style: dashed; border-color: #8a969f; color: #5f6b75; }
+  html.dark .clp-v-badge.is-none { border-color: #9bacb6; color: #9bacb6; }
+  .clp-v-badge.is-warn, html.dark .clp-v-badge.is-warn { border-color: currentColor; color: #936319; }
+  html.dark .clp-v-badge.is-warn { color: #e5bc76; }
+  .clp-v-meta { color: #5f6b75; font-size: 13px; font-weight: 400; line-height: 20px; }
+  html.dark .clp-v-meta { color: #9bacb6; }
+  .clp-v-label { display: block; grid-column: 1 / -1; color: #5f6b75; font-size: 13px; }
+  html.dark .clp-v-label { color: #9bacb6; }
+  .clp-v-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 16px; font-size: 14px; font-weight: 400; line-height: 22px; }
+  .clp-v-facts > div { display: flex; gap: 6px; min-width: 0; }
+  .clp-v-facts dt { flex: 0 0 auto; color: #5f6b75; font-weight: 400; }
+  html.dark .clp-v-facts dt { color: #9bacb6; }
+  .clp-v-facts dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+}
+@media (min-width: 1100.02px) {
+  .clp-v-meta, .clp-v-head, .clp-v-value, .clp-v-facts, .clp-v-toggle, .clp-v-open, .clp-v-fix, .clp-v-ssl, .clp-v-group, table.table-sites wbr { display: none !important; }
+}

@@ -1,0 +1,6 @@
+/* 1: the hostname, and one line of values under it. */
+@media (max-width: 1100px) {
+  table.table-sites tr:not([hidden]) { min-height: 64px; }
+  table.table-sites td.clp-tweaks-domain { padding-top: 9px !important; padding-bottom: 9px !important; }
+  .clp-v-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-height: 20px; margin-top: 4px; }
+}

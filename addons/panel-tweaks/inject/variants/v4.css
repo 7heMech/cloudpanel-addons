@@ -1,0 +1,30 @@
+/* 4: the certificates to look at come first, the rest are one quiet line each. */
+@media (max-width: 1100px) {
+  .clp-tweaks-toolbar { flex-wrap: wrap; }
+  .clp-tweaks-toolbar .clp-v-chips { display: flex; flex: 0 0 calc(100% + 12px); gap: 8px; margin-right: -12px; padding-right: 12px; overflow-x: auto;
+    scrollbar-width: none; }
+  .clp-v-chips::-webkit-scrollbar { display: none; }
+  .clp-v-chips button { flex: 0 0 auto; height: 40px; padding: 0 12px; border: 1px solid #ced4da; border-radius: 4px; background: #fff; color: inherit;
+    font-size: 14px; white-space: nowrap; }
+  html.dark .clp-v-chips button { border-color: var(--clp-border-color); background: #20242c; }
+  .clp-v-chips button span { margin-left: 6px; color: #5f6b75; }
+  html.dark .clp-v-chips button span { color: #9bacb6; }
+  .clp-v-chips button[aria-pressed="true"], html.dark .clp-v-chips button[aria-pressed="true"] { border-color: #267ddd; background-color: rgba(38, 125, 221, .08); }
+  .clp-v-chips button:focus-visible { outline: 2px solid #267ddd; outline-offset: -2px; }
+  .clp-v-panel { top: 46px; }
+  .clp-v-field:not(.clp-v-sort) { display: none; }
+  .clp-v-field.clp-v-sort { grid-column: 1 / -1; }
+  table.table-sites tr.clp-v-group { min-height: 34px; padding: 0 16px; background: #fbfcfc; }
+  html.dark table.table-sites tr.clp-v-group { background: #25282f; }
+  table.table-sites tr.clp-v-group td { color: #5f6b75; font-size: 13px; font-weight: 700; }
+  html.dark table.table-sites tr.clp-v-group td { color: #9bacb6; }
+  table.table-sites td.clp-tweaks-domain { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px;
+    padding-top: 6px !important; padding-bottom: 6px !important; }
+  table.table-sites td.clp-tweaks-domain > a { flex: 1 1 auto; max-width: 100%; }
+  .clp-v-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+  .clp-v-check td.clp-tweaks-domain > .clp-v-meta { flex: 0 0 100%; }
+  .clp-v-check td.clp-tweaks-domain { padding-top: 9px !important; padding-bottom: 9px !important; }
+  .clp-v-fix { position: relative; z-index: 1; flex: 0 0 auto; display: inline-flex; align-items: center; height: 40px; margin-left: 8px; padding: 0 12px;
+    border: 1px solid #ced4da; border-radius: 4px; font-size: 14px; }
+  html.dark .clp-v-fix { border-color: var(--clp-border-color); }
+}

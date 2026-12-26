@@ -58,7 +58,7 @@ import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
 import { headerTarget, panelUpdateParts, siteLayoutTarget } from "../lib/panel-nav";
-import { currentPageStyle, sitesBlock } from "../addons/panel-tweaks/inject/targets";
+import { currentPageStyle, panelMobileSnippet, sitesBlock } from "../addons/panel-tweaks/inject/targets";
 import { previewPage as panelTweaksPreviewPage } from "../addons/panel-tweaks/app/preview";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MENU_ONLY_CLASS } from "../lib/row-actions";
@@ -1473,6 +1473,11 @@ function panelPhpPreviewStatus(url: URL): PanelPhpStatus {
  * Redirects' stand-ins; `?site-manager` is the reply a non-administrator gets.
  */
 function panelTweaksPreviewState(url: URL): PanelTweaksState {
+  const state = panelTweaksPreviewBase(url);
+  return { ...state, sites: panelTweaksFleet(url, state.sites) };
+}
+
+function panelTweaksPreviewBase(url: URL): PanelTweaksState {
   const on = !url.searchParams.has("off");
   const measured = on && !url.searchParams.has("unmeasured");
   const at = "2026-09-17T08:45:00Z";
@@ -1511,6 +1516,25 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
     ],
     redirectsUrl: url.searchParams.has("site-manager") ? null : "/addons/redirects/",
   };
+}
+
+/** ?fleet=60 fills the list up to that many sites, a few of them with something to look at. */
+function panelTweaksFleet(url: URL, sites: PanelTweaksState["sites"]): PanelTweaksState["sites"] {
+  const wanted = Math.min(Number(url.searchParams.get("fleet")) || 0, 300);
+  const names = ["bakery", "clinic", "studio", "garage", "florist", "academy", "travel", "notary"];
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19).replace("T", " ");
+  const extra: PanelTweaksState["sites"] = [];
+  for (let i = 0; sites.length + extra.length < wanted; i++) {
+    const php = i % 5 !== 3;
+    extra.push({
+      domain: `${names[i % names.length]}-${Math.floor(i / names.length) + 1}.example.net`, user: `${names[i % names.length]}${i}`,
+      type: php ? "php" : "nodejs", application: php ? "WordPress" : "Nodejs", runtime: php ? "PHP 8.3" : "Node.js 22",
+      createdAt: "2026-05-05 16:45:00", cloudflareOnly: i % 4 === 0, varnish: i % 6 === 0,
+      certificate: i % 23 === 7 ? { type: "1", expiresAt: inDays(300) } : { type: "2", expiresAt: inDays(i === 11 ? -3 : 20 + (i * 7) % 68) },
+      disk: { bytes: 90_000_000 * (i + 1), databaseBytes: 4_000_000, measuredAt: "2026-09-17T08:45:00Z" },
+    });
+  }
+  return [...sites, ...extra];
 }
 
 // A stand-in for a CloudPanel site page, so the block the manager injects into
@@ -1838,9 +1862,9 @@ function unwrapTwig(block: string): string {
  * stored on a server, so `?off` changes the injected markup here the
  * way a reconciliation would change it on a box.
  */
-function injectedSitesBlocks(state: PanelTweaksState): string {
+function injectedSitesBlocks(state: PanelTweaksState, variant = 0): string {
   return [
-    sitesBlock("/addons/panel-tweaks", state.tweaks),
+    sitesBlock("/addons/panel-tweaks", state.tweaks, false, variant),
     unwrapTwig(WP_TOOLS_SITES_SCRIPT.snippet("/addons/wp-tools")),
     unwrapTwig(TERMINAL_SITES_SCRIPT.snippet("/addons/terminal")),
     unwrapTwig(STAGER_SITES_STYLE.snippet("/addons/stager")),
@@ -1867,7 +1891,12 @@ function wpToolsPreviewSites(url: URL): WpSiteView[] {
   ];
 }
 
-function panelSitesStub(state: PanelTweaksState, dark: boolean): string {
+/**
+ * ?panel draws the page in CloudPanel's own stylesheets, header and footer, and
+ * ?variant=1..4 draws one of the phone layouts being compared.
+ */
+function panelSitesStub(state: PanelTweaksState, dark: boolean, url: URL): string {
+  const variant = Number(url.searchParams.get("variant")) || 0;
   const rows = state.sites.map((site) => `                  <tr>
                     <td><a href="/site/${site.domain}/settings">${site.domain}</a></td>
                     <td>${site.user}</td>
@@ -1876,6 +1905,7 @@ function panelSitesStub(state: PanelTweaksState, dark: boolean): string {
                       ? `<a href="#" class="clp-wp-tools" data-clp-domain="${site.domain}">WP Login</a>`
                       : ""}${(STAGER_SITE_TYPES as readonly string[]).includes(site.type) ? `<a class="${MENU_ONLY_CLASS}" href="/addons/stager/new?source=${site.domain}">Clone</a>` : ""}</td>
                   </tr>`).join("\n");
+  if (url.searchParams.has("panel")) return panelSitesPage(rows, injectedSitesBlocks(state, variant), dark);
   return `<!doctype html>
 <html lang="en"${dark ? ' class="dark"' : ""}>
 <head>
@@ -1911,7 +1941,7 @@ html.dark .form-control, html.dark .form-select { background: #20242c; color: #f
       <div class="page-title"><h1>Sites</h1></div>
       <div class="page-actions"><a href="#">+ Add Site</a></div>
     </div>
-${injectedSitesBlocks(state)}
+${injectedSitesBlocks(state, variant)}
     <div class="card card-table">
       <table class="table table-sites">
         <thead>
@@ -1926,6 +1956,43 @@ ${rows}
 </main>
 </body>
 </html>`;
+}
+
+/** Frontend/Site/index.html.twig in CloudPanel's layout, with its Twig evaluated. */
+function panelSitesPage(rows: string, blocks: string, dark: boolean): string {
+  const icon = (box: string, path: string) => `<svg aria-hidden="true" width="20" height="20" viewBox="${box}"><path fill="currentColor" d="${path}"/></svg>`;
+  const page = panelPageStub("Sites", "", ["frontend/sites.css"], `<main id="main-container" class="main-container"><div class="container-fluid container-limited-width">
+<div class="container-fluid container-limited-width"><div class="sites-container">
+  <div class="page-header">
+    <div class="page-title"><h1>Sites</h1></div>
+    <div class="page-actions"><a class="btn btn-blue btn-lg text-uppercase" href="/site/new/wordpress">+ Add Site</a></div>
+  </div>
+  <div class="page-content"><div class="sites-page-container">
+${blocks}
+    <div class="card card-table"><div class="card-body card-body-no-padding">
+      <table class="table table-sites">
+        <thead><tr><th>Domain</th><th>Site User</th><th>App</th><th class="text-end">Action</th></tr></thead>
+        <tbody>
+${rows}
+        </tbody>
+      </table>
+    </div></div>
+  </div></div>
+</div></div>
+</div></main>
+<footer class="footer fixed-bottom"><div class="container"><ul>
+  <li class="locale-selector"><form><select class="form-select form-select-sm" aria-label="Language"><option>English</option></select></form></li>
+  <li><a href="#">Blog</a></li> <li><a href="#">Docs</a></li> <li><a href="#">Issues</a></li> <li><a href="#">Contact</a></li>
+  <li>© 2026 <a href="#">CloudPanel</a></li>
+</ul></div></footer>`, dark);
+  return withCurrentPage(withPanelHeader(page), "/sites")
+    .replace("</head>", `${panelMobileSnippet(true)}\n</head>`)
+    .replace("/assets/images/logo.svg", dark ? "/assets/images/logo-dark.svg" : "/assets/images/logo.svg")
+    .replace(/<ul class="list-unstyled">.*?<\/ul>/, `<ul>
+      <li class="theme-switcher"><a href="#" aria-label="Theme" onclick="document.documentElement.classList.toggle('dark');return false">${icon("0 0 384 512", "M223.5 32C100 32 0 132.3 0 256S100 480 223.5 480c60.6 0 115.5-24.2 155.8-63.4c5-4.9 6.3-12.5 3.1-18.7s-10.1-9.7-17-8.5c-9.8 1.7-19.8 2.6-30.1 2.6c-96.9 0-175.5-78.8-175.5-176c0-65.8 36-123.1 89.3-153.3c6.1-3.5 9.2-10.5 7.7-17.3s-7.3-11.9-14.3-12.5c-6.3-.5-12.6-.8-19-.8z")}</a></li>
+      <li class="admin-area"><a href="/admin/settings" title="Admin Area">${icon("0 0 16 16", "M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-6 6c0-3 2.5-5 6-5s6 2 6 5Z")}Admin Area</a></li>
+      <li class="user-avatar"><a class="dropdown-toggle" href="#" role="button" aria-label="Account"><img alt="" width="35" height="35" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 35 35'%3E%3Ccircle cx='17.5' cy='17.5' r='17.5' fill='%239bacb6'/%3E%3C/svg%3E"></a></li>
+    </ul>`);
 }
 
 const terminalPreviewSites = [
@@ -3127,7 +3194,7 @@ const server = Bun.serve({
     if (path.startsWith("/addons/terminal/sites/") || path === "/addons/terminal/root" || path.startsWith("/addons/terminal/assets/")) {
       return terminalHandle(req, path.slice("/addons/terminal".length));
     }
-    if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"))));
+    if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"), url)));
     if (path === "/addons/api/update") {
       return Response.json({ ok: true, data: refererUrl(req, url).searchParams.has("update") ? { current: "0.9.3", latest: "0.9.4", hasUpdate: true, panel: panelUpdateParts() } : null });
     }
