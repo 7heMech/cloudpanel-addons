@@ -126,3 +126,20 @@ describe("the instatic dashboard", () => {
     }
   });
 });
+
+describe("a finished job's page", () => {
+  const promoted = (siteType: string, preserved: string[]) => jobView({ ...JOB, kind: "promote", result: {
+    siteType, siteUser: "live", preserved, previousRoot: "/home/live/htdocs/.clp-stager-prev", databaseBackup: null, contentBackup: null, notes: [],
+  } }, "");
+
+  test("says uploads are not in the replaced files only when they were moved", () => {
+    expect(promoted("php", ["wp-config.php", "public/wp-content/uploads"])).toInclude("uploads moved to its new files");
+    expect(promoted("php", ["content/uploads"])).toInclude("uploads moved to its new files");
+    expect(promoted("php", ["wp-config.php"])).not.toInclude("uploads moved");
+  });
+
+  test("leaves out the finish time a failed job does not have", () => {
+    expect(jobView(JOB, "")).toInclude("<dt>Finished</dt>");
+    expect(jobView({ ...JOB, state: "failed", finishedAt: "", result: null }, "")).not.toInclude("<dt>Finished</dt>");
+  });
+});

@@ -101,8 +101,7 @@ function mainwpCell(site: WpSiteView, state: MainwpView, job: WpJobView | null):
     : "";
   // A phone's half-width cell fits the short form beside the badge.
   const owner = record?.status !== "connected" ? ""
-    : record.ownedConnection ? '<span class="wp-note" title="Connected by WordPress Tools">by <span class="wp-long">WordPress Tools</span><span class="wp-short">WP Tools</span></span>'
-    : '<span class="wp-note">in MainWP</span>';
+    : record.ownedConnection ? '<span class="wp-note" title="Connected by WordPress Tools">by <span class="wp-long">WordPress Tools</span><span class="wp-short">WP Tools</span></span>' : "";
   return `<div class="wp-status${working(site, job)}" data-policy="mainwp"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${
     owner}${action}</div>${record?.error ? `<div class="wp-error">${esc(record.error)}</div>` : ""}`;
 }
@@ -160,7 +159,7 @@ function batchToolbar(data: WpDashboard, count: number): string {
         ${FLEET_SELECTION_HTML}
         <div class="toolbar-end wp-batch">
           <button class="btn" type="button" data-needs-selection disabled onclick="connectMainwpSelected()"><span class="wp-long">Connect selected to MainWP</span><span class="wp-short">Connect selected</span></button>
-          <button class="btn" type="button" data-count="${count}"${count && !busy ? "" : " disabled"} onclick="connectMainwpAll(this)"><span class="wp-long">Connect all unconnected (${count})</span><span class="wp-short">Connect all (${count})</span></button>
+          <button class="btn" type="button" data-count="${count}"${busy} onclick="connectMainwpAll(this)"><span class="wp-long">Connect all unconnected (${count})</span><span class="wp-short">Connect all (${count})</span></button>
         </div>`;
 }
 
@@ -181,8 +180,8 @@ function sitesCard(data: WpDashboard): string {
   }
   const mainwp = !data.mainwpError && (Boolean(data.mainwp.dashboard) || data.mainwp.remote);
   // Batch connection is for a Dashboard on this server; one elsewhere connects each site itself.
-  const selectable = mainwp && !data.mainwp.remote && !data.mainwp.cleanup;
-  const unconnected = selectable ? sites.filter((site) => connectable(site, data.mainwp)).length : 0;
+  const unconnected = mainwp ? sites.filter((site) => connectable(site, data.mainwp)).length : 0;
+  const selectable = unconnected > 0;
   // A one-site job shows on its row; a batch, under the buttons that started it.
   const batch = data.jobs.mainwp?.task === "mainwp-connect" && data.jobs.mainwp.domains.length > 1 ? data.jobs.mainwp : null;
   return `
