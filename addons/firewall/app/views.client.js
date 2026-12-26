@@ -704,7 +704,7 @@ function fwSaveEdge(approve) {
 async function fwPauseEdge() {
   const accepted = await confirmAction({
     title: 'Pause automatic Cloudflare edge defaults?',
-    text: 'Existing zones stay as they are. New zones will not receive edge defaults automatically until you approve them again.',
+    text: 'Existing zones stay as they are. The zones of new sites will not get edge defaults until you approve them again.',
     confirmLabel: 'Pause',
     danger: false,
   });

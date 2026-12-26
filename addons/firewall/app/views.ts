@@ -550,8 +550,8 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     return `
       <div class="card split-card" id="fw-edge-card">
         <div><h2>Cloudflare edge defaults</h2>
-          <p class="hint">Set SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs once for all your zones.</p>
-          <p class="hint">Once you approve them, every zone is kept at them, new ones included. Destructive changes and rule conflicts still ask first.</p></div>
+          <p class="hint">Set SSL/TLS mode, Always Use HTTPS, Full SSL rules for Let's Encrypt and webmail, and WAF skip IPs once for the zones of all your sites.</p>
+          <p class="hint">Once you approve them, every zone with a site here is kept at them, new ones included. Your other zones are left alone. Destructive changes and rule conflicts still ask first.</p></div>
         <button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>
       </div>`;
   }
@@ -566,8 +566,8 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     : "";
 
   const headerStatus = edge.approved
-    ? `<p class="hint fw-edge-status-hint">Applies to every zone, new ones too. Destructive changes and conflicts ask first.</p>`
-    : `<p class="hint fw-edge-status-hint">Firewall writes nothing to Cloudflare until you approve these defaults once. After that it keeps every zone your tokens reach at them, new ones included, even when a setting is changed in Cloudflare. SSL downgrades, disabling HTTPS, rule removals and conflicts still ask first.</p>`;
+    ? `<p class="hint fw-edge-status-hint">Applies to every zone with a site here, new ones too. Destructive changes and conflicts ask first.</p>`
+    : `<p class="hint fw-edge-status-hint">Firewall writes nothing to Cloudflare until you approve these defaults once. After that it keeps every zone with a site here at them, new ones included, even when a setting is changed in Cloudflare. Your other zones are left alone. SSL downgrades, disabling HTTPS, rule removals and conflicts still ask first.</p>`;
 
   const headerActions = edge.approved
     ? `<div class="actions fw-edge-header-actions">
@@ -647,7 +647,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
             <thead><tr><th scope="col">Zone</th><th scope="col">Current edge</th><th scope="col">Status</th><th scope="col" class="action-cell">Action</th></tr></thead>
             <tbody>${zoneRows}</tbody>
           </table></div>`
-        : '<div class="empty">No zones read yet. Choose Check now to inspect reachable Cloudflare zones.</div>'}
+        : '<div class="empty">No zones read yet. Choose Check now to read the Cloudflare zones of your sites.</div>'}
     </div>`;
 
   const logCard = edge.log.length

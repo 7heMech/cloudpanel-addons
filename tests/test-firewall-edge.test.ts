@@ -1,9 +1,10 @@
+import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, planZoneEdge, type EdgeDefaults,
+  DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, planZoneEdge, type EdgeDefaults,
 } from "../lib/cloudflare/edge";
 import {
   checkCloudflareConnections, cloudflareConnectionViews, readCloudflareStatus, removeCloudflareConnection, saveCloudflareConnection,
@@ -11,9 +12,9 @@ import {
 } from "../lib/cloudflare/store";
 import { connections, findZone } from "../addons/firewall/panel-cloudflare";
 import {
-  MAX_ZONES_PER_CHECK, checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
-  edgeSetupCheck, readEdgeConfig, reconcileCloudflareEdge, reviewCloudflareEdgeZone, saveCloudflareEdge,
-  type EdgeOptions, type EdgeZoneStatus,
+  MAX_ZONES_PER_CHECK, checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, defaultEdgeConfig, edgeActionNeeded, edgePageView,
+  edgeSetupCheck, readEdgeConfig, reconcileCloudflareEdge, reviewCloudflareEdgeZone, saveCloudflareEdge, serverDomains,
+  type EdgeOptions, type EdgeZoneStatus, type ServerDomains,
 } from "../addons/firewall/edge";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
 import { esc } from "../lib/app-http";
@@ -59,6 +60,8 @@ function makeEnv() {
     },
     fetch: cf.fetch,
     now: () => now,
+    // Every zone holds a site unless a test says otherwise.
+    domains: () => ({ sites: cf.zones.map((zone) => zone.name), others: [] }),
   };
   const connect = (token = TOKEN, label = "Agency") =>
     saveCloudflareConnection({ token, label }, { paths: cfPaths, fetch: cf.fetch });
@@ -1948,6 +1951,330 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
   });
 });
 
+describe("Only the zones of this server's sites", () => {
+  test("are read, listed and changed, also when a review or a new site runs the check", async () => {
+    const env = makeEnv();
+    const shop = env.cf.zone("example.com", env.agency);
+    const sub = env.cf.zone("apps.example.com", env.agency);
+    const other = env.cf.zone("other.example", env.agency);
+    let domains = ["www.example.com"];
+    const options = { ...env.options, domains: () => ({ sites: domains, others: [] }) };
+    await env.connect();
+    env.cf.calls.length = 0;
+
+    const { review } = await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS, approve: true }, options);
+    expect(review!.zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
+    await confirmCloudflareEdge(review!.token, options);
+    await checkCloudflareEdge(options);
+    const touched = () => new Set(env.cf.calls.map((call) => /^\/zones\/([a-f0-9]{32})/.exec(call.path)?.[1]).filter(Boolean));
+    expect(touched()).toEqual(new Set([shop.id]));
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
+
+    // A new site brings in the zone closest to it, and only that one.
+    domains = ["www.example.com", "crm.apps.example.com"];
+    await reconcileCloudflareEdge(options, true);
+    expect(touched()).toEqual(new Set([shop.id, sub.id]));
+    expect(edgePageView(options).zones.map((zone) => `${zone.zoneName} ${zone.status}`)).toEqual(["apps.example.com synced", "example.com synced"]);
+    expect(touched().has(other.id)).toBe(false);
+  });
+
+  test("a zone with only domains DNS did not keep before the update asks first, once", async () => {
+    const env = makeEnv();
+    const kept = env.cf.zone("example.com", env.agency);
+    const child = env.cf.zone("apps.example.com", env.agency);
+    let domains = ["example.com", "panel.example.com", "crm.apps.example.com"];
+    const options = { ...env.options, domains: () => ({ sites: domains, others: [] }) };
+    await env.connect();
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS),
+      askFirst: ["panel.example.com", "crm.apps.example.com"],
+    }), { mode: 0o600 });
+    env.cf.calls.length = 0;
+    const written = () => new Set(env.cf.writes().map(({ path }) => path.split("/")[2]));
+
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 1 });
+    expect(written()).toEqual(new Set([kept.id]));
+    expect(edgePageView(options).zones.map((zone) => `${zone.zoneName} ${zone.status}`)).toEqual(["apps.example.com needs_review", "example.com synced"]);
+    expect(edgeActionNeeded(options).map(({ reason }) => reason).join()).toContain("apps.example.com has edge changes");
+    // A new site in it does not answer for the ones that were there.
+    domains = [...domains, "new.apps.example.com"];
+    await checkCloudflareEdge(options);
+    await checkCloudflareEdge(options);
+    expect(written()).toEqual(new Set([kept.id]));
+
+    const { review } = await reviewCloudflareEdgeZone(edgePageView(options).zones[0]!.zoneKey, options);
+    await confirmCloudflareEdge(review!.token, options);
+    expect(written()).toEqual(new Set([kept.id, child.id]));
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 0, held: 0 });
+
+    // Confirmed once is for good, also after its sites were gone for a while.
+    const all = domains;
+    domains = ["example.com"];
+    await checkCloudflareEdge(options);
+    domains = all;
+    env.cf.settings.set(`${child.id}:ssl`, "full");
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
+
+    // A site made since is covered as any new one.
+    env.cf.zone("new.example", env.agency);
+    domains = [...domains, "new.example"];
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
+  });
+
+  test("approving the defaults for all zones ends asking first", async () => {
+    const env = makeEnv();
+    env.cf.zone("example.com", env.agency);
+    const options = { ...env.options, domains: () => ({ sites: ["example.com"], others: [] }) };
+    await env.connect();
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS), askFirst: ["example.com"],
+    }), { mode: 0o600 });
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 0, held: 1 });
+    const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+    expect(readEdgeConfig(options)).toMatchObject({ approved: true });
+    expect(readEdgeConfig(options)).toMatchObject({ askFirst: [], askZones: [] });
+  });
+
+  test.each(["still down", "back"])("a zone that asks first still does after a review that could not show it, its connection %s when confirmed", async (then) => {
+    const env = makeEnv();
+    const other = env.cf.account("Other");
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [other], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)] });
+    env.cf.zone("example.com", env.agency);
+    const ask = env.cf.zone("ask.example", other);
+    const options = { ...env.options, domains: () => ({ sites: ["example.com", "ask.example"], others: [] }) };
+    await env.connect();
+    await env.connect(TOKEN_2, "Other");
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS), askFirst: ["ask.example"],
+    }), { mode: 0o600 });
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 1 });
+    const down: EdgeOptions = { ...options, fetch: (input, init) => new Headers(init?.headers).get("authorization")?.includes(TOKEN_2)
+      ? Promise.reject(new Error("connection reset")) : env.cf.fetch(input, init) };
+    const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, down);
+    expect(review!.zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
+    await confirmCloudflareEdge(review!.token, then === "back" ? options : down);
+    env.cf.calls.length = 0;
+    expect(await checkCloudflareEdge(options)).toMatchObject({ held: 1 });
+    expect(env.cf.writes().filter(({ path }) => path.includes(ask.id))).toEqual([]);
+  });
+
+  test("a zone confirmed through one of two connections does not ask again when the other is back", async () => {
+    const env = makeEnv();
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [env.agency], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)] });
+    const zone = env.cf.zone("ask.example", env.agency);
+    const options = { ...env.options, domains: () => ({ sites: ["ask.example"], others: [] }) };
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS), askFirst: ["ask.example"],
+    }), { mode: 0o600 });
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 0, held: 1 });
+    const down: EdgeOptions = { ...options, fetch: (input, init) => new Headers(init?.headers).get("authorization")?.endsWith(TOKEN)
+      ? Promise.reject(new Error("connection reset")) : env.cf.fetch(input, init) };
+    const { review } = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true }, approve: true }, down);
+    await confirmCloudflareEdge(review!.token, down);
+    env.cf.settings.set(`${zone.id}:ssl`, "full");
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
+  });
+
+  test.each(["for a moment", "for good"])("a zone above is not taken for one whose connection cannot be read %s", async (time) => {
+    const env = makeEnv();
+    const other = env.cf.account("Other");
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [other], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], { [`com.cloudflare.api.account.${other}`]: { "com.cloudflare.api.account.zone.*": "*" } })] });
+    const parent = env.cf.zone("example.com", env.agency);
+    env.cf.zone("apps.example.com", other);
+    let domains = ["example.com", "crm.apps.example.com"];
+    const options = { ...env.options, domains: () => ({ sites: domains, others: [] }) };
+    await env.connect();
+    await env.connect(TOKEN_2, "Other");
+    const { review } = await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+
+    // The parent's own site goes, someone changes the parent, and the child's connection stops answering.
+    domains = ["crm.apps.example.com"];
+    env.cf.settings.set(`${parent.id}:ssl`, "full");
+    const answer = () => time === "for good"
+      ? Promise.resolve(Response.json({ success: false, errors: [{ code: 1000, message: "Invalid API Token" }], result: null }, { status: 401 }))
+      : Promise.reject(new Error("connection reset"));
+    const fetch: typeof options.fetch = (input, init) => new Headers(init?.headers).get("authorization")?.includes(TOKEN_2) ? answer() : env.cf.fetch(input, init);
+    env.cf.calls.length = 0;
+    await checkCloudflareEdge({ ...options, fetch });
+    await checkCloudflareEdge({ ...options, fetch });
+    expect(env.cf.writes()).toEqual([]);
+    expect(edgePageView(options).zones.map((zone) => `${zone.zoneName} ${zone.status}`)).toEqual(["apps.example.com error"]);
+  });
+
+  test("a zone without a site any more keeps its rules and leaves the list, and is cleaned up once it has one again", async () => {
+    const env = makeEnv();
+    env.cf.zone("example.com", env.agency);
+    const gone = env.cf.zone("gone.example", env.agency);
+    let domains = ["example.com", "gone.example"];
+    const options = { ...env.options, domains: () => ({ sites: domains, others: [] }) };
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+    const file = () => JSON.parse(readFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), "utf8"));
+    expect(Object.keys(file().trackedManagedRules)).toContain(gone.id);
+
+    // No domain at all is a panel being restored: everything stays as it was.
+    domains = [];
+    expect((await checkCloudflareEdge(options)).notice).not.toContain("applied");
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com", "gone.example"]);
+    expect(Object.keys(file().trackedManagedRules)).toContain(gone.id);
+
+    domains = ["example.com"];
+    env.cf.calls.length = 0;
+    await checkCloudflareEdge(options);
+    expect(env.cf.writes()).toEqual([]);
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
+    expect(Object.keys(file().trackedManagedRules)).toHaveLength(1);
+    expect(file().leftRules).toEqual({ [gone.id]: ["acme"] });
+
+    // Another rule remembered for it is not lost when one more is added.
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), JSON.stringify({ ...file(), leftRules: { [gone.id]: ["skip"] }, trackedManagedRules: { ...file().trackedManagedRules, [gone.id]: ["acme"] } }), { mode: 0o600 });
+    await checkCloudflareEdge(options);
+    expect(file().leftRules[gone.id].sort()).toEqual(["acme", "skip"]);
+
+    // The rule is turned off meanwhile; back with a site, the zone still has it and says so.
+    const off = await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, acmeFullSsl: false }, approve: true }, options);
+    await confirmCloudflareEdge(off.review!.token, options);
+    await checkCloudflareEdge(options);
+    domains = ["example.com", "gone.example"];
+    await checkCloudflareEdge(options);
+    expect(edgePageView(options).zones.find((zone) => zone.zoneName === "gone.example")).toMatchObject({
+      status: "needs_review", changes: [{ action: "delete", destructive: true }],
+    });
+    expect(file().leftRules).toBeUndefined();
+  });
+
+  test("a name held in two accounts leaves the list with its last site, also when a new site runs the check", async () => {
+    const env = makeEnv();
+    const second = env.cf.account("Second");
+    env.cf.token(TOKEN_2, { owner: "user", accounts: [second], policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "API Tokens Read"], ALL_ZONES)] });
+    env.cf.zone("example.com", env.agency);
+    env.cf.zone("twice.example", env.agency);
+    env.cf.zone("twice.example", second);
+    let domains = ["example.com", "twice.example"];
+    const options = { ...env.options, domains: () => ({ sites: domains, others: [] }) };
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    const { review } = await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+    expect(edgePageView(options).zones.map((zone) => `${zone.zoneName} ${zone.status}`)).toEqual(["example.com synced", "twice.example conflict"]);
+    domains = ["example.com"];
+    await checkCloudflareEdge(options, "New zone", true);
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
+  });
+
+  test("a site counts for the longest zone that fits it alone, also while that is pending, as in DNS", async () => {
+    const env = makeEnv();
+    env.cf.zone("example.com", env.agency);
+    env.cf.zone("apps.example.com", env.agency, "pending");
+    const options = { ...env.options, domains: () => ({ sites: ["crm.apps.example.com"], others: [] }) };
+    await env.connect();
+    await checkCloudflareEdge(options);
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["apps.example.com"]);
+  });
+
+  test("a zone DNS kept does not start asking because CloudPanel listed no site for a while, and a row goes with its connection", async () => {
+    const env = makeEnv();
+    env.cf.zone("example.com", env.agency);
+    let sites: string[] = [];
+    const options = { ...env.options, domains: () => ({ sites, others: ["cp.example.com"] }) };
+    await env.connect();
+    mkdirSync(options.paths!.stateDir!, { recursive: true });
+    const write = (name: string, value: unknown) => writeFileSync(join(options.paths!.stateDir!, name), JSON.stringify(value), { mode: 0o600 });
+    write("cloudflare-edge.json", {
+      ...defaultEdgeConfig(), approved: true, approvedAt: "2026-11-27T12:00:00Z", approvedDigest: edgeDefaultsDigest(DEFAULT_EDGE_DEFAULTS), askFirst: ["cp.example.com"],
+    });
+    await checkCloudflareEdge(options);
+    const status = JSON.parse(readFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), "utf8"));
+    write("cloudflare-edge-status.json", { ...status, zones: [...status.zones, { ...status.zones[0], zoneName: "old.example", connectionId: "cf-gone", zoneKey: "cf-gone:x" }] });
+    await checkCloudflareEdge(options);
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com"]);
+    sites = ["example.com"];
+    expect(await checkCloudflareEdge(options)).toMatchObject({ applied: 1, held: 0 });
+  });
+
+  test("a chosen zone is still used through another connection that reaches it", async () => {
+    const env = makeEnv();
+    const zone = env.cf.zone("example.com", env.agency);
+    await env.connect();
+    mkdirSync(env.options.paths!.stateDir!, { recursive: true });
+    writeFileSync(join(env.options.paths!.stateDir!, "cloudflare-edge.json"), JSON.stringify({
+      ...defaultEdgeConfig(), zoneChoices: { "example.com": { connectionId: "cf-gone", zoneId: zone.id } },
+    }), { mode: 0o600 });
+    await checkCloudflareEdge(env.options);
+    expect(edgePageView(env.options).zones.map((row) => `${row.zoneName} ${row.status}`)).toEqual(["example.com pending"]);
+  });
+
+  test("while CloudPanel lists no site, one of the other domains does not make the sites' zones count as left", async () => {
+    const env = makeEnv();
+    env.cf.zone("example.com", env.agency);
+    env.cf.zone("panel.example", env.agency);
+    let sites = ["www.example.com"];
+    const options = { ...env.options, domains: () => ({ sites, others: ["cp.panel.example"] }) };
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+    const file = () => JSON.parse(readFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), "utf8"));
+    const before = file().trackedManagedRules;
+    expect(Object.keys(before)).toHaveLength(2);
+    sites = [];
+    writeFileSync(join(options.paths!.stateDir!, "cloudflare-edge-status.json"), JSON.stringify({ ...file(), cleanupKeys: ["webmail"] }), { mode: 0o600 });
+    await checkCloudflareEdge(options);
+    expect(Object.keys(file().trackedManagedRules)).toEqual(Object.keys(before));
+    expect(file().leftRules).toBeUndefined();
+    expect(file().cleanupKeys).toEqual(["webmail"]);
+    expect(edgePageView(options).zones.map((zone) => zone.zoneName)).toEqual(["example.com", "panel.example"]);
+  });
+
+  test("a permission missing only on zones without a site here is not asked for", async () => {
+    const env = makeEnv();
+    const other = env.cf.account("Other");
+    env.cf.zone("example.com", env.agency);
+    env.cf.zone("other.example", other);
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [env.agency, other],
+      policies: [
+        policy(["Zone Read", "API Tokens Read"], ALL_ZONES),
+        policy(["Zone Settings Write", "Config Settings Write"], { [`com.cloudflare.api.account.${env.agency}`]: ALL_ZONES }),
+      ],
+    });
+    let sites = ["example.com"];
+    const options = { ...env.options, domains: () => ({ sites, others: [] }) };
+    await env.connect(TOKEN_2, "Partial");
+    const { review } = await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS, approve: true }, options);
+    await confirmCloudflareEdge(review!.token, options);
+    expect(edgeActionNeeded(options)).toEqual([]);
+    sites = ["example.com", "other.example"];
+    await checkCloudflareEdge(options);
+    expect(edgeActionNeeded(options).map(({ reason }) => reason).join()).toContain("Partial's token lacks Zone Settings: Edit");
+  });
+
+  test("the domains are CloudPanel's sites and own domain and Redirects' sources, and an unreadable panel stops the check", async () => {
+    const env = makeEnv();
+    const panelDb = join(env.dir, "db.sq3");
+    const db = new Database(panelDb);
+    db.run("CREATE TABLE site (id INTEGER, domain_name TEXT, type TEXT)");
+    db.run("INSERT INTO site VALUES (1, 'WWW.Example.com', 'php'), (2, 'not a host', 'php')");
+    db.close();
+    const policyFile = join(env.dir, "redirects.json");
+    writeFileSync(policyFile, JSON.stringify({ redirects: [{ source: "old.example.org", target: "https://example.com" }] }), { mode: 0o600 });
+    const redirects = { policyFile, standInsFile: join(env.dir, "none.json"), rootUid: uid };
+    expect(serverDomains(panelDb, redirects, "panel.example.net")).toEqual({ sites: ["www.example.com"], others: ["old.example.org", "panel.example.net"] });
+
+    env.cf.zone("example.com", env.agency);
+    await env.connect();
+    await expect(checkCloudflareEdge({ ...env.options, domains: () => serverDomains(join(env.dir, "missing.sq3"), redirects) })).rejects.toThrow();
+  });
+});
+
 describe("Upgrade migration from DNS profile zone options", () => {
   function setupMigrationDir() {
     const dir = mkdtempSync(join(tmpdir(), "clp-edge-mig-"));
@@ -1963,6 +2290,7 @@ describe("Upgrade migration from DNS profile zone options", () => {
       firewallStateDir: join(dir, "firewall"),
       edgeConfig: join(dir, "firewall", "cloudflare-edge.json"),
       visitorIpState: join(dir, "firewall", "visitor-ip.json"),
+      domains: () => ({ sites: ["example.com"], others: [] as string[] }),
       rootUid: uid,
     };
     return { dir, paths };
@@ -2000,7 +2328,7 @@ describe("Upgrade migration from DNS profile zone options", () => {
 
     // Unused profile's flexible SSL did not pollute active consensus.
     const migrated = readEdgeConfig({ paths: { stateDir: paths.firewallStateDir, rootUid: uid } });
-    // DNS wrote only its own sites' zones, so no other zone may change before an administrator approves.
+    // The profiles in use disagreed on webmail, so an administrator approves the result.
     expect(migrated.approved).toBe(false);
     expect(migrated.migrationNote).toContain("changes nothing until you approve them");
     expect(migrated.defaults).toEqual({
@@ -2178,11 +2506,53 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(different.migrationNote).toContain("different WAF skip lists");
     expect(migrate([["203.0.113.7"], []]).migrationNote).toContain("different WAF skip lists");
     const same = migrate([["203.0.113.7"], ["203.0.113.7"]]);
-    expect(same.migrationNote).not.toContain("different WAF skip lists");
+    expect(same.migrationNote).toBeNull();
     const spelled = migrate([["2001:db8::1"], ["2001:0DB8:0:0:0:0:0:1"]]);
-    expect(spelled.migrationNote).not.toContain("different WAF skip lists");
+    expect(spelled.migrationNote).toBeNull();
     expect(spelled.defaults.skipFirewallIps).toEqual(["2001:db8::1"]);
-    expect(migrate([[], []]).migrationNote).not.toContain("different WAF skip lists");
+    expect(migrate([[], []]).migrationNote).toBeNull();
+  });
+
+  test("arrives approved where DNS was keeping one set of options, and notes the domains it did not write for", () => {
+    const zone: EdgeDefaults = { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] };
+    const plan = { profileId: "web", mode: "enforce", zone: { name: "example.com" }, problems: [] };
+    const migrate = ({ policy = {}, plans = {}, domains = () => ({ sites: ["example.com"], others: [] }) }: {
+      policy?: Record<string, unknown>; plans?: Record<string, unknown>; domains?: () => ServerDomains;
+    } = {}) => {
+      const { paths } = setupMigrationDir();
+      writeFileSync(paths.dnsConfig, "enabled\n");
+      writeFileSync(paths.firewallConfig, "enabled\n");
+      writeFileSync(join(paths.cloudflareStateDir, "connections.json"), JSON.stringify({
+        version: 1, connections: [{ id: "cf-1111aaaa", label: "Agency" }],
+      }), { mode: 0o600 });
+      writeFileSync(paths.dnsPolicy, JSON.stringify({
+        version: 1, automatic: true, held: [], assignments: { "example.com": "web" },
+        redirects: [{ source: "old.example.org", target: "https://example.com", profileId: "web" }],
+        zoneChoices: { "example.com": { connectionId: "cf-1111aaaa", zoneId: "a".repeat(32) } },
+        profiles: [{ id: "web", name: "Web", records: [], mailcow: false, zone }], ...policy,
+      }), { mode: 0o600 });
+      writeFileSync(join(paths.dnsPolicy, "..", "status.json"), JSON.stringify({ plans: { "example.com": plan, "old.example.org": plan, ...plans } }), { mode: 0o600 });
+      migrateCloudflareEdgeFromDns(() => {}, { ...paths, domains, firewallWasEnabled: true });
+      const options = { paths: { stateDir: paths.firewallStateDir, rootUid: uid } };
+      const { approved, migrationNote, defaults, askFirst, zoneChoices } = readEdgeConfig(options);
+      expect(zoneChoices).toEqual({ "example.com": { connectionId: "cf-1111aaaa", zoneId: "a".repeat(32) } });
+      return { approved, active: edgePageView(options).approved, migrationNote, defaults, askFirst };
+    };
+    const kept = { approved: true, active: true, migrationNote: null, defaults: zone };
+    expect(migrate()).toEqual({ ...kept, askFirst: undefined });
+    expect(migrate({ domains: () => ({ sites: ["example.com"], others: ["panel.example.com"] }) })).toEqual({ ...kept, askFirst: ["panel.example.com"] });
+    // What stopped DNS from writing for a domain at its last check.
+    for (const stopped of [null, { ...plan, profileId: null }, { ...plan, held: true }, { ...plan, problems: ["Two profiles disagree"] }, { ...plan, zone: null }, { ...plan, mode: "report" }]) {
+      expect(migrate({ plans: { "old.example.org": stopped } })).toEqual({ ...kept, askFirst: ["old.example.org"] });
+    }
+    const waits = { approved: false, active: false, migrationNote: expect.stringContaining("changes nothing until you approve them"), askFirst: undefined };
+    expect(migrate({ domains: () => { throw new Error("the panel database cannot be read"); } })).toMatchObject(waits);
+    expect(migrate({ domains: () => ({ sites: [], others: ["old.example.org"] }) })).toMatchObject(waits);
+    expect(migrate({ policy: { automatic: false } })).toMatchObject(waits);
+    const profiles = [{ id: "web", name: "Web", records: [], mailcow: false, zone }, { id: "mail", name: "Mail", records: [], mailcow: true, zone: { ...zone, webmailFullSsl: true } }];
+    expect(migrate({ policy: { profiles, assignments: { "example.com": "mail" } } })).toMatchObject({
+      ...waits, migrationNote: expect.stringContaining("Full SSL for webmail hosts was not on in every DNS profile"),
+    });
   });
 
   test("does not approve migrated defaults when DNS was disabled even if policy.json had automatic: true", () => {
