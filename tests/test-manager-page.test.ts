@@ -448,6 +448,7 @@ describe("what the installed release changed", () => {
     // The installed release's changelog is linked once, with the list; the button is for one that waits.
     expect(html).toInclude('releases/tag/v2.5.0" target="_blank" rel="noopener noreferrer">Full changelog</a>');
     expect(html).not.toInclude(">Changelog</a>");
+    expect(await updatePage({ current: "2.5.0", latest: "2.5.0", hasUpdate: false }, "2.5.0").text()).toInclude('<span class="update-state is-ok">Up to date</span>');
     // A release without news of its own lists an earlier one's, so it keeps a link to its own changelog.
     expect(await updatePage(null, "2.5.1").text()).toInclude('releases/tag/v2.5.1" target="_blank" rel="noopener noreferrer">Changelog</a>');
     const waiting = await updatePage({ current: "2.5.0-rc.2", latest: "2.5.0", hasUpdate: true }, "2.5.0-rc.2").text();
