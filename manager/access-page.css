@@ -156,7 +156,7 @@ html.dark .access-unavailable { background: transparent; }
 
 .access-boundaries {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 24px 32px;
   margin-top: 0;
 }
@@ -167,17 +167,22 @@ html.dark .access-unavailable { background: transparent; }
   border-left: 1px solid var(--row-border);
 }
 .access-admin-list {
-  columns: 3 160px;
-  column-gap: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .access-admin-list li {
-  break-inside: avoid;
-  padding: 2px 0;
+  max-width: 100%;
+  padding: 3px 9px;
+  background: var(--surface);
+  border: 1px solid var(--row-border);
+  border-radius: 4px;
   font-size: 13px;
   line-height: 1.4;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
 .access-locations {
@@ -297,7 +302,8 @@ html.dark .access-unavailable { background: transparent; }
 
 @media (max-width: 680px) {
   .access-actions-grid { grid-template-columns: 1fr; gap: 12px; }
-  .access-admin-list { columns: 1; }
+  .access-admin-list { display: block; }
+  .access-admin-list li { padding: 2px 0; background: none; border: 0; }
   .access-override-grid { grid-template-columns: 1fr; }
   .access-users-save { padding: 12px 14px; }
   .card-table > .access-save-bar .btn-primary { width: 100%; min-height: 44px; }
