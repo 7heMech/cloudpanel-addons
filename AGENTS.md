@@ -28,6 +28,8 @@
   interface and Setup checklist: replace unconfigured multi-card pages with a
   focused first-run card, omit absent vendor cards, and split multi-concern
   pages with `.section-shell` instead of stacking every tool into one scroll.
+- Before changing UI, read `docs/decisions/design.md`. When a review settles a
+  new rule of look or wording, add it there in the same change.
 - When changing UI, capture and inspect unconfigured, mid-setup, narrow, and
   dark views with `bun run preview:shot`.
 - Never expose global or cross-tenant controls to non-admins, even with Site
