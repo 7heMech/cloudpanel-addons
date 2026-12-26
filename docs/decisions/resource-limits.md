@@ -8,7 +8,7 @@ numbers — `pm = ondemand`, `pm.max_children = 250`, `pm.max_requests = 100`,
 PHP Settings form writes `memory_limit` and the other `php.ini` values into the
 site's Nginx vhost as `PHP_VALUE` and never touches the pool. The pool file is
 the PHP configuration this addon owns; `memory_limit` and `upload_max_filesize`
-stay in CloudPanel’s PHP Settings tab. Server memory policy for MySQL, Redis and
+stay in PHP Settings on the site’s Settings tab in CloudPanel. Server memory policy for MySQL, Redis and
 OOM priorities belongs here because PHP workers share the same RAM. Enabled, it
 turns OOM protection on and leaves service sizing off, and assigns no existing
 PHP site to a category.
@@ -59,7 +59,9 @@ sites in its header). The site table carries
 selection and a bulk assignment, because moving forty sites is the ordinary
 operation; from six sites it has a search and filters for drifted, PHP
 version and category, and its headings sort. Each site shows
-its PHP version under its name. A site row selects as a whole with a
+its PHP version under its name, and under Now running whether that is no longer
+its category's limits. A category's description wraps rather than being cut, as
+it says when to pick it. A site row selects as a whole with a
 highlighted state and keyboard support. Desktop retains the conventional
 checkbox; at 940px or narrower, where rows become cards, it is omitted and the
 width goes to the site card. Category pickers remain independent controls and
@@ -170,12 +172,14 @@ process, which is MySQL, and every site loses its database.
 
 Settings hold a profile (`balanced`, `database` or `cache`) and three switches,
 never a size. Choosing a profile does not enable a service's sizing switch.
-With both sizing switches off, the page says Sizing off and retains the chosen
-profile for previewing. The budget always assumes both sizing
-switches are on; each service's row reports its own state. The Redis row calls
-the cap On only when its switch is enabled and the live values match the
-profile, so an operator's own matching limit does not look like an active
-addon cap. Out-of-memory protection is independent of sizing.
+The budget always assumes both sizing switches are on, and a line under it names
+the services whose switch is off. A row does not repeat its switch: it shows
+what the service uses, and a badge only when something waits or is not applied.
+Its description starts with "With this on", so it stays true beside the status
+of a row that is off.
+The Redis row shows use against the profile's cap only when its switch is
+enabled and the live values match the profile, so an operator's own matching
+limit does not look like an active addon cap. Out-of-memory protection is independent of sizing.
 
 The sizes come from `MemTotal` each time they are applied:
 

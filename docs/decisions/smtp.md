@@ -131,7 +131,11 @@ profile, Don't handle, or Discard (never delivered). Profiles lists the
 profiles that have an SMTP server, with where new sites' mail goes in its
 header. A `dont-send` default is called out above the tabs, since new sites'
 mail would be discarded. A site's extra sending domains
-show under its name, and its row opens the domains dialog and the test. Test is
+show under its name, and its row opens the domains dialog and the test. Why a
+site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
+by Mail puts those first. From says in words what the app decides, as in Any
+name at example.com, and is empty for a site that is Not handled, Discarded,
+Blocked or Bypassed; the template itself shows under Profiles. Test is
 offered only for a site whose mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
