@@ -19,7 +19,7 @@ import { type ApiFetch, ProviderError } from "../../lib/provider-http";
 import { failAction } from "../../lib/action";
 import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
-import { dmarcLoss, dmarcParentLoss, isDmarcName, isDmarcRow, isPublishedDmarc } from "./dmarc";
+import { dmarcLoss, dmarcParentLoss, isDmarcRow, isPublishedDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
 import { PowerDnsProvider } from "./powerdns";
 import {
@@ -1366,7 +1366,10 @@ export class DnsRun {
       const before = earlier[plan.domain]?.zoneId === plan.zone.id ? earlier[plan.domain]!.records : [];
       // One DNS is still to put back stays its own, so a write that failed is tried again rather than reviewed.
       const toPutBack = before.filter((record) => isPublishedDmarc(record) && diff.ops.some((op) => op.record.name === record.name) && !diff.matched.some((current) => current.name === record.name && isPublishedDmarc(current)));
-      const records = [...diff.matched, ...toPutBack, ...diff.kept.filter((record) => before.some((tracked) => tracked.id === record.id && sameRecord(record, tracked)))];
+      // Beside a loss that waits for a review, a record that matches is not DNS's own yet.
+      const unseen = this.unseenDmarc.get(plan.domain);
+      const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
+      const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((tracked) => tracked.id === record.id && sameRecord(record, tracked)))];
       if (!records.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {

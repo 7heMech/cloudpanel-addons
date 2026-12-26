@@ -167,12 +167,15 @@ for subdomains. The review that saving, assigning and turning on Automatic
 already need lists those sites first. A warned change outside a review that
 showed it, such as in a zone that could not be read at the time, waits for one;
 the site's other records go on. Where `managed.json` tracks a DMARC record at
-the name it is DNS's own, and an edit to it is put back at once.
+the name it is DNS's own, and an edit to it is put back at once; nothing at a
+name is tracked anew while a loss there waits.
 
 Cloudflare has no transaction. When a record cannot be created after a `CNAME` or
 `NS` in its way was deleted, or a `CNAME` after whatever was at its name, the
 deleted ones are created again and the site shows the error, and says so if that
-fails too. Records that can stand beside the new one are not put back.
+fails too. Records that can stand beside the new one are not put back. A
+record whose own delete fails is not created again, as it may still be there; the
+next check reads the zone and goes on.
 
 The editor shows a Mail profile's one DMARC `TXT` row as a level and a report
 address, not among the records. The server edits that row in place, so other
