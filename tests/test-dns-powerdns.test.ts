@@ -441,6 +441,32 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect((await env.act("check")).sites.map((entry) => entry.plan!.changes)).toEqual([[], [], []]);
   });
 
+  test("DMARC on another server waits for a review when a zone of the same name moves there", async () => {
+    const pdns2 = new FakePowerDns("pdns-second-key-9876543210");
+    const env = setupEnv({ pdns2 });
+    env.pdns.addZone("example.com");
+    env.sites.push(makeSite(1, "example.com"));
+    await env.act("save-connection", { provider: "powerdns", label: "NS1", url: PDNS_URL, apiKey: PDNS_KEY });
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "dmarc")!;
+    await env.act("save-profile", { ...profile, replaceDmarc: true });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: "web", mailProfileId: "dmarc" });
+    await env.apply("set-automatic", { automatic: true });
+    expect(env.pdns.recordsSummary("example.com")).toContain('TXT _dmarc.example.com. 300 "v=DMARC1; p=none"');
+
+    env.pdns.zones.clear();
+    const strict = 'TXT _dmarc.example.com. 300 "v=DMARC1; p=reject"';
+    pdns2.addZone("example.com", [{ name: "_dmarc.example.com.", type: "TXT", ttl: 300, records: [{ content: '"v=DMARC1; p=reject"', disabled: false }] }]);
+    await env.apply("save-connection", { provider: "powerdns", label: "NS2", url: "http://127.0.0.1:8082", apiKey: pdns2.apiKey });
+    for (let n = 0; n < 3; n++) {
+      const { sites } = await env.act("check");
+      expect(sites[0]!.plan!.changes).toMatchObject([{ action: "update", subject: "TXT _dmarc.example.com", waits: true }]);
+      expect(pdns2.recordsSummary("example.com")).toContain(strict);
+      expect(pdns2.recordsSummary("example.com")).toContain("A example.com. 300 203.0.113.10");
+    }
+    await env.apply("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    expect(pdns2.recordsSummary("example.com")).toContain('TXT _dmarc.example.com. 300 "v=DMARC1; p=none"');
+  });
+
   test("a DMARC row at the domain's own name never takes the zone's nameservers", async () => {
     const env = setupEnv();
     env.pdns.addZone("example.com", [{ name: "_dmarc.example.com.", type: "TXT", ttl: 3600, records: [{ content: '"v=DMARC1; p=reject"', disabled: false }] }]);

@@ -943,7 +943,7 @@ export class DnsRun {
   private isUnseenLoss(plan: SitePlan, change: Change, name: string): boolean {
     if (!change.warning || plan.mode !== "enforce" || !this.confirmed || this.confirmed.has(lossKey(plan.domain, change))) return false;
     const own = this.context.managed?.[plan.domain];
-    return !(own && own.zoneId === plan.zone?.id && (plan.zone.provider !== "powerdns" || own.connectionId === plan.zone.connectionId)
+    return !(own && inZone(own, plan.zone)
       && own.records.some((record) => record.name === name && isPublishedDmarc(record)));
   }
 
@@ -1363,13 +1363,14 @@ export class DnsRun {
     for (const plan of plans) {
       const diff = this.diffs.get(plan.domain);
       if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff) continue;
-      const before = earlier[plan.domain]?.zoneId === plan.zone.id ? earlier[plan.domain]!.records : [];
+      const tracked = earlier[plan.domain];
+      const before = tracked && inZone(tracked, plan.zone) ? tracked.records : [];
       // One DNS is still to put back stays its own, so a write that failed is tried again rather than reviewed.
       const toPutBack = before.filter((record) => isPublishedDmarc(record) && diff.ops.some((op) => op.record.name === record.name) && !diff.matched.some((current) => current.name === record.name && isPublishedDmarc(current)));
       // Beside a loss that waits for a review, a record that matches is not DNS's own yet.
       const unseen = this.unseenDmarc.get(plan.domain);
       const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
-      const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((tracked) => tracked.id === record.id && sameRecord(record, tracked)))];
+      const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
       if (!records.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {
@@ -1647,6 +1648,10 @@ function pointsOwnName(domain: string, op: RecordOp, published: readonly DnsReco
   if (op.action === "create") return own || !published.some((record) => record.name === op.record.name);
   return own && (!op.current || address(op.current.type));
 }
+
+/** Whether tracked records are in `zone`. A PowerDNS zone's id is its name, which another server's zone can have too. */
+const inZone = (tracked: ManagedRecords, zone: ZoneView | null): boolean =>
+  tracked.zoneId === zone?.id && (zone.provider !== "powerdns" || tracked.connectionId === zone.connectionId);
 
 const lossKey = (domain: string, change: Change): string => JSON.stringify([domain, change.action, change.subject, change.before ?? change.detail, change.warning]);
 
