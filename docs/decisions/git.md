@@ -65,12 +65,13 @@ look like the ed25519 public key it claims to be.
 Remotes are HTTPS and SSH only. A `file://`, `ext::` or bare local path would
 make a deployment read whatever the site user can reach on the host, and plain
 HTTP would carry the fetch in the clear. Userinfo in an HTTPS URL and a
-password in an SSH one are refused too: a token pasted into the form would be stored in this addon's record and
-printed back into the page, and the site's own deploy key is what a private
-repository is for. The stored record is validated again when the job runs, so a
-record written by an older release cannot reach a command line unchecked. An SSH password
-saved before that is dropped when the record is read, so it is never shown and
-the site still deploys.
+password in an SSH one are refused too: a token pasted into the form would be
+stored in this addon's record and printed back into the page, and the site's
+own deploy key is what a private repository is for. The stored record is
+validated again when the job runs, so a record written by an older release
+cannot reach a command line unchecked. An SSH password saved before that is
+dropped when the record is read, so it is never shown and the site still
+deploys.
 
 Host keys are accepted on first use (`StrictHostKeyChecking=accept-new`) and
 `BatchMode` and `GIT_TERMINAL_PROMPT=0` are set, because nobody is at a
