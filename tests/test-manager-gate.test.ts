@@ -734,11 +734,11 @@ test("opening Setup leaves an update summary due, which it does not show", () =>
   const view = { off: false, actions: [], steps: [], enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] },
     usageSharing: { answered: true, enabled: false, lastSentAt: null, payload: {} } };
   const requests = [{ path: "/addons/setup" }, { path: "/addons/api/setup/guide" }];
-  const [page, guide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: view } }, "2.2.0");
+  const [page, guide] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: view } }, "2.5.0");
   expect((page!.reached as string[]).filter((call) => call.includes("setup-pref"))).toEqual([]);
   expect(guide!.body).toMatchObject({ ok: true, badge: { actions: 0, steps: 0, news: true, user: "ops" } });
-  expect((guide!.body as { popup: string }).popup).toInclude("What&#x27;s new in v2.2.0");
-  const [, fresh] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: { ...view, news: { since: "2.2.0", seen: [] } } } }, "2.2.0");
+  expect((guide!.body as { popup: string }).popup).toInclude("What&#x27;s new in v2.5.0");
+  const [, fresh] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, requests, false, { "manager:setup": { ok: true, data: { ...view, news: { since: "2.5.0", seen: [] } } } }, "2.5.0");
   expect(fresh!.body).toEqual({ ok: true, badge: { actions: 0, steps: 0, news: false, user: "ops" } });
 });
 
@@ -1018,7 +1018,7 @@ await Bun.sleep(1);
 same((await header()).badge.news, false, "while root marks them");
 marking.resolve({ ok: true, data: [] });
 same((await marked).status, 200, "the mark itself");
-`, "2.2.0");
+`, "2.5.0");
 });
 
 test("quiet cache caps TTL to root's checkedAt, evicts expired entries, and rejects stale in-flight replies", () => {
@@ -1149,7 +1149,7 @@ setupOpened("ops", due().data, new Request("https://panel.example/addons/setup")
 await finish(answer());
 const reply = await (await call("/api/setup/guide")).json();
 same(Boolean(reply.popup), true, "the summary is due");
-`, "2.2.0");
+`, "2.5.0");
 });
 
 test("pages opened together share one root answer, unless a change came in between", () => {

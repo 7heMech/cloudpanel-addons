@@ -2757,7 +2757,7 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
   return (params.get("enabled") ?? DEFAULT_PREVIEW_ENABLED).split(",").filter(Boolean);
 }
 
-const SETUP_PREVIEW_RELEASE = "2.2.0";
+const SETUP_PREVIEW_RELEASE = "2.5.0";
 const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
   /** Null until a button changes them, which `?guides=` sets for the page. */
@@ -2812,7 +2812,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     ...shareState,
     lastSentAt: shareState.enabled ? "2026-11-28T00:07:12.000Z" : null,
     payload: {
-      version: "2.2.0",
+      version: "2.5.0",
       channel: "stable" as const,
       arch: "x64",
       usage: {
@@ -3258,7 +3258,7 @@ const server = Bun.serve({
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
       // ?changes: a release whose addons have notes, so the page lists what changed.
-      const [current, latest] = url.searchParams.has("changes") ? ["2.2.0", "2.2.1"] : ["0.9.3", "0.9.4"];
+      const [current, latest] = url.searchParams.has("changes") ? ["2.5.0", "2.5.1"] : ["0.9.3", "0.9.4"];
       return themedPage(updatePage(url.searchParams.has("offline") ? null : {
         current, latest: url.searchParams.has("current") ? current : latest, hasUpdate: !url.searchParams.has("current"),
         ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),

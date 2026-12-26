@@ -34,22 +34,22 @@ function view(over: Partial<SetupView> = {}): SetupView {
 
 const sharing = (answered: boolean): SetupView["usageSharing"] => ({
   answered, enabled: false, lastSentAt: null,
-  payload: { v: 1, current: "2.2.0", arch: "x64", channel: "stable" } as unknown as NonNullable<SetupView["usageSharing"]>["payload"],
+  payload: { v: 1, current: "2.5.0", arch: "x64", channel: "stable" } as unknown as NonNullable<SetupView["usageSharing"]>["payload"],
 });
 
-// Real notices: 2.2.0 changed DNS and Git and added Redirects; 2.1.3 changed Git.
+// Real notices: 2.5.0 changed DNS and Git and added Redirects; 2.1.3 changed Git.
 const updated = (over: Partial<SetupView> = {}, since = "2.1.3", seen: string[] = []) =>
   view({ usageSharing: sharing(true), enabledAddons: ["dns"], news: { since, seen }, ...over });
-const fresh = (over: Partial<SetupView> = {}) => updated({ usageSharing: sharing(false), ...over }, "2.2.0");
+const fresh = (over: Partial<SetupView> = {}) => updated({ usageSharing: sharing(false), ...over }, "2.5.0");
 
-/** Runs `clp-addons action manager` as root against a folder of its own, 2.1.3 updated to 2.2.0. */
+/** Runs `clp-addons action manager` as root against a folder of its own, 2.1.3 updated to 2.5.0. */
 async function asRoot(body: (run: (...argv: string[]) => Promise<SetupView>, files: { setupFile: string }) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "clp-guide-root-"));
   const getuid = process.getuid;
   Object.defineProperty(process, "getuid", { value: () => 0, configurable: true });
   const write = spyOn(stdio, "out").mockImplementation(() => {});
   try {
-    const options = { setupFile: join(dir, "setup.json"), checksFile: join(dir, "checks.json"), newsFile: join(dir, "news-seen.json"), sinceFile: join(dir, "news-since"), version: "2.2.0" };
+    const options = { setupFile: join(dir, "setup.json"), checksFile: join(dir, "checks.json"), newsFile: join(dir, "news-seen.json"), sinceFile: join(dir, "news-since"), version: "2.5.0" };
     writeFileSync(options.sinceFile, "2.1.3\n");
     await body(async (...argv) => {
       write.mockClear();
@@ -69,59 +69,59 @@ describe("when the pop-up is due", () => {
   test("a fresh install's is due until someone answers usage sharing, and then for nobody", () => {
     const open = { steps: [stepItem("login-jails")], actions: [actionItem("x")] };
     // Whatever an administrator closed before, such as in a release candidate or by opening Setup.
-    const closed = { release: "2.2.0", seen: [], closed: true as const };
-    expect(firstRunPending(fresh({ ...open, firstRun: closed }), "2.2.0")).toBe(true);
+    const closed = { release: "2.5.0", seen: [], closed: true as const };
+    expect(firstRunPending(fresh({ ...open, firstRun: closed }), "2.5.0")).toBe(true);
     expect([asksUsageSharing(fresh()), asksUsageSharing(fresh({ off: true })), asksUsageSharing(updated()), asksUsageSharing(view())]).toEqual([true, false, false, false]);
-    expect(firstRunPending(fresh(open), "2.2.0")).toBe(true);
-    expect(firstRunPending(fresh({ ...open, usageSharing: sharing(true) }), "2.2.0")).toBe(false);
-    expect(updateEntries(fresh(open), "2.2.0")).toEqual([]);
+    expect(firstRunPending(fresh(open), "2.5.0")).toBe(true);
+    expect(firstRunPending(fresh({ ...open, usageSharing: sharing(true) }), "2.5.0")).toBe(false);
+    expect(updateEntries(fresh(open), "2.5.0")).toEqual([]);
     // An rc's notices are on the line a fresh install already has.
-    expect(updateEntries(fresh(), "v2.2.0-rc.5")).toEqual([]);
+    expect(updateEntries(fresh(), "v2.5.0-rc.5")).toEqual([]);
   });
 
   test("an update is due while an enabled addon has notices, and then lists new addons that are off too", () => {
-    expect(firstRunPending(updated(), "2.2.0")).toBe(true);
-    expect(updateEntries(updated({ enabledAddons: ["git", "dns"] }), "2.2.0").map((entry) => [entry.name, entry.kind, entry.enabled]))
+    expect(firstRunPending(updated(), "2.5.0")).toBe(true);
+    expect(updateEntries(updated({ enabledAddons: ["git", "dns"] }), "2.5.0").map((entry) => [entry.name, entry.kind, entry.enabled]))
       .toEqual([["dns", "changed", true], ["git", "changed", true], ["redirects", "new", false]]);
     // An addon that is off and only changed is news on the Addons page alone.
-    expect(updateEntries(updated(), "2.2.0").map((entry) => entry.name)).toEqual(["dns", "redirects"]);
-    expect(firstRunPending(updated({ news: undefined }), "2.2.0")).toBe(false);
+    expect(updateEntries(updated(), "2.5.0").map((entry) => entry.name)).toEqual(["dns", "redirects"]);
+    expect(firstRunPending(updated({ news: undefined }), "2.5.0")).toBe(false);
     // An addon that is new and off opens nothing by itself.
     const added = updated({ enabledAddons: ["security-keys"] });
-    expect(firstRunPending(added, "2.2.0")).toBe(false);
-    expect(firstRunNeedsClosing(added, "2.2.0")).toBe(true);
-    expect(firstRunHasItems(added, "2.2.0")).toBe(false);
-    expect(firstRunHtml({ ...added, usageSharing: sharing(false) }, "2.2.0")).not.toInclude('data-guide-page="update"');
+    expect(firstRunPending(added, "2.5.0")).toBe(false);
+    expect(firstRunNeedsClosing(added, "2.5.0")).toBe(true);
+    expect(firstRunHasItems(added, "2.5.0")).toBe(false);
+    expect(firstRunHtml({ ...added, usageSharing: sharing(false) }, "2.5.0")).not.toInclude('data-guide-page="update"');
   });
 
   test("never while Setup is off", () => {
-    expect(firstRunPending(updated({ off: true, usageSharing: sharing(false) }), "2.2.0")).toBe(false);
+    expect(firstRunPending(updated({ off: true, usageSharing: sharing(false) }), "2.5.0")).toBe(false);
   });
 
   test("once dealt with, only a later release with a newer notice brings it back", () => {
-    const seen = updated({ firstRun: closeFirstRun(undefined, firstRunIds(updated(), "2.2.0"), "2.2.0") });
-    expect(seen.firstRun).toMatchObject({ release: "2.2.0", closed: true });
-    expect(firstRunPending(seen, "2.2.0")).toBe(false);
-    expect(firstRunPending(seen, "2.2.1")).toBe(false);
-    expect(firstRunPending({ ...seen, steps: [stepItem("c")], actions: [actionItem("x")] }, "2.2.1")).toBe(false);
+    const seen = updated({ firstRun: closeFirstRun(undefined, firstRunIds(updated(), "2.5.0"), "2.5.0") });
+    expect(seen.firstRun).toMatchObject({ release: "2.5.0", closed: true });
+    expect(firstRunPending(seen, "2.5.0")).toBe(false);
+    expect(firstRunPending(seen, "2.5.1")).toBe(false);
+    expect(firstRunPending({ ...seen, steps: [stepItem("c")], actions: [actionItem("x")] }, "2.5.1")).toBe(false);
     const newer = { ...seen, enabledAddons: ["dns", "git"] };
-    expect(firstRunPending(newer, "2.2.0")).toBe(false);
-    expect(firstRunPending(newer, "2.2.1")).toBe(true);
-    expect(updateEntries(newer, "2.2.1").map((entry) => entry.name)).toEqual(["git"]);
+    expect(firstRunPending(newer, "2.5.0")).toBe(false);
+    expect(firstRunPending(newer, "2.5.1")).toBe(true);
+    expect(updateEntries(newer, "2.5.1").map((entry) => entry.name)).toEqual(["git"]);
     // Dealt with is not read: it can still be shown again.
-    expect(updateEntries(seen, "2.2.0", true).map((entry) => entry.name)).toEqual(["dns", "redirects"]);
-    expect(firstRunHasItems(seen, "2.2.0")).toBe(true);
+    expect(updateEntries(seen, "2.5.0", true).map((entry) => entry.name)).toEqual(["dns", "redirects"]);
+    expect(firstRunHasItems(seen, "2.5.0")).toBe(true);
     // Disabling an addon across a later release close keeps its earlier seen keys.
-    const disabledClosed = closeFirstRun(seen.firstRun, ["redirects@2.2.0"], "2.2.1");
-    expect(disabledClosed.seen).toEqual(expect.arrayContaining(firstRunIds(updated(), "2.2.0")));
+    const disabledClosed = closeFirstRun(seen.firstRun, ["redirects@2.5.0"], "2.5.1");
+    expect(disabledClosed.seen).toEqual(expect.arrayContaining(firstRunIds(updated(), "2.5.0")));
     expect(firstRunPending(updated({ firstRun: disabledClosed }), "2.2.2")).toBe(false);
   });
 
   test("notices read on the Addons page are not news to anyone", () => {
-    const read = updated({}, "2.1.3", firstRunIds(updated(), "2.2.0"));
-    expect(firstRunPending(read, "2.2.0")).toBe(false);
-    expect(firstRunHasItems(read, "2.2.0")).toBe(false);
-    expect(firstRunHasItems(updated({ ...read, usageSharing: sharing(false) }, "2.1.3", read.news!.seen), "2.2.0")).toBe(false);
+    const read = updated({}, "2.1.3", firstRunIds(updated(), "2.5.0"));
+    expect(firstRunPending(read, "2.5.0")).toBe(false);
+    expect(firstRunHasItems(read, "2.5.0")).toBe(false);
+    expect(firstRunHasItems(updated({ ...read, usageSharing: sharing(false) }, "2.1.3", read.news!.seen), "2.5.0")).toBe(false);
   });
 
   test("the bar names an Action needed item, not a step of the same id", () => {
@@ -132,10 +132,10 @@ describe("when the pop-up is due", () => {
 
   test("a release with nothing due is closed, so what turns up later in it waits", () => {
     const quiet = view({ usageSharing: sharing(true), steps: [stepItem("login-jails", "done")] });
-    expect(firstRunNeedsClosing(quiet, "2.2.0")).toBe(true);
-    expect(firstRunNeedsClosing({ ...quiet, firstRun: { release: "2.2.0", seen: [], closed: true } }, "2.2.0")).toBe(false);
-    expect(firstRunNeedsClosing(updated(), "2.2.0")).toBe(false);
-    expect(firstRunNeedsClosing(fresh(), "2.2.0")).toBe(false);
+    expect(firstRunNeedsClosing(quiet, "2.5.0")).toBe(true);
+    expect(firstRunNeedsClosing({ ...quiet, firstRun: { release: "2.5.0", seen: [], closed: true } }, "2.5.0")).toBe(false);
+    expect(firstRunNeedsClosing(updated(), "2.5.0")).toBe(false);
+    expect(firstRunNeedsClosing(fresh(), "2.5.0")).toBe(false);
   });
 
   test("the record is the administrator's own, next to their skips", async () => {
@@ -143,18 +143,18 @@ describe("when the pop-up is due", () => {
     try {
       const file = join(dir, "setup.json");
       const source = { core: [{ id: "one", title: "One", href: "/one", check: () => ({ state: "todo" as const, reason: "r" }) }], addons: [] };
-      changeSetupPrefs("admin", { firstRun: "seen", ids: ["dns@2.2.0#1"], release: "2.2.0" }, file);
+      changeSetupPrefs("admin", { firstRun: "seen", ids: ["dns@2.5.0#1"], release: "2.5.0" }, file);
       changeSetupPrefs("admin", { skip: "one" }, file);
-      expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"], firstRun: { release: "2.2.0", seen: ["dns@2.2.0#1"], closed: true } });
-      expect((await setupView("admin", file, source)).firstRun).toEqual({ release: "2.2.0", seen: ["dns@2.2.0#1"], closed: true });
+      expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"], firstRun: { release: "2.5.0", seen: ["dns@2.5.0#1"], closed: true } });
+      expect((await setupView("admin", file, source)).firstRun).toEqual({ release: "2.5.0", seen: ["dns@2.5.0#1"], closed: true });
       expect((await setupView("ops", file, source)).firstRun).toBeUndefined();
       changeSetupPrefs("admin", { firstRun: "reset" }, file);
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
-      const stale = { release: "2.2.0", seen: ["one"], closed: true as const };
-      changeSetupPrefs("admin", { firstRun: "close", ids: [], release: "2.2.0", ifUnchanged: stale }, file);
+      const stale = { release: "2.5.0", seen: ["one"], closed: true as const };
+      changeSetupPrefs("admin", { firstRun: "close", ids: [], release: "2.5.0", ifUnchanged: stale }, file);
       expect(readSetupPrefs(file).admin).toEqual({ skipped: ["one"] });
-      changeSetupPrefs("admin", { firstRun: "close", ids: [], release: "2.2.0", ifUnchanged: null }, file);
-      expect(readSetupPrefs(file).admin?.firstRun).toEqual({ release: "2.2.0", seen: [], closed: true });
+      changeSetupPrefs("admin", { firstRun: "close", ids: [], release: "2.5.0", ifUnchanged: null }, file);
+      expect(readSetupPrefs(file).admin?.firstRun).toEqual({ release: "2.5.0", seen: [], closed: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -168,8 +168,8 @@ test("root answers with the release notices, and Got it keeps their keys for tha
     writeFileSync(checks, JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
     expect((await run("setup", "--user=ops")).news).toEqual({ since: "2.1.3", seen: [] });
     const after = await run("setup-pref", "--user=ops", "--first-run=seen");
-    expect(after.firstRun).toMatchObject({ release: "2.2.0", closed: true });
-    expect(after.firstRun!.seen).toContain("redirects@2.2.0");
+    expect(after.firstRun).toMatchObject({ release: "2.5.0", closed: true });
+    expect(after.firstRun!.seen).toContain("redirects@2.5.0");
     expect(after.news!.seen).toEqual([]);
     expect(Object.keys(JSON.parse(readFileSync(setupFile, "utf-8")) as object)).toEqual(["ops"]);
   });
@@ -234,7 +234,7 @@ test("root saves the pop-up's two answers together, and nothing of one it refuse
       // `true`: a prompt's answer, which keeps one another administrator gave first.
       expect(saved).toEqual([[true, true, ["mail", "secure"]], [true, true, ["mail", "secure"]]]);
       expect(after.guides).toEqual(["mail", "secure"]);
-      expect(after.firstRun).toMatchObject({ release: "2.2.0", closed: true });
+      expect(after.firstRun).toMatchObject({ release: "2.5.0", closed: true });
       expect((await run("setup", "--user=second")).guides).toBeUndefined();
 
       // No guide, and none stopped; a later update's summary says nothing of usage.
@@ -258,9 +258,9 @@ describe("what the pop-up shows", () => {
   const buttonsOf = (html: string, page: string) => [...footOf(html, page).matchAll(/<button class="([^"]*)"[^>]*?( disabled)?>([^<]*)</g)].map(([, cls, disabled, text]) => [text, cls, Boolean(disabled)]);
 
   test("a fresh install: usage sharing, then the guides, each left only by its own buttons", () => {
-    const html = firstRunHtml(fresh({ steps: [stepItem("login-jails")], actions: [actionItem("x")] }), "v2.2.0", "ops");
-    expect(html).toInclude('aria-labelledby="clp-guide-consent" data-release="v2.2.0" data-user="ops"');
-    expect(html).toInclude("CloudPanel Addons v2.2.0 is installed.");
+    const html = firstRunHtml(fresh({ steps: [stepItem("login-jails")], actions: [actionItem("x")] }), "v2.5.0", "ops");
+    expect(html).toInclude('aria-labelledby="clp-guide-consent" data-release="v2.5.0" data-user="ops"');
+    expect(html).toInclude("CloudPanel Addons v2.5.0 is installed.");
     expect([...html.matchAll(/data-guide-page="(\w+)"/g)].map((match) => match[1])).toEqual(["consent", "guides"]);
     // Two answers as easy as each other.
     expect(buttonsOf(html, "consent")).toEqual([["Don't share", "btn", false], ["Share usage", "btn", false]]);
@@ -271,11 +271,11 @@ describe("what the pop-up shows", () => {
     }
     for (const gone of ["guide-x", "Ask later", 'aria-label="Close"', "What&#x27;s new", "Fix x"]) expect(html).not.toInclude(gone);
     // Answered, by whoever it was, there is nothing to show.
-    expect(firstRunHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")] }), "2.2.0")).toBe("");
+    expect(firstRunHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")] }), "2.5.0")).toBe("");
   });
 
   test("the guides are Setup's six, none picked, and picking one changes nothing on the server", () => {
-    const guides = pageOf(firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.2.0"), "guides");
+    const guides = pageOf(firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.5.0"), "guides");
     expect(guides).toInclude(">What do you want to do?</h2>");
     expect(guides).toInclude("A guide only shows its steps: nothing on this server changes until you act on one.");
     expect([...guides.matchAll(/<input type="checkbox" data-guide-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(SETUP_GUIDES.map((guide) => guide.id));
@@ -287,15 +287,15 @@ describe("what the pop-up shows", () => {
   });
 
   test("a guide already started, or with nothing left to do, says so", () => {
-    const told = (over: Partial<SetupView>) => [...firstRunHtml(fresh(over), "2.2.0").matchAll(/id="clp-guide-pick-([\w-]+)-about">[^<]*<em>([^<]*)</g)].map((match) => [match[1], match[2]]);
+    const told = (over: Partial<SetupView>) => [...firstRunHtml(fresh(over), "2.5.0").matchAll(/id="clp-guide-pick-([\w-]+)-about">[^<]*<em>([^<]*)</g)].map((match) => [match[1], match[2]]);
     const steps = [stepItem("login-jails", "done"), stepItem("panel-hostname")];
     expect(told({ steps })).toEqual([["secure", "Nothing is left to do here."]]);
     expect(told({ steps, guides: ["domain"] })).toEqual([["secure", "Nothing is left to do here."], ["domain", "You already started this one."]]);
   });
 
   test("an update: what changed, new addons last, and Got it", () => {
-    const html = firstRunHtml(updated({ enabledAddons: ["dns", "git"] }), "2.2.0");
-    expect(html).toInclude(">What&#x27;s new in v2.2.0</h2>");
+    const html = firstRunHtml(updated({ enabledAddons: ["dns", "git"] }), "2.5.0");
+    expect(html).toInclude(">What&#x27;s new in v2.5.0</h2>");
     expect(html).not.toInclude("Step ");
     expect(html).not.toInclude('data-guide-page="consent"');
     const order = ["<strong>DNS</strong>", "<strong>Git Deploy</strong>", "<strong>Redirects</strong>"].map((title) => html.indexOf(title));
@@ -311,9 +311,9 @@ describe("what the pop-up shows", () => {
   });
 
   test("enabled addons that changed come before enabled new ones, then new ones that are off", () => {
-    const titles = (enabledAddons: string[]) => [...firstRunHtml(updated({ enabledAddons }), "2.2.0").matchAll(/guide-row-head"><strong>([^<]+)</g)].map((match) => match[1]);
+    const titles = (enabledAddons: string[]) => [...firstRunHtml(updated({ enabledAddons }), "2.5.0").matchAll(/guide-row-head"><strong>([^<]+)</g)].map((match) => match[1]);
     // The catalog lists Redirects before DNS, so only the kind can put DNS first.
-    expect(updateEntries(updated({ enabledAddons: ["dns", "redirects"] }), "2.2.0").map((entry) => entry.name)).toEqual(["redirects", "dns"]);
+    expect(updateEntries(updated({ enabledAddons: ["dns", "redirects"] }), "2.5.0").map((entry) => entry.name)).toEqual(["redirects", "dns"]);
     expect(titles(["dns", "redirects"])).toEqual(["DNS", "Redirects"]);
     expect(titles(["dns"])).toEqual(["DNS", "Redirects"]);
     const all = titles(Object.keys(ADDONS));
@@ -322,14 +322,14 @@ describe("what the pop-up shows", () => {
   });
 
   test("Open Setup only while Setup has something open", () => {
-    expect(firstRunHtml(updated({ guides: ["secure"], steps: [stepItem("login-jails", "done"), stepItem("updates", "skipped")] }), "2.2.0")).not.toInclude("Open Setup");
-    expect(firstRunHtml(updated({ steps: [stepItem("login-jails")] }), "2.2.0")).not.toInclude("Open Setup");
-    expect(footOf(firstRunHtml(updated({ guides: ["secure"], steps: [stepItem("login-jails")] }), "2.2.0"), "update")).toInclude('href="/addons/setup">Open Setup</a>');
-    expect(footOf(firstRunHtml(updated({ actions: [actionItem("x")] }), "2.2.0"), "update")).toInclude("Open Setup");
+    expect(firstRunHtml(updated({ guides: ["secure"], steps: [stepItem("login-jails", "done"), stepItem("updates", "skipped")] }), "2.5.0")).not.toInclude("Open Setup");
+    expect(firstRunHtml(updated({ steps: [stepItem("login-jails")] }), "2.5.0")).not.toInclude("Open Setup");
+    expect(footOf(firstRunHtml(updated({ guides: ["secure"], steps: [stepItem("login-jails")] }), "2.5.0"), "update")).toInclude('href="/addons/setup">Open Setup</a>');
+    expect(footOf(firstRunHtml(updated({ actions: [actionItem("x")] }), "2.5.0"), "update")).toInclude("Open Setup");
   });
 
   test("Action needed leads the summary, each opening Setup at it", () => {
-    const html = firstRunHtml(updated({ actions: ["a", "b", "c", "d"].map((id) => actionItem(id)) }), "2.2.0");
+    const html = firstRunHtml(updated({ actions: ["a", "b", "c", "d"].map((id) => actionItem(id)) }), "2.5.0");
     expect(html).toInclude('href="/addons/setup#action%3Aa"');
     expect(html.indexOf("Fix a")).toBeLessThan(html.indexOf("<strong>DNS</strong>"));
     expect(html).not.toInclude("Fix d");
@@ -337,10 +337,10 @@ describe("what the pop-up shows", () => {
   });
 
   test("usage sharing before an update's summary says a second step follows", () => {
-    const html = firstRunHtml(updated({ usageSharing: sharing(false), steps: [stepItem("login-jails")] }), "2.2.0");
+    const html = firstRunHtml(updated({ usageSharing: sharing(false), steps: [stepItem("login-jails")] }), "2.5.0");
     expect(html.indexOf('data-guide-page="consent"')).toBeLessThan(html.indexOf('data-guide-page="update"'));
     expect(pageOf(html, "consent")).toInclude("Step 1 of 2");
-    expect(pageOf(html, "consent")).toInclude("What&#x27;s new in v2.2.0 comes next.");
+    expect(pageOf(html, "consent")).toInclude("What&#x27;s new in v2.5.0 comes next.");
     expect(pageOf(html, "update")).toInclude("Step 2 of 2");
     expect(footOf(html, "consent")).not.toInclude("Open Setup");
     // Only the question must be answered; the summary closes as it always does, and has one line on the guides.
@@ -351,13 +351,13 @@ describe("what the pop-up shows", () => {
   });
 
   test("an update with nothing new to show offers the guides after usage sharing", () => {
-    const html = firstRunHtml(updated({ usageSharing: sharing(false), enabledAddons: [] }), "2.2.0");
+    const html = firstRunHtml(updated({ usageSharing: sharing(false), enabledAddons: [] }), "2.5.0");
     expect([...html.matchAll(/data-guide-page="(\w+)"/g)].map((match) => match[1])).toEqual(["consent", "guides"]);
   });
 
   test("a long list keeps the new addon and says how many more there are", () => {
-    const html = firstRunHtml(updated({ enabledAddons: Object.keys(ADDONS).filter((name) => name !== "redirects") }), "2.2.0");
-    const total = updateEntries(updated({ enabledAddons: Object.keys(ADDONS).filter((name) => name !== "redirects") }), "2.2.0").length;
+    const html = firstRunHtml(updated({ enabledAddons: Object.keys(ADDONS).filter((name) => name !== "redirects") }), "2.5.0");
+    const total = updateEntries(updated({ enabledAddons: Object.keys(ADDONS).filter((name) => name !== "redirects") }), "2.5.0").length;
     expect(total).toBeGreaterThan(6);
     expect(html).toInclude("<strong>Redirects</strong>");
     expect(html).toInclude(`And ${total - 6} more on the`);
@@ -365,10 +365,10 @@ describe("what the pop-up shows", () => {
 
   test("new disabled addons use spare slots up to six when few enabled addons changed", () => {
     const empty = updated({ enabledAddons: ["dns"] }, "0.0.0");
-    const entries = updateEntries(empty, "2.2.0");
+    const entries = updateEntries(empty, "2.5.0");
     expect(entries.length).toBeGreaterThan(2);
     expect(entries.length).toBeLessThanOrEqual(6);
-    const html = firstRunHtml(empty, "2.2.0");
+    const html = firstRunHtml(empty, "2.5.0");
     for (const entry of entries) expect(html).toInclude(`<strong>${entry.title}</strong>`);
     expect(html).not.toInclude("more on the");
   });
@@ -435,7 +435,7 @@ describe("the tiles the guides are picked from", () => {
   const focused = rule(".guide-pick:has(input:focus-visible)");
 
   test("a tile is one label around its checkbox and texts, with no strip beside it that does nothing", () => {
-    const html = firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.2.0");
+    const html = firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.5.0");
     const tiles = [...html.matchAll(/<label class="guide-pick">([\s\S]*?)<\/label>/g)].map((match) => [...match[1]!.matchAll(/<(\w+)/g)].map((tag) => tag[1]).filter((tag) => tag !== "em").join(" "));
     expect(tiles).toEqual(SETUP_GUIDES.map(() => "input strong small"));
     // Every other label of ours has a margin under it, which no click reaches.
@@ -541,23 +541,23 @@ describe("a link out of Setup", () => {
 
 test("Setup offers the pop-up again only while there is an update summary to show", () => {
   const again = "data-setup-guide-again";
-  expect(setupPanelHtml(updated(), "2.2.0")).toInclude(again);
-  expect(setupPanelHtml(updated({ usageSharing: sharing(false) }), "2.2.0")).toInclude(again);
-  expect(setupPanelHtml(fresh(), "2.2.0")).not.toInclude(again);
-  expect(setupPanelHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")], actions: [actionItem("x")] }), "2.2.0")).not.toInclude(again);
+  expect(setupPanelHtml(updated(), "2.5.0")).toInclude(again);
+  expect(setupPanelHtml(updated({ usageSharing: sharing(false) }), "2.5.0")).toInclude(again);
+  expect(setupPanelHtml(fresh(), "2.5.0")).not.toInclude(again);
+  expect(setupPanelHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")], actions: [actionItem("x")] }), "2.5.0")).not.toInclude(again);
 });
 
 describe("the badge on CloudPanel's Addons link", () => {
   test("stands for Action needed and the guides this administrator started, never for steps nobody asked about", () => {
     const steps = [stepItem("login-jails"), stepItem("updates", "todo", { addon: { name: "firewall", title: "Firewall", enabled: false } })];
     const none = { actions: 0, steps: 0, news: false };
-    expect(headerBadge(view({ enabledAddons: ["git"], steps }), "2.2.0")).toEqual(none);
-    expect(headerBadge(view({ enabledAddons: ["git"], steps, actions: [actionItem("x")] }), "2.2.0")).toEqual({ ...none, actions: 1 });
-    expect(headerBadge(view({ guides: ["secure"], steps }), "2.2.0")).toEqual({ ...none, steps: 2 });
-    expect(headerBadge(view({ guides: ["domain"], steps }), "2.2.0")).toEqual(none);
-    expect(headerBadge(view({ guides: ["secure"], steps, off: true }), "2.2.0")).toEqual(none);
-    expect(headerBadge(view({ guides: ["secure"], steps: [stepItem("login-jails", "done"), stepItem("updates", "skipped")] }), "2.2.0")).toEqual(none);
-    expect(headerBadge(view({ guides: ["gone-since"], steps }), "2.2.0")).toEqual(none);
+    expect(headerBadge(view({ enabledAddons: ["git"], steps }), "2.5.0")).toEqual(none);
+    expect(headerBadge(view({ enabledAddons: ["git"], steps, actions: [actionItem("x")] }), "2.5.0")).toEqual({ ...none, actions: 1 });
+    expect(headerBadge(view({ guides: ["secure"], steps }), "2.5.0")).toEqual({ ...none, steps: 2 });
+    expect(headerBadge(view({ guides: ["domain"], steps }), "2.5.0")).toEqual(none);
+    expect(headerBadge(view({ guides: ["secure"], steps, off: true }), "2.5.0")).toEqual(none);
+    expect(headerBadge(view({ guides: ["secure"], steps: [stepItem("login-jails", "done"), stepItem("updates", "skipped")] }), "2.5.0")).toEqual(none);
+    expect(headerBadge(view({ guides: ["gone-since"], steps }), "2.5.0")).toEqual(none);
   });
 
   test("counts the steps left as the guides' own progress does, and one that two guides list once", () => {
@@ -566,7 +566,7 @@ describe("the badge on CloudPanel's Addons link", () => {
       stepItem("panel-hostname"),
       stepItem("panel-gate", "blocked", { requires: ["panel-hostname"], blockedBy: [{ id: "panel-hostname", title: "CloudPanel's domain" }] }),
     ];
-    const left = (...guides: string[]) => headerBadge(view({ guides, steps, enabledAddons: ["dns", "firewall"], markedIds: ["sites-proxied"] }), "2.2.0").steps;
+    const left = (...guides: string[]) => headerBadge(view({ guides, steps, enabledAddons: ["dns", "firewall"], markedIds: ["sites-proxied"] }), "2.5.0").steps;
     expect(left("secure")).toBe(2);
     expect(left("domain")).toBe(2);
     // The Cloudflare guide lists forged visitor IPs too, beside a marked step and an open one.
@@ -576,14 +576,14 @@ describe("the badge on CloudPanel's Addons link", () => {
   });
 
   test("unread notices of enabled addons count until read on the Addons page, with Setup off too", () => {
-    expect(headerBadge(updated({ off: true }), "2.2.0")).toEqual({ actions: 0, steps: 0, news: true });
+    expect(headerBadge(updated({ off: true }), "2.5.0")).toEqual({ actions: 0, steps: 0, news: true });
     // DNS, Git and more changed and Redirects is new, but none of them is on.
-    expect(headerBadge(updated({ enabledAddons: ["security-keys"] }), "2.2.0").news).toBe(false);
-    expect(headerBadge(updated({ enabledAddons: ["security-keys", "redirects"] }), "2.2.0").news).toBe(true);
+    expect(headerBadge(updated({ enabledAddons: ["security-keys"] }), "2.5.0").news).toBe(false);
+    expect(headerBadge(updated({ enabledAddons: ["security-keys", "redirects"] }), "2.5.0").news).toBe(true);
     // Got it closes the pop-up for one administrator; the notices stay unread.
-    expect(headerBadge(updated({ firstRun: { release: "2.2.0", seen: firstRunIds(updated(), "2.2.0"), closed: true } }), "2.2.0").news).toBe(true);
-    const everything = Object.keys(ADDONS).flatMap((name) => addonNoticeKeys(name, "2.2.0", "2.1.3"));
-    expect(headerBadge(updated({}, "2.1.3", everything), "2.2.0").news).toBe(false);
+    expect(headerBadge(updated({ firstRun: { release: "2.5.0", seen: firstRunIds(updated(), "2.5.0"), closed: true } }), "2.5.0").news).toBe(true);
+    const everything = Object.keys(ADDONS).flatMap((name) => addonNoticeKeys(name, "2.5.0", "2.1.3"));
+    expect(headerBadge(updated({}, "2.1.3", everything), "2.5.0").news).toBe(false);
   });
 
   /** The loader on a CloudPanel page: a stand-in link, the tab's storage, and the server's answer. */
@@ -700,7 +700,7 @@ describe("the pop-up's own script", () => {
     const visited: string[] = [];
     const events: { changed: boolean }[] = [];
     const globals = {
-      window: { __clpGuide: { root, popup: firstRunHtml(shown, "2.2.0", "ops"), bar: "", arrived: false, id: "" }, dispatchEvent: (event: { detail: { changed: boolean } }) => { events.push(event.detail); return true; } },
+      window: { __clpGuide: { root, popup: firstRunHtml(shown, "2.5.0", "ops"), bar: "", arrived: false, id: "" }, dispatchEvent: (event: { detail: { changed: boolean } }) => { events.push(event.detail); return true; } },
       document: Object.assign(document, { cookie: "clp_addons_csrf=tok" }),
       location: { origin: "https://panel.example", pathname: "/addons/", hash: "", href: "https://panel.example/addons/", assign: (href: string) => { visited.push(href); } },
       CustomEvent: function (this: Record<string, unknown>, _type: string, init: { detail: unknown }) { this.detail = init.detail; },
@@ -739,7 +739,7 @@ describe("the pop-up's own script", () => {
     };
   }
   const first = (over: Partial<SetupView> = {}) => fresh({ steps: [stepItem("login-jails")], ...over });
-  const answers = { url: "/addons/api/setup", body: { firstRun: "seen", release: "2.2.0", user: "ops" } };
+  const answers = { url: "/addons/api/setup", body: { firstRun: "seen", release: "2.5.0", user: "ops" } };
 
   test("both steps are saved together, so leaving between them has answered neither", async () => {
     const ui = open(first());

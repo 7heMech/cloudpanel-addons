@@ -196,9 +196,9 @@ test("notices name the stable release they ship in, never an rc", () => {
 });
 
 test("a release's rcs are on its line", () => {
-  expect(releaseLine("2.2.0-rc.3")).toBe("2.2.0");
-  expect(releaseLine("v2.2.0")).toBe("2.2.0");
-  expect(releaseLine("2.2.0+build.1")).toBe("2.2.0");
+  expect(releaseLine("2.5.0-rc.3")).toBe("2.5.0");
+  expect(releaseLine("v2.5.0")).toBe("2.5.0");
+  expect(releaseLine("2.5.0+build.1")).toBe("2.5.0");
 });
 
 test("cli lazy dispatch tables match the addon catalog", async () => {

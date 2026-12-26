@@ -168,7 +168,7 @@ export interface AddonDefinition {
   docs?: string;
   /** systemd units this addon cannot work without, such as `["postfix"]` or `["docker"]`. Checked as root before enable. */
   requiresUnits?: string[];
-  /** Stable release the addon first ships in (such as `"2.2.0"`, never an rc). Marks the addon New from that release's first rc. */
+  /** Stable release the addon first ships in (such as `"2.5.0"`, never an rc). Marks the addon New from that release's first rc. */
   added?: string;
   /** Marks the addon Recommended on the Addons page while it is off. */
   recommended?: true;
@@ -339,7 +339,7 @@ export interface AddonSpec extends AddonDefinition {
 /** What the Addons page says is new about an addon until it is read. */
 export interface AddonNews {
   kind: "new" | "changed";
-  /** The notices the badge stands for, such as `dns@2.0.0` for New or `dns@2.2.0#1a2b3c4d` for one change; reading the badge reads them all. */
+  /** The notices the badge stands for, such as `dns@2.0.0` for New or `dns@2.5.0#1a2b3c4d` for one change; reading the badge reads them all. */
   keys: string[];
   /** What changed, newest first. */
   notes: string[];
