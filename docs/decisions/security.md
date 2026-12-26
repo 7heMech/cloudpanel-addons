@@ -329,7 +329,8 @@ client chooses a credential id, so a key pair registered under the id of one
 removed is a new passkey; Security Keys also refuses any id it has removed. A factor or an
 administrator first seen less than 24 hours ago does not count: long enough
 for the owner to see Setup's notice and act, short enough not to hold up a real
-new administrator for long. Install, update, repair, Setup and every step-up
+new administrator for long. CloudPanel's Account → Security page tells an
+administrator without 2FA about the wait, in one line under its button. Install, update, repair, Setup and every step-up
 check look, so a change is seen within fifteen minutes; a late first sighting
 only makes the wait longer. A `user.id` that changed, a demotion, a
 deactivation and a removed factor are forgotten, so they count as new if they
