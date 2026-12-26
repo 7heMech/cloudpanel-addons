@@ -1247,8 +1247,8 @@ describe("the promote pages", () => {
     expect(html).toContain("promote-src-password");
     expect(html).toContain("promote-dst-password");
     expect(html).toContain("Publish the live site once in its Instatic admin");
-    expect(html).toContain("<strong>All pages and media on live.example.test, including anything added since this clone.</strong>");
-    expect(html).toContain('data-warning="All pages and media on live.example.test are replaced, including anything added since this clone."');
+    expect(html).toContain("<strong>All content on live.example.test, including anything added since this clone.</strong>");
+    expect(html).toContain('data-warning="All content on live.example.test is replaced, including anything added since this clone."');
     expect(html).not.toContain("database");
     expect(html).toContain("Plugins and integration secrets added on staging. Add them to the live site too.");
     expect(html).toContain("passwords and authentication codes are used once");

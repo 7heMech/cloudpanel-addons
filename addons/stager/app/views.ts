@@ -209,7 +209,7 @@ export function siteStagingView(
     <div class="card split-card">
       <div>
         <h2>Promote to ${esc(cloneOf.source)}</h2>
-        <p class="hint">${blocked ? esc(blocked) : `Replaces the live site's ${cloneOf.result?.siteType === "reverse-proxy" ? "pages and media" : databaseOf(cloneOf.result) === "unlisted" ? "files, and any SQLite database in them" : "files"}.${last}`}</p>
+        <p class="hint">${blocked ? esc(blocked) : `Replaces the live site's ${cloneOf.result?.siteType === "reverse-proxy" ? "content" : databaseOf(cloneOf.result) === "unlisted" ? "files, and any SQLite database in them" : "files"}.${last}`}</p>
       </div>
       ${promoteButton}
     </div>`;
@@ -405,7 +405,7 @@ export function promoteView(job: JobView, error?: string, admin = true): string 
   const kept = `<span class="mono">wp-content/uploads</span>, <span class="mono">wp-config.php</span>`;
   const effects: [string, string][] = isInstatic
     ? [
-        ["Replaced", `<strong>All pages and media on ${esc(live)}, including anything added since this clone.</strong>`],
+        ["Replaced", `<strong>All content on ${esc(live)}, including anything added since this clone.</strong>`],
         ["Not changed", "Its users, plugins, secret key and integration secrets."],
         ["Not copied", "Plugins and integration secrets added on staging. Add them to the live site too."],
         ["Kept 14 days", "An export of the live site's current content."],
@@ -418,7 +418,7 @@ export function promoteView(job: JobView, error?: string, admin = true): string 
         ["Kept 14 days", `The replaced files${database === "none" ? "" : ", and a dump of the live database if CloudPanel lists one"}.`],
       ];
   const warning = isInstatic
-    ? `All pages and media on ${live} are replaced, including anything added since this clone.`
+    ? `All content on ${live} is replaced, including anything added since this clone.`
     : `The live site's files are replaced${database === "unlisted" ? ", with any SQLite database in them" : ""}.${database === "panel" ? " Its database is not changed." : ""}`;
 
   return `
