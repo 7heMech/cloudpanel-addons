@@ -916,7 +916,7 @@ describe("turning it on", () => {
     expect(hasPanelGate(panelVhost(b), HOST)).toBe(true);
     // Nginx asks for the certificate only once Cloudflare reports it deployed.
     const writes = b.cf.calls.map((call) => `${call.method} ${call.path}`);
-    expect(writes.filter((call) => call.startsWith("GET") && call.endsWith(`/hostnames/${HOST}`))).toHaveLength(3);
+    expect(writes.filter((call) => call.startsWith("GET") && call.endsWith(`/hostnames/${HOST}`))).toHaveLength(5);
     expect(writes.indexOf(`PUT /zones/${b.zoneId}/origin_tls_client_auth/hostnames`)).toBeLessThan(writes.findIndex((call) => call.startsWith("POST /accounts/")));
     expect(b.commands.map((command) => command.join(" "))).toEqual([
       "nginx -t", "systemctl reload nginx", `nginx -t -c ${join(b.dir, "panel", "nginx.conf")}`, "systemctl reload clp-nginx",
@@ -1141,6 +1141,34 @@ describe("keeping it and turning it off", () => {
     expect(view.checkedAt).not.toBeNull();
     writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
     expect((await panelGateView(b.options)).drift).toContain("Port 8443 answers more than loopback; the next repair puts the rule back.");
+  });
+
+  test("a second policy on the Access app is reported", async () => {
+    const b = box();
+    await turnOn(b);
+    const app = b.cf.accessApps.get(readGateState(b.options).appId!)!;
+    app.policies = [...app.policies as { id: string }[], { id: crypto.randomUUID() }];
+    await repairPanelGate(b.options);
+    expect(readGateState(b.options).drift).toEqual([expect.stringContaining("has another policy beside the one that lists the panel users")]);
+  });
+
+  test("an origin-pull certificate the hostname already has is never replaced", async () => {
+    const b = box();
+    const own = { hostname: HOST, cert_id: crypto.randomUUID(), enabled: true, status: "active", cert_status: "active", polls: 0 };
+    b.cf.originHosts.set(`${b.zoneId}:${HOST}`, own);
+    b.cf.originCerts.set(own.cert_id, { id: own.cert_id, zone: b.zoneId, certificate: "someone else's" } as never);
+    await expect(turnOn(b)).rejects.toThrow("already has an origin-pull certificate of its own in Cloudflare");
+    expect(b.cf.writes()).toEqual([]);
+    expect([...b.cf.originHosts.values()]).toEqual([own]);
+
+    // One of ours, from a gate whose state was lost, is.
+    const lost = box();
+    await turnOn(lost);
+    rmSync(lost.options.paths!.stateFile!);
+    lost.cf.calls.length = 0;
+    writeFileSync(join(lost.dir, "panel", "cloudpanel.conf"), PANEL);
+    writeFileSync(join(lost.dir, "sites", "custom-domain.conf"), CUSTOM_DOMAIN);
+    expect((await turnOn(lost)).reply).toMatchObject({ notice: expect.stringContaining("is on") });
   });
 
   test("the drift names a missing Access app and origin pulls that are off", async () => {
@@ -1509,7 +1537,7 @@ describe("review fixes", () => {
   test("waiting for the deployment asks again after a 5xx, and ends on the clock", async () => {
     const b = box();
     let polls = 0;
-    b.cf.failOn = (method, path) => method === "GET" && path.endsWith(`/hostnames/${HOST}`) && polls++ === 0;
+    b.cf.failOn = (method, path) => method === "GET" && path.endsWith(`/hostnames/${HOST}`) && polls++ === 2;
     expect((await turnOn(b)).reply).toMatchObject({ notice: expect.stringContaining("is on") });
 
     const slow = box();
@@ -1518,7 +1546,7 @@ describe("review fixes", () => {
     slow.options.now = () => clock;
     slow.options.sleep = async () => { clock += 60_000; };
     await expect(turnOn(slow)).rejects.toThrow("has not finished deploying");
-    expect(slow.cf.calls.filter((call) => call.path.endsWith(`/hostnames/${HOST}`) && call.method === "GET").length).toBeLessThanOrEqual(5);
+    expect(slow.cf.calls.filter((call) => call.path.endsWith(`/hostnames/${HOST}`) && call.method === "GET").length).toBeLessThanOrEqual(7);
   });
 
   test("the turn-off review names no hostname it does not know, and does not promise the deletions", async () => {

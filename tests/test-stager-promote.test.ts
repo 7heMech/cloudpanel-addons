@@ -492,6 +492,23 @@ test("uploads the live site first gets once the promote has looked for them are 
   }
 });
 
+test("an upload that reaches the new release before the live site's own are moved in is kept", () => {
+  const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
+  try {
+    withRunuser(root, () => {
+      const { ctx, read } = assembled(root);
+      // Nothing is there before the switch, so this stands for one made right after it.
+      mkdirSync(join(ctx.stageRoot, "wp-content/uploads"), { recursive: true });
+      writeFileSync(join(ctx.stageRoot, "wp-content/uploads/visitor.jpg"), "visitor");
+      switchOver(ctx, same(UPLOADS));
+      expect(read("wp-content/uploads/a.jpg")).toBe("a");
+      expect(read("wp-content/uploads/visitor.jpg")).toBe("visitor");
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a promote is on record as switching before the live root is moved, and repair settles one that never was", () => {
   const root = mkdtempSync(join(tmpdir(), "clp-stager-promote-"));
   try {

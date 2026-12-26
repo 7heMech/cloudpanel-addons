@@ -46,6 +46,8 @@ function hostExpression(hosts: string[]): string {
 }
 
 export function wantedRedirectRule(redirect: Redirect, hosts: string[]): RuleWrite {
+  // Cloudflare's own switch would replace the target's query with the visitor's.
+  const both = !redirect.keepPath && redirect.keepQuery && redirect.target.includes("?");
   return {
     ref: redirectRef(redirect.source),
     action: "redirect",
@@ -55,8 +57,9 @@ export function wantedRedirectRule(redirect: Redirect, hosts: string[]): RuleWri
     action_parameters: {
       from_value: {
         status_code: redirect.status,
-        target_url: redirect.keepPath ? { expression: `concat("${redirect.target}", http.request.uri.path)` } : { value: redirect.target },
-        preserve_query_string: redirect.keepQuery,
+        target_url: redirect.keepPath ? { expression: `concat("${redirect.target}", http.request.uri.path)` }
+          : both ? { expression: `concat("${redirect.target}&", http.request.uri.query)` } : { value: redirect.target },
+        preserve_query_string: redirect.keepQuery && !both,
       },
     },
   };
@@ -254,15 +257,20 @@ export function redirectAction(rule: Pick<CfRule, "action" | "action_parameters"
   if (!status) return null;
   const keepQuery = from.preserve_query_string === true;
   if (typeof url.value === "string") return { target: url.value, status, keepPath: false, keepQuery };
-  const concat = typeof url.expression === "string" && /^concat\("([^"\\]+)", ?http\.request\.uri\.path\)$/.exec(normalised(url.expression));
+  const expression = typeof url.expression === "string" ? normalised(url.expression) : "";
+  const both = keepQuery ? null : /^concat\("([^"\\]+\?[^"\\]*)&", ?http\.request\.uri\.query\)$/.exec(expression);
+  if (both) return { target: both[1]!, status, keepPath: false, keepQuery: true };
+  const concat = /^concat\("([^"\\]+)", ?http\.request\.uri\.path\)$/.exec(expression);
   return concat ? { target: concat[1]!, status, keepPath: true, keepQuery } : null;
 }
 
 function sameRule(current: CfRule, wanted: RuleWrite): boolean {
   const action = redirectAction(current);
   const want = redirectAction(wanted)!;
+  const byCloudflare = (rule: Pick<CfRule, "action_parameters">) =>
+    (rule.action_parameters as { from_value?: { preserve_query_string?: unknown } } | undefined)?.from_value?.preserve_query_string === true;
   return current.enabled && normalised(current.expression) === wanted.expression
-    && action !== null && JSON.stringify(action) === JSON.stringify(want);
+    && action !== null && JSON.stringify(action) === JSON.stringify(want) && byCloudflare(current) === byCloudflare(wanted);
 }
 
 export type RedirectRuleState =

@@ -37,7 +37,9 @@ zone:
    churn. With keep path on, the target uses
    `concat("<target>", http.request.uri.path)`, so a target that keeps the path
    cannot contain a query string and drops a trailing slash. With keep path off,
-   the target is a static URL.
+   the target is a static URL, except that one with a query of its own that also
+   keeps the visitor's uses `concat("<target>&", http.request.uri.query)`:
+   Cloudflare's own `preserve_query_string` would replace the target's query.
 2. Proxied `AAAA 100::` placeholder records at each host the redirect answers
    for (`source` and `www.<source>` when `source` is the zone apex, or `source`
    alone for a subdomain).

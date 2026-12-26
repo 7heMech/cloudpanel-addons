@@ -20,7 +20,7 @@ import { readEdgeSources } from "../lib/redirect-domains";
 import { upgradeSavedPolicy } from "../addons/dns/model";
 import { parsePolicy, parseRedirect, type Redirect } from "../addons/redirects/model";
 import {
-  foundRedirect, isOurRedirectRef, legacyDnsRedirectRef, patternMatchesHost, redirectRef, redirectRuleState, wholeHostHosts,
+  foundRedirect, isOurRedirectRef, legacyDnsRedirectRef, patternMatchesHost, redirectAction, redirectRef, redirectRuleState, wholeHostHosts,
 } from "../addons/redirects/rules";
 import { permissionActions } from "../addons/redirects/setup";
 import {
@@ -513,6 +513,41 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
     await env.automatic();
     const review = await env.act("save-redirect", found("both.example", "https://example.com"));
     expect(review.review!.sites[0]!.zone!.connectionId).toBe(full.id);
+  });
+
+  test("the import reads a zone through a second connection when the first may not read its rules", async () => {
+    const env = setup();
+    const allZones = { "com.cloudflare.api.account.zone.*": "*" };
+    env.cf.token(TOKEN_TWO, { owner: "user", accounts: [env.account], zoneEdit: true, id: hexId(), policies: [policy(["DNS Write", "Single Redirect Write", "API Tokens Read"], allZones)] });
+    seededZone(env.cf, env.account, "both.example", "https://example.com");
+    await env.act("save-connection", { token: TOKEN, label: "A first" });
+    await env.act("save-connection", { token: TOKEN_TWO, label: "B second" });
+    env.cf.failOn = (method, path) => method === "GET" && path.endsWith("/http_request_dynamic_redirect/entrypoint");
+    const reply = await env.act("find-redirects");
+    expect(env.cf.failOn).toBeNull();
+    expect(reply.found).toMatchObject({ redirects: [{ source: "both.example" }], notes: [] });
+  });
+
+  test("a target's own query goes along with the visitor's, and a rule that would drop it is rewritten", async () => {
+    const env = setup();
+    env.cf.zone("shop-old.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    const target = "https://shop.example/?ref=old";
+    await env.confirmed(await env.act("save-redirect", found("shop-old.example", target, false)));
+    const wanted = { from_value: { status_code: 301, target_url: { expression: `concat("${target}&", http.request.uri.query)` }, preserve_query_string: false } };
+    const rule = () => env.redirectRules("shop-old.example")[0]!;
+    expect(rule().action_parameters).toEqual(wanted);
+    expect(redirectAction(rule() as never)).toEqual({ target, status: 301, keepPath: false, keepQuery: true });
+
+    const writes = env.cf.writes().length;
+    await env.act("check");
+    expect(env.cf.writes().length).toBe(writes);
+
+    // As every version before this wrote it.
+    rule().action_parameters = { from_value: { status_code: 301, target_url: { value: target }, preserve_query_string: true } };
+    await env.act("check");
+    expect(rule().action_parameters).toEqual(wanted);
   });
 
   test("blocks a redirect whose hosts include an existing CloudPanel site or another redirect's hosts", async () => {
