@@ -47,7 +47,7 @@ describe("counted actions", () => {
 
 describe("opting in and out", () => {
   test("the payload shown before an answer names the ID in a few words", () => {
-    expect(usageSharingStatus(["dns"], paths, "2.5.4", "2.2.0", "x64").payload.usage?.id).toBe("a random ID");
+    expect(usageSharingStatus(["dns"], paths, "2.5.4", "2.5.0", "x64").payload.usage?.id).toBe("a random ID");
   });
 
   test("starts unanswered; yes makes a random ID in a 0600 file; no drops it", () => {
@@ -133,16 +133,16 @@ describe("settling a send", () => {
 
 describe("status and manager route", () => {
   test("shows the daily check's body, with a placeholder ID until sharing is on", () => {
-    const off = usageSharingStatus(["dns"], paths, "2.5.4", "2.2.0", "x64");
+    const off = usageSharingStatus(["dns"], paths, "2.5.4", "2.5.0", "x64");
     expect(off.payload).toEqual({
-      version: "2.2.0", channel: "stable", arch: "x64",
+      version: "2.5.0", channel: "stable", arch: "x64",
       usage: { id: ID_PLACEHOLDER, cloudpanel: "2.5.4", addons: ["dns"], activity: {} },
     });
     expect(formatUsageSharingStatus(["dns"], paths)).toContain("Usage sharing: off (not answered yet)");
 
     const { id } = saveUsageSharing(true, paths);
-    const on = usageSharingStatus(["dns"], paths, null, "2.2.0-rc.3", "arm64");
-    expect(on).toMatchObject({ answered: true, enabled: true, payload: { version: "2.2.0-rc.3", channel: "prerelease", arch: "arm64", usage: { id, cloudpanel: null } } });
+    const on = usageSharingStatus(["dns"], paths, null, "2.5.0-rc.3", "arm64");
+    expect(on).toMatchObject({ answered: true, enabled: true, payload: { version: "2.5.0-rc.3", channel: "prerelease", arch: "arm64", usage: { id, cloudpanel: null } } });
     const text = formatUsageSharingStatus(["dns"], paths);
     expect(text).toContain("Usage sharing: on");
     expect(text).toContain(id!);
