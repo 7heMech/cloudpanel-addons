@@ -939,7 +939,7 @@ test("checks still running when the cache is cleared do not bring the old answer
 
     // Nor does a write that lands just after the clear: it names the generation it began in.
     clearSetupChecksCache(file);
-    writeFileSync(file, JSON.stringify({ v: 3, gen: 1, at: Date.now(), ...answer("late") }));
+    writeFileSync(file, JSON.stringify({ v: 4, gen: 1, at: Date.now(), ...answer("late") }));
     expect((await cachedChecks(async () => answer("fresh"), { file })).enabledAddons).toEqual(["fresh"]);
 
     clearSetupChecksCache(file);
