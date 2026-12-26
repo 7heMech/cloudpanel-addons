@@ -165,7 +165,7 @@ test("root answers with the release notices, and Got it keeps their keys for tha
   await asRoot(async (run, { setupFile }) => {
     // The one enabled addon; root reads what it checks once a minute.
     const checks = join(setupFile, "../checks.json");
-    writeFileSync(checks, JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
+    writeFileSync(checks, JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
     expect((await run("setup", "--user=ops")).news).toEqual({ since: "2.1.3", seen: [] });
     const after = await run("setup-pref", "--user=ops", "--first-run=seen");
     expect(after.firstRun).toMatchObject({ release: "2.5.0", closed: true });
@@ -180,7 +180,7 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
     const pref = (user: string, change: string) => run("setup-pref", `--user=${user}`, change);
     const marks = ["sites-cloudflare-only", "sites-proxied"];
     // Marks count only while DNS and Firewall are on; root reads what it checks once a minute.
-    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("real-ip")], enabledAddons: ["dns", "firewall"] }));
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("real-ip")], enabledAddons: ["dns", "firewall"] }));
     expect((await pref("ops", "--start=cloudflare")).guides).toEqual(["cloudflare"]);
     expect((await run("setup", "--user=second")).guides).toBeUndefined();
     for (const id of ["dns-connection", "real-ip"]) await pref("ops", `--skip=${id}`);
@@ -209,7 +209,7 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
 
 test("root saves the pop-up's two answers together, and nothing of one it refuses", async () => {
   await asRoot(async (run, { setupFile }) => {
-    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 3, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
     const saved: unknown[] = [];
     let broken = false;
     const share = spyOn(usageShare, "saveUsageSharing").mockImplementation(((...args: unknown[]) => {
@@ -685,6 +685,46 @@ describe("the badge on CloudPanel's Addons link", () => {
     expect(afterBack).toEqual({ badge: null, title: "Addons", label: null });
     expect(JSON.parse(page.storage["clp-addons-badge"]!)).toEqual({ actions: 0, steps: 0, news: false, user: "ops" });
   });
+});
+
+test("CloudPanel's pinned footer is hidden from the first paint while the bar back to Setup is there, and returns without it", async () => {
+  const head: Record<string, unknown>[] = [];
+  const document = {
+    body: { style: {} as Record<string, string> }, head: { appendChild: (child: Record<string, unknown>) => head.push(child) },
+    querySelector: () => null, getElementById: (id: string) => head.find((child) => child.id === id) ?? null,
+    createElement: () => { const made: Record<string, unknown> = { remove: () => { head.splice(head.indexOf(made), 1); } }; return made; },
+  };
+  const run = (saved: string | null, reply: unknown = { ok: true }) => new Function("window", "document", "sessionStorage", "location", "history", "Element", "fetch", `${SETUP_GUIDE_LOADER}; return clpGuide;`)(
+    { addEventListener() {} }, document, { getItem: (key: string) => key === "clp-setup-return" ? saved : null, setItem() {}, removeItem() {} },
+    { href: "https://panel.example/security", pathname: "/security" }, {}, { prototype: { attachShadow() {} } }, async () => ({ ok: true, json: async () => reply }),
+  ) as { start(): Promise<unknown> };
+  run(null);
+  expect(head).toEqual([]);
+  // No bar comes back, as when the step has gone.
+  const guide = run(JSON.stringify({ id: "passkeys", path: "/security" }));
+  expect(head).toMatchObject([{ id: "clp-setup-bar-style", textContent: ".footer.fixed-bottom { display: none; }" }]);
+  await guide.start();
+  expect(head).toEqual([]);
+  expect(SETUP_GUIDE_SCRIPT).toInclude("getElementById('clp-setup-bar-style')");
+});
+
+test("the bar back to Setup follows to CloudPanel's pages below the one a step opened, and nowhere else", async () => {
+  const asks = async (path: string, pathname: string) => {
+    const asked: string[] = [];
+    const guide = new Function("window", "document", "sessionStorage", "location", "history", "Element", "fetch", `${SETUP_GUIDE_LOADER}; return clpGuide;`)(
+      { addEventListener() {} }, { body: { style: {} }, head: { appendChild() {} }, querySelector: () => null, getElementById: () => null, createElement: () => ({}) },
+      { getItem: (key: string) => key === "clp-setup-return" ? JSON.stringify({ id: "step", path }) : null, setItem() {}, removeItem() {} },
+      { href: `https://panel.example${pathname}`, pathname }, {}, { prototype: { attachShadow() {} } },
+      async (url: string) => { asked.push(url); return { ok: true, json: async () => ({ ok: true }) }; },
+    ) as { start(): Promise<unknown> };
+    await guide.start();
+    return asked[0]!.includes("bar=step");
+  };
+  for (const page of ["/admin/remote-backup", "/admin/remote-backup/new/custom-rclone", "/admin/remote-backup/edit/dropbox"]) expect(await asks("/admin/remote-backup", page)).toBe(true);
+  expect(await asks("/security", "/security/enable/mfa")).toBe(true);
+  for (const page of ["/admin/settings", "/admin", "/admin/remote-backups", "/addons/"]) expect(await asks("/admin/remote-backup", page)).toBe(false);
+  // Every addon is below the Addons page, which is not a step's own page.
+  expect([await asks("/addons/", "/addons/"), await asks("/addons/", "/addons/dns/")]).toEqual([true, false]);
 });
 
 describe("the pop-up's own script", () => {
