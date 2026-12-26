@@ -197,7 +197,7 @@ describe("version awareness", () => {
 
   test("an out-of-date instance is badged, counted and offered Update", () => {
     const html = dashboardView([instance("0.0.17")], live("0.0.18"));
-    expect(html).toInclude("0.0.18 available");
+    expect(html).toInclude('update available: </span><span class="badge tone-warn">0.0.18</span>');
     expect(html).toInclude("1 update available");
     expect(html).toInclude("askUpdate(");
   });
@@ -221,7 +221,7 @@ describe("version awareness", () => {
   // may long since have been superseded.
   test("the offline fallback never claims an update", () => {
     const html = dashboardView([instance("0.0.17")], { tags: ["0.0.18"], source: "fallback", latest: null });
-    expect(html).not.toInclude("0.0.18 available");
+    expect(html).not.toInclude("update available: ");
     expect(html).toInclude("Can't reach ghcr.io");
     expect(html).toInclude('<button class="btn" disabled title="Can\'t reach ghcr.io">Update</button>');
     expect(html).not.toInclude("(latest)");
@@ -259,7 +259,7 @@ describe("version awareness", () => {
     expect(dashboardView([], live("0.0.18"), [job("broken.example.com", "failed")])).toInclude(">Creation failed<");
   });
 
-  test("puts Log beside the badge and the step or reason below it, in short words", () => {
+  test("puts the step or reason and its log on the badge's line, in short words", () => {
     const job = (domain: string, over: Partial<InstaticJobView>): InstaticJobView => ({
       id: `job-${domain}`, domain, port: 39_010, tag: "0.0.19", tls: true, state: "running",
       step: "", createdAt: "2026-07-24T10:00:00Z", ...over,
@@ -271,10 +271,10 @@ describe("version awareness", () => {
       job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
       job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
     ]);
-    expect(html).toMatch(/>Creating<\/span> <a href="[^"]+job-new\.example\.com">Log<\/a><div class="hint state-reason">downloading 0\.0\.19<\/div>/);
+    expect(html).toMatch(/>Creating<\/span> <span class="hint">downloading 0\.0\.19<\/span> <a class="state-log" href="[^"]+job-new\.example\.com">Log<\/a>/);
     expect(html).toInclude(">starting the site<");
-    expect(html).toMatch(/>Creation failed<\/span> <a [^>]+>Log<\/a><div class="hint state-reason">health check failed<\/div>/);
-    expect(html).toMatch(/jobs\/s">Snapshot log<\/a> <a href="[^"]+jobs\/u">Update log<\/a><div class="hint tone-bad">Snapshot failed</);
+    expect(html).toMatch(/>Creation failed<\/span> <span class="hint">health check failed<\/span> <a [^>]+>Log<\/a>/);
+    expect(html).toMatch(/<span class="hint tone-bad">Snapshot failed<\/span> <span class="hint tone-bad">Update to 0\.0\.19 failed<\/span> <a [^>]+jobs\/s">Snapshot log<\/a> <a [^>]+jobs\/u">Update log</);
   });
 });
 

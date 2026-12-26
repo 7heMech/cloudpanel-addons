@@ -2,9 +2,9 @@
 @import "../../../lib/assets/fleet-row-selection.css";
 
 .instatic-table td[data-label] > :is(.badge, a):has(+ :is(.badge, a)) { margin-right: 4px; }
-.instatic-table td[data-label] > a { font-size: 14px; }
+.instatic-table .state-log { font-size: 14px; color: var(--primary); }
+.instatic-table td[data-label] > span.hint { display: inline; margin: 0 4px 0 2px; }
 .state-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.state-reason:empty { display: none; }
 .instatic-table .hint.tone-bad { color: var(--bad); }
 .btn-update { border-color: var(--warn); color: var(--warn); }
 .instatic-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
@@ -13,6 +13,11 @@
 .sites-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 @media (max-width: 940px) {
   .instatic-table td.site-cell { flex-basis: 100%; }
+  /* Two columns leave no room beside the badge, so the log stands there and the reason below. */
+  .instatic-table td[data-label="State"] { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; }
+  .instatic-table td[data-label="State"]::before, .instatic-table td[data-label="State"] > .hint { flex: 1 0 100%; }
+  .instatic-table td[data-label="State"] > span.hint { order: 1; margin: 4px 0 0; }
+  .instatic-table td[data-label="State"] > div.hint { order: 2; }
   .instatic-row-actions { display: none; }
   .instatic-phone-actions { display: flex; }
   .instatic-phone-actions .btn { flex: 1 1 auto; }
