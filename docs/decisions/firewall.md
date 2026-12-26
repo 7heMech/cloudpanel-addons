@@ -36,12 +36,14 @@ card, omitted when the provider is absent and unconfigured. Port 8443 follows
 Panel access, so that card links to the other tab. Links to
 `#panel-gate-card`, `#hetzner-card` and `#netcup-card` open the tab that holds
 them. What an unavailable Panel access level needs is plain text with its
-button; amber is for something wrong with the level in force. Unconnected Cloudflare edge shows
-a focused first-run connect card. Bulk selection confirms changed-site counts
-and warns when enabling on unproxied sites, while per-site switches apply
-immediately. A site change repaints only the Cloudflare-only card, without
-asking Cloudflare or the providers again. Controls stay disabled until a fresh
-server repaint returns; failed repaints report completion as possibly stale.
+button; amber is for something wrong with the level in force. Unconnected
+Cloudflare edge shows a focused first-run connect card. Its zone list puts
+conflicts and zones to review first, then errors, pending and in sync, each by
+name. Bulk selection confirms changed-site counts and warns when enabling on
+unproxied sites, while per-site switches apply immediately. A site change
+repaints only the Cloudflare-only card, without asking Cloudflare or the
+providers again. Controls stay disabled until a fresh server repaint returns;
+failed repaints report completion as possibly stale.
 
 ## New-site policy
 

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
   MAX_VERIFICATION_TXT_RECORDS, isSafeVerificationTxtRecord, parseVerificationTxtInput,
 } from "../addons/dns/verification-txt";
+import { siteView } from "../addons/dns/app/site-view";
 import { executeDnsAction, sslLockPath, type DnsReply, type SiteDnsDetail } from "../addons/dns/action";
 import { withFileLock } from "../lib/file-lock";
 import { writeAccessPolicy } from "../lib/delegated-access";
@@ -1064,4 +1065,29 @@ describe("delegated DNS review regressions", () => {
       expect({ handler, caught: /catch \(err\) \{\s*notify\(\(err && err\.message\)/.test(body) }).toEqual({ handler, caught: true });
     }
   });
+});
+
+test("the site tab names a problem once and offers TXT changes only to who can make them", () => {
+  const problem = "shop.example.com is delegated to other nameservers";
+  const detail: SiteDnsDetail = {
+    domain: "shop.example.com", siteType: "php", httpRole: "Web", mailRole: null, managed: true, automatic: true, connected: true,
+    zone: { name: "example.com", status: "active", nameServers: [], provider: "Cloudflare" },
+    status: { label: "Needs attention", tone: "bad", hint: problem }, ready: false, readyReason: problem,
+    wildcard: null, wildcardBlocked: null, records: [],
+    verificationTxt: [{ id: "t1", name: "shop.example.com", content: "token", ttl: 300 }],
+    ssl: { installed: true, state: "", canRetry: false, certificateNames: [] }, problems: [problem], checkedAt: null, liveRead: true,
+  };
+  const writer = siteView(detail, { canWrite: true });
+  expect(writer.split(problem)).toHaveLength(2);
+  expect(writer).toContain("dnsSiteDeleteTxt(");
+  expect(writer).toContain("dnsSiteAddTxt(");
+  const askNote = "TXT records cannot be changed here until an administrator turns on Automatic";
+  for (const [html, note] of [
+    [siteView({ ...detail, automatic: false }, { canWrite: true }), true],
+    [siteView(detail, { canWrite: false }), false],
+  ] as const) {
+    expect(html).not.toContain(">Actions</th>");
+    expect(html).not.toContain("dnsSiteAddTxt(");
+    expect(html.includes(askNote)).toBe(note);
+  }
 });

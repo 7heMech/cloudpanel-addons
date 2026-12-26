@@ -1,3 +1,6 @@
+.card-header p.hint {
+  margin: 5px 0 0;
+}
 .dns-site-meta {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -41,7 +44,12 @@
   grid-template-columns: minmax(180px, 1fr) minmax(240px, 2fr) auto;
   gap: 10px;
   align-items: end;
-  padding: 16px;
+  padding: 25px 32px;
+  border-top: 1px solid var(--border);
+}
+p.dns-site-note {
+  margin: 0;
+  padding: 16px 32px;
   border-top: 1px solid var(--border);
 }
 .dns-site-txt-form .form-field {
@@ -57,7 +65,11 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .dns-site-txt-form {
+    padding: 20px;
     grid-template-columns: 1fr;
+  }
+  p.dns-site-note {
+    padding: 16px 20px;
   }
 }
 @media (max-width: 560px) {

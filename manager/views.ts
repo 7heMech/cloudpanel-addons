@@ -3,7 +3,7 @@
 import { ADDONS, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, SETUP_PATH, renderLayout } from "../lib/app-ui";
+import { JOB_WATCH_JS, SETUP_PATH, jobStateLabel, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
@@ -44,8 +44,8 @@ function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, n
   const toggle = !enabled
     ? `<button class="btn" type="button"${asks} onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
     : lock !== "unlocked"
-      ? `<button class="btn addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
-      : `<button class="btn" type="button" data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
+      ? `<button class="btn addon-quiet addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
+      : `<button class="btn addon-quiet" type="button" data-disable="${esc(JSON.stringify(disableLines(spec)))}" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
   const actions = enabled && href
     ? `<a class="btn" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
       ${toggle}`
@@ -77,7 +77,7 @@ function managerJobStatus(job: ManagerJobView): string {
   return `<div class="manager-job-status" data-manager-job-status aria-live="polite">
   <div class="job-summary">
     <strong id="job-title">${esc(describeJob(job))}</strong>
-    <span class="badge state-${esc(job.state)}" id="job-state">${esc(job.state)}</span>
+    <span class="badge state-${esc(job.state)}" id="job-state">${esc(jobStateLabel(job.state))}</span>
   </div>
   <p class="step" id="job-step">${esc(job.step)}</p>
   ${JOB_LOG_DETAILS}

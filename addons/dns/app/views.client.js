@@ -378,11 +378,10 @@ function dnsShowSite(domain) {
       ' in <a href="' + DNS_REDIRECTS + '">Redirects</a>. DNS still keeps this domain\'s records to its roles below.</div>';
   }
   html += '<h3 class="dns-section">' + (site.type === 'domain' ? 'Domain' : 'Site') + '</h3><dl class="dns-facts">';
-  const httpDesc = httpProfile ? 'Site · ' + escHtml(httpProfile.name) : 'DNS-only (no web records)';
+  const httpDesc = httpProfile ? escHtml(httpProfile.name) : 'DNS-only (no web records)';
   const mailDesc = mailProfile ? escHtml(mailProfile.name) + (site.mailcowMissing ? ' <span class="badge tone-warn">Mailcow unlinked</span>' : '') : 'None';
   html += '<dt>HTTP role</dt><dd>' + httpDesc + '</dd>' +
-    '<dt>Mail role</dt><dd>' + mailDesc + '</dd>' +
-    '<dt>Sync mode</dt><dd>' + (dnsState.automatic ? 'Automatic' : 'Ask first') + '</dd>';
+    '<dt>Mail role</dt><dd>' + mailDesc + '</dd>';
   if (plan && plan.zone) {
     const providerLabel = plan.zone.provider === 'powerdns' ? 'PowerDNS' : 'Cloudflare';
     html += '<dt>Zone</dt><dd>' + escHtml(plan.zone.name) + ' · ' + escHtml(plan.zone.status) + '</dd>' +
