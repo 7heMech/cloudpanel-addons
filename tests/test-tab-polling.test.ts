@@ -138,7 +138,7 @@ describe("following a job without a stream", () => {
     expect(signedOut.reloads).toEqual(["reload"]);
   });
 
-  test("after the restart cut the stream, the job is asked for twice a second", async () => {
+  test("after the restart cut the stream, the job is asked for quickly at first, then every two seconds", async () => {
     const watch = `function (id, done) {
       EventSource = function () { const es = this; es.addEventListener = function () {}; es.close = function () {}; setTimeout(function () { es.onerror(); }, 0); };
       watchJob(id, null, done);
@@ -147,9 +147,15 @@ describe("following a job without a stream", () => {
     const jobs = page(JOB_WATCH_JS, watch, () => ({ body: { ok: true, data: { job: { state }, log: "" } } }));
     const done: unknown[] = [];
     jobs.api("a", (job: unknown) => { done.push(job); });
-    await jobs.pass(900);
+    const polls = () => jobs.asked.filter(({ path }) => path.includes("/api/jobs/")).length;
+    await jobs.pass(1000);
+    expect(polls()).toBeGreaterThanOrEqual(4);
+    await jobs.pass(9000);
+    const before = polls();
+    await jobs.pass(20_000);
+    expect(polls() - before).toBeLessThanOrEqual(10);
     state = "done";
-    await jobs.pass(500);
+    await jobs.pass(2000);
     expect(done).toEqual([{ state: "done" }]);
   });
 

@@ -286,7 +286,7 @@ stay whole. When GitHub cannot answer, they use the clp.7he.dev Worker's copy
 at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
 `lib/paths.ts`): when it is unreachable, as from an IPv6-only server since
 GitHub has no IPv6, or answers `403`, `429` or `5xx`. An update also gives up on a
-GitHub that has not begun to answer after five seconds. A `404` is an answer and
+GitHub whose API has not answered, or whose download has not begun, after five seconds. A `404` is an answer and
 is not retried.
 
 - `install.sh` falls back when the checksum or binary download cannot be
@@ -450,7 +450,7 @@ its manifest. The outgoing process outlives the one it hands off to, so it is
 what restores both, restarts the services and names the version the box is left
 running when the replacement fails part-way, the handoff exits non-zero, or the
 manager unit does not come back. The new binary exits non-zero unless the manager
-is active once it answers on its socket: systemd calls it active before its first
+answers on its socket within 30 seconds: systemd calls it active before its first
 line has run. The kept-aside binary is checked for being a
 root-owned, non-group-writable executable at the moment it is restored rather
 than trusted for having been written there. Its manifest's checksum is compared

@@ -951,7 +951,7 @@ export function startUnits(options: StartUnitsOptions = {}): void {
  * The manager's unit state once it answers on its socket: systemd calls it
  * active before its first line has run, so one that dies on it would pass.
  */
-export async function managerState(waitMs = 10_000): Promise<string> {
+export async function managerState(waitMs = 30_000): Promise<string> {
   const until = Date.now() + waitMs;
   for (;;) {
     const state = unitActive(MANAGER_UNIT);
@@ -960,10 +960,7 @@ export async function managerState(waitMs = 10_000): Promise<string> {
       await fetch("http://localhost/health", { unix: SOCKET_PATH, redirect: "manual", signal: AbortSignal.timeout(2_000) });
       return state;
     } catch {
-      if (Date.now() >= until) {
-        log.warn(`The Addons page does not answer yet; check systemctl status ${MANAGER_UNIT} if it stays away`);
-        return state;
-      }
+      if (Date.now() >= until) return "running but does not answer";
       await Bun.sleep(20);
     }
   }

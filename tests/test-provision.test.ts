@@ -943,12 +943,13 @@ test("the manager counts as started only once it answers, and at once as failed 
       const { managerState } = await import("./cli/provision.ts");
       let answered = false;
       setTimeout(() => Bun.serve({ unix: process.env.SOCKET, fetch() { answered = true; return new Response("", { status: 302, headers: { Location: "/login" } }); } }), 150);
-      const state = await managerState();
+      const state = await managerState(Number(process.env.WAIT));
       console.log(JSON.stringify({ state, answered }));
       process.exit(0);`;
-    const state = (value: string) => JSON.parse(probe(script, { PATH: `${root}:${process.env.PATH}`, SOCKET: join(root, "m.sock"), STATE: value }));
+    const state = (value: string, wait = "5000") => JSON.parse(probe(script, { PATH: `${root}:${process.env.PATH}`, SOCKET: join(root, "m.sock"), STATE: value, WAIT: wait }));
     expect(state("active")).toEqual({ state: "active", answered: true });
     expect(state("failed")).toEqual({ state: "failed", answered: false });
+    expect(state("active", "50")).toEqual({ state: "running but does not answer", answered: false });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -17,7 +17,8 @@ const BUNDLES_ASSET = "attestations.jsonl";
 const SUMS_ASSET = "SHA256SUMS";
 /** How long GitHub may take to begin an answer before RELEASE_FALLBACK is used. */
 const GITHUB_ANSWER_MS = 5_000;
-const FALLBACK_ANSWER_MS = 15_000;
+/** The Worker stores a file it does not have yet before it begins to answer. */
+const FALLBACK_ANSWER_MS = 60_000;
 const FALLBACK_HOST = new URL(RELEASE_FALLBACK).host;
 
 interface ResolvedRelease {

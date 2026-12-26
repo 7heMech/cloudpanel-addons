@@ -59,7 +59,7 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
     // would migrate state again under the restored one. The parent can be a
     // release that does not stop it itself.
     const state = await managerState();
-    if (state !== "active") fatal(`the Addons manager did not start (${MANAGER_UNIT} is ${state})`);
+    if (state !== "active") fatal(`the Addons manager did not come up (${MANAGER_UNIT} is ${state})`);
     // Addon upkeep, such as a changed guard System Tweaks installs, and the
     // daily update check would otherwise wait for the next quarter-hour; they
     // run once this update lets go of the lock.
@@ -190,11 +190,12 @@ export function downgradeRefusal(current: string, target: string, enabled: strin
   return `clp-addons ${target} cannot read what ${current} saved for DNS, Firewall and Redirects; run clp-addons disable ${split.join(" ")} first, and leave DNS off until you update again`;
 }
 
-/** For what fails before anything is replaced. */
-async function beforeInstalling<T>(current: string, work: () => Promise<T>): Promise<T> {
+/** For what fails before anything is replaced, so not in the installed copy. */
+async function beforeInstalling<T>(current: string, handedOff: boolean, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
+    if (handedOff) throw error;
     fatal(`${errorMessage(error).replace(/\.$/, "")}.\nNothing was changed: v${current} is still installed`);
   }
 }
@@ -206,7 +207,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   const current = CLI_VERSION.replace(/^v/, "");
   // A box running a pre-release keeps following them; a release takes it back to releases.
   let resolved: Awaited<ReturnType<typeof resolveRelease>> | null = null;
-  const resolve = async () => resolved ??= await beforeInstalling(current, () => resolveRelease(
+  const resolve = async () => resolved ??= await beforeInstalling(current, flags["no-self-update"] === true, () => resolveRelease(
     requested, flags["allow-prerelease"] === true || isPrerelease(CLI_VERSION),
   ));
   // The handoff: the parent resolved and verified this release and installed
@@ -237,7 +238,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   if (!artifactsCurrent) {
     const release = await resolve();
     step(upToDate ? `Installing v${target} again` : `Updating v${current} to v${target}`);
-    const verified = await beforeInstalling(current, () => fetchRelease(release, artifactNames(), {
+    const verified = await beforeInstalling(current, flags["no-self-update"] === true, () => fetchRelease(release, artifactNames(), {
       skipAttestation: flags["skip-attestation"] === true, onProgress: options.onProgress,
     }));
     checkPanelRange(target, verified.range);

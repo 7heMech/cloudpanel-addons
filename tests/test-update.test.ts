@@ -811,6 +811,10 @@ test("a release that fails its checks is never written, and the message says not
 
   resolveFailure = "could not reach github.com or clp.7he.dev";
   await expect(cmdUpdate([])).rejects.toThrow("Nothing was changed: v1.2.3 is still installed");
+
+  // The installed copy runs after the files were replaced.
+  const installed = await cmdUpdate(["--version=v1.3.0", "--no-self-update"]).catch((error: Error) => error.message);
+  expect(installed).toBe(resolveFailure);
 });
 
 test("only --skip-attestation skips the provenance check", async () => {
@@ -849,10 +853,10 @@ test("the installed copy leaves its warnings and its error for the outgoing proc
   const file = join(lockDir, "report.json");
   process.env.CLP_ADDONS_UPDATE_REPORT = file;
   try {
-    await expect(cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"])).rejects.toThrow("did not start");
+    await expect(cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"])).rejects.toThrow("did not come up");
   } finally {
     delete process.env.CLP_ADDONS_UPDATE_REPORT;
   }
-  expect(JSON.parse(originalReadFileSync(file, "utf-8"))).toEqual({ warnings: [], error: "the Addons manager did not start (clp-addons.service is failed)" });
+  expect(JSON.parse(originalReadFileSync(file, "utf-8"))).toEqual({ warnings: [], error: "the Addons manager did not come up (clp-addons.service is failed)" });
   expect(calls.some((call) => call.startsWith("log.ok:Updated"))).toBe(false);
 });
