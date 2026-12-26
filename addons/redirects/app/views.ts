@@ -35,6 +35,8 @@ export function redirectStatus(redirect: RedirectView, automatic: boolean): { la
   }
   const waiting = plan.changes.filter((change) => change.waits).length;
   if (waiting) return { label: "Waits for review", tone: "warn", hint: "Provider changed; review before applying" };
+  // Held with nothing else to say, such as a zone no connection lists any more.
+  if (plan.held && plan.changes.length) return { label: "Waits for review", tone: "warn", hint: "Details says what changed" };
   if (!plan.zone) {
     const pending = plan.changes.some((change) => change.action !== "note");
     if (redirect.standIn && !pending) return { label: "On this server", tone: "ok", hint: "" };

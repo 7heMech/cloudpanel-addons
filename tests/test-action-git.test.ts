@@ -165,6 +165,8 @@ test("the remote, branch, directory and command validators refuse what they shou
   expect(refused(() => validateRemote("http://github.com/owner/repo.git"))).toBeTruthy();
   expect(refused(() => validateRemote("https://user:token@github.com/owner/repo.git")))
     .toContain("deploy key");
+  expect(refused(() => validateRemote("ssh://git:token@github.com/owner/repo.git")))
+    .toContain("deploy key");
   expect(refused(() => validateRemote("--upload-pack=touch /tmp/x"))).toBeTruthy();
   expect(refused(() => validateRemote("https://github.com/owner/../../etc"))).toBeTruthy();
 
@@ -202,6 +204,14 @@ test("configure stores one site's settings and status reads them back", async ()
     expect(listed.data.sites.map((site: { domain: string }) => site.domain)).toEqual([DOMAIN]);
     // What the panel's own site list asks, which is the names and nothing else.
     expect((await action(fx, ["domains"])).data).toEqual({ domains: [DOMAIN] });
+
+    // A password saved in an SSH URL before that was refused is never shown again, and the site still deploys.
+    const file = join(fx.root, "state", "sites", `${DOMAIN}.json`);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), remote: "ssh://git:token@github.com:22/owner/repo.git" }), { mode: 0o600 });
+    const cleaned = await action(fx, ["status", `--domain=${DOMAIN}`]);
+    expect(cleaned.data.site.config.remote).toBe("ssh://git@github.com:22/owner/repo.git");
+    expect(validateRemote(cleaned.data.site.config.remote)).toBe(cleaned.data.site.config.remote);
+    expect(JSON.stringify((await action(fx, ["sites"])).data)).not.toContain("token@");
 
     const forgotten = await action(fx, ["forget", `--domain=${DOMAIN}`]);
     expect(forgotten.ok).toBe(true);

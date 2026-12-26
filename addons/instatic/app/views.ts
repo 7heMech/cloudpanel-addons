@@ -142,7 +142,7 @@ export function dashboardView(
     ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
-      const noMail = i.mail === false && !missing;
+      const noMail = i.mail === false && i.state !== "absent" && !missing;
       const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
         ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span><div class="hint">${esc(running.step)} · <a href="${BASE}/jobs/${esc(running.id)}">Log</a></div>`
@@ -197,7 +197,7 @@ export function dashboardView(
     count: instances.length,
     filters: [
       { value: "behind", label: "Update available" }, { value: "stopped", label: "Not running" },
-      ...instances.some((i) => i.mail === false && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
+      ...instances.some((i) => i.mail === false && i.state !== "absent" && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
       ...valueFilters("Version", "version", instances.map((i) => i.tag)),
     ],
     summary: `${instances.length} sites`,

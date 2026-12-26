@@ -288,7 +288,7 @@ function parseAction(argv: string[], paths: GitActionPaths, options: GitActionOp
  * HTTPS and SSH only: a `file://`, `ext::` or bare local path remote would make
  * a site's deployment read whatever the site user can reach on this host, and
  * plain HTTP would carry the fetch in the clear. Userinfo is refused in an
- * HTTPS URL too -- a token pasted into the form would be stored in this addon's
+ * HTTPS URL too, and a password in an SSH one -- a token pasted into the form would be stored in this addon's
  * config file and printed back into the page; the site's own deploy key is what
  * a private repository is meant to use.
  */
@@ -311,6 +311,9 @@ export function validateRemote(value: unknown): string {
     if (scheme === "https" && authority.includes("@")) {
       failAction("a username or token in the URL is not accepted; use an SSH remote with this site's deploy key");
     }
+    if (withoutPassword(remote) !== remote) {
+      failAction("a password or token in the URL is not accepted; this site's deploy key is what signs in");
+    }
     if (!/^[A-Za-z0-9._-]+(:[0-9]{1,5})?$/.test(host)) failAction("the repository URL has no usable hostname");
     return remote;
   }
@@ -320,6 +323,11 @@ export function validateRemote(value: unknown): string {
     failAction("that is not a repository URL this addon recognises; use https://host/owner/repo.git or git@host:owner/repo.git");
   }
   return remote;
+}
+
+/** SSH never uses a password from its URL, so one saved before they were refused is dropped wherever the URL is read. */
+function withoutPassword(remote: string): string {
+  return remote.replace(/^(ssh:\/\/[^/@:]*):[^/@]*@/, "$1@");
 }
 
 export function validateBranch(value: unknown): string {
@@ -398,7 +406,7 @@ function readConfig(paths: GitActionPaths, domain: string): GitSiteConfig | null
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
-  const remote = stringField(record, "remote");
+  const remote = withoutPassword(stringField(record, "remote"));
   const branch = stringField(record, "branch");
   if (!remote || !branch) return null;
   return {
