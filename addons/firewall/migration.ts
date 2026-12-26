@@ -291,11 +291,11 @@ function notKeptByDns(policy: Record<string, unknown>, p: CloudflareEdgeMigratio
     const { sites, others } = p.domains();
     if (!sites.length) return null;
     const redirects = (Array.isArray(policy.redirects) ? policy.redirects : []).map((entry) => String(entry?.source));
-    const status = readState<{ plans?: Record<string, { mode?: unknown; zone?: unknown; held?: unknown; problems?: unknown[] } | null> }>(
+    const status = readState<{ plans?: Record<string, { profileId?: unknown; mode?: unknown; zone?: unknown; held?: unknown; problems?: unknown[] } | null> }>(
       join(dirname(p.dnsPolicy), "status.json"), p.rootUid, () => ({}));
     return [...new Set([...sites, ...others, ...redirects])].filter((domain) => {
       const plan = status.plans?.[domain];
-      return !(plan?.mode === "enforce" && plan.zone && !plan.held && plan.problems?.length === 0);
+      return !(plan?.profileId && plan.mode === "enforce" && plan.zone && !plan.held && plan.problems?.length === 0);
     });
   } catch {
     return null;
