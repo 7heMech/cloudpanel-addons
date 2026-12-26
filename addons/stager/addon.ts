@@ -12,7 +12,7 @@ export const STAGER_ADDON = defineAddon({
   description: "Create staging copies of WordPress, PHP, static, and Instatic sites.",
   disabling: ["Staging sites stay, and mail held from them stays held. To remove one, delete it in CloudPanel, or an Instatic copy in Instatic CMS."],
   changed: [
-    { in: "2.5.0", note: "New copies hold their mail, and cloning checks disk space and the database first." },
+    { in: "2.5.0", note: "New copies hold their mail." },
   ],
   targets: STAGER_TARGETS,
   handler: handle,

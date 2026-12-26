@@ -124,7 +124,7 @@ export const FIREWALL_ADDON = defineAddon({
     "Sites set to Cloudflare only, and edge settings in Cloudflare, stay as they are.",
   ],
   changed: [
-    { in: "2.5.0", note: "Cloudflare IP Access is now Firewall, with Cloudflare edge defaults, panel access, and Hetzner and netcup firewalls." },
+    { in: "2.5.0", note: "The new name of Cloudflare IP Access. It can now also protect the panel's sign-in, and servers at Hetzner and netcup." },
   ],
   targets: FIREWALL_TARGETS,
   setup: FIREWALL_SETUP,

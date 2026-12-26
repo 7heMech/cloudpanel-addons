@@ -15,7 +15,7 @@ export const MAINTENANCE_ADDON = defineAddon({
   enabling: ["Every site's Nginx setup gets a check for maintenance mode, and Nginx reloads. Only sites with maintenance on show the page; any that had it on when you last disabled the addon have it again."],
   disabling: ["Sites in maintenance go online at once. Enabling it again puts them back into maintenance."],
   changed: [
-    { in: "2.5.0", note: "The default page can be edited, and access is set per user." },
+    { in: "2.5.0", note: "The default page can be edited." },
   ],
   targets: MAINTENANCE_TARGETS,
   // Nginx workers stat its flags and read its pages, without listing which sites have any.
