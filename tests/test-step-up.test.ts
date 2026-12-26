@@ -272,7 +272,7 @@ test("2FA set up again does not count for a day, unless root trusts it", async (
   const refused = stepUpRefusal(USER, hold("live"), "x", paths, now);
   expect(refused?.data).toBeUndefined();
   expect(refused?.error).toContain(`${USER}'s 2FA changed less than 24 hours ago`);
-  expect(refused?.error).toContain(`clp-addons step-up trust ${USER}`);
+  expect(refused?.error).toEndWith(`If that was not you, remove it in Account → Security. If it was, root can run: clp-addons step-up trust ${USER}`);
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("2FA changed less than 24 hours ago");
   expect(stepUpNotices(paths, now)).toEqual([]);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + NEW_FACTOR_MS)?.data).toEqual({ stepUp: true });

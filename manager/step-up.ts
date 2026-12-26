@@ -294,6 +294,9 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
 /** The factors that count now: the digest of the code's secret and each passkey's pin. */
 const countingFactors = (found: Standing) => [...found.totp === "trusted" ? [found.record!.totp!.digest] : [], ...found.keys];
 
+/** Nothing else tells an administrator about 2FA they did not add. */
+const NOT_YOURS = "If that was not you, remove it in Account → Security. If it was";
+
 /** Why this account cannot confirm a step-up now, or null when it can. `rootCommand` does the change from a shell. */
 function problemOf(
   user: string,
@@ -314,10 +317,10 @@ function problemOf(
     return `${wording.subject} needs 2FA, and ${fix}, or run as root: ${rootCommand ?? "the same change from a shell"}`;
   }
   if (found.totp === "trusted" || found.keys.length) return null;
-  const why = now - found.record.since < NEW_FACTOR_MS
-    ? `${user} became an administrator less than 24 hours ago`
-    : `${user}'s 2FA changed less than 24 hours ago`;
-  return `${why}, so it cannot confirm ${wording.action} until ${time(found.until)}. If that was you, root can run: clp-addons step-up trust ${user}`;
+  const [why, theirs] = now - found.record.since < NEW_FACTOR_MS
+    ? [`${user} became an administrator less than 24 hours ago`, "If that was you"]
+    : [`${user}'s 2FA changed less than 24 hours ago`, NOT_YOURS];
+  return `${why}, so it cannot confirm ${wording.action} until ${time(found.until)}. ${theirs}, root can run: clp-addons step-up trust ${user}`;
 }
 
 /** Why nothing counts, what root runs to fix it, and the change from a shell when there is one. */
@@ -423,7 +426,7 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       keys: () => found.keys, what: "step-up verification",
       acceptSecret: (secret) => {
         if (found.totp !== "trusted" || totpDigest(secret) !== found.record!.totp?.digest) {
-          failAction(`${user}'s 2FA changed less than 24 hours ago, so it cannot confirm this yet. If that was you, root can run: clp-addons step-up trust ${user}`);
+          failAction(`${user}'s 2FA changed less than 24 hours ago, so it cannot confirm this yet. ${NOT_YOURS}, root can run: clp-addons step-up trust ${user}`);
         }
       },
     }, now);
