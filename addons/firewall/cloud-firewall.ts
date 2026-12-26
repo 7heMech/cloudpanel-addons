@@ -466,31 +466,33 @@ export function sshMissing(ports: number[], others: Guard[]): number[] {
 
 // --- This server ------------------------------------------------------------
 
-/** The ports in sshd's own configuration; none when it cannot be read. */
+/** The ports in sshd's own configuration, where `ListenAddress` overrides `Port`; none when it cannot be read. */
 function configuredSshPorts(run: (command: string, args: string[]) => CommandResult): number[] {
   const config = run("sshd", ["-T"]);
-  return config.ok ? [...new Set([...config.stdout.matchAll(/^port (\d{1,5})$/gm)].map((match) => Number(match[1])))] : [];
+  if (!config.ok) return [];
+  const listed = (line: RegExp) => [...new Set([...config.stdout.matchAll(line)].map((match) => Number(match[1])))];
+  const addresses = listed(/^listenaddress \S*:(\d{1,5})(?:\s.*)?$/gm);
+  return addresses.length ? addresses : listed(/^port (\d{1,5})$/gm);
 }
 
 /**
- * The TCP ports sshd listens on: the configured ones `ss` shows, whoever owns
- * them, as systemd does for a socket-activated sshd; else what `ss` shows as
- * sshd's, for one not restarted since its configuration changed; else the
- * configured ones. A port a user forwards with `ssh -R` is sshd's in `ss` too.
+ * The TCP ports sshd listens on: those `ss` shows as sshd's, or as systemd's
+ * for a socket-activated one; the configured ones when it shows none. A port
+ * a user forwards with `ssh -R` is sshd's in `ss` too, on loopback, where only
+ * a configured port counts.
  */
 export function sshPorts(run: (command: string, args: string[]) => CommandResult = (command, args) => runCommand(command, args, 10_000)): number[] {
-  const listening = new Set<number>();
-  const own = new Set<number>();
+  const configured = configuredSshPorts(run);
+  const ports = new Set<number>();
   const ss = run("ss", ["-Htlnp"]);
   for (const line of ss.ok ? ss.stdout.split("\n") : []) {
-    const port = Number(/:(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "")?.[1]);
-    if (!(port > 0 && port < 65536)) continue;
-    listening.add(port);
-    if (/\("sshd",pid=/.test(line)) own.add(port);
+    const [, address = "", digits] = /^(.*):(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "") ?? [];
+    const port = Number(digits);
+    const own = /\("sshd",pid=/.test(line);
+    if (!(port > 0 && port < 65536) || (!own && !/\("systemd",pid=/.test(line))) continue;
+    if (configured.includes(port) || (own && !/^(127\.|\[::1\])/.test(address))) ports.add(port);
   }
-  const configured = configuredSshPorts(run);
-  const both = configured.filter((port) => listening.has(port));
-  return (both.length ? both : own.size ? [...own] : configured).sort((a, b) => a - b);
+  return (ports.size ? [...ports] : configured).sort((a, b) => a - b);
 }
 
 /** The ports the SSH switch may open, only ever ones sshd's configuration names. */

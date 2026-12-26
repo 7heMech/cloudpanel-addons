@@ -8,6 +8,7 @@ import {
   connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR,
   parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, setHetznerSsh, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
+import { sshPortsToOpen } from "../addons/firewall/cloud-firewall";
 import { followPanelGate } from "../addons/firewall/server-access";
 import { withFileLock } from "../lib/file-lock";
 import { dashboardView } from "../addons/firewall/app/views";
@@ -499,6 +500,14 @@ describe("safeguards", () => {
       ok: true, stderr: "", stdout: command === "ss" ? [22, 8080].map((port) => `LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\n",
     });
     expect(sshPorts(forwarded)).toEqual([22]);
+    // sshd -T prints port 22 beside a ListenAddress that names another, and a container may hold 22.
+    const elsewhere = (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss"
+        ? 'LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("docker-proxy",pid=8,fd=4))\nLISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n'
+        : "port 22\nlistenaddress 0.0.0.0:2222\nlistenaddress [::]:2222\n",
+    });
+    expect(sshPorts(elsewhere)).toEqual([2222]);
+    expect(sshPortsToOpen(elsewhere)).toEqual([2222]);
   });
 
   test("the sites switch names every hostname that reaches this server outside Cloudflare, aliases and the panel's included", async () => {
@@ -852,6 +861,18 @@ describe("the firewall for CloudPanel's rules", () => {
     server.options.run = () => ({ ok: false, stdout: "", stderr: "" });
     expect(await syncHetzner("repair", server.options)).toBeNull();
     expect(await refusal(setHetznerSsh(true, server.options))).toContain("could not be read from its configuration");
+
+    // sshd moved: a refused label write puts the earlier rules back.
+    server.options.run = (command) => ({ ok: true, stderr: "", stdout: command === "ss" ? "" : "port 8022\n" });
+    const rows = new Database(join(server.dir, "panel.db"));
+    rows.exec("UPDATE firewall_rule SET port_range = '8022' WHERE port_range = '8000-9000'");
+    rows.close();
+    const api = server.options.fetch!;
+    server.options.fetch = async (url, init) => init?.method === "PUT"
+      ? new Response(JSON.stringify({ error: { code: "conflict", message: "conflict" } }), { status: 409 }) : api(url, init);
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("Nothing was attached or taken off");
+    expect(mirrorOf(fake)!.rules.map((rule) => rule.port)).toEqual(["2222"]);
+    server.options.fetch = api;
 
     // The operator's firewall opening it too is said, and turning the switch off then closes nothing.
     server.options.run = listens([22, 2222]);

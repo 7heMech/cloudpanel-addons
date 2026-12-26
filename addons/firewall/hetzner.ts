@@ -609,7 +609,15 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
   const mirror = ctx.rules;
   const rewriting: Step[] = plan.rules && mirror && rulesSignature(plan.rules.rules) !== rulesSignature(mirror.rules) ? [{
     what: `update ${mirror.name}`, attaches: false,
-    run: async () => { await rulesWanted(ctx, plan.rules!.rules, sshOnlyOf(plan.rules)).bringCurrent(mirror); },
+    run: async () => {
+      try {
+        await rulesWanted(ctx, plan.rules!.rules, sshOnlyOf(plan.rules)).bringCurrent(mirror);
+      } catch (error) {
+        // The label can be refused after the rules were written.
+        if (refusedByHetzner(error)) await ctx.api.setRules(mirror.id, mirror.rules).catch(() => {});
+        throw error;
+      }
+    },
     undo: async (api) => {
       await api.setRules(mirror.id, mirror.rules);
       if (String(sshOnlyOf(mirror)) !== String(sshOnlyOf(plan.rules))) await api.setLabels(mirror.id, mirror.labels);
