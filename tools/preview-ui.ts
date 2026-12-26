@@ -753,7 +753,7 @@ const job: JobView = {
   createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:02Z", finishedAt: "2026-09-10T09:32:10Z",
   result: {
     siteType: "php", siteUser: "staging", phpVersion: "8.2", vhostTemplate: "WordPress",
-    vhostCarried: true, vhostCarriedBy: "template", instatic: null,
+    vhostCarried: true, instatic: null,
     database: { source: "example", name: "staging", user: "staging", password: "preview-only-password" },
     notes: ["The source site's files and database were copied successfully."],
   },
@@ -762,7 +762,7 @@ const stagerInstaticJob: JobView = {
   ...job, source: "pages.example.com", target: "stg.pages.example.com",
   result: {
     siteType: "reverse-proxy", siteUser: "stg-pages", phpVersion: "", vhostTemplate: "Generic",
-    vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+    vhostCarried: true, database: null,
     instatic: { port: 39001, tag: "0.0.18", email: "admin@stg.pages.example.com", password: "preview-only-password" },
     notes: [
       "Publish stg.pages.example.com once in its own admin before using it. Until then /_instatic/assets/* answers 404.",
