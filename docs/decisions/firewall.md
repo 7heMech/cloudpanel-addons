@@ -221,20 +221,21 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    others in a review or check; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
    No new zone read starts after 90 seconds, so reads that hang end well before
    the page's four minutes. Listing the zones comes first and is not bounded by it. An operator's review of a single zone may use what is left of
-   the limit; an automatic check may not.
+   the limit; an automatic check may not. The zones picked in the table are reviewed
+   and confirmed as one, up to the same number a review of all reads.
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes
    nothing; the review stays open to confirm later, with its full 15 minutes after
    the wait, also when it expired up to 15 minutes before, and closes once it has ended.
    A wait that starts between writes is not a zone's error: the next check
    applies the safe ones left, and destructive ones have to be confirmed again.
-   A review of a single zone of which nothing was written yet stays open too.
+   A review of picked zones of which nothing was written yet stays open too.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a
    modified or disabled managed rule, a conflicting foreign rule, or zone name
    ambiguity and unavailable `zoneChoices`. For foreign rules, a single
-   exact-expression match allows per-zone confirmation via `edge-review-zone`,
+   exact-expression match allows per-zone confirmation via `edge-review-zones`,
    while multiple, compound, or competing foreign rules block until resolved in
    Cloudflare. Saved `zoneChoices` resolve before single-candidate fallback so
    outages never switch accounts. Guarded zones raise Setup Action needed and
