@@ -12,9 +12,6 @@ export const SMTP_ADDON = defineAddon({
   description: "Send each site's mail through a relay profile, with Postfix keeping every site to its own domains.",
   docs: "docs/smtp-relay.md",
   disabling: ["Sites stop sending through your relay profiles, and Postfix gets its earlier settings back. Postfix stays installed."],
-  changed: [
-    { in: "2.5.0", note: "Apps that sent over SMTP through this server must now use sendmail." },
-  ],
   requiresUnits: ["postfix"],
   targets: [],
   setup: SMTP_SETUP,
