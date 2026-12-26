@@ -137,8 +137,7 @@
 .wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within { box-shadow: 0 0 0 3px rgb(38 125 221 / 15%); }
 .wp-plugin-picker:has(> .wp-plugin-results:not([hidden])):focus-within > input { border-color: #86b7fe; border-bottom-color: var(--input-border); box-shadow: none; }
 .wp-plugin-results { max-height: 292px; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none;
-  background: var(--input-bg); border: 1px solid var(--input-border); border-top: 0; border-radius: 0 0 4px 4px;
-  scrollbar-width: thin; scrollbar-color: var(--button-border) transparent; }
+  background: var(--input-bg); border: 1px solid var(--input-border); border-top: 0; border-radius: 0 0 4px 4px; }
 .wp-plugin-picker:focus-within .wp-plugin-results { border-color: #86b7fe; }
 .wp-plugin-results[hidden] { display: none; }
 .wp-plugin-results li + li { border-top: 1px solid var(--row-border); }
