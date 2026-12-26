@@ -340,7 +340,8 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .task-notice pre { color: var(--text); }
 .task-notice > .copy-block, .task-notice-action { margin-top: 10px; }
 .card .task-notice { margin: 12px 0 0; padding: 12px 16px; }
-.copy-block > .copy-button { position: absolute; top: 4px; right: 4px; padding: 6px 9px; }
+/* As far from the top as from the bottom of a block of one line. */
+.copy-block > .copy-button { position: absolute; top: 6px; right: 6px; padding: 6px 9px; }
 /* Clear of the log's own scrollbar. */
 .copy-log > .copy-button { top: 9px; right: 20px; }
 /* A narrow log wraps, or its first line ends under the button. */
