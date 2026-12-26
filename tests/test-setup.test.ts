@@ -706,6 +706,14 @@ describe("Action needed", () => {
     });
   });
 
+  test("the list administrators share leaves out a notice about the one who reads it", async () => {
+    const checks = join(dir, "checks.json");
+    const actions = [{ id: "step-up", title: "New admin eve", reason: "", href: "/admin/users", addon: null, account: "eve" }];
+    privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: [] });
+    const seenBy = async (viewer: string) => (await setupView(viewer, join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks })).actions.map(({ title }) => title);
+    expect([await seenBy("alice"), await seenBy("eve")]).toEqual([["New admin eve"], []]);
+  });
+
   test("the suggestion to set up 2FA is on the Setup page, and leads nobody there", async () => {
     const notice = spyOn(stepUp, "personalStepUpNotice").mockReturnValue({ title: "Set up 2FA", reason: "Neither", href: "/security", label: "Open" });
     try {
@@ -713,7 +721,7 @@ describe("Action needed", () => {
         const checks = join(dir, "checks.json");
         const shared = { id: "step-up", title: "New admin intruder", reason: "r", href: "/admin/users", addon: null };
         const see = async (actions: unknown[]) => {
-          privateFile(checks, { v: 3, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
+          privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
           return setupView("admin", join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks });
         };
         const alone = await see([]);
@@ -726,7 +734,7 @@ describe("Action needed", () => {
         expect(popup).toContain("What&#x27;s new");
         expect(popup).not.toContain("Set up 2FA");
         expect(popup).not.toContain("Open Setup");
-        // Notices about a new administrator or changed 2FA still do.
+        // A notice about a new administrator still does.
         const both = await see([shared]);
         expect(both.actions.map((action) => action.id)).toEqual(["step-up-2fa", "step-up"]);
         expect(setupShows(both)).toBe(true);

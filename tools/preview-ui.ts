@@ -1792,9 +1792,16 @@ function panelSecurityStub(dark: boolean): string {
 </div></div></main>`, dark);
 }
 
+/** CloudPanel's own footer, which Bootstrap pins over the bottom of every page. */
+const PANEL_FOOTER = `<style>.footer.fixed-bottom { position: fixed; right: 0; bottom: 0; left: 0; z-index: 1030; }</style>
+<footer class="footer fixed-bottom"><div class="container"><ul>
+  <li class="locale-selector"><form><select class="form-select form-select-sm"><option>English</option></select></form></li>
+  <li><a href="#">Blog</a></li> <li><a href="#">Docs</a></li> <li><a href="#">Issues</a></li> <li><a href="#">Contact</a></li> <li>© 2026 <a href="#">CloudPanel</a></li>
+</ul></div></footer>`;
+
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
+  return html.replace("</body>", `${PANEL_FOOTER}<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
@@ -1805,7 +1812,7 @@ function withPanelGuide(html: string): string {
  */
 function withPanelHeader(html: string): string {
   const target = headerTarget();
-  return html.replace(/<body[^>]*>/, (body) => `${body}
+  return html.replace("</body>", `${PANEL_FOOTER}\n</body>`).replace(/<body[^>]*>/, (body) => `${body}
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
@@ -2719,13 +2726,8 @@ const setupPreviewSteps = [
   ? [{ id, title, href, ...(why ? { why } : {}), ...(requires ? { requires } : {}), addon, ...SETUP_PREVIEW_FOUND[id] }] : []);
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
-    id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
-    reason: "Until then it cannot confirm switching a protection off or raising delegated access. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust admin. If you did not, remove it in Account → Security.",
-    href: "/security", label: "Open Account → Security",
-  },
-  {
-    id: "step-up-1", addon: null, title: "2FA changed for alex",
-    reason: "The new 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-20 02:40 UTC. If alex added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove the account or its 2FA.",
+    id: "step-up", addon: null, title: "New admin alex",
+    reason: "Its 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-28 03:15 UTC. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove it.",
     href: "/admin/users", label: "Open Users",
   },
   {
