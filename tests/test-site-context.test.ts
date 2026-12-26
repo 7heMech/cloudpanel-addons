@@ -146,7 +146,9 @@ function header() {
   let next = 0;
   const source = APP_UI_JS.slice(APP_UI_JS.indexOf("let clpOpenMenu"), APP_UI_JS.indexOf("function csrf"));
   const busySource = APP_UI_JS.slice(APP_UI_JS.indexOf("let clpBusyFocus"), APP_UI_JS.indexOf("const clpActiveSections"));
-  const busy: (on: boolean) => void = new Function("CLP_ROOT", "document", "setTimeout", "clearTimeout", `${source}${busySource}return busy;`)(document, document,
+  const resized: (() => void)[] = [];
+  const busy: (on: boolean) => void = new Function("CLP_ROOT", "document", "window", "setTimeout", "clearTimeout", `${source}${busySource}return busy;`)(document, document,
+    { addEventListener: (type: string, listener: () => void) => { if (type === "resize") resized.push(listener); } },
     (fn: () => void) => { timers.set(++next, fn); return next; }, (id: number) => timers.delete(id));
   const get = (id: string) => document.getElementById(id)!;
   const fire = (el: El, type: string, event = {}) => { for (const listener of el.listeners[type] ?? []) listener({ target: el, pointerType: "mouse", ...event }); };
@@ -155,6 +157,7 @@ function header() {
     tab, get, area, busy,
     open: (name = "addons") => { expect(get(`clp-${name}-button`).getAttribute("aria-expanded")).toBe(String(!get(`clp-${name}-menu`).hidden)); return !get(`clp-${name}-menu`).hidden; },
     wait: () => { const due = [...timers.values()]; timers.clear(); for (const fn of due) fn(); },
+    resize: () => { for (const listener of resized) listener(); },
     click: (id: string) => fire(get(id), "click"),
     on: (type: string, target: El, event = {}) => fire(tab.body, type, { target, ...event }),
     hover: (type: "pointerenter" | "pointerleave", pointerType = "mouse") => fire(area, type, { pointerType }),
@@ -259,6 +262,14 @@ describe("the header's Addons menu", () => {
     list.closest(".clp-addon-header")!.getBoundingClientRect = () => ({ top: -10, bottom: 104, left: 0 });
     at.click("clp-addons-button");
     expect([placed["--clp-menu-x"], list.style.top]).toEqual(["187px", "114px"]);
+    // Resized or turned while it is open, it follows its button; closed, it is left alone.
+    at.get("clp-addons-button").getBoundingClientRect = () => ({ top: 20, bottom: 64, left: 300 });
+    at.resize();
+    expect([placed["--clp-menu-x"], list.style.top]).toEqual(["300px", "74px"]);
+    at.click("clp-addons-button");
+    at.get("clp-addons-button").getBoundingClientRect = () => ({ top: 60, bottom: 104, left: 187 });
+    at.resize();
+    expect(placed["--clp-menu-x"]).toBe("300px");
   });
 
   test("opens for a mouse that rests on it, and a click then keeps it open", () => {

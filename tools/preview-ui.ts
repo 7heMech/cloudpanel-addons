@@ -2499,6 +2499,7 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, ...ask ? { status: "differs" as const, current: "mail.example.net · priority 10 · TTL 300" } : { status: "ok" as const } },
+      ...url.searchParams.has("extra") ? [{ type: "A", name: `old.${domain}`, content: "198.51.100.7", ttl: 300, proxied: false, priority: null, status: "extra" as const }] : [],
     ],
     verificationTxt: [
       { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },
