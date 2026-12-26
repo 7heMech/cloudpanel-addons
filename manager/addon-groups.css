@@ -83,6 +83,10 @@ button.addon-badge:hover { border-color: var(--muted); color: var(--text); }
 @media (max-width: 900px) {
   .addon-item { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
   .addon-item .addon-text { grid-column: 1; grid-row: 2; }
+  .addon-changes > summary { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
+  .addon-changes-names { grid-row: 2; }
+  .addon-changes[open] .addon-changes-names { display: none; }
+  .addon-changes .addon-go { grid-area: 1 / 2; }
   .addon-changes-item { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 }
 /* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
