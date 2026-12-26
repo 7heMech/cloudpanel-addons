@@ -7,9 +7,8 @@ import type { AddonNews } from "../lib/addon-definition";
 import type { EnableNotice } from "../lib/addon-changes";
 import type { AddonProgress, ManagerJobView } from "./action";
 
-/** Where unread notes open: under their row, or in a card above the list. The manager serves the first; the preview shows the other with `?changes=b`. */
-export const CHANGES_PLACES = ["a", "b"] as const;
-export type ChangesPlace = typeof CHANGES_PLACES[number];
+/** Where unread notes open: under their row, or with `?changes=b` in the preview in a card above the list. */
+export type ChangesPlace = "a" | "b";
 
 export type AddonFacts = {
   name: string;

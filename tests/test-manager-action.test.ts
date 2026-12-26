@@ -767,7 +767,7 @@ describe("the manager index", () => {
       expect(html).toMatch(new RegExp(`<ul class="release-notes addon-notes" id="addon-notes-stager" hidden><li>${STAGER_NOTE}</li></ul>`));
       expect(html).not.toContain('id="addon-changes"');
 
-      const card = await render(["dns", "stager"], null, { version, since: "1.5.2", changes: "b" });
+      const card = await render(["dns", "stager"], null, { version, since: "1.5.2", changesCard: { css: "", script: "" } });
       expect(card).toContain('<section class="card release-changes addon-changes" id="addon-changes">');
       expect(card).toContain('<span data-changed="stager">Stager</span>');
       expect(card).toContain('aria-label="1 change in Stager" onclick="openChanges(this)">1 change</button>');
@@ -783,8 +783,8 @@ describe("the manager index", () => {
   });
 
   test("an addon that is off shows that it is new, and nothing about what changed", async () => {
-    for (const changes of ["a", "b"] as const) {
-      const options = { version: "2.0.0", since: "1.5.2", changes };
+    for (const changesCard of [undefined, { css: "", script: "" }]) {
+      const options = { version: "2.0.0", since: "1.5.2", changesCard };
       const changed = await render(["git"], null, { available: ["stager"], ...options });
       for (const gone of [" data-notes ", 'data-changed="stager"', 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
       const added = await render([], null, { available: ["dns"], ...options });

@@ -87,7 +87,7 @@ describe("acting on a card", () => {
       managerJobFinished: () => {},
       confirm: () => { throw new Error("confirm() was called"); },
       alert: () => { throw new Error("alert() was called"); },
-      CLP_ROOT: { querySelectorAll: () => [], querySelector: () => null },
+      CLP_ROOT: { querySelectorAll: () => [], querySelector: () => ({ parentNode: { insertBefore() {} } }) },
       document: { createElement: () => ({ setAttribute() {} }) },
       ...stubs,
     };

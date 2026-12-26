@@ -30,6 +30,8 @@
 .release-changes details > p, .release-notes { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
 .release-notes { padding-left: 34px; list-style: disc; }
 .release-notes li + li { margin-top: 6px; }
+#job-failure p { margin: 0 0 8px; }
+#job-failure a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .panel-holds { color: var(--text); border-color: var(--warn); }
 .panel-holds h2 { margin: 0 0 6px; font-size: 15px; color: var(--warn); }
 .panel-holds p { margin: 0 0 10px; color: var(--muted); }

@@ -1,0 +1,14 @@
+/* ?changes=b: the card above the list */
+.addon-changes { padding: 0; }
+.addon-changes > details > summary { padding: 14px 24px; font-size: 14px; }
+.addon-changes-names { margin-left: 8px; color: var(--muted); }
+.addon-changes-names > span + span::before { content: ", "; }
+/* Open, the list has the names. */
+.addon-changes > details[open] .addon-changes-names { display: none; }
+.addon-changes details > .release-changes-list { margin: 0; padding: 0 24px; border-top: 1px solid var(--border); color: var(--text); font-size: 16px; list-style: none; }
+.addon-changes details > .release-changes-list > li { margin: 0; scroll-margin-top: 20px; }
+@media (max-width: 575px) {
+  .addon-changes > details > summary { padding: 14px 16px; }
+  .addon-changes-names { display: block; margin: 8px 0 0; }
+  .addon-changes details > .release-changes-list { padding: 0 16px; }
+}

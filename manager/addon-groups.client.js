@@ -1,10 +1,8 @@
 // Picked while another job ran, which repaints the page when it ends.
 let stillPicked = null;
 
-const JOB_WORDS = {
-  enable: { verb: 'Enable', queued: 'Waiting', running: 'Enabling', done: 'Enabled', failed: 'Failed' },
-  disable: { verb: 'Disable', queued: 'Waiting', running: 'Disabling', done: 'Disabled', failed: 'Failed' },
-};
+const verbOf = (kind) => kind === 'enable' ? 'Enable' : 'Disable';
+const stateWord = (kind, state) => ({ queued: 'Waiting', running: verbOf(kind).slice(0, -1) + 'ing', done: verbOf(kind) + 'd', failed: 'Failed' })[state];
 
 const addonGroup = (kind) => CLP_ROOT.querySelector('[data-group="' + kind + '"]');
 const pickedIn = (group) => group ? Array.from(group.querySelectorAll('.addon-pick:checked')) : [];
@@ -92,7 +90,7 @@ async function changePicked(event, group) {
     if (!existing) boxes.forEach((box) => { box.checked = false; });
     else {
       stillPicked = { kind, names: boxes.map((box) => box.value) };
-      notify('Another change is still running. Yours has not started: press ' + JOB_WORDS[kind].verb + ' again once it has ended.', 'warn');
+      notify('Another change is still running. Yours has not started: press ' + verbOf(kind) + ' again once it has ended.', 'warn');
     }
     paintPicked(group);
     const own = addonGroup(job.kind);
@@ -112,7 +110,7 @@ async function changePicked(event, group) {
 }
 
 function paintAddonJob(job) {
-  if (!job || !JOB_WORDS[job.kind]) return;
+  if (!job || job.kind === 'update') return;
   const addons = job.addons || [];
   addons.forEach((addon) => {
     const row = CLP_ROOT.getElementById('addon-' + addon.name);
@@ -123,11 +121,11 @@ function paintAddonJob(job) {
       row.querySelector('.addon-slot').prepend(state);
     }
     state.className = 'badge addon-state state-' + addon.state;
-    state.textContent = JOB_WORDS[job.kind][addon.state];
+    state.textContent = stateWord(job.kind, addon.state);
   });
   const group = addonGroup(job.kind);
   const ended = addons.filter((addon) => addon.state === 'done' || addon.state === 'failed').length;
-  const text = JOB_WORDS[job.kind].running + (addons.length > 1 ? ' ' + Math.min(addons.length, ended + 1) + ' of ' + addons.length : '');
+  const text = stateWord(job.kind, 'running') + (addons.length > 1 ? ' ' + Math.min(addons.length, ended + 1) + ' of ' + addons.length : '');
   const status = group && group.querySelector('[data-progress]');
   if (status && status.textContent !== text) status.textContent = text;
 }
@@ -155,8 +153,7 @@ function addonsNotRepainted(job) {
     progress.removeAttribute('data-manager-job-status');
     progress.hidden = true;
   });
-  const enabled = addonGroup('disable');
-  if (enabled && enabled.classList.contains('is-disabling')) disableMode(false);
+  if (CLP_ROOT.querySelector('.is-disabling')) disableMode(false);
   job.addons.forEach((addon) => {
     const row = CLP_ROOT.getElementById('addon-' + addon.name);
     if (!row) return;
@@ -219,22 +216,6 @@ function toggleNotes(button) {
   notes.hidden = !notes.hidden;
   button.setAttribute('aria-expanded', String(!notes.hidden));
   if (!notes.hidden) markNewsRead([button.closest('.addon-item')]);
-}
-
-/** ?changes=b: opening the card reads all the notes in it. */
-function readChanges(summary) {
-  if (summary.parentNode.open) return;
-  markNewsRead(Array.from(summary.querySelectorAll('[data-changed]')).map((name) => CLP_ROOT.getElementById('addon-' + name.dataset.changed)));
-}
-
-function openChanges(button) {
-  const card = CLP_ROOT.getElementById('addon-changes-open');
-  readChanges(card.querySelector('summary'));
-  card.open = true;
-  const notes = CLP_ROOT.getElementById('release-changes-' + button.closest('.addon-item').dataset.managerJobCard);
-  notes.open = true;
-  notes.parentNode.scrollIntoView();
-  notes.querySelector('summary').focus({ preventScroll: true });
 }
 
 function findAddons() {

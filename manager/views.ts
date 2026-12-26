@@ -102,8 +102,8 @@ function managerJobOutcome(job: ManagerJobView | null, on: ReadonlySet<string> |
   if (!failed && !warnings.length) return "";
   const names = titleList(job.addons?.map((addon) => addon.title) ?? []);
   const heading = failed && job.addons?.length ? switchOutcomeHtml(job, describeJob(job), on, page) : failed
-    ? `<strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}`
-    : `<strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(names)}, but check this:</strong>`;
+    ? `<p><strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}</p>`
+    : `<p><strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(names)}, but check this:</strong></p>`;
   if (!heading && !warnings.length) return "";
   return `<div class="${failed ? "alert" : "notice"}" id="job-failure" data-job="${esc(job.id)}">
   ${heading}
@@ -149,7 +149,7 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null; changes?: ChangesPlace } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null; changesCard?: { css: string; script: string } } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
@@ -169,7 +169,7 @@ export function indexPage(
   const empty = `<div class="card empty">${available.length
     ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
     : "No addons are currently available."}</div>`;
-  const place = options.changes ?? "a";
+  const place: ChangesPlace = options.changesCard ? "b" : "a";
   const groups = addonGroupsHtml([...on, ...off], job, place, place === "b" ? releaseChangesList(changedAddons(on), true) : "", empty);
   const search = enabled.length + available.length > 0
     ? '<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>'
@@ -183,7 +183,7 @@ export function indexPage(
     (search ? '<div class="card empty" id="addon-none" hidden>No addon matches.</div>' : "");
 
   return managerPage("CloudPanel Addons", content, update, {
-    ...options, extraCss: ADDON_GROUPS_CSS, extraScript: ADDON_GROUPS_JS, onJobUpdate: "paintAddonJob",
+    ...options, extraCss: ADDON_GROUPS_CSS + (options.changesCard?.css ?? ""), extraScript: ADDON_GROUPS_JS + (options.changesCard?.script ?? ""), onJobUpdate: "paintAddonJob",
   });
 }
 

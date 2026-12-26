@@ -15,11 +15,7 @@ function managerJobCard(source, key, standalone) {
   card.setAttribute('data-manager-job-card', key);
   // Where the server puts a job no card claims: under the heading, above the cards.
   const heading = CLP_ROOT.querySelector('.page-lead, .page-heading') || CLP_ROOT.querySelector('#clp-content h1');
-  if (heading && heading.parentNode) heading.parentNode.insertBefore(card, heading.nextSibling);
-  else {
-    const parent = CLP_ROOT.querySelector('main') || CLP_ROOT.body || CLP_ROOT;
-    if (parent && typeof parent.appendChild === 'function') parent.appendChild(card);
-  }
+  heading.parentNode.insertBefore(card, heading.nextSibling);
   return card;
 }
 
@@ -115,7 +111,7 @@ function reportManagerJob(job, elsewhere) {
   const notice = CLP_ROOT.getElementById('job-failure');
   if (job.state !== 'done') {
     if (notice && notice.getBoundingClientRect().bottom > 0) {
-      announce(Array.from(notice.querySelectorAll('p, li, strong')).filter((part) => !part.parentNode.closest('p, li')).map((part) => part.textContent.trim()).join(' '), true);
+      announce(Array.from(notice.querySelectorAll('p, li'), (part) => part.textContent).join(' '), true);
       return;
     }
     notify(describeManagerJob(job) + ' failed' + (job.state === 'partial' ? ' in part. ' : '. ')
