@@ -725,17 +725,17 @@ test("MainWP routes require administrator, CSRF, and confirmation before reachin
 test("the UI has a pause switch and explicit cleanup, and no secrets or batch connection while cleanup is pending", () => {
   const state = emptyMainwpState(); state.dashboard = "dashboard.test"; state.cleanup = true;
   state.sites["new.test"] = { status: "waiting-https", seen: false, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
-  const html = dashboardView({ sites: run.sites.map((s) => ({ domain: s.domain, user: s.user, helper: false, varnishCache: false, varnishPlugin: null })), varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
+  const html = dashboardView({ sites: run.sites.map((s) => ({ domain: s.domain, user: s.user, varnishCache: false, varnishPlugin: null })), varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(html).toContain("Waiting for HTTPS"); expect(html).toContain("Cleanup pending"); expect(html).toContain("mainwp-automatic"); expect(html).not.toContain("Select all");
 });
 
 test("the page puts sites first and draws only the controls that do something", () => {
-  const site = (domain: string, varnishCache = false, helper = false) =>
-    ({ domain, user: domain.split(".")[0]!, helper, varnishCache, varnishPlugin: null });
+  const site = (domain: string, varnishCache = false) =>
+    ({ domain, user: domain.split(".")[0]!, varnishCache, varnishPlugin: null });
   const page = (sites: ReturnType<typeof site>[], mainwp: ReturnType<typeof emptyMainwpState>, varnish = false) => dashboardView({
     sites, varnish: { enabled: varnish, sites: {} }, varnishError: "", mainwp: mainwpView(mainwp), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null },
   });
-  const sites = [site("dashboard.test"), site("new.test", true, true), site("manual.test")];
+  const sites = [site("dashboard.test"), site("new.test", true), site("manual.test")];
 
   // No Dashboard yet: no MainWP column, no MainWP switch, only the picker.
   const fresh = page(sites, emptyMainwpState());
@@ -747,8 +747,6 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(fresh).toContain('<option value="">Choose a site</option><option value="@remote">On another server</option>');
   // A site without Varnish says so.
   expect(fresh).toContain('<td data-label="CLP Varnish Cache"><span class="hint" title="Varnish Cache is off');
-  expect(fresh).toContain('onclick="removeHelpers()">Remove from 1 site<');
-  expect(page([site("a.test")], emptyMainwpState())).not.toContain("Sign-in helper");
 
   const chosen = emptyMainwpState(); chosen.dashboard = "dashboard.test";
   const off = page(sites, chosen);
@@ -761,6 +759,14 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(off).toContain("Connect all unconnected (2)");
   expect(off).toContain('aria-label="Select new.test">');
   expect(off).toContain('aria-label="Select dashboard.test" disabled>');
+  // The picker says why it is locked only while cleaning up would unlock it.
+  const locked = "To choose another Dashboard, turn off and clean up first.";
+  expect(off).not.toContain(locked);
+  const owned = emptyMainwpState(); owned.dashboard = "dashboard.test";
+  owned.sites["new.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: true };
+  expect(page(sites, owned)).toContain(locked);
+  owned.cleanup = true;
+  expect(page(sites, owned)).not.toContain(locked);
   chosen.sites["new.test"] = { status: "not-connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
   chosen.sites["manual.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
   const checked = page(sites, chosen);
@@ -1121,7 +1127,7 @@ test("the page offers a Dashboard on another server and Install or Activate per 
   const state = { ...emptyMainwpState(), remote: true, enabled: true };
   state.sites["new.test"] = { status: "inactive", seen: true, checkedAt: "", error: "", ownedPlugin: true, ownedConnection: false };
   state.sites["connected.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
-  const page = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, helper: false, varnishCache: false, varnishPlugin: null })),
+  const page = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, varnishCache: false, varnishPlugin: null })),
     varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(page).toContain('<option value="@remote" selected>On another server</option>');
   expect(page).not.toContain("Choose a site");
@@ -1137,7 +1143,7 @@ test("the page offers a Dashboard on another server and Install or Activate per 
   expect(page).not.toContain(">Connect<");
   // With the Dashboard elsewhere, a site named dashboard.test is just another site.
   state.sites["dashboard.test"] = { status: "missing", seen: false, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
-  const checked = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, helper: false, varnishCache: false, varnishPlugin: null })),
+  const checked = dashboardView({ sites: run.sites.map((site) => ({ domain: site.domain, user: site.user, varnishCache: false, varnishPlugin: null })),
     varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(checked).toMatch(/data-domain="dashboard.test" data-remote onclick="connectMainwp\(this\)">Install</);
 });

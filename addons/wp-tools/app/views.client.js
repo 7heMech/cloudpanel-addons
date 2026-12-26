@@ -557,21 +557,6 @@ async function installPlugin(button) {
   change('/api/varnish-install', { domain: domain }, jobStarted);
 }
 
-async function removeHelpers() {
-  const agreed = await confirmAction({
-    title: 'Remove the sign-in helper?',
-    text: 'It is deleted from every site that has it. The next sign-in puts it back.',
-    confirmLabel: 'Remove',
-  });
-  if (!agreed) return;
-  change('/api/remove', {}, function (data) {
-    const failed = data.failed || [];
-    let text = data.removed ? 'Removed from ' + plural(data.removed, 'site') + '.' : 'No site had the helper installed.';
-    if (failed.length) text += ' Still in ' + failed.join('; ') + '.';
-    return { text: text, kind: failed.length ? 'warn' : 'ok' };
-  });
-}
-
 function confirmEnforcement(dashboard) {
   return confirmAction({
     title: 'Keep every site connected to MainWP?',

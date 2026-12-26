@@ -1858,10 +1858,10 @@ function wpToolsPreviewSites(url: URL): WpSiteView[] {
     }
     : null;
   return [
-    { domain: "www.example.com", user: "example", helper: true, varnishCache: false, varnishPlugin: null },
-    { domain: "shop.example.com", user: "shop", helper: true, varnishCache: true, varnishPlugin: { status: "active", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
-    { domain: "blog.example.com", user: "blog", helper: false, varnishCache: true, varnishPlugin: plugin },
-    { domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", helper: false, varnishCache: true, varnishPlugin: { status: "inactive", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
+    { domain: "www.example.com", user: "example", varnishCache: false, varnishPlugin: null },
+    { domain: "shop.example.com", user: "shop", varnishCache: true, varnishPlugin: { status: "active", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
+    { domain: "blog.example.com", user: "blog", varnishCache: true, varnishPlugin: plugin },
+    { domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", varnishCache: true, varnishPlugin: { status: "inactive", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
   ];
 }
 
@@ -2372,11 +2372,6 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
           if (wpToolsPreview.automatic && entry.varnishPlugin.status === "missing" && !entry.varnishPlugin.seen) entry.varnishPlugin = active();
         }
       }));
-    }
-    case "remove": {
-      const removed = wpToolsPreview.sites.filter((entry) => entry.helper);
-      removed.forEach((entry) => { entry.helper = false; });
-      return ok({ removed: removed.length, failed: [] });
     }
   }
   return Response.json({ ok: false, error: "the preview cannot sign in to WordPress" }, { status: 400 });
@@ -3359,7 +3354,7 @@ const server = Bun.serve({
       };
       if (!empty) {
         for (const domain of ["mainwp.example.com", "new.example.com", "waiting.example.com", "removed.example.com", "network.example.com", "retry.example.com"]) {
-          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, helper: false, varnishCache: false, varnishPlugin: null });
+          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, varnishCache: false, varnishPlugin: null });
         }
       }
       wpCronPreview = wpCronPreviewState(url, wpToolsPreview.sites.map((entry) => entry.domain));

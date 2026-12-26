@@ -11,9 +11,10 @@ the domain at the top signs in; Ctrl-click it to open the site instead. Panel
 users get both for their own sites. To keep the domain opening the site, turn
 off **Sign in from the domain** under **CloudPanel's pages**; a WP Login link then sits
 beside it.
-To clean up helpers, choose **Remove from N sites** under **Sign-in helper** in
-Settings. The next sign-in installs the helper again. In WordPress the
-helper, and the MainWP guard below, are one must-use plugin, **Hosting Tools**
+
+Signing in adds a small helper to the site, which later sign-ins reuse.
+Disabling WordPress Tools takes it out of every site. In WordPress the helper,
+and the MainWP guard below, are one must-use plugin, **Hosting Tools**
 (`hosting-tools.php`).
 
 ## Plugins for a new site

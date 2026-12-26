@@ -149,8 +149,11 @@ function jobLine(job: WpJobView | null): string {
           <div class="wp-job"><div>${jobProgressHtml(job, JOB_TITLES[job.task], false, "You can leave this page.")}</div></div>` : "";
 }
 
-function hints(lines: string[]): string {
-  return lines.map((line) => `<p class="hint">${line}</p>`).join("");
+/** What a switch does in one line; what only somebody about to use it needs is under Details. */
+function about(id: string, line: string, details: string[] = [], status = ""): string {
+  return `<p class="hint">${line}</p>${status}${details.length ? `
+            <details class="wp-details" id="${id}-details"><summary>Details</summary>${
+  details.map((detail) => `<p class="hint">${detail}</p>`).join("")}</details>` : ""}`;
 }
 
 function batchToolbar(data: WpDashboard, count: number): string {
@@ -317,8 +320,8 @@ function varnishSection(automatic: boolean, error: string, job: WpJobView | null
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            ${hints([
-    "Every 15 minutes, installs and activates the plugin on each WordPress site with Varnish Cache on in CloudPanel, network-wide on a multisite.",
+            ${about("varnish-automatic", "Installs the plugin that clears a WordPress site's Varnish cache when its content changes.", [
+    "Covers sites with Varnish Cache on in CloudPanel, checked every 15 minutes. On a multisite the plugin is activated network-wide.",
     "A plugin someone deactivated or removed is left alone.",
     "While this is off, Check now only reports.",
   ])}
@@ -339,7 +342,8 @@ function dashboardPicker(sites: WpSiteView[], state: MainwpView, busy = false): 
           <label for="mainwp-dashboard">MainWP Dashboard</label>
           <select id="mainwp-dashboard" onchange="setMainwpDashboard(this)" ${locked ? "disabled" : ""}>${
   state.dashboard || state.remote ? "" : '<option value="">Choose a site</option>'}<option value="@remote"${
-  state.remote ? " selected" : ""}>On another server</option>${options}</select>
+  state.remote ? " selected" : ""}>On another server</option>${options}</select>${
+  state.connections > 0 && !state.cleanup ? '\n          <p class="hint">To choose another Dashboard, turn off and clean up first.</p>' : ""}
         </div>`;
 }
 
@@ -359,7 +363,7 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
     return `
       <div class="wp-section">
         <h3>MainWP</h3>
-        <p class="hint">Choose the site that runs MainWP Dashboard to connect the other WordPress sites to it, or On another server to only install MainWP Child.</p>
+        <p class="hint">Choose where your MainWP Dashboard runs to set up MainWP Child on the other WordPress sites.</p>
         <div class="mainwp-controls">
           ${dashboardPicker(sites, state)}
           ${cleanup}
@@ -368,22 +372,21 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
       </div>`;
   }
   const summary = state.remote
-    ? [
-      "Every 15 minutes, installs MainWP Child on each WordPress site that never had it, and leaves it inactive.",
-      "It turns itself off when no Dashboard connects soon after activation, so activate a site just before adding it in your Dashboard.",
-      "A Child removed in WordPress is left alone.",
-    ]
-    : [
-      "Every 15 minutes, installs MainWP Child on each WordPress site and connects it to this Dashboard, once the site answers over HTTPS.",
+    ? about("mainwp-automatic", "Installs MainWP Child, inactive, on each WordPress site that never had it.", [
+      "Activate a site just before adding it in your Dashboard. MainWP Child turns itself off when no Dashboard connects soon after.",
+      "Sites are checked every 15 minutes. A Child removed in WordPress is left alone.",
+    ])
+    : about("mainwp-automatic", "Installs MainWP Child on each WordPress site and connects it to this Dashboard.", [
+      "Sites are checked every 15 minutes, and connected once they answer over HTTPS. Multisite networks are left alone.",
       "A site connected to another Dashboard is moved to this one. A site removed in the Dashboard is connected again, usually within 15 minutes; other changes are noticed within 6 hours.",
-      "Site administrators cannot see, deactivate or disconnect MainWP Child.",
-    ];
+      "Site administrators cannot see, deactivate or disconnect MainWP Child. Turning this off keeps the connections.",
+    ]);
   return `
       <div class="wp-section">
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            ${hints(summary)}
+            ${summary}
           </div>
           <label class="switch"><input id="mainwp-automatic" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} ${state.cleanup || job ? "disabled" : ""} onchange="setMainwpAutomatic(this)"><span></span></label>
         </div>
@@ -396,7 +399,7 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
       </div>`;
 }
 
-function switchSection(title: string, id: string, on: boolean, handler: string, lines: string[], error: string): string {
+function switchSection(title: string, id: string, on: boolean, handler: string, line: string, details: string[], error: string): string {
   return error
     ? `<div class="wp-section"><h3>${title}</h3><div class="alert" role="alert">${esc(error)}</div></div>`
     : `
@@ -404,7 +407,7 @@ function switchSection(title: string, id: string, on: boolean, handler: string, 
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            ${hints(lines)}
+            ${about(id, line, details)}
           </div>
           <label class="switch"><input id="${id}" type="checkbox" aria-label="${title}" ${on ? "checked" : ""} onchange="${handler}(this)"><span></span></label>
         </div>
@@ -417,13 +420,15 @@ function panelPagesCard(data: WpDashboard): string {
     <div class="card">
       <div class="card-header"><h2>CloudPanel's pages</h2></div>
       ${switchSection("Sign in from the domain", "domain-link", data.domainLink.signIn, "setDomainLink",
-    ["The domain at the top of a WordPress site's pages signs in to WordPress; Ctrl-click still opens the site.", "Off, a WP Login link sits beside it."],
+    "Clicking the domain on a WordPress site's pages signs you in. Ctrl-click still opens the site.", [],
     data.domainLinkError)}
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
-    ["Site managers get the New WordPress Site form's Plugins row too, with WordPress.org plugins and the server's default plugins, and can save their own default.", "Zip uploads stay with administrators."],
+    "Adds the Plugins row to the New WordPress Site form for site managers too.",
+    ["They can choose WordPress.org plugins and the server's default plugins, and save their own default. Only administrators can upload zips."],
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
-    ["The New WordPress Site form offers the Two Factor plugin for the admin user, with a code to scan on the page after creation.", "WP Login works without it."],
+    "Offers two-factor sign-in for the admin user on the New WordPress Site form.",
+    ["It installs the Two Factor plugin. Only the page after creation shows the code to scan. WP Login needs no code."],
     data.newSiteAccessError ?? "")}
       ${passwordManagerSection(data)}
     </div>`;
@@ -441,7 +446,7 @@ function passwordManagerSection(data: WpDashboard): string {
         <div class="split-card">
           <div>
             <h3><label for="password-manager">Password manager</label></h3>
-            <p class="hint">With Bitwarden, the page a new WordPress site lands on offers its sign-in as a file to import, two-factor code included, matched to the site's host.</p>
+            <p class="hint">With Bitwarden, a new WordPress site's sign-in comes as a file to import, two-factor code included.</p>
           </div>
           <select id="password-manager" class="wp-password-manager" onchange="setPasswordManager(this)">${options}</select>
         </div>
@@ -466,17 +471,19 @@ function wpCronSection(data: WpDashboard): string {
     ].filter(Boolean).join(" ")
     : records.length ? `Removing from ${plural(records.length, "site")}.` : "";
   const failed = records.filter(([, record]) => record.status === "error");
+  const status = `${
+  summary ? `\n            <p class="hint wp-cron-summary">${summary}</p>` : ""}${
+  failed.map(([domain, record]) => `\n            <div class="wp-error">${esc(domain)}: ${esc(record.error)}</div>`).join("")}`;
   return `
       <div class="wp-section">
         <div class="split-card">
           <div>
             <h3>${title}</h3>
-            ${hints([
-    "Adds a job to each WordPress site's Cron Jobs tab that runs its scheduled tasks every 5 minutes, instead of on visits, which cached and password-protected sites seldom get.",
-    "Checked every 15 minutes. Multisite networks are left alone. Turning this off removes what it added.",
-  ])}${
-  summary ? `\n            <p class="hint wp-cron-summary">${summary}</p>` : ""}${
-  failed.map(([domain, record]) => `\n            <div class="wp-error">${esc(domain)}: ${esc(record.error)}</div>`).join("")}
+            ${about("wp-cron", "Runs each WordPress site's scheduled tasks every 5 minutes instead of on visits.", [
+    "Tasks can wait for hours on cached and password-protected sites, which seldom get visits.",
+    "Each site gets a job in its Cron Jobs tab, unless it has its own. New sites are found every 15 minutes, and multisite networks are left alone.",
+    "Turning this off removes what it added.",
+  ], status)}
           </div>
           <label class="switch"><input id="wp-cron" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} onchange="setWpCron(this)"><span></span></label>
         </div>
@@ -490,22 +497,6 @@ function automationCard(data: WpDashboard): string {
       ${varnishSection(data.varnish.enabled, data.varnishError, data.jobs.varnish)}
       ${mainwpSection(data.sites, data.mainwp, data.mainwpError, data.jobs.mainwp)}
       ${wpCronSection(data)}
-    </div>`;
-}
-
-/** Drawn while a site has the helper, which its first sign-in adds. */
-function helperCard(sites: WpSiteView[]): string {
-  const installed = sites.filter((site) => site.helper).length;
-  if (installed === 0) return "";
-  return `
-    <div class="card">
-      <div class="split-card">
-        <div>
-          <h2>Sign-in helper</h2>
-          <p class="hint">Signing in adds it to the site, in the Hosting Tools plugin. If you remove it, the next sign-in adds it again.</p>
-        </div>
-        <button class="btn" type="button" onclick="removeHelpers()">Remove from ${plural(installed, "site")}</button>
-      </div>
     </div>`;
 }
 
@@ -549,7 +540,7 @@ export function dashboardBody(data: WpDashboard): string {
   const tabs: SectionTab[] = [
     { id: "sites", label: "Sites", count: data.sites.length, attention: sitesAttention(data), content: sitesCard(data) },
     { id: "new-sites", label: "New sites", count: newSites.length || undefined, attention: newSitesAttention(data), content: `${defaultsCard(data)}${newSitesCard(data)}` },
-    { id: "settings", label: "Settings", attention: settingsAttention(data), content: `${automationCard(data)}${panelPagesCard(data)}${helperCard(data.sites)}` },
+    { id: "settings", label: "Settings", attention: settingsAttention(data), content: `${automationCard(data)}${panelPagesCard(data)}` },
   ];
   return sectionShellHtml("wp-tools", "WordPress Tools sections", tabs, "sites");
 }
