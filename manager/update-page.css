@@ -1,3 +1,4 @@
+.update-page { --button: 126px; }
 .update-page > .card { padding: 0; }
 .update-page > .update-now:not(:last-child) { margin-bottom: 0; border-bottom: 0; border-radius: 4px 4px 0 0; }
 .update-page > .update-now + .card { border-radius: 0 0 4px 4px; }
@@ -11,8 +12,10 @@
 .update-state { color: var(--muted); font-size: 14px; font-weight: 400; }
 .update-state.is-ok { color: var(--ok); }
 .update-do { display: flex; }
-.update-do .btn { white-space: nowrap; }
+.update-do .btn { min-width: var(--button); white-space: nowrap; }
 .update-link { color: var(--muted); font-size: 14px; line-height: 22px; white-space: nowrap; }
+/* Centred under the button, while there is one. */
+.update-now:has(.btn):not(:has(.update-progress:not([hidden]))) + .card .update-list-head .update-link { min-width: var(--button); text-align: center; }
 /* As tall as a finger needs. */
 :is(.update-link, .update-progress) { position: relative; }
 :is(.update-link, .update-progress summary)::after { content: ""; position: absolute; inset: -11px -8px; }
@@ -49,6 +52,7 @@
   .update-head h2 { font-size: 20px; line-height: 32px; }
   .update-name { flex: 0 0 100%; font-size: 16px; line-height: 24px; }
   .update-head:has(.btn) { flex-wrap: nowrap; gap: 12px; }
+  .update-page { --button: 114px; }
   .update-do .btn { padding: 8px 14px; }
   .update-state { line-height: 24px; }
   /* Both versions and Urgent do not fit beside the button. */
@@ -60,5 +64,6 @@
   .update-head h2 { font-size: 17px; }
   .update-name { font-size: 15px; }
   .update-head:has(.btn) { gap: 8px; }
+  .update-page { --button: 106px; }
   .update-do .btn { padding: 8px 10px; }
 }
