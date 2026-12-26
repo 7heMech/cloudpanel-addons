@@ -114,6 +114,19 @@ function dnsHasDmarcRow() {
   return dnsRowsState.some(function (row) { return /^\s*_dmarc\./i.test(row.name) && (row.type === 'CNAME' || dnsIsDmarcTxt(row)); });
 }
 
+/** What to say of two DMARC rows for one name, which at a zone's own domain {domain} and {zone} are. */
+function dnsDoubleDmarc() {
+  const seen = {};
+  let says = '';
+  dnsRowsState.forEach(function (row, index) {
+    const name = row.name.trim().toLowerCase().replace(/(?:\{sub\}\.)?\{zone\}/g, '{domain}');
+    if (!/^_dmarc\./.test(name) || !dnsIsDmarcTxt(row)) return;
+    if (seen[name] !== undefined && !says) says = 'Records ' + (seen[name] + 1) + ' and ' + (index + 1) + ' are both DMARC for one name. DNS leaves the DMARC there as it is until one is removed.';
+    seen[name] = index;
+  });
+  return says;
+}
+
 function dnsPaintDmarc() {
   const form = CLP_ROOT.getElementById('dns-profile-form');
   const mail = form.elements.namedItem('role').value === 'mail';
@@ -126,10 +139,11 @@ function dnsPaintDmarc() {
   CLP_ROOT.getElementById('dns-dmarc-grid').hidden = !on;
   CLP_ROOT.getElementById('dns-dmarc-kept').hidden = !on || !dnsDmarcRow;
   CLP_ROOT.getElementById('dns-dmarc-replace').hidden = !typed && !on;
+  const double = dnsDoubleDmarc();
   const misplaced = dnsRowsState.findIndex(function (row) { return dnsIsDmarcTxt(row) && !/^\s*_dmarc\.|\._report\._dmarc\./i.test(row.name); });
   const note = CLP_ROOT.getElementById('dns-dmarc-misplaced');
-  note.hidden = misplaced < 0;
-  note.textContent = misplaced < 0 ? '' : 'Record ' + (misplaced + 1) + ' is DMARC at ' + (dnsRowsState[misplaced].name || 'no name') + ', where no mail server looks for it. Name it _dmarc.{domain}.';
+  note.hidden = misplaced < 0 && !double;
+  note.textContent = misplaced < 0 ? double : 'Record ' + (misplaced + 1) + ' is DMARC at ' + (dnsRowsState[misplaced].name || 'no name') + ', where no mail server looks for it. Name it _dmarc.{domain}.';
   const empty = CLP_ROOT.getElementById('dns-empty-rows');
   empty.hidden = dnsRowsState.length > 0;
   empty.textContent = mail && on ? 'Only DMARC, set below.' : 'No records yet. Add one, or start from a preset.';
@@ -142,12 +156,16 @@ function dnsEditDmarc(content, policy, was, reports) {
   const level = find('p');
   if (tags[level].slice(tags[level].indexOf('=') + 1).trim().toLowerCase() !== policy) tags[level] = tags[level].replace(/=[^]*$/, '=' + policy);
   if (reports.toLowerCase() === was) return tags.join(';');
+  const address = function (target) {
+    const found = /^mailto:([^!]+)(?:!\d+[kmgt]?)?$/i.exec(target.trim());
+    try { return found ? decodeURIComponent(found[1]).toLowerCase() : ''; } catch (error) { return ''; }
+  };
   const targets = [];
   let first = 0;
   const rua = find('rua');
   if (rua >= 0) tags[rua].slice(tags[rua].indexOf('=') + 1).split(',').forEach(function (target) {
     if (!target.trim()) return;
-    if (was && targets.length === first && /^\s*mailto:/i.test(target)) { was = ''; return; }
+    if (was && address(target) === was) { was = ''; return; }
     if (was) first++;
     targets.push(target);
   });

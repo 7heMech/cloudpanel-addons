@@ -27,9 +27,17 @@ export function isMisplacedDmarc(row: { type: string; name: string; content: str
   return row.type === "TXT" && isDmarcValue(row.content) && !isDmarcName(row.name) && !REPORT_NAME_RE.test(row.name);
 }
 
+/** At or below a `_dmarc` name. */
+const UNDER_DMARC_RE = /(?:^|\.)_dmarc\./i;
+
+/** A DMARC value or a hosted service at any name. Wider than `isDmarcRow`: what is published at such a row's name is kept, wherever it is. */
+export function holdsDmarc(row: { type: string; name: string; content: string }): boolean {
+  return row.type === "TXT" ? isDmarcValue(row.content) : row.type === "CNAME" && UNDER_DMARC_RE.test(row.name);
+}
+
 /** Whether a published record is its name's DMARC, NS records that hand the name to a service included. */
 export function isPublishedDmarc(record: Pick<DnsRecord, "type" | "name" | "content">): boolean {
-  return isDmarcRow(record) || (record.type === "NS" && isDmarcName(record.name));
+  return holdsDmarc(record) || (record.type === "NS" && UNDER_DMARC_RE.test(record.name));
 }
 
 /** A value's tags in order, each with its text as written. */

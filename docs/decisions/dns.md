@@ -154,9 +154,11 @@ spacing or tag order is left as written. Only names whose first label is
 `_dmarc` count, checked again where the deletions are listed, so no row can take
 a zone's or a delegated subdomain's `NS` records. A `v=DMARC1` row at any other
 name is refused, except the `_report._dmarc` ones that accept another domain's
-reports and one a stored profile already has. Two rows for one filled-in name
-are a problem, as with SPF; between a site's roles the Mail profile's row stands
-for the HTTP profile's, which never replaces anything.
+reports, and so are two rows for one filled-in name. A stored profile with either
+can still be saved, and its other records are managed: a misplaced row only adds
+what is missing, and at a name with two rows DMARC is left alone. Between a
+site's roles the Mail profile's row stands for the HTTP profile's, which never
+replaces anything.
 
 The planner compares the levels (`p`, then `sp`, then `pct` at the same `p`)
 and puts a warning on each change that weakens one or takes it from a host, whose
@@ -167,9 +169,10 @@ showed it, such as in a zone that could not be read at the time, waits for one;
 the site's other records go on. Where `managed.json` tracks a DMARC record at
 the name it is DNS's own, and an edit to it is put back at once.
 
-Cloudflare has no transaction, so when the record that takes the place of deleted
-ones cannot be created, those are created again and the site shows the error,
-and says so if that fails too.
+Cloudflare has no transaction. When a record cannot be created after a `CNAME` or
+`NS` in its way was deleted, or a `CNAME` after whatever was at its name, the
+deleted ones are created again and the site shows the error, and says so if that
+fails too. Records that can stand beside the new one are not put back.
 
 The editor shows a Mail profile's one DMARC `TXT` row as a level and a report
 address, not among the records. The server edits that row in place, so other

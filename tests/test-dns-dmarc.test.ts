@@ -36,6 +36,8 @@ describe("the fields of a DMARC value", () => {
     ["v=DMARC1; p=none; rua=mailto:a@example.com; adkim=s", "none", "", "v=DMARC1; p=none; adkim=s"],
     ["v=DMARC1; p=none; rua=https://reports.example", "none", "a@example.com", "v=DMARC1; p=none; rua=mailto:a@example.com,https://reports.example"],
     ["v=DMARC1; p=none; rua=https://reports.example,mailto:a@example.com", "none", "b@example.com", "v=DMARC1; p=none; rua=https://reports.example,mailto:b@example.com"],
+    ["v=DMARC1; p=none; rua=mailto:bad%,mailto:a@example.com", "none", "b@example.com", "v=DMARC1; p=none; rua=mailto:bad%,mailto:b@example.com"],
+    ["v=DMARC1; p=none; rua=mailto:bad%", "none", "b@example.com", "v=DMARC1; p=none; rua=mailto:b@example.com,mailto:bad%"],
     ["v=DMARC1; p=none; rua=", "none", "a@example.com", "v=DMARC1; p=none; rua=mailto:a@example.com"],
     ["v=DMARC1; p=none; rua= ,mailto:a@example.com,", "quarantine", "", "v=DMARC1; p=quarantine"],
   ] as const)("%s to %s %s", (content, policy, reports, wanted) => {

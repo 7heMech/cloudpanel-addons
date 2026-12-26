@@ -6,12 +6,15 @@
 import { CloudflareApi } from "../../lib/cloudflare/api";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { discoverCloudflareApi } from "../../lib/cloudflare/store";
-import type { ApiFetch } from "../../lib/provider-http";
 import { errorMessage } from "../../lib/errors";
+import { isTransient, type ApiFetch } from "../../lib/provider-http";
 import type {
   CloudflareEdgeClient, DnsProvider, DnsRecord, DnsZone, ProviderCapabilities, ProviderCheckResult, RecordOp,
 } from "./provider";
 import { describeRecord } from "./records";
+
+/** Cloudflare's codes for a record that is already there, or that one there keeps out. */
+const ALREADY_THERE_RE = /\((?:81053|81054|81057|81058)\)/;
 
 export const CLOUDFLARE_CAPABILITIES: ProviderCapabilities = {
   proxy: true,
@@ -88,16 +91,24 @@ export class CloudflareDnsProvider implements DnsProvider {
         await write(op);
       } catch (error) {
         const outcomes: string[] = [];
-        for (const record of replaced.filter((entry) => ops.slice(index).some((later) => later.action === "create" && later.record.name === entry.name))) {
+        // A delete whose answer was lost may have happened all the same.
+        const unsure = op.action === "delete" && isTransient(error) ? op.current! : null;
+        for (const record of unsure ? [...replaced, unsure] : replaced) {
+          // Only a record that had to go first is put back: one that can stand beside the new one was to go anyway.
+          const blocked = ops.slice(index).some((later) => later.action === "create" && later.record.name === record.name
+            && [record.type, later.record.type].some((type) => type === "CNAME" || (type === "NS" && type === record.type)));
+          if (!blocked) continue;
           const what = `The ${record.type} ${record.name}`;
           try {
             const { id: _, comment: note, ...rest } = record;
             const restored = await this.api.createRecord(zone.id, rest, note ?? "");
-            records = [...records, restored];
+            records = [...records.filter((current) => current.id !== record.id), restored];
             options.onApplied?.({ action: "create", record: restored }, records);
             outcomes.push(`${what} it was to replace is back in place`);
           } catch (failure) {
-            outcomes.push(`${what} (${describeRecord(record)}) it was to replace is gone, and could not be put back: ${errorMessage(failure)}`);
+            const there = ALREADY_THERE_RE.test(errorMessage(failure));
+            if (there && record !== unsure) outcomes.push(`The new record at ${record.name} is there all the same`);
+            else if (!there) outcomes.push(`${what} (${describeRecord(record)}) it was to replace ${record === unsure ? "may be" : "is"} gone, and could not be put back: ${errorMessage(failure)}`);
           }
         }
         if (error instanceof Error && outcomes.length) error.message = [error.message, ...outcomes].map((text) => text.replace(/[.\s]+$/, "")).join(". ");

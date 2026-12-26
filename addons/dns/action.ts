@@ -2139,14 +2139,23 @@ class Action {
   // Settings
   // -------------------------------------------------------------------------
 
-  /** Checks rows the way a real site would use them, at an apex and in a subdomain. */
-  checkProfile(profile: Profile): void {
+  /**
+   * Checks rows the way a real site would use them, at an apex and in a
+   * subdomain. A DMARC row that never works is refused, but one `before` already
+   * has does not keep the rest from being saved.
+   */
+  checkProfile(profile: Profile, before: Profile | null = null): void {
+    const misplaced = profile.records.findIndex((row) => isMisplacedDmarc(row) && !before?.records.some((had) => had.name === row.name && isMisplacedDmarc(had)));
+    if (misplaced >= 0) failAction(`Record ${misplaced + 1} is DMARC at ${profile.records[misplaced]!.name}, where no mail server looks for it; name it _dmarc.{domain}`);
     for (const domain of ["example.com", "shop.example.com"]) {
-      const rendered = renderProfile(profile, {
+      const render = (rows: Profile) => renderProfile(rows, {
         domain, zone: "example.com", ipv4: "192.0.2.10", ipv6: "2001:db8::10", mailcowHost: "mail.example.net",
         mailcowSelector: "dkim", mailcowDkim: "v=DKIM1;k=rsa;p=TUlJQklq",
       });
-      if (rendered.problems.length) failAction(rendered.problems[0]!.replace(/example\.com/g, "the site's domain"));
+      const rendered = render(profile);
+      const had = before ? render(before).doubleDmarcAt : [];
+      const problem = rendered.problems[0] ?? rendered.doubleDmarcAt.filter((name) => !had.includes(name)).map((name) => `${name}: only one DMARC row may write to a name`)[0];
+      if (problem) failAction(problem.replace(/example\.com/g, "the site's domain"));
     }
   }
 
@@ -2448,9 +2457,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     if (body.dmarcFields != null && role !== "mail") failAction("only a Mail profile has DMARC settings");
     const records = body.dmarcFields == null ? body.records : withDmarcFields(body.records, body.dmarcFields);
     const profile = parseProfile({ ...body, records, id, ...(role !== undefined ? { role } : {}) });
-    action.checkProfile(profile);
-    const misplaced = profile.records.findIndex((row) => isMisplacedDmarc(row) && !existing?.records.some((had) => had.name === row.name && isMisplacedDmarc(had)));
-    if (misplaced >= 0) failAction(`Record ${misplaced + 1} is DMARC at ${profile.records[misplaced]!.name}, where no mail server looks for it; name it _dmarc.{domain}`);
+    action.checkProfile(profile, existing);
     if (existing) next.profiles = next.profiles.map((candidate) => candidate.id === id ? profile : candidate);
     else next.profiles.push(profile);
     return action.change(next, existing ? `Saved ${profile.name}.` : `Created ${profile.name}.`, domainsUsing(next, profile));
