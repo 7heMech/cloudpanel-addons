@@ -230,7 +230,7 @@ export function updatePage(
     <div class="update-head">
       <h2><span class="update-name">CloudPanel Addons</span>
         <span class="visually-hidden">installed</span> <span${update ? ' class="update-from"' : ""}>v${esc(installed)}</span>${update
-          ? ` <span class="update-to">${UPDATE_ARROW} <span class="visually-hidden">latest release, changelog of</span> ${changelogLink(update.latest, `v${esc(update.latest)}`)}${update.urgent ? ' <span class="update-new is-urgent">Urgent</span>' : ""}</span>` : ""}
+          ? ` <span class="update-to">${UPDATE_ARROW} <span class="visually-hidden">latest release, changelog of</span> ${changelogLink(update.latest, `v${esc(update.latest)}`)}${update.urgent ? ' <span class="update-state is-urgent">Urgent release</span>' : ""}</span>` : ""}
         ${state ? `<span class="update-state ${state[1]}">${state[0]}</span>` : ""}</h2>
       <div class="update-do">
         ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>`

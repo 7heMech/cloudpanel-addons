@@ -1058,7 +1058,7 @@ describe("the dedicated update page", () => {
 
   test("highlights an urgent release on the update page, without the header notice that leads there", async () => {
     const html = await updatePage({ ...release, urgent: true }, "1.0.0").text();
-    expect(html).toContain('<span class="update-new is-urgent">Urgent</span>');
+    expect(html).toContain('<span class="update-state is-urgent">Urgent release</span>');
     expect(html).not.toContain('id="clp-addons-update-notice"');
   });
 });

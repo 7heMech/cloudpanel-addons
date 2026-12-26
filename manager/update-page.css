@@ -5,7 +5,7 @@
 .update-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 20px 24px; }
 .update-head h2 { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0; font-size: 22px; font-weight: 600; line-height: 38px; white-space: nowrap; }
 .update-from { color: var(--muted); font-weight: 400; }
-.update-to { display: flex; align-items: center; gap: 8px; }
+.update-to { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; }
 .update-arrow { flex: none; color: var(--muted); }
 .update-to .update-link { color: inherit; font-size: inherit; line-height: inherit; text-decoration: underline 1px var(--muted); text-underline-offset: 5px; }
 .update-state { color: var(--muted); font-size: 14px; font-weight: 400; }
