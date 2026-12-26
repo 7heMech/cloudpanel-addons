@@ -30,6 +30,13 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
      `https://`. Enable **Create missing zones** and enter your authoritative
      nameservers if you want DNS to create missing `Native` zones automatically.
    Add more connections of either provider under **Settings**.
+
+   DNS then takes over each site whose records already match a profile, and
+   changes no record. **Undo** leaves those sites unmanaged. Sites that come
+   close wait under **To decide**, grouped by what sets them apart: use the
+   profile, keep their records as a new profile, or leave them unmanaged. Click
+   a site in a group to decide only for it. Sites you make later, and those of
+   an install that used DNS before this version, are only offered there.
 2. **Mailcow, if you use it.** Open the **Mailcow** tab and choose **Connect
    Mailcow**. Enter Mailcow's hostname, such as `mail.example.com`, a
    read-write API key limited to this server's IP in Mailcow, how new domains
@@ -66,8 +73,9 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    a subdomain free of mail records, set its HTTP role to **Web** and its Mail
    role to **None**, and send its transactional mail as the apex domain in SMTP
    Relay.
-4. **Assign roles** under **Sites**, individually or in bulk (you can update
-   HTTP, Mail, or both independently). DNS starts in **Ask first**. **Check
+4. **Assign roles** under **Sites**, in a site's row or for the rows you click
+   (HTTP, Mail, or both). A site you set to **DNS-only** and **None** is left
+   alone until you give it a role. DNS starts in **Ask first**. **Check
    now** shows what differs and changes nothing.
 5. **Turn on Automatic.** Choose **Review and turn on Automatic**, read the
    plan, and confirm it. From then on every domain's records stay synced to its

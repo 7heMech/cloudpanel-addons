@@ -190,6 +190,25 @@ export function phoneMoreHtml(id: string, label: string): string {
 
 import FLEET_ROW_SELECTION_JS from "./assets/fleet-row-selection.client.js" with { type: "text" };
 export { FLEET_ROW_SELECTION_JS };
+import ROW_PICKING_JS from "./assets/row-picking.client.js" with { type: "text" };
+/** Goes on the page beside `FLEET_ROW_SELECTION_JS`, with `row-picking.css` in place of `fleet-row-selection.css`. */
+export { ROW_PICKING_JS };
+
+/** The head of a table whose rows are picked with a click. What acts on them takes the place of `idle` while any are. */
+export function pickHeadHtml(options: { title: string; count: number; idle?: string; actions: string }): string {
+  return `<div class="pick-head" data-picking><h2>${esc(options.title)} <span class="hint">${options.count}</span></h2>
+      <span class="visually-hidden" role="status"></span>
+      <div class="pick-idle">${options.idle ?? ""}</div>
+      <div class="pick-basket" hidden><span class="pick-count" aria-hidden="true"></span>
+        <button class="btn pick-quiet" type="button" data-pick-all onclick="selectAllSites(true)">Select all</button>
+        <button class="btn pick-quiet" type="button" onclick="clearPicked()">Clear</button>
+        <span class="pick-actions">${options.actions}</span></div></div>`;
+}
+
+/** The checkbox behind a picked row, in its first cell. The row takes `onclick="toggleSiteSelection(event, this)"`. */
+export function pickBoxHtml(domain: string): string {
+  return `<input class="site-checkbox visually-hidden" type="checkbox" autocomplete="off" onchange="paintFleetSelection()" aria-label="Select ${esc(domain)}">`;
+}
 
 // Measured against CloudPanel 2.5.1's public demo: dashboard, sites, settings,
 // certificates, logs and new-site forms. Keep these rules independent of the

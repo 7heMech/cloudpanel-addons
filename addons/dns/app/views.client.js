@@ -356,6 +356,34 @@ async function dnsAssignMail(select) {
   await dnsPost('/api/assign', { domains: [row.dataset.domain], mailProfileId: id || null });
 }
 
+function dnsReadyToAssign() {
+  CLP_ROOT.getElementById('assign-selected').disabled = !CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value;
+}
+
+function dnsPicked(group) {
+  return Array.from(group.querySelectorAll('.pick-list :checked')).map(function (box) { return box.value; });
+}
+
+function dnsPaintGroup(group) {
+  const count = dnsPicked(group).length;
+  const scope = group.querySelector('.dns-scope');
+  const each = group.querySelector('[data-each]');
+  if (each) each.hidden = count === 1;
+  scope.textContent = count ? 'Only for ' + (count === 1 ? 'this site.' : 'these ' + count + ' sites.') : scope.dataset.all;
+}
+
+/** One answer under To decide, for its picked sites or else all of them. */
+function dnsDecide(button, choice) {
+  const group = button.closest('details');
+  const picked = dnsPicked(group);
+  const body = { domains: picked.length ? picked : JSON.parse(group.dataset.domains) };
+  if (choice === 'leave') return dnsPost('/api/sites/leave', body);
+  if (choice === 'keep') return dnsPost('/api/sites/keep', { ...body, key: group.dataset.key });
+  body.httpProfileId = group.dataset.http || null;
+  if (group.dataset.mail) body.mailProfileId = group.dataset.mail;
+  return dnsPost('/api/assign', body);
+}
+
 async function dnsAssignSelected() {
   const rows = selectedRows();
   const httpPicker = CLP_ROOT.getElementById('bulk-http');
@@ -365,17 +393,19 @@ async function dnsAssignSelected() {
   if (!changeHttp && !changeMail) return notify('Choose an HTTP or Mail role to assign first.', 'warn');
   const httpId = changeHttp ? (httpPicker.value === '-' ? null : httpPicker.value) : undefined;
   const mailId = changeMail ? (mailPicker.value === '-' ? null : mailPicker.value) : undefined;
+  const clearingOnly = (!changeHttp || httpId === null) && (!changeMail || mailId === null);
   const moving = rows.filter(function (row) {
     const httpDiff = changeHttp && (row.dataset.httpProfileId || '') !== (httpId || '');
     const mailDiff = changeMail && (row.dataset.mailProfileId || '') !== (mailId || '');
     const heldReview = 'waits' in row.dataset && (Boolean(httpId) || Boolean(mailId));
-    return httpDiff || mailDiff || heldReview;
+    // None for a site that has none says to leave it so.
+    const left = clearingOnly && !row.dataset.httpProfileId && !row.dataset.mailProfileId;
+    return httpDiff || mailDiff || heldReview || left;
   });
   if (!moving.length) return notify('Those sites already have those roles; nothing to change.', 'ok');
   const body = { domains: moving.map(function (row) { return row.dataset.domain; }) };
   if (changeHttp) body.httpProfileId = httpId;
   if (changeMail) body.mailProfileId = mailId;
-  const clearingOnly = (!changeHttp || httpId === null) && (!changeMail || mailId === null);
   const keepsRole = moving.some(function (row) {
     return (!changeHttp && row.dataset.httpProfileId) || (!changeMail && row.dataset.mailProfileId);
   });
@@ -496,6 +526,7 @@ function dnsShowSite(domain) {
     html += '<dt>Zone</dt><dd>' + escHtml(plan.zone.name) + ' · ' + escHtml(plan.zone.status) + '</dd>' +
       '<dt>Through</dt><dd>' + escHtml(plan.zone.connection) + ' (' + providerLabel + ') · ' + escHtml(plan.zone.account) + '</dd>';
   }
+  if (plan && plan.dmarc) html += '<dt>DMARC</dt><dd>' + escHtml(plan.dmarc) + '</dd>';
   if (plan && plan.wildcard) html += '<dt>Covered by</dt><dd class="mono">' + escHtml(plan.wildcard) + '</dd>';
   else if (plan && !plan.problems.length && !plan.changes.length && plan.wildcardBlocked) {
     html += '<dt>Wildcard</dt><dd>' + escHtml(plan.wildcardBlocked) + '.</dd>';

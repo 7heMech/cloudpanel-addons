@@ -887,6 +887,12 @@ Tools' Connect all unconnected. Desktop `th[data-sort]` headings sort by text
 or `data-sort-<key>`, placing empty values last and breaking ties by domain;
 active filters and sort survive repaints and apply before the phone 10-row cut.
 
+`row-picking` is the same selection with no checkbox to see, as on the Addons
+page: a click anywhere on a row picks it, a slight tint marks it, and while any
+is picked the head shows the count, Select all, Clear and the page's own actions
+(`pickHeadHtml`), at the bottom of the screen on a phone. The checkbox stays,
+visually hidden, as the row's one keyboard stop; Escape clears. DNS uses it.
+
 ## Reading the panel database
 
 Root code reads CloudPanel's SQLite database through `lib/panel-db.ts`:

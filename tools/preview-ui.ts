@@ -48,6 +48,7 @@ import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
 import { dmarcSection } from "../addons/dns/dmarc";
 import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
+import type { SiteFit as DnsSiteFit } from "../addons/dns/takeover";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
 import { dashboardView as redirectsDashboardView, layout as redirectsLayout } from "../addons/redirects/app/views";
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
@@ -174,7 +175,57 @@ const cfPreviewZone = (name: string, status = "active", provider: "cloudflare" |
   provider,
 });
 
-/** Connections and a mixed fleet. ?setup shows first visit, ?ask before Automatic, ?provider=powerdns|mixed switches DNS providers, ?mailcow=unlinked|removed previews Mailcow states. */
+/** Connections and a mixed fleet. ?setup shows first visit, ?ask before Automatic, ?provider=powerdns|mixed switches DNS providers, ?mailcow=unlinked|removed previews Mailcow states, ?fresh a provider just connected (&sites=60 for a long list). */
+/** Sites as DNS finds them on connecting a provider: some match a profile, some come near one, some are served elsewhere. */
+function dnsPreviewFound(size: number): { domain: string; type: string; match?: [string, string | null]; dmarc?: string; fit?: DnsSiteFit }[] {
+  const create = (type: string, name: string, detail: string) => ({ action: "create" as const, subject: `${type} ${name}`, detail });
+  const near = (http: string, mail: string | null, title: string, changes: DnsSiteFit["changes"]): DnsSiteFit => ({ state: "near", read: true, http, mail, title, changes, note: "" });
+  const none = (note: string, read = true): DnsSiteFit => ({ state: "none", read, http: null, mail: null, title: "", changes: [], note });
+  const wildcard = (domain: string) => near("web", "google", "Web, but no wildcard record", [create("A", `*.${domain}`, "203.0.113.10 · proxied"), create("AAAA", `*.${domain}`, "2001:db8::10 · proxied")]);
+  const dmarc = (domain: string) => near("web", "google", "Google Workspace, but no DMARC record", [create("TXT", `_dmarc.${domain}`, "v=DMARC1; p=none")]);
+  const base: ReturnType<typeof dnsPreviewFound> = [
+    { domain: "alder-bakery.example", type: "wordpress", match: ["web", "google"], dmarc: "p=none" },
+    { domain: "shop.alder-bakery.example", type: "php", match: ["web", null], dmarc: "p=none, from alder-bakery.example" },
+    { domain: "brightwater-yoga.example", type: "wordpress", fit: dmarc("brightwater-yoga.example") },
+    { domain: "cedar-law.example", type: "wordpress", match: ["web", "google"], dmarc: "p=reject, the domain's own" },
+    { domain: "dunmore-cycling.example", type: "static", match: ["web", null], dmarc: "None" },
+    { domain: "elmtree-school.example", type: "wordpress", fit: near("web", "google", "Google Workspace, but different MX records", [
+      { action: "update", subject: "MX elmtree-school.example", detail: "smtp.google.com · priority 1", before: "aspmx.l.google.com · priority 1" },
+      ...["alt1", "alt2"].map((host) => ({ action: "delete" as const, subject: "MX elmtree-school.example", detail: `${host}.aspmx.l.google.com · priority 5` })),
+    ]) },
+    { domain: "fernhill-clinic.example", type: "php", fit: near("web", "google", "Web, but no IPv6 address", ["", "*."].map((at) => create("AAAA", `${at}fernhill-clinic.example`, "2001:db8::10 · proxied"))) },
+    { domain: "glasshouse-studio.example", type: "wordpress", fit: wildcard("glasshouse-studio.example") },
+    { domain: "harbour-choir.example", type: "wordpress", fit: none("Points to 198.51.100.24") },
+    { domain: "kestrel-maps.example", type: "nodejs", fit: none("Not in Cloudflare", false) },
+    { domain: "larkfield-farm.example", type: "wordpress", match: ["web", "google"], dmarc: "Hosted at larkfield-farm.dmarc-host.example" },
+    { domain: "millpond-cafe.example", type: "static", fit: wildcard("millpond-cafe.example") },
+  ];
+  const names = "northgate-chess oakdale-vets pinecrest-tennis quarry-climbing rosewood-hotel saltmarsh-tours thornbury-books umber-ceramics valley-plumbing willow-nursery yarrow-herbs zephyr-sails".split(" ");
+  for (let n = 0; base.length < size; n++) {
+    const domain = `${names[n % names.length]}${n < names.length ? "" : `-${Math.floor(n / names.length) + 1}`}.example`;
+    base.push({ domain, type: n % 5 === 3 ? "php" : "wordpress", ...n % 6 === 2 ? { fit: dmarc(domain) } : n % 6 === 4 ? { fit: wildcard(domain) } : { match: ["web", n % 3 ? "google" : null], dmarc: "p=none" } });
+  }
+  return base;
+}
+
+function dnsPreviewFresh(base: DnsState, url: URL): DnsState {
+  const mode = base.automatic ? "enforce" as const : "report" as const;
+  const sites = dnsPreviewFound(Number(url.searchParams.get("sites") ?? 12)).map(({ domain, type, match, dmarc, fit }): DnsState["sites"][number] => ({
+    domain, type, httpRole: match ? "site" : "dns-only", httpProfileId: match?.[0] ?? null, mailProfileId: match?.[1] ?? null, ssl: null, ...fit && { fit },
+    plan: match ? {
+      domain, httpProfileId: match[0], mailProfileId: match[1], mode, zone: cfPreviewZone(domain.split(".").slice(-2).join(".")), changes: [], problems: [], zoneChoices: [], certificateNames: [domain], dmarc,
+    } : null,
+  })).sort((a, b) => a.domain.localeCompare(b.domain));
+  const profiles = base.profiles.filter((profile) => !profile.mailcow).map((profile) => ({
+    ...profile, sites: sites.filter((site) => (profile.role === "http" ? site.httpProfileId : site.mailProfileId) === profile.id).length,
+  }));
+  return {
+    ...base, sites, profiles, connections: base.connections.slice(0, 1), accounts: base.accounts.slice(0, 1), orphans: [], log: [], panelHost: null, customDomain: null, defaultHttpProfileId: null,
+    mailcow: { ...base.mailcow, url: "", host: "", dkimSource: "", sharedMailbox: "", hasKey: false, linked: false },
+    taken: { at: previewAt(2), sites: sites.filter((site) => site.httpProfileId).length },
+  };
+}
+
 function dnsPreviewState(url: URL): DnsState {
   const setup = url.searchParams.has("setup");
   const automatic = !setup && !url.searchParams.has("ask");
@@ -323,7 +374,7 @@ function dnsPreviewState(url: URL): DnsState {
   const accounts = connections.flatMap((conn) =>
     conn.id === "cf-3" ? [] : conn.accounts.map((acc) => ({ connectionId: conn.id, accountId: acc.id, label: `${acc.name} (${conn.label})` })),
   );
-  return {
+  const state: DnsState = {
     automatic, createIn: null, profiles, defaultHttpProfileId: setup ? null : "web", defaultMailProfileId: null,
     sites, connections, accounts,
     zones: setup ? [] : powerdnsOnly ? ["example-brand.net", "example.com", "example.org"] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
@@ -336,7 +387,9 @@ function dnsPreviewState(url: URL): DnsState {
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
     tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
+    taken: null,
   };
+  return url.searchParams.has("fresh") ? dnsPreviewFresh(state, url) : state;
 }
 
 /** ?panelhost=new|waiting|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
@@ -3564,6 +3617,8 @@ const server = Bun.serve({
           pending: "dnsShowSite('new-client.example.org')", choose: "dnsShowSite('a-rather-long-customer-hostname.staging.example.net')",
           connection: "dnsEditConnection('', 'cloudflare')", powerdns: "dnsEditConnection('', 'powerdns')",
           mailcow: "dnsEditMailcow()", server: "dnsEditServer()",
+          picked: "for(const row of siteRows().slice(0,3))row.querySelector('.site-checkbox').checked=true;paintFleetSelection()",
+          decide: "document.querySelector('.dns-group').open=true",
         };
         const opener = dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "";
         html = onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), { notice, admin: true }), opener);

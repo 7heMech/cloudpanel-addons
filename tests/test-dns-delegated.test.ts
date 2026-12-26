@@ -951,6 +951,28 @@ describe("delegated DNS review regressions", () => {
     expect(f.records.some((record) => record.name === "example.com" && record.content === "zone-shared=v2")).toBe(true);
   });
 
+  test("a panel user's own calls never create the zone their site is missing, and an administrator's sync does", async () => {
+    const f = dnsFixture((policy, db) => {
+      policy.knownSiteIds = [10, 11];
+      db.run("UPDATE site SET created_at = ? WHERE id = 10", [new Date().toISOString().slice(0, 19).replace("T", " ")]);
+    });
+    grantWrite(f);
+    const cf = new FakeCloudflare();
+    cf.token("cf-secret-token-value", { owner: "user", accounts: [cf.account("Secret Account Name")], zoneEdit: true });
+    const options = { ...f.options, fetch: routed(cf, new FakeMailcow()) };
+    for (const user of ["bob", "claire"]) {
+      await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", `--as-user=${user}`], options))
+        .rejects.toThrow("The DNS zone example.com does not exist yet; ask an administrator to add it");
+      expect(await executeDnsAction(["provision", "--domain=alpha.example.com", `--as-user=${user}`], options))
+        .toMatchObject({ managed: true, ready: false, reason: "The DNS zone example.com does not exist yet; ask an administrator to add it" });
+    }
+    expect(cf.writes()).toEqual([]);
+    expect(cf.zones).toEqual([]);
+
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], options);
+    expect(cf.zones.map((zone) => zone.name)).toEqual(["example.com"]);
+  });
+
   test("verification TXT mutations fail closed when a sibling role in the same zone cannot be planned, ignoring unrelated zones", async () => {
     const sameZone = dnsFixture((policy, db) => {
       db.run("INSERT INTO site VALUES (12, 'example.com', 'php', 'apex', '2026-01-01 00:00:00', 2)");

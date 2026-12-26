@@ -222,6 +222,55 @@ enforced. Legacy `zone` blocks on `policy.json` are preserved on save until
 `migrateCloudflareEdgeFromDns` finishes, and `cli/repair.ts` skips DNS's repair
 hook if startup migration fails while legacy DNS edge state remains pending.
 
+## Sites with no role
+
+Each full check compares every site with no role with the profiles, by planning
+each profile against the site's zone. A profile fits when nothing would change,
+and comes near when some of its own records are there. DMARC and an SPF record
+that names no sender are on many servers' domains, so they never count alone. A
+site whose web records fit no HTTP profile, or whose own A, AAAA or CNAME points
+elsewhere, is served elsewhere and left alone, whatever its mail and its
+wildcard. A zone's wildcard counts as the address of a name with no such record
+of its own.
+
+DNS gives a site its roles by itself only the first time it reads the site's
+zone, and only once a full plan for it, Mailcow included, has no change and no
+problem. So nothing is written, in either mode; Automatic then keeps the records
+as they were. Every other site is only offered its profile under To decide:
+
+- one that comes near, also once its records match later;
+- one made after a provider was first connected, also while none is, which
+  follows the New sites defaults;
+- in an install with a policy or a check from before `takeover.json`, whether or
+  not a provider is connected, every site there, since nothing told a site set
+  to None from one nobody had looked at;
+- one that had a role, also where an older release cleared it after a rollback.
+
+`takeover.json` tells the two apart from then on. It lists as unmanaged each
+site whose last role was cleared, by assigning None, deleting a profile or Undo,
+each given None while it had none, and each left with **Leave unmanaged**. Those
+are never offered or taken over again until given a role. All of this holds for
+a site by its CloudPanel ID: one made again under a deleted site's name is a new
+site, and Undo leaves its roles alone. As a restore can change every ID too,
+such a site is only offered its profile. What was decided on a site is
+remembered while a read of the panel database lacks it. A damaged file counts as
+one not written yet. The file is separate from the policy, so what a check
+learns leaves an open review valid.
+
+A site stays open, neither offered nor passed over, while its zone cannot be
+read, is pending, is in no connection, or is in more than one; its row says
+which. DNS-only domains, the panel's own names and redirects served at the edge
+are never compared, and a redirect's stand-in takes an HTTP role only.
+
+Under To decide, sites with the same profiles and the same changes share one
+answer. **Use** assigns the profiles, with the review Automatic needs. **Keep as
+they are** reads the zones again, refuses unless each still differs as the page
+showed (`decisionKey`), saves the profile changed to what is published, and
+assigns it only if a second read then shows no change; it is not offered where
+only Mailcow lacks the site. **Undo** reverts only sites whose roles were never
+changed since. All of it is for administrators, enforced by the server as for
+the rest of the page.
+
 ## DNS-only domains
 
 Administrators can add up to 500 `MAX_DOMAINS` domains with no CloudPanel site
@@ -415,21 +464,21 @@ identity hostname or alias, receives no roles.
 Panel Tweaks' completion page calls `POST /addons/dns/api/provision`, reachable
 by non-administrators for sites verified via `panelUserOwnsSite`. It returns
 readiness, a generic reason for non-admins to hide sibling domains and provider
-errors, pending or newly created zone nameservers, `zoneCreated`, and cert
-names from HTTP profile addresses or unobstructed wildcards only. Non-admin
-calls hit providers only for sites created within 15 minutes and reuse cached
-checks for older sites to protect `dns.lock` and rate limits. The pass that
-gives a new site its roles also answers for it, unless its DNS is not ready
-yet, which is tried once more. Newly created
-zones record `connectionId:zoneId`, timestamp, and nameservers in `status.json`
-for `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance
-even on PowerDNS Native zones that immediately report `status: "active"`. With
-`--ssl`, `provision` records an automatic SSL request; the 15-minute pass
-retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
-15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs, so each
-site is judged again, by its last saved plan, when its turn comes. Real
-certificates end the request; unassigned sites drop it.
+errors, pending or newly created zone nameservers, `zoneCreated`, and cert names
+from HTTP profile addresses or unobstructed wildcards only. Non-admin calls hit
+providers only for sites created within 15 minutes and reuse cached checks for
+older sites to protect `dns.lock` and rate limits. The pass that gives a new
+site its roles also answers for it, unless its DNS is not ready yet, which is
+tried once more, without creating a zone for a non-admin. Newly created zones
+record `connectionId:zoneId`, timestamp, and nameservers in `status.json` for
+`NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance even on
+PowerDNS Native zones that immediately report `status: "active"`. With `--ssl`,
+`provision` records an automatic SSL request; the 15-minute pass retries `clpctl
+lets-encrypt:install:certificate` after two minutes, then 5, 15, 60, and 360
+minutes up to five attempts, saving the count before invoking `clpctl`. As in a
+manual retry, `dns.lock` is free while `clpctl` runs, so each site is judged
+again, by its last saved plan, when its turn comes. Real certificates end the
+request; unassigned sites drop it.
 
 On a site's SSL/TLS tab, users with admin or delegated DNS access fetch
 `GET /addons/dns/api/site/detail?cached=1` to render a compact DNS and SSL card
@@ -445,29 +494,32 @@ Each CloudPanel site mounts a **DNS** tab at `/addons/dns/?domain=<domain>` via
 `lib/shadow-embed.ts`. Administrators always see it; Site Managers and Users
 need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
 
-- **`Read` via `site-detail`.** Shows assigned role names, zone status,
-  provider kind, nameservers, live records versus assigned roles, safe
-  verification TXT records, SSL state, and sanitized diagnostics hiding
-  connection labels, account names, tokens, sibling domains, wildcard blockers,
-  and upstream error text. Records under other CloudPanel sites, stand-ins,
-  DNS-only domains, or the panel hostname are excluded. Live reads cache 60
-  seconds per viewer and drop on writes; during provider backoff `site-detail`
-  falls back to stored plans and records 429s under `dns.lock`.
-- **`Site Write`.** Adds `site-sync` for already-assigned roles under
-  Automatic, `site-retry-ssl` on ready self-signed sites, and verification TXT
-  create and delete via `site-txt-add` and `site-txt-delete`. Neither writes
-  for another site: when the planned record changes (additions, updates,
-  wildcard deletes, and Mailcow's DKIM included) would end an address or CNAME
-  wildcard serving another site (including Redirects stand-ins), a DNS-only
-  domain, a name of the panel, or any name another role writes in the zone, a
-  delegated caller is refused without naming it and without loading Mailcow for
-  other sites. A Mail-only site's own name is exempt only when no panel name or
-  other role in the zone relies on it. For an administrator both write the
-  replacement address records those same-zone roles want first (forcing explicit
-  records while the wildcard is still live), propagate provider errors to abort
-  the blocking write, and refuse when no role in the zone gives such a name an
-  address. Provider write failures return a generic error to delegated callers
-  and log details to the journal; validation errors return as-is.
+- **`Read` via `site-detail`.** Shows assigned role names, zone status, provider
+  kind, nameservers, live records versus assigned roles, safe verification TXT
+  records, SSL state, and sanitized diagnostics hiding connection labels,
+  account names, tokens, sibling domains, wildcard blockers, and upstream error
+  text. Records under other CloudPanel sites, stand-ins, DNS-only domains, or
+  the panel hostname are excluded. An administrator's live reads are cached for
+  60 seconds and dropped on writes; a non-admin's never are, since CloudPanel
+  can change who owns a site unseen. During provider backoff `site-detail` falls
+  back to stored plans and records 429s under `dns.lock`.
+- **`Site Write`.** Adds `site-sync` for already-assigned roles under Automatic,
+  `site-retry-ssl` on ready self-signed sites, and verification TXT create and
+  delete via `site-txt-add` and `site-txt-delete`. No panel user's own call
+  creates a missing zone; checks, new sites and administrators do. Neither TXT
+  nor sync writes for another site: when the planned record changes (additions,
+  updates, wildcard deletes, and Mailcow's DKIM included) would end an address
+  or CNAME wildcard serving another site (including Redirects stand-ins), a
+  DNS-only domain, a name of the panel, or any name another role writes in the
+  zone, a delegated caller is refused without naming it and without loading
+  Mailcow for other sites. A Mail-only site's own name is exempt only when no
+  panel name or other role in the zone relies on it. For an administrator both
+  write the replacement address records those same-zone roles want first
+  (forcing explicit records while the wildcard is still live), propagate
+  provider errors to abort the blocking write, and refuse when no role in the
+  zone gives such a name an address. Provider write failures return a generic
+  error to delegated callers and log details to the journal; validation errors
+  return as-is.
 - **Manual SSL retry.** Limited to once per site per five minutes, from the
   start of the last one, via `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
@@ -517,7 +569,7 @@ disclosure. Provider errors are not logged since they live on the site plan.
 `/var/lib/clp-addons/cloudflare/` stores `connections.json`, `secrets.json`,
 and `status.json`. `/var/lib/clp-addons/dns/` stores `policy.json` including
 PowerDNS settings, `secrets.json` for PowerDNS and Mailcow keys, last check,
-tracked records, pending review, SSL requests, and change log. Every file is
+tracked records, pending review, SSL requests, sites left unmanaged, and change log. Every file is
 root-owned `0600`, written atomically, and refused otherwise. Secrets live in
 request headers only, never args, replies, or logs, and are redacted from error
 text. PowerDNS and Mailcow keys remain bound to their saved URL.

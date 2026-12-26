@@ -144,7 +144,7 @@ function contentProblem(type: string, content: string): string | null {
   return null;
 }
 
-function canonical(type: string, content: string): string {
+export function canonical(type: string, content: string): string {
   if (type === "AAAA") return isIP(content) === 6 ? new URL(`http://[${content}]/`).hostname.slice(1, -1) : content;
   if (type === "CNAME" || type === "MX") {
     const lower = content.toLowerCase();
