@@ -1767,7 +1767,7 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
     items.push({
       title: "Cloudflare edge defaults need approval",
       reason: "They moved here from your DNS profiles and are not applied until you approve them for every zone your tokens reach",
-      href: "/addons/firewall/#fw-edge-approval-banner",
+      href: "/addons/firewall/#fw-edge-card",
     });
   }
 
