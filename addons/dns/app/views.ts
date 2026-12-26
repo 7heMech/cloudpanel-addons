@@ -121,7 +121,7 @@ function typeLabel(site: SiteView): string {
 
 /** The status cell both tables share: a chip, then a line only when there is something to do about it; Details names the zone. */
 function statusCell(site: SiteView, automatic: boolean, status = siteStatus(site, automatic)): string {
-  return `${status.tone === "muted" ? `<span class="tone-muted">${esc(status.label)}</span>` : `<span class="badge tone-${status.tone}">${esc(status.label)}</span>`}${hintLine(status.hint)}${
+  return `<span class="badge tone-${status.tone}">${esc(status.label)}</span>${hintLine(status.hint)}${
     site.ssl ? hintLine(site.ssl.startsWith("Waiting for DNS") ? "Certificate waits for DNS" : `Certificate: ${site.ssl}`) : ""}`;
 }
 

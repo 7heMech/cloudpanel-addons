@@ -4,7 +4,6 @@
 .card-header > .btn { flex-shrink:0; white-space:nowrap; }
 .fleet-table .hint { display:block; }
 .dns-status .badge:has(+ .hint) { margin-bottom:4px; }
-.dns-status > .tone-muted { font-size:14px; }
 .hint.inline { display:inline; margin-left:6px; }
 .dns-setup-actions { justify-content:flex-end; flex-wrap:wrap; }
 .dns-connection-actions { flex-shrink:0; flex-wrap:wrap; }
