@@ -2699,8 +2699,8 @@ const setupPreviewSteps = [
   ? [{ id, title, href, ...(why ? { why } : {}), ...(requires ? { requires } : {}), addon, ...SETUP_PREVIEW_FOUND[id] }] : []);
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
-    id: "step-up", addon: null, title: "New 2FA on your account",
-    reason: "If you added it, there is nothing to do. It can confirm switching a protection off or raising delegated access from 2026-12-20 03:15 UTC; your older 2FA can until then. If you did not add it, remove it in Account → Security.",
+    id: "step-up", addon: null, title: "New 2FA was added to your account",
+    reason: "If that was you, ignore this: it goes away at 2026-12-20 03:15 UTC, when the new 2FA can confirm switching a protection off or raising delegated access. Until then your older 2FA does. If it was not you, remove it in Account → Security.",
     href: "/security", label: "Open Account → Security",
   },
   {

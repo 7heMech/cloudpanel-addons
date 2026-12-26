@@ -507,10 +507,10 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
       reason: `The new 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If ${user} added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove the account or its 2FA.`,
       ...users,
       own: {
-        title: "New 2FA on your account",
+        title: "New 2FA was added to your account",
         reason: older
-          ? `If you added it, there is nothing to do. It can confirm ${WHAT_2FA_CONFIRMS} from ${from}; your older 2FA can until then. If you did not add it, remove it in Account → Security.`
-          : `If you added it, it can confirm ${WHAT_2FA_CONFIRMS} from ${from}. To skip the wait, root can check it with clp-addons step-up and make it count with clp-addons step-up trust ${user}. If you did not add it, remove it in Account → Security.`,
+          ? `If that was you, ignore this: it goes away at ${from}, when the new 2FA can confirm ${WHAT_2FA_CONFIRMS}. Until then your older 2FA does. If it was not you, remove it in Account → Security.`
+          : `If that was you, wait: this goes away at ${from}, when the new 2FA can confirm ${WHAT_2FA_CONFIRMS}. To use it now, root can check it with clp-addons step-up and make it count with clp-addons step-up trust ${user}. If it was not you, remove it in Account → Security.`,
         ...security,
       },
     }];

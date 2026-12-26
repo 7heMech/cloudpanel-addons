@@ -600,8 +600,8 @@ test("Setup tells the administrator whose 2FA is new when it counts, and the oth
   const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths, now) }] };
   const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions;
   const own = await seenBy(USER);
-  expect(own).toEqual([{ id: "step-up", addon: null, title: "New 2FA on your account",
-    reason: expect.stringMatching(/^If you added it, it can confirm .* from \d{4}-\d\d-\d\d \d\d:\d\d UTC\. To skip the wait, .*step-up trust .* If you did not add it, remove it in Account → Security\.$/), href: "/security", label: "Open Account → Security" }]);
+  expect(own).toEqual([{ id: "step-up", addon: null, title: "New 2FA was added to your account",
+    reason: expect.stringMatching(/^If that was you, wait: this goes away at \d{4}-\d\d-\d\d \d\d:\d\d UTC, when .* can confirm .*\. To use it now, .*step-up trust .* If it was not you, remove it in Account → Security\.$/), href: "/security", label: "Open Account → Security" }]);
   const other = await seenBy("someone-else");
   expect(other).toEqual([expect.objectContaining({ title: `2FA changed for ${USER}`, href: "/admin/users", label: "Open Users" })]);
   expect(other[0]).not.toHaveProperty("own");
@@ -613,5 +613,5 @@ test("an administrator whose older 2FA still counts is told that a new passkey n
   stepUpRefusal(USER, hold("live"), "x", paths, now);
   passkeys(["new"]);
   const [notice] = stepUpNotices(paths, now);
-  expect(notice!.own!.reason).toMatch(/^If you added it, there is nothing to do\. It can confirm .* from \d{4}-\d\d-\d\d \d\d:\d\d UTC; your older 2FA can until then\. If you did not add it, remove it in Account → Security\.$/);
+  expect(notice!.own!.reason).toMatch(/^If that was you, ignore this: it goes away at \d{4}-\d\d-\d\d \d\d:\d\d UTC, when .* can confirm .*\. Until then your older 2FA does\. If it was not you, remove it in Account → Security\.$/);
 });
