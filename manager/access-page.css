@@ -5,14 +5,6 @@
 
 .access-role-table th { vertical-align: top; }
 .access-role-table td { vertical-align: top; }
-.access-col-scope {
-  display: block;
-  margin-top: 2px;
-  font-size: 12px;
-  font-weight: 400;
-  text-transform: none;
-  color: var(--muted);
-}
 .access-addon-head {
   display: flex;
   flex-wrap: wrap;
@@ -286,7 +278,6 @@ html.dark .access-unavailable { background: transparent; }
 
 .access-preview-banner {
   margin-bottom: 16px;
-  border-left: 3px solid var(--accent);
 }
 .access-preview-banner-main {
   display: flex;
@@ -311,6 +302,8 @@ html.dark .access-unavailable { background: transparent; }
 
 @media (max-width: 680px) {
   .access-actions-grid { grid-template-columns: 1fr; gap: 12px; }
+  .access-admin-list { display: block; }
+  .access-admin-list li { padding: 2px 0; background: none; border: 0; }
   .access-override-grid { grid-template-columns: 1fr; }
   .access-users-save { padding: 12px 14px; }
   .card-table > .access-save-bar .btn-primary { width: 100%; min-height: 44px; }
