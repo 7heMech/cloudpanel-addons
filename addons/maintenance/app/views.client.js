@@ -236,8 +236,8 @@ async function toggleGlobalMaintenance(targetEnabled) {
       : unread + ' sites may stay in maintenance, because their settings could not be read.');
   }
   // Global means every site, so one it cannot reach is named, with why.
-  if (targetEnabled && uncovered.length > 3) details.push(uncovered.length + ' sites stay live: Nginx does not run the maintenance check for them. The list marks them Not covered.');
-  else if (targetEnabled) uncovered.forEach(function (row) { details.push(row.dataset.domain + ' stays live: ' + row.dataset.uncovered + '.'); });
+  if (targetEnabled && uncovered.length > 3) details.push(uncovered.length + ' sites stay live until Nginx covers them. The list marks them Not covered.');
+  else if (targetEnabled) uncovered.forEach(function (row) { details.push(row.dataset.domain + ' stays live until Nginx covers it: ' + row.dataset.uncovered + '.'); });
   const accepted = await confirmAction({
     title: targetEnabled ? 'Turn on global maintenance?' : 'Turn off global maintenance?',
     text: text,

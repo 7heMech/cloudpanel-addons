@@ -592,7 +592,7 @@ test("the global confirmation says what visitors get, and names only the excepti
     ...Array.from({ length: unread }, () => row(false, { disabled: true })),
     ...Array.from({ length: uncovered }, (_, i) => row(i === 0, { uncovered: "its vhost does not include the check", domain: `off${i + 1}.test` })),
   ];
-  const stays = (n: number) => `off${n}.test stays live: its vhost does not include the check.`;
+  const stays = (n: number) => `off${n}.test stays live until Nginx covers it: its vhost does not include the check.`;
   const until = "see the maintenance page until you turn it off.";
   const turnOn: [ReturnType<typeof fleet>, string, string[]][] = [
     [fleet(1, 0, 0, 0), `Visitors to the site ${until}`, []],
@@ -600,7 +600,7 @@ test("the global confirmation says what visitors get, and names only the excepti
     [fleet(1, 0, 0, 1), `Visitors to 1 of 2 sites ${until}`, [stays(1)]],
     [fleet(4, 1, 2, 2), `Visitors to 7 of 9 sites ${until}`, [stays(1), stays(2)]],
     [fleet(0, 0, 0, 1), "Nothing changes for visitors now, because Nginx does not cover the site.", [stays(1)]],
-    [fleet(0, 0, 0, 4), "Nothing changes for visitors now, because Nginx covers none of the sites.", ["4 sites stay live: Nginx does not run the maintenance check for them. The list marks them Not covered."]],
+    [fleet(0, 0, 0, 4), "Nothing changes for visitors now, because Nginx covers none of the sites.", ["4 sites stay live until Nginx covers them. The list marks them Not covered."]],
   ];
   for (const [rows, text, details] of turnOn) expect(await ask(rows, true)).toMatchObject({ text, details });
 
