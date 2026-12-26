@@ -61,8 +61,8 @@ Read state is shared per server in `manager/news-seen.json` via the
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. On the Addons page an enabled addon with unread notes has a small
-Updated badge beside its name, or New, and pressing it opens them under the row;
-pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
+Updated badge beside its name, or New, and pressing it puts them in
+the description's place, or under the name on a phone; pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
 POST that names the addon; opening the page or the addon does not, a link to the
 notes themselves, as in an update's pop-up, does. **Mark all
 read** at the right of Enabled or Available marks everything unread in that group, which

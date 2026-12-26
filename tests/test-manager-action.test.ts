@@ -764,7 +764,7 @@ describe("the manager index", () => {
       // New without notes has nothing to open.
       expect(html).toContain('<span class="addon-badge addon-news">New</span>');
       expect(html).toContain('aria-label="Updated: what changed in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">Updated</button>');
-      expect(html).toMatch(new RegExp(`<div class="addon-notes" id="notes-of-stager" hidden><p>${STAGER_NOTE}</p></div>`));
+      expect(html).toMatch(new RegExp(`<div class="addon-notes" id="notes-of-stager" hidden>${STAGER_NOTE}</div>`));
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
     for (const since of ["2.0.0", "2.0.1"]) {
