@@ -92,6 +92,23 @@ ${SITE_EMBED_SCRIPT}</script>
   };
 }
 
+/**
+ * Tells an administrator without 2FA about the wait before setting it up. Under
+ * the button rather than after the `endif`, which Security Keys' card anchors to.
+ */
+export function twoFactorTarget(): AddonTarget {
+  return {
+    slug: "two-factor-wait",
+    template: TEMPLATES.accountSecurity,
+    anchorAfter: `<a href="{{ path('clp_user_security_enable_mfa') }}" class="btn btn-blue btn-lg">{% trans %}Enable Two-Factor Authentication{% endtrans %}</a>`,
+    required: false,
+    snippet: () => `
+            {% if is_granted('ROLE_ADMIN') %}
+            <p style="margin:16px 0 0;font-size:14px;color:var(--clp-text-secondary,#6c757d)">New 2FA can confirm protected addon changes after 24 hours.</p>
+            {% endif %}`,
+  };
+}
+
 /** The Admin Area uses its own header without the frontend navigation. */
 export function adminHeaderTarget(): AddonTarget {
   return {
