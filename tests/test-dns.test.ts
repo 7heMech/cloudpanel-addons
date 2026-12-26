@@ -150,7 +150,7 @@ describe("connecting Cloudflare", () => {
     const env = setup();
     const state = await env.act("list");
     expect(state.profiles.map((profile) => profile.name)).toEqual(["Web", "Google Workspace", "DMARC"]);
-    expect(state.presets.map((preset) => preset.id)).toEqual(["web", "google", "dmarc"]);
+    expect(state.presets.map((preset) => preset.id)).toEqual(["web", "google"]);
     expect(state.automatic).toBe(false);
     expect(state.connections).toEqual([]);
     expect(env.cf.calls).toEqual([]);
@@ -2021,5 +2021,460 @@ describe("wildcard DNS", () => {
       cloudflare: { "cf-legacy01": TOKEN },
       mailcowKey: "",
     });
+  });
+});
+
+describe("a domain keeps the DMARC it has", () => {
+  const STRICT = "v=DMARC1; p=reject; rua=mailto:reports@example.com";
+  const dmarcOf = (env: ReturnType<typeof setup>, name = "_dmarc.example.com") =>
+    env.cf.recordsOf("example.com").filter((record) => record.name === name).map((record) => `${record.type} ${String(record.content).replace(/^"|"$/g, "")}`).sort();
+  const siteOf = (reply: DnsReply, domain = "example.com") => reply.sites.find((candidate) => candidate.domain === domain)!;
+
+  test.each([
+    ["a stricter record", { type: "TXT", content: STRICT }],
+    ["a hosted CNAME", { type: "CNAME", content: "example.com.dmarc-host.example" }],
+  ])("%s stays in Ask first, when assigned, in Automatic and when the row is edited", async (_, live) => {
+    const env = setup();
+    env.cf.record("example.com", { ...live, name: "_dmarc.example.com", ttl: 300, proxied: false });
+    const before = dmarcOf(env);
+    await env.connect();
+    let reply = await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    expect(siteOf(reply).plan).toMatchObject({ changes: [], problems: [] });
+    const review = await env.act("set-automatic", { automatic: true });
+    expect(review.review!.sites.flatMap((plan) => plan.changes)).toEqual([]);
+    await env.act("confirm", { token: review.review!.token });
+    await env.act("check");
+    const { profiles } = await env.act("list");
+    const profile = profiles.find((candidate) => candidate.id === "dmarc")!;
+    reply = await env.act("save-profile", { ...profile, records: [{ ...profile.records[0]!, content: "v=DMARC1; p=quarantine" }] });
+    expect(reply.review!.sites.flatMap((plan) => plan.changes)).toEqual([]);
+    await env.act("confirm", { token: reply.review!.token });
+    await env.act("reconcile");
+    expect(dmarcOf(env)).toEqual(before);
+    expect(env.cf.writes()).toEqual([]);
+
+    const detail = await env.act<{ records: { name: string; status: string }[] }>("site-detail", undefined, ["--domain=example.com"]);
+    expect(detail.records.map(({ name, status }) => ({ name, status }))).toEqual([{ name: "_dmarc.example.com", status: "ok" }]);
+
+    // Nothing here was DNS's own, so the deleted site leaves nothing to remove.
+    env.sites.splice(0, 1);
+    expect((await env.act("check")).orphans).toEqual([]);
+  });
+
+  test("a new site gets a missing record and keeps the one it has", async () => {
+    const env = setup();
+    await env.connect();
+    await env.act("save-profile", { name: "Own DMARC", role: "mail", mailcow: false, records: [{ type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", ttl: 1 }] });
+    await env.act("set-default", { mailProfileId: "own-dmarc" });
+    await env.automatic();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.kept.example.com", content: STRICT, ttl: 1 });
+    env.sites.push(site(11, "kept.example.com", { createdAt: env.clock.now }), site(12, "bare.example.com", { createdAt: env.clock.now }));
+    await env.act("sync-sites");
+    expect(dmarcOf(env, "_dmarc.kept.example.com")).toEqual([`TXT ${STRICT}`]);
+    expect(dmarcOf(env, "_dmarc.bare.example.com")).toEqual(["TXT v=DMARC1; p=none"]);
+    const state = await env.act("list");
+    expect(siteOf(state, "kept.example.com").plan).toMatchObject({ changes: [], problems: [] });
+    expect(siteOf(state, "kept.example.com").plan!.held).toBeUndefined();
+  });
+
+  test("editing the row leaves the record DNS added, which a deleted site still offers for removal", async () => {
+    const env = setup();
+    await env.connect();
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "google")!;
+    const records = (content: string) => [...profile.records, { type: "TXT", name: "_dmarc.{domain}", content, ttl: 1 }];
+    await env.act("save-profile", { ...profile, records: records("v=DMARC1; p=none") });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "google" });
+    await env.automatic();
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+    const edited = await env.act("save-profile", { ...profile, records: records("v=DMARC1; p=reject") });
+    expect(edited.review!.sites.flatMap((plan) => plan.changes)).toEqual([]);
+    await env.act("confirm", { token: edited.review!.token });
+    await env.act("check");
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+
+    env.sites.splice(0, 1);
+    await env.act("check");
+    const removal = await env.act("remove-records", { domain: "example.com" });
+    expect(removal.review!.sites[0]!.changes.map((change) => change.subject)).toContain("TXT _dmarc.example.com");
+    await env.act("confirm", { token: removal.review!.token });
+    expect(dmarcOf(env)).toEqual([]);
+  });
+
+  test("a record edited after DNS added it is kept, and stays when the role or the site goes", async () => {
+    const env = setup();
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    await env.automatic();
+    env.cf.recordsOf("example.com").find((record) => record.name === "_dmarc.example.com")!.content = STRICT;
+    expect(siteOf(await env.act("check")).plan).toMatchObject({ changes: [], problems: [] });
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+    await env.act("assign", { domains: ["example.com"], mailProfileId: null });
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+    env.sites.splice(0, 1);
+    expect((await env.act("check")).orphans).toEqual([]);
+  });
+
+  test("two sites that disagree over a hosted CNAME's name block the review", async () => {
+    const env = setup();
+    env.sites.push({ ...env.sites[0]!, domain: "shop.example.com" });
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
+    await env.connect();
+    const save = (name: string, row: object) => env.act("save-profile", { name, role: "mail", mailcow: false, records: [{ name: "_dmarc.{zone}", ttl: 1, ...row }] });
+    await save("Hosted", { type: "CNAME", content: "example.com.dmarc-host.example" });
+    await save("Verify", { type: "TXT", content: "verify=1" });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "hosted" });
+    await env.act("assign", { domains: ["shop.example.com"], mailProfileId: "verify" });
+    expect((await env.act("set-automatic", { automatic: true })).review!.blocked).toBe(true);
+    expect(env.cf.writes()).toEqual([]);
+    const reply = await env.act("check");
+    expect(siteOf(reply).plan!.problems).toEqual([]);
+    expect(siteOf(reply, "shop.example.com").plan!.problems).toHaveLength(1);
+  });
+
+  test("a Mailcow profile with a DMARC row sets up the rest and keeps a hosted CNAME", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
+    await env.connect();
+    await env.act("save-mailcow", { url: "mail.example.net", key: MAILCOW_KEY });
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "mailcow")!;
+    await env.act("save-profile", { ...profile, records: [...profile.records, { type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", ttl: 1 }] });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "mailcow" });
+    await env.automatic();
+    expect(env.records()).toContain("MX example.com mail.example.net");
+    expect(dmarcOf(env)).toEqual(["CNAME example.com.dmarc-host.example"]);
+    expect(siteOf(await env.act("check")).plan).toMatchObject({ changes: [], problems: [] });
+  });
+
+  test("the page says so on a profile with a DMARC row, and only there", async () => {
+    const env = setup();
+    await env.connect();
+    const state = await env.act("list");
+    const row = (id: string, from = state) => {
+      const html = dashboardContent(from);
+      return html.slice(html.indexOf(`data-profile="${id}"`)).split("</tr>")[0]!;
+    };
+    expect(row("dmarc")).toContain("DMARC p=none, added where a domain has none");
+    expect(row("google")).not.toContain("DMARC");
+    const profile = state.profiles.find((candidate) => candidate.id === "dmarc")!;
+    expect(row("dmarc", await env.act("save-profile", { ...profile, replaceDmarc: true }))).toContain("DMARC p=none, replaces what a domain has");
+  });
+});
+
+describe("a profile that replaces the DMARC domains have", () => {
+  /** The seeded DMARC profile as another version saved it, past the checks a save makes now. */
+  const storeProfile = async (env: ReturnType<typeof setup>, over: object) => {
+    await save(env, {});
+    const file = join(env.dir, "state", "policy.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    saved.profiles = saved.profiles.map((profile: { id: string }) => profile.id === "dmarc" ? { ...profile, ...over } : profile);
+    writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+  };
+  const STRICT = "v=DMARC1; p=reject; rua=mailto:reports@example.com";
+  const dmarcOf = (env: ReturnType<typeof setup>, name = "_dmarc.example.com") =>
+    env.cf.recordsOf("example.com").filter((record) => record.name === name).map((record) => `${record.type} ${String(record.content).replace(/^"|"$/g, "")}`).sort();
+  const save = async (env: ReturnType<typeof setup>, body: object) => {
+    const profile = (await env.act("list")).profiles.find((candidate) => candidate.id === "dmarc")!;
+    return env.act("save-profile", { ...profile, ...body });
+  };
+
+  test("shows a weaker level before Automatic writes it, then keeps to its own", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: STRICT, ttl: 300, proxied: false });
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    await env.automatic();
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+
+    const { review } = await save(env, { replaceDmarc: true });
+    expect(env.cf.writes()).toEqual([]);
+    expect(review).toMatchObject({ danger: true, sites: [{ domain: "example.com", changes: [
+      { action: "update", subject: "TXT _dmarc.example.com", detail: "v=DMARC1; p=none", before: `${STRICT} · TTL 300`, warning: "Weaker DMARC: reject to none" },
+    ] }] });
+    expect(review!.text).toContain("DMARC gets weaker or leaves its host on 1 site, listed first.");
+    await env.act("confirm", { token: review!.token });
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+
+    env.cf.recordsOf("example.com").find((record) => record.name === "_dmarc.example.com")!.content = STRICT;
+    await env.act("check");
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+
+    // Off again, the domain keeps what it has by then.
+    const off = await save(env, { replaceDmarc: false });
+    expect(off.review!.sites.flatMap((plan) => plan.changes)).toEqual([]);
+    await env.act("confirm", { token: off.review!.token });
+    env.cf.recordsOf("example.com").find((record) => record.name === "_dmarc.example.com")!.content = STRICT;
+    await env.act("check");
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+  });
+
+  test("in Ask first writes nothing, and turning Automatic on shows what leaves its host", async () => {
+    const env = setup();
+    env.sites.push({ ...env.sites[0]!, id: 3, domain: "blog.example.com" });
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
+    await env.connect();
+    await env.act("assign", { domains: ["blog.example.com"], httpProfileId: "web" });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    const saved = await save(env, { records: [], dmarcFields: { policy: "reject", reports: "dmarc@{domain}", row: null, index: null }, replaceDmarc: true });
+    expect(saved.review).toBeUndefined();
+    expect(saved.sites.find((candidate) => candidate.domain === "example.com")!.plan!.changes.map((change) => change.action)).toEqual(["delete", "create"]);
+    const { review } = await env.act("set-automatic", { automatic: true });
+    expect(env.cf.writes()).toEqual([]);
+    expect(review!.sites[0]).toMatchObject({ domain: "example.com", changes: [{ action: "delete", warning: expect.stringContaining("example.com.dmarc-host.example") }, { action: "create" }] });
+    await env.act("confirm", { token: review!.token });
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=reject; rua=mailto:dmarc@example.com"]);
+  });
+
+  const NONE = { type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", ttl: 1 };
+  const planOf = (reply: DnsReply, domain = "example.com") => reply.sites.find((candidate) => candidate.domain === domain)!.plan!;
+
+  test("never takes a delegation away for a DMARC row at another name", async () => {
+    const env = setup();
+    const ns = () => env.cf.recordsOf("example.com").filter((record) => record.type === "NS").map((record) => record.content);
+    for (const content of ["ns1.other.example", "ns2.other.example"]) env.cf.record("example.com", { type: "NS", name: "shop.example.com", content, ttl: 1 });
+    await env.connect();
+    await storeProfile(env, { records: [{ ...NONE, name: "{domain}", proxied: false, priority: null, apexOnly: false }], replaceDmarc: true });
+    await env.act("assign", { domains: ["shop.example.com"], mailProfileId: "dmarc" });
+    const { review } = await env.act("set-automatic", { automatic: true });
+    expect(review).toMatchObject({ blocked: true, sites: [{ problems: [expect.stringContaining("delegated to other nameservers")] }] });
+    await env.act("check");
+    expect(ns()).toEqual(["ns1.other.example", "ns2.other.example"]);
+    expect(env.cf.writes()).toEqual([]);
+  });
+
+  test("a DMARC row at a name nobody reads it at is refused, unless its profile already had it", async () => {
+    const env = setup();
+    await env.connect();
+    const misplaced = { ...NONE, name: "{domain}", proxied: false, priority: null, apexOnly: false };
+    await expect(save(env, { records: [misplaced] })).rejects.toThrow("Record 1 is DMARC at {domain}, where no mail server looks for it; name it _dmarc.{domain}");
+    await save(env, { records: [{ ...misplaced, name: "{domain}._report._dmarc.{zone}", content: "v=DMARC1" }] });
+    await storeProfile(env, { records: [misplaced] });
+    expect((await save(env, { name: "Renamed" })).profiles.find((profile) => profile.id === "dmarc")).toMatchObject({ name: "Renamed", records: [misplaced] });
+  });
+
+  const row = (over: object) => ({ ...NONE, proxied: false, priority: null, apexOnly: false, ...over });
+
+  test.each([true, false])("two DMARC rows for one name are refused, and leave a saved profile's site managed otherwise (replacing: %p)", async (replaceDmarc) => {
+    const env = setup();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: STRICT, ttl: 1 });
+    await env.connect();
+    const records = [row({}), row({ name: "_dmarc.{zone}", content: "v=DMARC1; p=quarantine" })];
+    await expect(save(env, { records, replaceDmarc })).rejects.toThrow("only one DMARC row may write to a name");
+    await storeProfile(env, { records, replaceDmarc });
+    await env.act("assign", { domains: ["example.com", "shop.example.com"], httpProfileId: "web", mailProfileId: "dmarc" });
+    await env.automatic();
+    env.cf.recordsOf("example.com").find((record) => record.type === "A" && record.name === "example.com")!.content = "198.51.100.4";
+    const plan = planOf(await env.act("check"));
+    expect(plan).toMatchObject({ problems: [], changes: [], certificateNames: ["example.com", "www.example.com"] });
+    expect(env.records()).toContain("A example.com 203.0.113.10 proxied");
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+    expect((await save(env, { name: "Renamed" })).review?.blocked ?? false).toBe(false);
+  });
+
+  test("a saved DMARC row at another name keeps what is published there, as an external report record does", async () => {
+    const env = setup();
+    const at = (name: string) => dmarcOf(env, name);
+    const report = "example.com._report._dmarc.example.com";
+    for (const content of ["v=DMARC1; p=reject", "v=DMARC1; p=quarantine"]) env.cf.record("example.com", { type: "TXT", name: "example.com", content, ttl: 1 });
+    env.cf.record("example.com", { type: "TXT", name: report, content: "v=DMARC1; rua=mailto:a@example.com", ttl: 1 });
+    await env.connect();
+    for (const replaceDmarc of [false, true]) {
+      await storeProfile(env, { records: [row({ name: "{domain}" }), row({ name: "{domain}._report._dmarc.{zone}", content: "v=DMARC1" }), row({})], replaceDmarc });
+      await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+      await env.automatic();
+      expect(planOf(await env.act("check"))).toMatchObject({ problems: [], changes: [] });
+      expect(at("example.com")).toEqual(["TXT v=DMARC1; p=quarantine", "TXT v=DMARC1; p=reject"]);
+      expect(at(report)).toEqual(["TXT v=DMARC1; rua=mailto:a@example.com"]);
+      expect(at("_dmarc.example.com")).toEqual(["TXT v=DMARC1; p=none"]);
+      await env.act("set-automatic", { automatic: false });
+    }
+  });
+
+  test("records that were not in the way of one that fails are not put back", async () => {
+    const env = setup();
+    for (const [content, priority] of [["mx1.old.example", 10], ["mx2.old.example", 20]]) env.cf.record("example.com", { type: "MX", name: "example.com", content, priority, ttl: 1 });
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "google" });
+    // The first record created in each run is refused, and any after it is not.
+    let refusals = 1;
+    env.unanswered = (method, address) => method === "POST" && address.includes("/dns_records") && refusals-- > 0;
+    await env.automatic();
+    expect(env.records()).toEqual(["MX example.com smtp.google.com"]);
+    refusals = 1;
+    await env.act("check");
+    expect(env.records()).toEqual(["MX example.com smtp.google.com"]);
+  });
+
+  test("an answer lost on the way does not say a record is gone when it is there", async () => {
+    const lost = async (on: (method: string, path: string) => boolean) => {
+      const env = setup();
+      env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "dmarc-host.example", ttl: 1 });
+      await env.connect();
+      await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+      await env.automatic();
+      const { review } = await save(env, { replaceDmarc: true });
+      env.cf.loseReplyOn = on;
+      const reply = await env.act("confirm", { token: review!.token });
+      return [dmarcOf(env), planOf(reply).problems.join()];
+    };
+    expect(await lost((method, path) => method === "POST" && path.endsWith("/dns_records")))
+      .toEqual([["TXT v=DMARC1; p=none"], expect.stringMatching(/The new record at _dmarc\.example\.com is there all the same$/)]);
+  });
+
+  test("a delete that fails leaves the record as it is, never twice", async () => {
+    for (const refuse of [false, true]) {
+      const env = setup();
+      env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: "v=DMARC1; p=reject", ttl: 1 });
+      await env.connect();
+      await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+      await env.automatic();
+      const { review } = await save(env, { records: [{ type: "CNAME", name: "_dmarc.{domain}", content: "dmarc-host.example", ttl: 1 }], replaceDmarc: true });
+      const remove = (method: string, path: string) => method === "DELETE" && path.includes("/dns_records/");
+      env.cf[refuse ? "failOn" : "loseReplyOn"] = remove;
+      const reply = await env.act("confirm", { token: review!.token });
+      expect(planOf(reply).problems).toHaveLength(1);
+      expect(dmarcOf(env)).toEqual(refuse ? ["TXT v=DMARC1; p=reject"] : []);
+      if (refuse) continue;
+      await env.act("check");
+      expect(dmarcOf(env)).toEqual(["CNAME dmarc-host.example"]);
+    }
+  });
+
+  test("nameservers beside a record that matches wait until the review, however many checks run", async () => {
+    const env = setup();
+    env.sites.push(site(3, "late.example"));
+    await env.connect();
+    await save(env, { records: [NONE], replaceDmarc: true });
+    await env.act("assign", { domains: ["late.example"], mailProfileId: "dmarc" });
+    env.unanswered = (method, address) => method === "POST" && address.endsWith("/zones");
+    await env.automatic();
+    env.unanswered = undefined;
+    env.cf.zone("late.example", env.agency);
+    const tracked = join(env.dir, "state", "managed.json");
+    env.cf.record("late.example", { type: "TXT", name: "_dmarc.late.example", content: "v=DMARC1; p=none", ttl: 1 });
+    for (const content of ["ns1.dmarc-host.example", "ns2.dmarc-host.example"]) env.cf.record("late.example", { type: "NS", name: "_dmarc.late.example", content, ttl: 1 });
+    for (let n = 0; n < 3; n++) {
+      expect(planOf(await env.act("check"), "late.example").changes).toMatchObject([{ action: "delete", waits: true }, { action: "delete", waits: true }]);
+      expect(env.cf.recordsOf("late.example")).toHaveLength(3);
+      expect(readFileSync(tracked, "utf8")).not.toContain("_dmarc.late.example");
+    }
+    const { review } = await env.act("assign", { domains: ["late.example"], mailProfileId: "dmarc" });
+    await env.act("confirm", { token: review!.token });
+    expect(env.cf.recordsOf("late.example").map((record) => record.type)).toEqual(["TXT"]);
+    expect(readFileSync(tracked, "utf8")).toContain("_dmarc.late.example");
+  });
+
+  test("the Mail profile's row stands for an HTTP profile's at the same name, which never replaces anything", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: STRICT, ttl: 1 });
+    await env.connect();
+    const web = (await env.act("list")).profiles.find((candidate) => candidate.id === "web")!;
+    await env.act("save-profile", { ...web, records: [...web.records, { ...NONE, name: "_dmarc.{zone}", content: "v=DMARC1; p=quarantine" }] });
+    await save(env, { records: [NONE], replaceDmarc: true });
+    await env.act("assign", { domains: ["shop.example.com"], httpProfileId: "web", mailProfileId: "dmarc" });
+    await env.automatic();
+    // The subdomain's HTTP row is at the zone's name, where only a Mail row may replace.
+    expect(dmarcOf(env)).toEqual([`TXT ${STRICT}`]);
+    expect(dmarcOf(env, "_dmarc.shop.example.com")).toEqual(["TXT v=DMARC1; p=none"]);
+    const { review } = await env.act("assign", { domains: ["example.com"], httpProfileId: "web", mailProfileId: "dmarc" });
+    await env.act("confirm", { token: review!.token });
+    expect(dmarcOf(env)).toEqual(["TXT v=DMARC1; p=none"]);
+  });
+
+  test("a weaker level nobody was shown waits for a review, as does leaving a host", async () => {
+    const env = setup();
+    env.sites.push(site(3, "late.example"), site(4, "hosted.example"));
+    await env.connect();
+    await save(env, { records: [NONE], replaceDmarc: true });
+    await env.act("assign", { domains: ["late.example", "hosted.example"], mailProfileId: "dmarc" });
+    const { review } = await env.act("set-automatic", { automatic: true });
+    expect(review!.sites.flatMap((plan) => plan.changes).some((change) => change.warning)).toBe(false);
+    env.unanswered = (method, address) => method === "POST" && address.endsWith("/zones");
+    await env.act("confirm", { token: review!.token });
+    env.unanswered = undefined;
+    env.cf.zone("late.example", env.agency);
+    env.cf.zone("hosted.example", env.agency);
+    env.cf.record("late.example", { type: "TXT", name: "_dmarc.late.example", content: STRICT, ttl: 1 });
+    env.cf.record("hosted.example", { type: "CNAME", name: "_dmarc.hosted.example", content: "dmarc-host.example", ttl: 1 });
+    const dmarcIn = (zone: string) => env.cf.recordsOf(zone).map((record) => `${record.type} ${String(record.content).replace(/^"|"$/g, "")}`);
+    for (let n = 0; n < 2; n++) {
+      const state = await env.act("check");
+      expect(dmarcIn("late.example")).toEqual([`TXT ${STRICT}`]);
+      expect(dmarcIn("hosted.example")).toEqual(["CNAME dmarc-host.example"]);
+      expect(planOf(state, "late.example").changes).toMatchObject([{ action: "update", waits: true, warning: "Weaker DMARC: reject to none" }]);
+      expect(planOf(state, "hosted.example").changes).toMatchObject([{ action: "delete", waits: true }, { action: "create", waits: true }]);
+    }
+    await env.act("provision", undefined, ["--domain", "late.example"]);
+    expect(dmarcIn("late.example")).toEqual([`TXT ${STRICT}`]);
+
+    // Giving it its roles again asks for the review.
+    const again = await env.act("assign", { domains: ["late.example", "hosted.example"], mailProfileId: "dmarc" });
+    expect(again.review).toMatchObject({ blocked: false, danger: true });
+    await env.act("confirm", { token: again.review!.token });
+    expect(dmarcIn("late.example")).toEqual(["TXT v=DMARC1; p=none"]);
+    expect(dmarcIn("hosted.example")).toEqual(["TXT v=DMARC1; p=none"]);
+    // From then on the record is DNS's own, so a later edit is put back, also after a write that failed.
+    env.cf.recordsOf("late.example")[0]!.content = STRICT;
+    env.unanswered = (method) => method === "PATCH";
+    await env.act("check");
+    env.unanswered = undefined;
+    expect(dmarcIn("late.example")).toEqual([`TXT ${STRICT}`]);
+    await env.act("check");
+    expect(dmarcIn("late.example")).toEqual(["TXT v=DMARC1; p=none"]);
+  });
+
+  test("a subdomain that would leave its zone's stricter level waits too, and the page offers its review", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: STRICT, ttl: 1 });
+    await env.connect();
+    await save(env, { records: [NONE] });
+    await env.act("set-default", { mailProfileId: "dmarc" });
+    await env.automatic();
+    env.sites.push(site(12, "fresh.example.com", { createdAt: env.clock.now }));
+    await env.act("sync-sites");
+    const state = await env.act("check");
+    expect(dmarcOf(env, "_dmarc.fresh.example.com")).toEqual([]);
+    expect(planOf(state, "fresh.example.com").changes).toMatchObject([{ action: "create", waits: true, warning: "Weaker DMARC than example.com sets for its subdomains: reject to none" }]);
+    expect(dashboardContent(state).split('data-domain="fresh.example.com"')[1]!.split("</tr>")[0]).toContain("data-waits");
+    const { review } = await env.act("assign", { domains: ["fresh.example.com"], mailProfileId: "dmarc" });
+    await env.act("confirm", { token: review!.token });
+    expect(dmarcOf(env, "_dmarc.fresh.example.com")).toEqual(["TXT v=DMARC1; p=none"]);
+  });
+
+  test("a hosted record goes back when what replaces it cannot be written", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "dmarc-host.example", ttl: 1 });
+    await env.connect();
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "dmarc" });
+    await env.automatic();
+    const refuse = (times: number) => { env.unanswered = (method, address) => method === "POST" && address.includes("/dns_records") && times-- > 0; };
+    const replace = async () => {
+      const { review } = await save(env, { replaceDmarc: true });
+      return env.act("confirm", { token: review!.token });
+    };
+    refuse(1);
+    const reply = await replace();
+    expect(dmarcOf(env)).toEqual(["CNAME dmarc-host.example"]);
+    expect(planOf(reply).problems).toEqual([expect.stringContaining("The CNAME _dmarc.example.com it was to replace is back in place")]);
+
+    await save(env, { replaceDmarc: false }).then(({ review }) => env.act("confirm", { token: review!.token }));
+    refuse(2);
+    const lost = await replace();
+    expect(dmarcOf(env)).toEqual([]);
+    expect(planOf(lost).problems).toEqual([expect.stringMatching(/The CNAME _dmarc\.example\.com \(dmarc-host\.example.*\) it was to replace is gone, and could not be put back: /)]);
+  });
+
+  test("a new site with DMARC of its own waits for a review", async () => {
+    const env = setup();
+    await env.connect();
+    await save(env, { records: [{ type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", ttl: 1 }], replaceDmarc: true });
+    await env.act("set-default", { mailProfileId: "dmarc" });
+    await env.automatic();
+    env.cf.record("example.com", { type: "TXT", name: "_dmarc.fresh.example.com", content: STRICT, ttl: 1 });
+    env.sites.push(site(11, "fresh.example.com", { createdAt: env.clock.now }));
+    await env.act("sync-sites");
+    await env.act("check");
+    expect(dmarcOf(env, "_dmarc.fresh.example.com")).toEqual([`TXT ${STRICT}`]);
+    expect((await env.act("list")).sites.find((candidate) => candidate.domain === "fresh.example.com")!.plan)
+      .toMatchObject({ held: true, changes: [{ waits: true, warning: "Weaker DMARC: reject to none" }] });
   });
 });

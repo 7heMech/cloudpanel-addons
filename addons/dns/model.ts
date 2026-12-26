@@ -5,6 +5,7 @@
  * from the saved policy.
  */
 import { isIP } from "node:net";
+import { DMARC_POLICIES, editDmarc, isDmarcRow, isDmarcValue, readDmarc } from "./dmarc";
 import { ActionFailure, failAction } from "../../lib/action";
 import { booleanFlag as flag, cloudflareId, connectionId, dnsName, hostname, secretText } from "../../lib/dns-name";
 import { oneLine } from "../../lib/validate";
@@ -69,6 +70,8 @@ export interface Profile {
   records: RecordTemplate[];
   /** Mail profiles only: add each site's domain to Mailcow, with DKIM and the shared mailbox's sender permission. */
   mailcow: boolean;
+  /** Mail profiles only: its DMARC also takes the place of what a domain already has. Absent adds it only where there is none. */
+  replaceDmarc?: true;
 }
 
 /** Composable roles assigned to a domain. Null `http` is DNS-only (no web records managed). */
@@ -156,8 +159,14 @@ export function isMailcowLinked(mailcow: Pick<MailcowSettings, "url">, secrets: 
   return Boolean(mailcow.url && secrets.mailcowKey);
 }
 
+/** One template from a site's two roles. */
+export interface ComposedProfile extends Profile {
+  /** How many of the records, first in the list, are the HTTP profile's. */
+  httpRows?: number;
+}
+
 /** Combines an optional HTTP profile and an optional Mail profile into one effective template for rendering and planning. */
-export function composeProfiles(http: Profile | null, mail: Profile | null): Profile | null {
+export function composeProfiles(http: Profile | null, mail: Profile | null): ComposedProfile | null {
   if (!http && !mail) return null;
   if (http && !mail) return http;
   if (!http && mail) return mail;
@@ -166,7 +175,9 @@ export function composeProfiles(http: Profile | null, mail: Profile | null): Pro
     name: `${http!.name} + ${mail!.name}`,
     role: "http",
     records: [...http!.records, ...mail!.records],
+    httpRows: http!.records.length,
     mailcow: mail!.mailcow,
+    ...mail!.replaceDmarc && { replaceDmarc: true as const },
   };
 }
 
@@ -253,6 +264,38 @@ export function parseRecord(value: unknown, position: number): RecordTemplate {
   return { type, name, content, proxied, ttl, priority, apexOnly: flag(raw.apexOnly ?? false, `${where}'s apex-only setting`) };
 }
 
+/** A report address, in which {domain} and {zone} may stand for the domain's own. */
+function reportAddress(value: unknown): string {
+  const what = "the address for DMARC reports";
+  if (value === "" || value == null) return "";
+  if (typeof value !== "string") failAction(`${what} must be an email address`);
+  const text = value.trim().toLowerCase();
+  mailbox(text.replaceAll(/\{(?:domain|zone)\}/g, "example.com"), what);
+  return text;
+}
+
+/**
+ * A Mail profile's rows with the editor's DMARC fields put back. The row they
+ * came from is edited in place, so what the fields do not show stays as it was.
+ */
+export function withDmarcFields(rows: unknown, value: unknown): RecordTemplate[] {
+  if (!Array.isArray(rows) || !value || typeof value !== "object" || Array.isArray(value)) failAction("the DMARC settings are malformed");
+  const raw = value as Record<string, unknown>;
+  const records = rows.map((row, index) => parseRecord(row, index + 1));
+  const policy = DMARC_POLICIES.find((candidate) => candidate === raw.policy) ?? failAction("choose what happens to mail that fails DMARC");
+  const from = raw.row == null
+    ? parseRecord({ type: "TXT", name: "_dmarc.{domain}", content: `v=DMARC1; p=${policy}`, apexOnly: true }, records.length + 1)
+    : parseRecord(raw.row, records.length + 1);
+  if (from.type !== "TXT" || !readDmarc(from.content)) failAction("the DMARC settings are malformed");
+  if (records.some((row) => isDmarcRow(row))) failAction("set DMARC under DMARC or as a record, not both");
+  // One it already had is kept as it is, also where it would not pass as a new one.
+  const before = readDmarc(from.content)!.reports;
+  const reports = raw.row != null && raw.reports === before ? before : reportAddress(raw.reports);
+  const index = typeof raw.index === "number" && Number.isInteger(raw.index) && raw.index >= 0 ? raw.index : records.length;
+  records.splice(index, 0, { ...from, content: editDmarc(from.content, policy, reports) });
+  return records;
+}
+
 export function parseAccountRef(value: unknown): AccountRef | null {
   if (value == null || value === "") return null;
   if (typeof value !== "object" || Array.isArray(value)) failAction("the account for new zones is malformed");
@@ -284,12 +327,14 @@ export function parseProfile(value: unknown): Profile {
   if (role === "http" && base.records.some((row) => MAILCOW_PLACEHOLDER.test(row.name + row.content))) {
     failAction("HTTP profiles cannot use {mailcow.…} placeholders; put them in a Mail profile");
   }
-  return { ...base, role };
+  const replaceDmarc = flag(raw.replaceDmarc ?? false, "Replacing DMARC") && base.records.some(isDmarcRow);
+  if (role === "http" && replaceDmarc) failAction("only a Mail profile can replace DMARC");
+  return { ...base, role, ...replaceDmarc && { replaceDmarc: true as const } };
 }
 
 /** What changes a site's DNS or Mailcow, as opposed to the name. */
 export function profileEffect(profile: Profile): string {
-  return JSON.stringify([profile.role, profile.records, profile.mailcow]);
+  return JSON.stringify([profile.role, profile.records, profile.mailcow, ...profile.replaceDmarc ? ["replace-dmarc"] : []]);
 }
 
 // ---------------------------------------------------------------------------
@@ -414,7 +459,7 @@ function isMailRecord(row: RecordTemplate): boolean {
   ) return true;
   if (row.type === "TXT") {
     const content = row.content.trim();
-    if (isSpf(content) || /^v=DKIM1(?:;|\s|$)/i.test(content) || /^v=DMARC1(?:;|\s|$)/i.test(content)) return true;
+    if (isSpf(content) || /^v=DKIM1(?:;|\s|$)/i.test(content) || isDmarcValue(content)) return true;
   }
   return false;
 }

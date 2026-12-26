@@ -22,15 +22,6 @@
 .wp-section h3 { margin: 0 0 6px; font-size: 16px; }
 .wp-section p.hint { margin: 0; }
 .wp-section p.hint.wp-cron-summary { margin-top: 6px; }
-.wp-tip { position: relative; white-space: nowrap; }
-.wp-tip button { position: relative; top: -1.5px; margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgb(127 143 153 / 18%);
-  color: var(--muted); font-size: 12px; line-height: 18px; vertical-align: middle; cursor: help; }
-.wp-tip button::after { content: ""; position: absolute; inset: -12px; }
-.wp-tip:is(:hover, :focus-within) button { background: var(--primary); color: #fff; }
-.wp-tip [role="tooltip"] { display: none; position: absolute; z-index: 5; top: calc(100% + 8px); right: -324px; width: 340px; padding: 10px 14px;
-  border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 4px 14px rgb(0 0 0 / .14);
-  color: var(--text); font-size: 14px; font-weight: 400; line-height: 1.5; white-space: normal; }
-.wp-tip:is(:hover, :focus-within) [role="tooltip"] { display: block; }
 .wp-section .alert { margin: 0; }
 .wp-section + .wp-section { margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--row-border); }
 .wp-section .split-card { align-items: flex-start; }
@@ -52,8 +43,6 @@
   /* The switch stays on its name's line; the text and any other control go below. */
   .wp-section .split-card { gap: 0 24px; }
   .wp-section .split-card h3 { position: relative; }
-  .wp-tip { position: static; }
-  .wp-tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
   .wp-section .split-card > :first-child, .wp-controls { display: contents; }
   /* The lines stand apart enough for the "?" at the end of the second. */
   .wp-section .split-card h3 { flex: 1 1 0; align-self: center; line-height: 1.5; }

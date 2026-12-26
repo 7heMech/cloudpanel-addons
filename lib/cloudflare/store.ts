@@ -51,6 +51,8 @@ export interface PlanChange {
   subject: string;
   detail: string;
   before?: string;
+  /** What gets worse, shown before anything is written. */
+  warning?: string;
   /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold. */
   waits?: true;
 }

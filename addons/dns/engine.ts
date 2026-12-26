@@ -19,6 +19,7 @@ import { type ApiFetch, ProviderError } from "../../lib/provider-http";
 import { failAction } from "../../lib/action";
 import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
+import { dmarcLoss, dmarcParentLoss, isDmarcRow, isPublishedDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
 import { PowerDnsProvider } from "./powerdns";
 import {
@@ -26,7 +27,7 @@ import {
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, ZoneRecordIndex,
+  claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, wildcardSource, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
 import { wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
@@ -150,6 +151,10 @@ export interface RunContext {
   panelDomain?: string;
   /** Each connection's token as the last check read it, for a run that does not read it again. */
   tokens?: Record<string, TokenAccess | undefined>;
+  /** What DNS wrote or found as wanted at each domain, as last recorded. */
+  managed?: Record<string, ManagedRecords>;
+  /** Plan what an administrator is about to be shown, in which nothing waits for a review. */
+  review?: boolean;
   /** Plan and enforce only the panel hostname without touching other sites or their zone settings (works in Ask first too). */
   panelOnly?: boolean;
 }
@@ -280,6 +285,10 @@ export class DnsRun {
   private sourceDkim: MailcowDkim | null | { error: string } | undefined;
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, Diff>();
+  /** `_dmarc` names where a site's plan gives up DMARC nobody was shown, which wait for a review. */
+  private readonly unseenDmarc = new Map<string, Set<string>>();
+  /** The DMARC losses an administrator confirmed; null while their review is being planned. */
+  private confirmed: Set<string> | null;
   /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
   private readonly protectedNames = new Map<string, string[]>();
   private readonly providers = new Map<string, DnsProvider>();
@@ -311,6 +320,7 @@ export class DnsRun {
     this.powerdnsBackoff = { until: context.backoff.powerdns ?? 0 };
     this.mailcowBackoff = { until: context.backoff.mailcow };
     this.held = new Set(context.policy.held);
+    this.confirmed = context.review ? null : new Set();
     const powerdnsConnections = context.policy.powerdns ?? [];
     this.connectionMeta = [
       ...context.policy.connections.map((connection) => ({ id: connection.id, label: connection.label, provider: "cloudflare" as const })),
@@ -723,6 +733,7 @@ export class DnsRun {
       ...site.panel && { panel: true as const },
     };
     this.diffs.delete(site.domain);
+    this.unseenDmarc.delete(site.domain);
     this.protectedNames.delete(site.domain);
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
@@ -824,9 +835,13 @@ export class DnsRun {
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
     }
-    for (const op of diff.ops) {
-      const change = this.recordChange(op, diff, provider.capabilities.proxy);
-      plan.changes.push(plan.held && !pointsOwnName(site.domain, op, state.records) ? { ...change, waits: true } : change);
+    const parents = state.records.filter((record) => record.type === "TXT" && record.name === `_dmarc.${resolved.ref.zone.name}` && isPublishedDmarc(record));
+    const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parents.length === 1 ? { zone: resolved.ref.zone.name, record: parents[0]! } : undefined));
+    const unseen = new Set(diff.ops.filter((op, index) => this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
+    this.unseenDmarc.set(site.domain, unseen);
+    for (const [index, op] of diff.ops.entries()) {
+      const waits = (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
+      plan.changes.push(waits ? { ...changes[index]!, waits: true } : changes[index]!);
     }
     this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
     if (site.panel) return plan;
@@ -904,12 +919,38 @@ export class DnsRun {
     plan.changes.push({ action: "note", subject: source, detail: `Stops answering for ${domain}, which then has no address; an HTTP role gives it one` });
   }
 
-  private recordChange(op: RecordOp, diff?: Diff, proxy = true): Change {
+  private recordChange(op: RecordOp, diff?: Diff, proxy = true, parent?: { zone: string; record: DnsRecord }): Change {
     const subject = `${op.record.type} ${op.record.name}`;
     const opts = { proxy };
-    if (op.action === "update") return { action: "update", subject, detail: describeRecord(op.record, opts), before: describeRecord(op.current!, opts) };
+    const replacing = op.current && isPublishedDmarc(op.current) ? diff?.wanted.find((record) => record.name === op.current!.name && isDmarcRow(record)) : undefined;
+    const loss = replacing ? dmarcLoss(op.current!, replacing)
+      : parent && op.action === "create" && op.record.name !== parent.record.name && isDmarcRow(op.record) ? dmarcParentLoss(parent.zone, parent.record, op.record) : null;
+    const warning = loss ? { warning: loss } : {};
+    if (op.action === "update") return { action: "update", subject, detail: describeRecord(op.record, opts), before: describeRecord(op.current!, opts), ...warning };
     const covered = op.action === "delete" ? diff?.covered[op.record.name] : undefined;
-    return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts) };
+    return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts), ...warning };
+  }
+
+  /** Marks the DMARC losses in `plans`, which an administrator was shown and confirmed, as theirs to write. */
+  confirm(plans: SitePlan[]): void {
+    this.confirmed = new Set(plans.flatMap((plan) => plan.changes.filter((change) => change.warning).map((change) => lossKey(plan.domain, change))));
+  }
+
+  /**
+   * Whether a change gives up DMARC that nobody confirmed. Where the record is
+   * tracked as DNS's own, a change to it is an edit to put back.
+   */
+  private isUnseenLoss(plan: SitePlan, change: Change, name: string): boolean {
+    if (!change.warning || plan.mode !== "enforce" || !this.confirmed || this.confirmed.has(lossKey(plan.domain, change))) return false;
+    const own = this.context.managed?.[plan.domain];
+    return !(own && inZone(own, plan.zone)
+      && own.records.some((record) => record.name === name && isPublishedDmarc(record)));
+  }
+
+  /** The operations of a site's last plan that may be written now. */
+  private writable(domain: string, published: readonly DnsRecord[]): RecordOp[] {
+    const unseen = this.unseenDmarc.get(domain);
+    return this.diffs.get(domain)!.ops.filter((op) => (!this.held.has(domain) || pointsOwnName(domain, op, published)) && !unseen?.has(op.record.name));
   }
 
   private markClashes(plans: SitePlan[]): void {
@@ -1161,7 +1202,7 @@ export class DnsRun {
           const fresh = this.planSite(entry);
           if (fresh.problems.length) continue;
           const diff = this.diffs.get(plan.domain)!;
-          const scoped = fresh.held ? diff.ops.filter((op) => pointsOwnName(plan.domain, op, state.records!)) : diff.ops;
+          const scoped = this.writable(plan.domain, state.records!);
           const ops = options.allowRecordName
             ? scoped.filter((op) => {
                 const allowed = options.allowRecordName!(op.record.name)
@@ -1312,18 +1353,31 @@ export class DnsRun {
   // What the run leaves behind
   // -------------------------------------------------------------------------
 
-  /** The records an enforcing site has exactly as wanted, to recognise them once the site is gone. */
-  managed(plans: SitePlan[]): Record<string, ManagedRecords> {
+  /**
+   * The records an enforcing site has exactly as wanted, to recognise them once
+   * the site is gone. A DMARC record tracked in `earlier` stays tracked, unchanged,
+   * after its profile's row was edited.
+   */
+  managed(plans: SitePlan[], earlier: Record<string, ManagedRecords> = {}): Record<string, ManagedRecords> {
     const result: Record<string, ManagedRecords> = {};
     for (const plan of plans) {
       const diff = this.diffs.get(plan.domain);
-      if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff || !diff.matched.length) continue;
+      if ((!this.context.policy.automatic && !(plan.panel && this.context.panelOnly)) || !plan.zone || !diff) continue;
+      const tracked = earlier[plan.domain];
+      const before = tracked && inZone(tracked, plan.zone) ? tracked.records : [];
+      // One DNS is still to put back stays its own, so a write that failed is tried again rather than reviewed.
+      const toPutBack = before.filter((record) => isPublishedDmarc(record) && diff.ops.some((op) => op.record.name === record.name) && !diff.matched.some((current) => current.name === record.name && isPublishedDmarc(current)));
+      // Beside a loss that waits for a review, a record that matches is not DNS's own yet.
+      const unseen = this.unseenDmarc.get(plan.domain);
+      const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
+      const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
+      if (!records.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {
         zoneId: plan.zone.id,
         zoneName: plan.zone.name,
         connectionId: state.ref.connectionId,
-        records: diff.matched.map((record) => ({ ...record })),
+        records: records.map((record) => ({ ...record })),
       };
     }
     return result;
@@ -1503,7 +1557,7 @@ export class DnsRun {
     const diff = this.diffs.get(domain);
     const records = this.zoneStateFor(domain)?.state.records;
     if (!diff || !records) return { added: [] };
-    const scoped = this.held.has(domain) ? diff.ops.filter((op) => pointsOwnName(domain, op, records)) : diff.ops;
+    const scoped = this.writable(domain, records);
     const ops = allowRecordName
       ? scoped.filter((op) => allowRecordName(op.record.name) && (!op.current || allowRecordName(op.current.name)))
       : scoped;
@@ -1594,6 +1648,12 @@ function pointsOwnName(domain: string, op: RecordOp, published: readonly DnsReco
   if (op.action === "create") return own || !published.some((record) => record.name === op.record.name);
   return own && (!op.current || address(op.current.type));
 }
+
+/** Whether tracked records are in `zone`. A PowerDNS zone's id is its name, which another server's zone can have too. */
+const inZone = (tracked: ManagedRecords, zone: ZoneView | null): boolean =>
+  tracked.zoneId === zone?.id && (zone.provider !== "powerdns" || tracked.connectionId === zone.connectionId);
+
+const lossKey = (domain: string, change: Change): string => JSON.stringify([domain, change.action, change.subject, change.before ?? change.detail, change.warning]);
 
 /** Whether a new site's certificate can be requested now, and if not, why. */
 export function readiness(plan: SitePlan | undefined): { ready: boolean; reason: string; zone?: string; nameServers?: string[] } {

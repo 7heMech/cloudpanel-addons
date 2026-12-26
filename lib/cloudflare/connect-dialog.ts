@@ -206,6 +206,7 @@ function planChangesHtml(changes, prefix) {
     return '<li><span class="badge ' + p + '-' + action + '">' + (CLP_PLAN_LABELS[change.action] || action) + '</span><div>' +
       '<strong>' + escHtml(change.subject) + '</strong><span class="' + p + '-change-detail">' + escHtml(change.detail) + '</span>' +
       (change.before ? '<span class="hint">Now: ' + escHtml(change.before) + '</span>' : '') +
+      (change.warning ? '<span class="hint tone-warn">' + escHtml(change.warning) + '</span>' : '') +
       (change.waits ? '<span class="hint tone-warn">Waits for your review</span>' : '') + '</div></li>';
   }).join('') + '</ul>';
 }
