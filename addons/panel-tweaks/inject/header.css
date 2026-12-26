@@ -1,0 +1,111 @@
+/* Bootstrap draws the avatar's caret from the font size it inherits, which is
+   the page's rather than the avatar's, and the addon's own header draws it at a
+   fixed size. */
+body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { border-top-width: 4px;
+  border-right-width: 4px; border-left-width: 4px; margin-left: 4px; }
+/* One row is as tall as CloudPanel draws it, its cells over the border. */
+@media (min-width: 961px) { body .header:not(.clp-addons-has-update) { height: 75px; } }
+@media (max-width: 960px) {
+  body .header .header-instance-information-container { order: 2; flex-basis: 100%;
+    border-top: 1px solid #e2e2e2; }
+  html.dark body .header .header-instance-information-container { border-top-color: var(--clp-border-color); }
+}
+/* The panel's longer languages scroll here rather than run under the tools.
+   The doubled class outranks the update notice's own rules for the links. */
+@media (min-width: 761px) {
+  body .header.header .nav-link-container { display: block; order: 0; flex: 1 1 0; min-width: 0; border-top: 0;
+    overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
+  body .header.header .nav-link-container::-webkit-scrollbar { display: none; }
+}
+/* One row down to a phone: the tools drop their labels, as on the addon pages. */
+@media (min-width: 761px) and (max-width: 1199px) {
+  body .header.header .nav-link-container > a { margin-left: 10px; line-height: 75px; }
+  body .header .navbar-right > ul > li > a { padding: 0 16px; }
+  body .header .navbar-right > ul > li.admin-area > a { font-size: 0; }
+  body .header .navbar-right > ul > li.admin-area > a svg { margin: -3px 0 0; }
+  body .header .clp-root-shell-label { display: none; }
+  body .header .navbar-right > ul > li.clp-root-shell > a > .clp-root-shell-mark { margin: 0; }
+}
+/* Longer languages need the label's room up to here. */
+@media (min-width: 1200px) and (max-width: 1319px) {
+  html:not(:lang(en)) body .header .clp-root-shell-label { display: none; }
+}
+@media (min-width: 761px) and (max-width: 945px) {
+  body .header.header .nav-link-container > a { margin-left: 4px; padding: 0 8px; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  body .header.header .navbar-right > ul > li > a { padding: 0 8px; }
+}
+@media (min-width: 761px) and (max-width: 860px) {
+  body .header:has(.nav-link-container) .logo { min-width: 195px; margin-right: 0; }
+}
+/* Below this the header is the shape the addon's own pages use: one 64px row of
+   the logo and the tools, in equal cells with the panel's own divider between
+   them, and the navigation on the row beneath. The panel's 75px row and its
+   25px cell padding are drawn for a desktop and only crowd a phone. */
+@media (max-width: 760px) {
+  body .header { min-height: 0; }
+  /* The links become their own row, and scroll it rather than the page when a
+     translation makes them wider than the phone they are on. */
+  body .header .nav-link-container { order: 2; flex-basis: 100%; display: flex; overflow-x: auto; scrollbar-width: none; }
+  body .header .nav-link-container::-webkit-scrollbar { display: none; }
+  body .header .nav-link-container > a { flex: 0 0 auto; margin-left: 0; line-height: 48px; }
+  /* The divider belongs to the first tool, not to the logo, or a phone gets two
+     of them next to each other. html.dark body sets it as well, and outranks a
+     rule scoped to the header alone. */
+  body .header .logo,
+  html:is(.dark, .rtl) body .header .logo { display: flex; align-items: center; min-width: 0; min-height: 64px;
+    padding: 0 20px; margin: 0; border: 0; }
+  /* It gives way to the tools, or a 375px phone moves them to a row of their own. */
+  body .header .logo { flex: 1 1 0; }
+  body .header .logo > a { min-width: 0; }
+  body .header .logo img { max-width: 100%; height: auto; }
+  body .header .navbar-right,
+  html.rtl body .header .navbar-right { height: auto; padding: 0; }
+  body .header .navbar-right > ul > li { height: 64px; line-height: 1; }
+  body .header .navbar-right > ul > li > a { display: flex; align-items: center; justify-content: center;
+    width: 56px; height: 64px; padding: 0; }
+  /* The panel nudges each icon by a pixel or two to sit beside the text it no
+     longer has here, and it names the list item to do it -- so the reset has to
+     name the item too, or the icon lands off the centre of its cell. */
+  body .header .navbar-right > ul > li.theme-switcher > a svg,
+  body .header .navbar-right > ul > li.admin-area > a svg,
+  html.rtl .header .navbar-right > ul > li.admin-area > a svg,
+  body .header .navbar-right > ul > li > a svg { width: 20px; height: 20px; margin: 0; }
+  /* The label goes, the icon stays: "Admin Area" beside an avatar and a theme
+     switch is the one thing that will not fit beside a 155px logo. */
+  body .header .navbar-right > ul > li.admin-area > a { font-size: 0; }
+  body .header .navbar-right > ul > li.user-avatar > a { width: 66px; }
+  body .header .navbar-right > ul > li.user-avatar > a img { width: 26px; height: 26px; }
+  /* The navigation starts where the logo does, and the rule between the two
+     rows is the one the panel draws everywhere else rather than a tenth of it. */
+  body .header .nav-link-container { padding: 0 5px; border-top: 1px solid #e2e2e2; }
+  html.dark body .header .nav-link-container { border-top-color: var(--clp-border-color); }
+  body .header .nav-link-container > a { padding: 0 15px; }
+  /* Terminal's Root control goes at the end of that row, and of the Admin
+     Area's row of instance details, pinned and drawn over what scrolls under
+     it; the account menu's copy, there for a header without this row, goes
+     wherever that control made it into the header. */
+  html body .header .clp-root-shell-nav:not([hidden]) { display: flex !important; align-items: center; gap: 8px;
+    flex: 0 0 auto; margin: 0 0 0 auto; padding: 0 16px; position: sticky; right: 0; border-left: 1px solid #e2e2e2;
+    background: #fff; color: #aaa; font-size: 15px; font-weight: 400; }
+  html body .header .clp-root-shell-nav:hover { color: #0078d4; text-decoration: none; }
+  html.dark body .header .clp-root-shell-nav { border-left-color: var(--clp-border-color); background: var(--clp-bg-tertiary);
+    color: var(--clp-text); }
+  html.dark body .header .clp-root-shell-nav:hover { color: var(--clp-text-hover); }
+  html.dark body .header .clp-root-shell-nav:not(:hover) > .clp-root-shell-mark { color: #aaa; }
+  body .header .header-instance-information-container:has(> .clp-root-shell-nav:not([hidden])) { display: flex; }
+  body .header .header-instance-information-container > ul { flex: 1 0 auto; min-width: 0; }
+  html body .header:has(.clp-root-shell-nav) .navbar-right li.clp-root-shell-menu { display: none !important; }
+  /* CloudPanel draws its dashboard charts at a fixed 545px, which is wider than
+     the phone they are on, and the information boxes at a fixed 240px. The
+     container is a flex row of two-chart rows, so widening a chart to its row
+     only splits the screen between them: the rows have to stop sharing a line
+     first. */
+  body .chart-container { display: block; }
+  body .chart-container .chart-row { width: auto; }
+  body .chart-container .chart { width: 100%; margin: 12px 0; }
+  body .chart-container .chart .chart-content { overflow-x: auto; }
+  body .chart-container .chart canvas { max-width: 100%; }
+  body .information-box { width: auto; min-width: 0; margin: 12px 20px; }
+}

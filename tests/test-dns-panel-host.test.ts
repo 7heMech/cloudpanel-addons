@@ -286,6 +286,13 @@ describe("the panel hostname", () => {
     const state = await env.act("list");
     expect(state.panelHost!.plan!.wildcard).toBe("*.example.com");
     expect(dashboardContent(state)).toContain("via *.example.com");
+    // The card has no Details, so it names what manages the hostname, with the connection once there are several.
+    const second = { ...state.connections[0]!, id: "cf-2", label: "Second" };
+    const card = (view: typeof state) => dashboardContent(view).split('<div class="dns-panel-host-status">')[1]!.split("</div>")[0]!;
+    const connection = state.panelHost!.plan!.zone!.connection;
+    expect(card(state)).toBe('<span class="badge tone-ok">In sync</span><span class="hint">*.example.com</span>');
+    expect(card({ ...state, connections: [...state.connections, second] })).toContain(`>*.example.com · ${connection}</span>`);
+    expect(card({ ...saved, connections: [...saved.connections, second] })).toContain(`>example.com · ${connection}</span>`);
     expect(state.log.filter((line) => line.cause === "Panel certificate" && line.action === "delete").map((line) => line.detail)).toEqual(
       expect.arrayContaining([expect.stringContaining("covered by *.example.com")]),
     );
@@ -360,6 +367,29 @@ describe("the panel hostname", () => {
     expect(await dialogText(true, { httpProfileId: "web", mailProfileId: "google" })).toContain("DNS may ask to apply changes for the role a site keeps");
     expect(await dialogText(true, { httpProfileId: "web" })).toBe("Existing DNS records are left as they are.");
     expect(await dialogText(false, { httpProfileId: "web", mailProfileId: "google" })).toBe("Existing DNS records are left as they are.");
+  });
+
+  test("assigning a waiting site the role it already has asks for its review", async () => {
+    const clientSource = readFileSync(join(import.meta.dir, "../addons/dns/app/views.client.js"), "utf8");
+    const block = clientSource.slice(clientSource.indexOf("async function dnsAssignSelected()"), clientSource.indexOf("async function dnsSetDefault("));
+    const env = setup();
+    await env.act("save-connection", { token: TOKEN });
+    await env.act("assign", { domains: ["shop.example.com"], httpProfileId: "web" });
+    const state = await env.act("list");
+    const assign = async (held: boolean) => {
+      const site = { ...state.sites.find((entry) => entry.domain === "shop.example.com")! };
+      if (held) site.plan = { ...site.plan!, held: true };
+      const row = dashboardContent({ ...state, sites: [site] }).match(/<tr data-domain="shop\.example\.com"[^>]*>/)![0];
+      // As the browser reads the row: a bare attribute is there, and empty.
+      const dataset = Object.fromEntries([...row.matchAll(/ data-([a-z-]+)(?:="([^"]*)")?/g)].map(([, name, value]) => [name!.replace(/-(.)/g, (_all, letter: string) => letter.toUpperCase()), value ?? ""]));
+      const posted: unknown[] = [], said: string[] = [];
+      await new Function("dnsState", "selectedRows", "CLP_ROOT", "notify", "confirmAction", "dnsPost", "dnsProfile", "plural", `${block}\nreturn dnsAssignSelected();`)(
+        { automatic: true }, () => [{ dataset }], { getElementById: (id: string) => ({ value: id === "bulk-http" ? "web" : "" }) },
+        (text: string) => said.push(text), async () => true, (...call: unknown[]) => posted.push(call), (id: string) => ({ name: id }), String);
+      return { posted, said };
+    };
+    expect(await assign(true)).toEqual({ posted: [["/api/assign", { domains: ["shop.example.com"], httpProfileId: "web" }]], said: [] });
+    expect(await assign(false)).toEqual({ posted: [], said: ["Those sites already have those roles; nothing to change."] });
   });
 
   test("panel-host-helper answers from local state alone without calling Cloudflare", async () => {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { FLEET_ROW_SELECTION_JS } from "../lib/app-ui";
+import { FLEET_ROW_SELECTION_JS, pickHeadHtml, ROW_PICKING_JS } from "../lib/app-ui";
 
 // A phone shows ten sites of a long list until Show all; Select all and the
 // bulk actions still reach every site the search leaves, not only those ten.
@@ -16,6 +16,7 @@ test("on a phone, Select all reaches the sites past the ten-site cut and search 
       hidden: false,
       dataset: { domain: `site${index}.test` },
       setAttribute: (name: string, value: string) => attributes.set(name, value),
+      removeAttribute: (name: string) => attributes.delete(name),
       hasAttribute: (name: string) => attributes.has(name),
       toggleAttribute: (name: string, on: boolean) => { if (on) attributes.set(name, ""); else attributes.delete(name); },
       querySelector: (sel: string) => sel === ".site-checkbox" ? box : null,
@@ -81,7 +82,7 @@ test("a search keystroke leaves the rows in their order; anything else sorts the
   const parent = { appendChild: () => { moved++; } };
   const rows = ["site10.test", "site2.test"].map((domain) => ({
     hidden: false, dataset: { domain }, parentNode: parent,
-    setAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
+    setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
   }));
   const head = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
   const root = {
@@ -112,7 +113,7 @@ test("a repaint that removes #fleet-find while a search is active still sorts an
   const parent = { appendChild: () => { moved++; } };
   const rows = ["site10.test", "site2.test"].map((domain) => ({
     hidden: false, dataset: { domain }, parentNode: parent,
-    setAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
+    setAttribute: () => {}, removeAttribute: () => {}, hasAttribute: () => false, toggleAttribute: () => {}, querySelector: () => null,
   }));
   let head: Record<string, unknown> = { dataset: { sort: "domain" }, setAttribute: () => {}, cellIndex: 0 };
   const root = {
@@ -135,4 +136,96 @@ test("a repaint that removes #fleet-find while a search is active still sorts an
   expect(typeof head.onclick).toBe("function");
   expect(typeof head.onkeydown).toBe("function");
   expect(head.tabIndex).toBe(0);
+});
+
+test("only a row a click can tick is selectable and focusable, also while busy holds the checkboxes", () => {
+  const row = (box: { checked: boolean; disabled: boolean; dataset?: { clpHeld?: string } } | null) => {
+    const attributes: Record<string, string> = { "aria-selected": "false", tabindex: "0" };
+    return {
+      attributes, box, hidden: false, hasAttribute: () => false, querySelector: () => box,
+      setAttribute: (name: string, value: string) => { attributes[name] = value; },
+      removeAttribute: (name: string) => { delete attributes[name]; },
+    };
+  };
+  const rows = [
+    row({ checked: false, disabled: false }),
+    row({ checked: true, disabled: false }),
+    row({ checked: false, disabled: true, dataset: { clpHeld: "0" } }),
+    row({ checked: true, disabled: true, dataset: { clpHeld: "0" } }),
+    row({ checked: false, disabled: true, dataset: { clpHeld: "1" } }),
+    row({ checked: false, disabled: true }),
+    row(null),
+  ];
+  const root = { querySelectorAll: () => [], getElementById: () => null };
+  const paint = new Function("CLP_ROOT", `${FLEET_ROW_SELECTION_JS}\nreturn paintFleetSelection;`)(root);
+  paint(rows);
+  expect(rows.map((each) => each.attributes["aria-selected"])).toEqual(["false", "true", "false", "true", undefined, undefined, undefined]);
+  expect(rows.map((each) => each.attributes.tabindex)).toEqual(["0", "0", "0", "0", undefined, undefined, undefined]);
+
+  rows[5]!.box!.disabled = false;
+  paint(rows);
+  expect(rows[5]!.attributes).toEqual({ "aria-selected": "false", tabindex: "0" });
+});
+
+test("a search while a request is running does not switch the bulk buttons back on", () => {
+  const el = (over: Record<string, unknown> = {}) => ({ textContent: "", dataset: {} as Record<string, string>, disabled: false, checked: false, hidden: false, ...over });
+  const box = el({ checked: true, disabled: true, dataset: { clpHeld: "0" } });
+  const bulk = el({ disabled: true, dataset: { clpHeld: "0" } });
+  const all = el({ disabled: true, dataset: { clpHeld: "0" } });
+  const find = el({ value: "shop" });
+  const note = el();
+  const byId: Record<string, unknown> = { "site-selection": note, "select-all-btn": all, "fleet-find": find };
+  const row = {
+    hidden: false, dataset: { domain: "shop.test" }, setAttribute() {}, removeAttribute() {}, toggleAttribute() {},
+    hasAttribute: () => false, querySelector: () => box,
+  };
+  const root = {
+    getElementById: (id: string) => byId[id] ?? null, querySelector: () => null,
+    querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? [row] : sel === "[data-needs-selection]" ? [bulk] : [],
+  };
+  const window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
+  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet };`)(root, window, String);
+  expect([bulk.disabled, all.disabled]).toEqual([true, true]);
+  expect(note.textContent).toBe("1 of 1 selected");
+  (find as { value?: string }).value = "blog";
+  client.filterFleet();
+  // What they go back to when the request ends: nothing is ticked or listed any more.
+  expect([bulk.disabled, bulk.dataset.clpHeld, all.disabled, all.dataset.clpHeld]).toEqual([true, "1", true, "1"]);
+});
+
+test("rows picked with a click leave the keyboard one stop, and their actions show only while any are", () => {
+  const el = (over: Record<string, unknown> = {}) => ({ textContent: "", dataset: {} as Record<string, string>, disabled: false, checked: false, hidden: false, ...over });
+  const rows = ["a.test", "b.test"].map((domain) => {
+    const box = { ...el(), focused: 0, focus() { this.focused++; } };
+    const attributes = new Map<string, string>();
+    return {
+      box, attributes, hidden: false, dataset: { domain },
+      setAttribute: (name: string, value: string) => attributes.set(name, value), removeAttribute: (name: string) => attributes.delete(name), hasAttribute: (name: string) => attributes.has(name),
+      querySelector: () => box,
+    };
+  });
+  let cleared = 0;
+  const all = el({ nextElementSibling: { focus: () => { cleared++; } } });
+  const parts: Record<string, ReturnType<typeof el>> = { ".pick-idle": el(), ".pick-count": el(), "[data-pick-all]": all, '[role="status"]': el() };
+  const basket = { ...el(), style: { setProperty: () => {} }, querySelector: (selector: string) => parts[selector] };
+  const card = new Set<string>();
+  const head = {
+    querySelector: (selector: string) => selector === ".pick-basket" ? basket : parts[selector],
+    closest: () => ({ classList: { toggle: (name: string, on: boolean) => on ? card.add(name) : card.delete(name) } }),
+  };
+  const root = { activeElement: null as unknown, getElementById: () => null, querySelector: (selector: string) => selector.startsWith(".pick-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [] };
+  const document = { addEventListener: () => {}, body: { style: { paddingBottom: "" } } };
+  const client = new Function("CLP_ROOT", "document", "window", "plural", `${FLEET_ROW_SELECTION_JS}\n${ROW_PICKING_JS}\nreturn { toggleSiteSelection, selectAllSites, clearPicked };`)(root, document, {}, String);
+  expect(basket.hidden).toBe(true);
+  expect(rows[0]!.attributes.has("tabindex")).toBe(false);
+  client.toggleSiteSelection({ type: "click", target: rows[1] }, rows[1]);
+  expect([basket.hidden, parts[".pick-idle"]!.hidden, parts[".pick-count"]!.textContent, parts["[data-pick-all]"]!.hidden, card.has("has-picked")]).toEqual([false, true, "1 selected", false, true]);
+  expect(rows[1]!.attributes.get("aria-selected")).toBe("true");
+  root.activeElement = all;
+  client.selectAllSites(true);
+  // Select all hides itself, so the focus goes on to Clear.
+  expect([parts['[role="status"]']!.textContent, all.hidden, cleared]).toEqual(["2 selected", true, 1]);
+  client.clearPicked();
+  expect([basket.hidden, rows[0]!.box.focused, card.size]).toEqual([true, 1, 0]);
+  expect(pickHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
 });

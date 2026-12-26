@@ -29,13 +29,21 @@ selected" or "Turn off selected" switch them through one bulk route and one
 the fleet can go into maintenance without the global switch; turning sites on
 asks first, with their names. From six sites a search and filters (in
 maintenance, live, not covered, and the site type) sit above the table, whose
-headings sort. Every fleet change answers
+headings sort. On a phone a site's status and its switch share one line,
+and only the switch keeps its label, since it is the site's own setting and can
+differ from the status. Every fleet change answers
 with the redrawn fleet, which the page repaints.
 
 Above the table one card holds the global override, the page's main control: a
 switch that decides what visitors get for every site at once and changes nothing
-a site has saved, and the global IP bypasses behind a summary that counts them. Its confirmation names
-the site count and how many have maintenance saved off. While it is on, a banner
+a site has saved, and the global IP bypasses behind a summary that counts them. Its confirmation says
+what visitors get in one sentence and adds only exceptions: turning it on, each
+site that stays live because Nginx does not cover it, with why, or their number
+from four; turning it off, those
+that stay in maintenance because their own setting is on, or may because it
+could not be read. It says when nothing changes for visitors.
+A site Nginx starts covering while the override is on goes into maintenance, since
+the check reads the global flag on every request. While it is on, a banner
 above both cards says every site serves the maintenance page, and a site whose own
 setting is off, or could not be read, shows an "In maintenance (global)" badge;
 turning it off returns each site to its saved setting. Turning it on or off
@@ -75,14 +83,15 @@ The custom template is edited with CloudPanel's own Ace build, the editor the
 panel uses for a vhost, loaded from the panel at `/assets/js/ace.min.js`. That
 copy is the 1.4.2 core with no modes and only the light theme, so the addon
 serves `ace/mode/html` itself from `ace/mode-html.js`, vendored unmodified from
-the same 1.4.2 release and self-contained. The build pre-gzips it at level 9
-into `$bunfs`, and the route serves it through `staticAssetResponse` with
-`Content-Encoding: gzip` when accepted or decompressed on demand otherwise. The
+the same 1.4.2 release and self-contained. The build pre-gzips it into `$bunfs`,
+and the route serves it through `staticAssetResponse` with `Content-Encoding:
+gzip` when accepted or decompressed on demand otherwise. The page's
+Content-Security-Policy allows `'self'` scripts for these two files. The
 stylesheet recolours the theme for dark mode rather than fetch one the panel
-does not have. The editor is put in text mode
-before the HTML mode is requested, so a mode that will not load leaves a working
-editor. The textarea underneath stays the value every other path reads, and
-stays the editor if a panel release stops serving Ace.
+does not have. The editor is put in text mode before the HTML mode is requested,
+so a mode that will not load leaves a working editor. The textarea underneath
+stays the value every other path reads, and stays the editor if a panel release
+stops serving Ace.
 
 ## Request handling
 

@@ -69,7 +69,7 @@ test("addon theme follows CloudPanel's cookie before the page paints", () => {
 // nothing and no type, test or console message says so.
 test("every confirmAction call uses the keys the shared dialog reads", () => {
   const known = ["title", "text", "details", "confirmLabel", "danger", "typed", "onAccept"];
-  const files = [...ADDON_NAMES.map((name) => `addons/${name}/app/views.client.js`), "manager/views.client.js"]
+  const files = [...ADDON_NAMES.map((name) => `addons/${name}/app/views.client.js`), "manager/views.client.js", "manager/addon-groups.client.js"]
     .map((file) => join(repo, file)).filter((file) => existsSync(file));
   const unknown = new Set<string>();
   let calls = 0;
@@ -113,8 +113,8 @@ test("a fleet table gives the domain its own line on a phone", () => {
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
       panelGate: { error: "not read" },
-      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] },
-      cloudflare: { connections: [], templates: tokenTemplates(), serverIps: [], dnsEnabled: false },
+      cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
+      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     }),
   ]) {
     expect(html).toContain('<table class="fleet-table');

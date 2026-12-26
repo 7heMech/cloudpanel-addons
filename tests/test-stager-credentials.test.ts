@@ -80,7 +80,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
     -c) jar="$2"; shift ;;
-    -b|-w|-X|-H|--max-time|--data-binary) shift ;;
+    -b|-w|-X|-H|-T|--max-time) shift ;;
     http://*) url="$1" ;;
   esac
   shift
@@ -116,13 +116,13 @@ esac
     writeFileSync(join(root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: "0.0.18" }));
     const paths = {
       panelDb, lockDir: join(root, "locks"), jobsDir: join(root, "jobs"), tempDir: root,
-      instaticDataDir: join(root, "instatic"), actionBinary: join(bin, "clp-addons"), clpctl: join(bin, "clp-addons"),
+      instaticDataDir: join(root, "instatic"), mysqlDir: "/nonexistent", actionBinary: join(bin, "clp-addons"), clpctl: join(bin, "clp-addons"),
     };
     const env = { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, CURL_LOG: join(root, "curl.log") } as Record<string, string>;
     return { root, bin, paths, env };
   }
 
-  function failedRun(): { left: string[]; curl: string[]; state: string; error: string } {
+  function failedRun(prepare: (b: ReturnType<typeof box>) => void = () => {}): { left: string[]; curl: string[]; state: string; error: string } {
     const b = box();
     try {
       const id = "20260910T093000Z-a1b2c3";
@@ -130,10 +130,11 @@ esac
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const fields = { source: SOURCE, target: TARGET, tls: "no", port: "39501", email: "admin@example.test", mfa: "123456", srcPassword: "hunter2", state: "queued" };
       for (const [name, value] of Object.entries(fields)) writeFileSync(join(dir, name), `${value}\n`, { mode: 0o600 });
+      prepare(b);
       runAction(b, ["run", "--job", id]);
       return {
         left: readdirSync(dir).filter((name) => ["srcPassword", "mfa", "cookies-src", "cookies-dst", ".api-req", ".api-out", "site-bundle.zip"].includes(name)),
-        curl: readFileSync(join(b.root, "curl.log"), "utf8").trim().split("\n"),
+        curl: existsSync(join(b.root, "curl.log")) ? readFileSync(join(b.root, "curl.log"), "utf8").trim().split("\n") : [],
         state: jobGet(dir, "state"),
         error: jobGet(dir, "error"),
       };
@@ -153,6 +154,19 @@ esac
     ]);
     expect(run.state).toBe("failed");
     expect(run.error).toInclude("refused the export (HTTP 500)");
+  });
+
+  test("a clone its disk has no room for stops before it signs in anywhere", () => {
+    const refused = failedRun((b) => {
+      mkdirSync(join(b.root, "instatic", SOURCE, "uploads"));
+      writeFileSync(join(b.root, "instatic", SOURCE, "uploads", "photo.jpg"), "photo");
+      writeFileSync(join(b.bin, "df"), "#!/bin/sh\nprintf 'size avail source target\\n100000000000 5000001000 /dev/sda1 /\\n'\n", { mode: 0o755 });
+    });
+    expect(refused.state).toBe("failed");
+    expect(refused.error).toContain("not enough disk space");
+    expect(refused.error).toEndWith("nothing was changed");
+    expect(refused.curl).toEqual([]);
+    expect(refused.left).toEqual([]);
   });
 
   // Deleted, not merely 0600, and as soon as the sign-in has succeeded: a job
@@ -204,14 +218,32 @@ describe("the site user's password", () => {
       mkdirSync(bin);
       const calls = join(root, "calls");
       const stub = (name: string, script: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-      stub("clpctl", `echo "clpctl $*" >> '${calls}'\ncase "$1" in site:delete) echo 'clpctl says' >&2; exit ${deleteExit} ;; esac`);
+      const panelDb = join(root, "panel.db");
+      writeFileSync(join(root, "panel.ts"), `
+        const db = new (require("bun:sqlite").Database)(${JSON.stringify(panelDb)});
+        const user = process.argv.find((arg) => arg.startsWith("--siteUser="))?.slice("--siteUser=".length);
+        if (user) db.query("INSERT INTO site (id, domain_name, type, user) VALUES (2, 'stg.example.test', 'static', ?)").run(user);
+        else db.run("DELETE FROM site WHERE id = 2");
+        db.close();
+      `);
+      stub("clpctl", `echo "clpctl $*" >> '${calls}'
+case "$1" in
+  site:add:*) '${process.execPath}' '${root}/panel.ts' "$@" ;;
+  site:delete) echo 'clpctl says' >&2; [ ${deleteExit} = 0 ] || exit ${deleteExit}; '${process.execPath}' '${root}/panel.ts' ;;
+esac`);
+      stub("postconf", `case "$1" in
+  -h) cat '${root}/setting' 2>/dev/null || echo static:anyone ;;
+  -e) echo "postconf $*" >> '${calls}'; printf '%s\\n' "\${2#*=}" > '${root}/setting' ;;
+  -X) echo "postconf $*" >> '${calls}'; rm -f '${root}/setting' ;;
+esac`);
       stub("chpasswd", `echo "chpasswd $*" >> '${calls}'\ncat > '${root}/stdin'\necho 'chpasswd says' >&2\nexit ${chpasswdExit}`);
       stub("getent", "exit 2");
       stub("runuser", 'shift 3\nexec "$@"');
+      // A full disk on the machine running this would refuse the clone.
+      stub("df", "exit 1");
       // The action looks under /home, so the source's user leads back here.
       const user = `..${root}/source`;
       mkdirSync(join(root, "source", "htdocs", "app.example.test"), { recursive: true });
-      const panelDb = join(root, "panel.db");
       const db = new Database(panelDb);
       db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT, root_directory TEXT, application TEXT, reverse_proxy_url TEXT, vhost_template TEXT)");
       db.run("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
@@ -227,7 +259,7 @@ describe("the site user's password", () => {
         writeFileSync(join(dir, name), `${value}\n`, { mode: 0o600 });
       }
       runAction({
-        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), smtpConfigFile: join(root, "smtp") },
+        paths: { panelDb, jobsDir, lockDir: join(root, "locks"), tempDir: root, clpctl: join(bin, "clpctl"), actionBinary: join(bin, "clpctl"), instaticDataDir: join(root, "instatic"), mail: { smtpConfigFile: join(root, "smtp"), holdsFile: join(root, "holds.json"), lockFile: join(root, "locks", "mail.lock"), phpRoot: join(root, "php"), rootUid: process.getuid!() } },
         env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}` } as Record<string, string>,
       }, ["run", "--job", "20260910T093000Z-a1b2c3"]);
       return {
@@ -266,5 +298,17 @@ describe("the site user's password", () => {
     expect(log).toContain("clpctl says");
     expect(log).toContain("CloudPanel could not delete stg.example.test");
     expect(`${error}${log}`).not.toContain("was removed");
+  });
+
+  test("the copy's mail is held before anything else happens to it, and let go with the site a failed clone removes", () => {
+    // The stand-in clpctl makes no home folder, which is what fails this clone.
+    const { calls, state } = cloneSite("static", 0);
+    expect(state).toBe("failed");
+    const user = /--siteUser=(\S+)/.exec(calls[0]!)![1]!;
+    expect(calls.slice(1)).toEqual([
+      "chpasswd ", `postconf -e authorized_submit_users=!${user}, static:anyone`,
+      "clpctl site:delete --domainName=stg.example.test --force", "postconf -X authorized_submit_users",
+    ]);
+    expect(cloneSite("static", 0, 1).calls.at(-1)).toBe("clpctl site:delete --domainName=stg.example.test --force");
   });
 });

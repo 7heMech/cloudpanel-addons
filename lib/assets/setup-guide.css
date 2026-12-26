@@ -21,8 +21,13 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-head:not(:has(.guide-sub)) { align-items: center; }
 .guide-head:not(:has(.guide-sub)) .guide-x { margin-top: 0; }
 .guide-title:focus { outline: 0; }
+.guide-step { margin: 0 0 3px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .guide-sub { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
-.guide-body { flex: 0 1 auto; min-height: 0; overflow: auto; margin: 0 -30px; padding: 0 30px; }
+.guide-body { --guide-end: 25px; flex: 0 1 auto; min-height: 0; overflow: auto; margin: -25px -30px; padding: 25px 30px 0; scroll-padding: 25px; }
+/* The room under a page's last line. While there is more to scroll to, it stays
+   at the bottom edge and fades out what is cut off there. */
+.guide-body::after { content: ""; display: block; position: sticky; bottom: 0; height: var(--guide-end); margin: 0 -30px;
+  background: linear-gradient(transparent, var(--panel)); pointer-events: none; }
 .guide-text { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
 .guide-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
 .guide-note a { text-decoration: underline; text-underline-offset: 2px; }
@@ -54,19 +59,36 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-actions { margin-bottom: 8px; padding: 0 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
 .guide-actions + .guide-note { margin: 0 0 8px; }
 
-/* Opened, the newest note's one line gives way to every note in full. */
-.guide-notes > summary { list-style: none; cursor: pointer; }
-.guide-notes > summary::-webkit-details-marker { display: none; }
-.guide-notes .guide-go { transform: rotate(90deg); }
-.guide-notes[open] .guide-go { transform: rotate(-90deg); }
-.guide-notes[open] > summary { padding-bottom: 4px; }
-.guide-notes[open] > summary small { display: none; }
-.guide-notes > ul { list-style: disc; margin: 0; padding: 0 24px 14px 18px; color: var(--muted); font-size: 13.5px; }
-.guide-notes > ul > li + li { margin-top: 6px; }
+/* The guides to pick from, as tiles in as many columns as fit. A tile reaches
+   out of the page's margin by its own padding, so its text lines up with the
+   header's. */
+dialog.guide-pop:has(.guide-page:not([hidden]) .guide-picks) { max-width: 720px; }
+.guide-page:has(.guide-picks) .guide-sub { max-width: 520px; }
+.guide-body:has(> .guide-picks) { --guide-end: 18px; padding-top: 18px; }
+.guide-picks { --pick-out: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 10px;
+  margin: 0 calc(-1 * var(--pick-out)); }
+.guide-pick { position: relative; margin: 0; padding: 12px calc(var(--pick-out) - 1px); border: 1px solid var(--button-border); border-radius: 6px;
+  cursor: pointer; transition: border-color .15s, background-color .15s; }
+/* The checkbox lies unseen over the whole tile: the keyboard then scrolls all
+   of the tile into view, and a screen reader outlines all of it. */
+.guide-pick input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.guide-pick strong { display: block; font-size: 15px; font-weight: 600; line-height: 1.35; }
+/* A shade darker than other notes, which are too light to read on the tint. */
+.guide-pick small { display: block; margin-top: 3px; color: var(--tab-link); font-size: 13.5px; line-height: 1.45; text-wrap: pretty; }
+.guide-pick em { color: var(--text); font-style: normal; }
+/* Not on a touch screen, where the last tile touched would keep it. */
+@media (hover: hover) {
+  .guide-pick:hover { border-color: var(--muted); background: rgb(127 143 153 / 12%); }
+}
+.guide-pick:has(input:checked) { border-color: var(--primary); background: rgb(38 125 221 / 14%); }
+/* The tile has the focus ring, off its edge, so it is not taken for a picked one's border. */
+.guide-pick:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Forced colours drop the tint. Drawn over the tile's border, so the text stays put. */
+@media (forced-colors: active) {
+  .guide-pick:has(input:checked)::before { content: ""; position: absolute; inset: -1px; border: 3px solid Highlight; border-radius: inherit; pointer-events: none; }
+}
 
 .guide-foot { flex: 0 0 auto; align-items: center; }
-.guide-textbtn { margin: 0 auto 0 -4px; padding: 6px 4px; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; cursor: pointer; }
-.guide-textbtn:hover { color: var(--accent); text-decoration: underline; }
 
 /* The width of the page, which keeps its own last row clear of it. Below the
    pages' own menus and dropdowns, so one opened just above it is not cut off. */
@@ -81,12 +103,17 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
 .guide-bar .btn { flex: 0 0 auto; }
 .guide-bar .guide-x { margin: 0; }
 
+/* From here down a dialog has less padding, which the page reaches out through. */
+@media (max-width: 940px) {
+  .guide-body { --guide-end: 20px; margin: -20px; padding: 20px 20px 0; scroll-padding: 20px; }
+  .guide-body::after { margin: 0 -20px; }
+  .guide-picks { --pick-out: 10px; gap: 8px; }
+}
 @media (max-width: 760px) {
-  .guide-body { margin: 0 -20px; padding: 0 20px; }
   .guide-head { padding-top: 16px; padding-bottom: 14px; }
   .guide-row small { -webkit-line-clamp: 2; }
-  .guide-page[data-guide-page="consent"] .guide-foot { gap: 8px; }
-  .guide-page[data-guide-page="consent"] .guide-foot .btn { padding-left: 10px; padding-right: 10px; }
+  .guide-foot { gap: 8px; }
+  .guide-foot .btn { padding-left: 12px; padding-right: 12px; }
   .guide-bar-inner { padding: 8px 6px 8px 16px; }
   .guide-bar-note { display: none; }
 }
@@ -98,4 +125,5 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
 @keyframes guide-fade { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .guide-pop.is-entering[open], .guide-pop.is-entering[open]::backdrop, .guide-bar.is-entering { animation: none; }
+  .guide-pick { transition: none; }
 }

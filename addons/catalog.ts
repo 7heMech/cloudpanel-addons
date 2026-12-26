@@ -53,6 +53,12 @@ const ADDON_SPECS: AddonSpec[] = Object.values(ADDONS);
 
 export const ADDON_NAMES: string[] = Object.keys(ADDONS);
 
+/** A list of addons from a request: known names, each once, at least one. */
+export function addonList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.length || new Set(value).size !== value.length) return null;
+  return value.every((name): name is string => typeof name === "string" && ADDON_NAMES.includes(name)) ? value : null;
+}
+
 export function addonEnabled(spec: AddonSpec): boolean {
   return existsSync(spec.configFile);
 }
@@ -61,7 +67,7 @@ export function enabledAddons(): AddonSpec[] {
   return ADDON_SPECS.filter(addonEnabled);
 }
 
-/** The stable release `version` belongs to: 2.2.0-rc.3 is on the 2.2.0 line. */
+/** The stable release `version` belongs to: 2.5.0-rc.3 is on the 2.5.0 line. */
 export function releaseLine(version: string): string {
   return version.replace(/^v/, "").split(/[-+]/)[0]!;
 }
@@ -81,6 +87,13 @@ function addedPending(spec: AddonSpec, version: string, since: string): boolean 
   return spec.added !== undefined && compareSemver(spec.added, since) > 0 && compareSemver(spec.added, releaseLine(version)) <= 0;
 }
 
+/** Whether `version` is on the minor release the addon came in, as 2.5.3 is for one added in 2.5.0. */
+export function addedInThisMinor(name: string, version: string): boolean {
+  const minor = (release: string) => releaseLine(release).split(".").slice(0, 2).join(".");
+  const added = ADDONS[name]?.added;
+  return added !== undefined && minor(added) === minor(version);
+}
+
 /** Notices count from the release after `since` through the stable line `version` is on, so every rc of a release shows its notes. */
 export function addonNoticeKeys(name: string, version: string, since: string): string[] {
   const spec = ADDONS[name];
@@ -95,11 +108,30 @@ export function addonNews(name: string, version: string, since: string, seen: re
   const spec = ADDONS[name];
   const keys = addonNoticeKeys(name, version, since);
   if (!spec || !keys.some((key) => !seen.includes(key))) return null;
-  if (addedPending(spec, version, since) && !seen.includes(`${name}@${spec.added}`)) return { kind: "new", keys, notes: [] };
   const unread = pendingChanges(spec, version, since)
     .filter((change) => !seen.includes(change.key))
     .sort((a, b) => compareSemver(b.in, a.in));
+  if (addedPending(spec, version, since) && !seen.includes(`${name}@${spec.added}`)) return { kind: "new", keys, notes: unread.map((change) => change.note) };
   return { kind: "changed", keys: unread.map((change) => change.key), notes: unread.map((change) => change.note) };
+}
+
+export interface ReleaseChanges { release: string; addons: { name: string; isNew: boolean; notes: string[] }[] }
+
+/** Every notice of the newest release up to `version` that has one, whoever has read it; null when none has. */
+export function releaseChanges(version: string): ReleaseChanges | null {
+  const line = releaseLine(version);
+  const release = ADDON_SPECS
+    .flatMap((spec) => [...(spec.added ? [spec.added] : []), ...(spec.changed ?? []).map((change) => change.in)])
+    .filter((found) => compareSemver(found, line) <= 0)
+    .sort(compareSemver)
+    .at(-1);
+  if (!release) return null;
+  const addons = ADDON_SPECS.flatMap((spec) => {
+    const isNew = spec.added === release;
+    const notes = (spec.changed ?? []).filter((change) => change.in === release).map((change) => change.note);
+    return isNew || notes.length ? [{ name: spec.name, isNew, notes }] : [];
+  });
+  return { release, addons };
 }
 
 export function phpGuardOptedOut(): boolean {

@@ -10,12 +10,12 @@ import { failAction } from "../../lib/action";
 import { PANEL_USER } from "../../lib/paths";
 import { DEFAULT_PANEL_PHP_PATHS, panelPageParams } from "./panel-php";
 import {
-  FPM_DIR, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths,
+  FPM_DIR, OUTDATED_GUARD, POOL_GUARD_PATH_DEFAULTS, poolGuard, type PoolGuardContext, type PoolGuardOptions, type PoolGuardPaths, type PoolGuardStatus,
 } from "./pool-guard";
 import GUARD_SCRIPT from "./file-manager-guard.php" with { type: "text" };
 import { POOL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { mismatchLine, statusLine, switchRow } from "./app/rows";
 
 interface FileManagerGuardPaths extends PoolGuardPaths {
   /** `clp`'s uid and gid, looked up when null. */
@@ -108,12 +108,10 @@ export const installFileManagerGuard = guard.install;
 export const queueFileManagerGuard = guard.queue;
 export const removeFileManagerGuard = guard.remove;
 
-interface FileManagerGuardState { enabled: boolean; active: boolean }
+type FileManagerGuardState = PoolGuardStatus & { enabled: boolean };
 
 function fileManagerGuardLine(state: FileManagerGuardState): string {
-  if (state.active) return `${badge("On", "ok")} <span>File Manager access is limited to each site's files.</span>`;
-  if (state.enabled) return `${badge("Not applied", "warn")} <span>Run clp-addons repair.</span>`;
-  return `${badge("Off", "plain")} <span>File Manager restrictions are off.</span>`;
+  return state.enabled && state.outdated ? OUTDATED_GUARD : mismatchLine(state.enabled, state.active, state.leftover);
 }
 
 type Options = { fileManagerGuard?: FileManagerGuardOptions };
@@ -122,7 +120,7 @@ type Options = { fileManagerGuard?: FileManagerGuardOptions };
 export const FILE_MANAGER_GUARD_TWEAK = tweak<{ confineFileManager: boolean }, Options, { fileManagerGuard: FileManagerGuardState }>()({
   defaults: { confineFileManager: true },
   state: async ({ options, settings }) => ({
-    fileManagerGuard: { enabled: settings.confineFileManager, active: (await fileManagerGuardStatus(options.fileManagerGuard)).active },
+    fileManagerGuard: { enabled: settings.confineFileManager, ...await fileManagerGuardStatus(options.fileManagerGuard) },
   }),
   switch: {
     verb: "set-file-manager-guard",
@@ -159,10 +157,7 @@ export const FILE_MANAGER_GUARD_TWEAK = tweak<{ confineFileManager: boolean }, O
   row: ({ fileManagerGuard }, locked) => switchRow("set-file-manager-guard", {
     key: "confineFileManager",
     title: "Restrict File Manager to site files",
-    description: [
-      "Confines File Manager access and file operations to each site's own directory and user permissions.",
-      "Ordinary browsing, editing, uploads, and archives work as before. Files the site user cannot access need ownership fixed first.",
-    ],
+    description: "Keeps File Manager inside each site's own files. Symbolic links, and files the site's user may not access, no longer open in it.",
     checked: fileManagerGuard.enabled,
     extra: statusLine(fileManagerGuardLine(fileManagerGuard)),
   }, locked),

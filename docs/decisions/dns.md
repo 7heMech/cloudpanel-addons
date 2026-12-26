@@ -107,8 +107,8 @@ Ownership comes from rendered names and record kinds, never record comments:
 
 - `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
   whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF, DKIM, or DMARC. Generic `TXT` values are ensured without
-  touching siblings such as verification records.
+  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
+  siblings such as verification records.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose
@@ -132,6 +132,57 @@ pulls affected managed subdomains into the same review. A site with a Mail role
 only has no address of its own to write, so when its mail records end the
 wildcard that gave it one, the plan says so in a note.
 
+**DMARC is added, or replaced where the profile says so.** A DMARC row, a
+`v=DMARC1` `TXT` or a `CNAME` at a `_dmarc` name, by default writes only where
+the name has none. Any published `v=DMARC1` `TXT`, several at one name
+included, and a `CNAME` or `NS` that hands `_dmarc` to a hosted service stay as
+they are in every mode and are no difference, so a profile never weakens a
+policy or drops a report address unasked. Any other row at a name with such a
+`CNAME` stops the site with a problem, as the two cannot share it. On PowerDNS
+another `TXT` at the name sets the TTL they share. Editing the row leaves
+published records alone, those DNS added included: `managed.json` tracks records
+equal to the profile's whoever made them, and PowerDNS keeps no comments, so
+nothing tells DNS's own apart. A record equal to the row is tracked like any
+other, stays tracked while unchanged after the row is edited, and is offered with
+a deleted site's records; one that differed from the start, or was edited since,
+never is.
+
+A Mail profile with `replaceDmarc` makes DNS the authority: its row owns every
+DMARC record at its name, hosted `CNAME` and `NS` records included, and later
+edits are put back like any other managed record's. A value that differs only in
+spacing or tag order is left as written. Only names whose first label is
+`_dmarc` count, checked again where the deletions are listed, so no row can take
+a zone's or a delegated subdomain's `NS` records. A `v=DMARC1` row at any other
+name is refused, except the `_report._dmarc` ones that accept another domain's
+reports, and so are two rows for one filled-in name. A stored profile with either
+can still be saved, and its other records are managed: a misplaced row only adds
+what is missing, and at a name with two rows DMARC is left alone. Between a
+site's roles the Mail profile's row stands for the HTTP profile's, which never
+replaces anything.
+
+The planner compares the levels (`p`, then `sp`, then `pct` at the same `p`)
+and puts a warning on each change that weakens one or takes it from a host, whose
+level cannot be read, and on a subdomain's new record below what its zone sets
+for subdomains. The review that saving, assigning and turning on Automatic
+already need lists those sites first. A warned change outside a review that
+showed it, such as in a zone that could not be read at the time, waits for one;
+the site's other records go on. Where `managed.json` tracks a DMARC record at
+the name it is DNS's own, and an edit to it is put back at once; nothing at a
+name is tracked anew while a loss there waits.
+
+Cloudflare has no transaction. When a record cannot be created after a `CNAME` or
+`NS` in its way was deleted, or a `CNAME` after whatever was at its name, the
+deleted ones are created again and the site shows the error, and says so if that
+fails too. Records that can stand beside the new one are not put back. A
+record whose own delete fails is not created again, as it may still be there; the
+next check reads the zone and goes on.
+
+The editor shows a Mail profile's one DMARC `TXT` row as a level and a report
+address, not among the records. The server edits that row in place, so other
+tags, further report addresses, TTL and **Apex only** stay as written. A `CNAME`,
+several rows, or a value without a known level stays among the records. A new
+row is **Apex only**, so a subdomain follows its parent domain.
+
 **SPF merging.** SPF follows RFC 7208: existing senders, order, `all` or
 `redirect=` ending, and modifiers stay intact while missing profile senders
 insert before the ending. Duplicate SPF records with matching endings merge and
@@ -146,6 +197,11 @@ Without a provider connection, the page shows a single Connect Cloudflare or
 Connect PowerDNS setup card. Once connected, `.section-shell` splits the page
 into Sites, Profiles, Mailcow, Settings, and Activity, with deep links opening
 their owning section.
+
+In the Sites and Mailcow tables a status has a second line only when it needs
+something: a problem, nameservers to set, or a certificate that waits. Details
+names the zone, its connection and a wildcard that covers the site. CloudPanel's
+domain has no Details, so its card names them.
 
 One global switch controls writing across all profiles and zones. DNS starts in
 Ask first, reading providers and reporting waiting changes without writing.
@@ -165,6 +221,55 @@ Legacy per-profile modes read as Automatic only if every assigned profile
 enforced. Legacy `zone` blocks on `policy.json` are preserved on save until
 `migrateCloudflareEdgeFromDns` finishes, and `cli/repair.ts` skips DNS's repair
 hook if startup migration fails while legacy DNS edge state remains pending.
+
+## Sites with no role
+
+Each full check compares every site with no role with the profiles, by planning
+each profile against the site's zone. A profile fits when nothing would change,
+and comes near when some of its own records are there. DMARC and an SPF record
+that names no sender are on many servers' domains, so they never count alone. A
+site whose web records fit no HTTP profile, or whose own A, AAAA or CNAME points
+elsewhere, is served elsewhere and left alone, whatever its mail and its
+wildcard. A zone's wildcard counts as the address of a name with no such record
+of its own.
+
+DNS gives a site its roles by itself only the first time it reads the site's
+zone, and only once a full plan for it, Mailcow included, has no change and no
+problem. So nothing is written, in either mode; Automatic then keeps the records
+as they were. Every other site is only offered its profile under To decide:
+
+- one that comes near, also once its records match later;
+- one made after a provider was first connected, also while none is, which
+  follows the New sites defaults;
+- in an install with a policy or a check from before `takeover.json`, whether or
+  not a provider is connected, every site there, since nothing told a site set
+  to None from one nobody had looked at;
+- one that had a role, also where an older release cleared it after a rollback.
+
+`takeover.json` tells the two apart from then on. It lists as unmanaged each
+site whose last role was cleared, by assigning None, deleting a profile or Undo,
+each given None while it had none, and each left with **Leave unmanaged**. Those
+are never offered or taken over again until given a role. All of this holds for
+a site by its CloudPanel ID: one made again under a deleted site's name is a new
+site, and Undo leaves its roles alone. As a restore can change every ID too,
+such a site is only offered its profile. What was decided on a site is
+remembered while a read of the panel database lacks it. A damaged file counts as
+one not written yet. The file is separate from the policy, so what a check
+learns leaves an open review valid.
+
+A site stays open, neither offered nor passed over, while its zone cannot be
+read, is pending, is in no connection, or is in more than one; its row says
+which. DNS-only domains, the panel's own names and redirects served at the edge
+are never compared, and a redirect's stand-in takes an HTTP role only.
+
+Under To decide, sites with the same profiles and the same changes share one
+answer. **Use** assigns the profiles, with the review Automatic needs. **Keep as
+they are** reads the zones again, refuses unless each still differs as the page
+showed (`decisionKey`), saves the profile changed to what is published, and
+assigns it only if a second read then shows no change; it is not offered where
+only Mailcow lacks the site. **Undo** reverts only sites whose roles were never
+changed since. All of it is for administrators, enforced by the server as for
+the rest of the page.
 
 ## DNS-only domains
 
@@ -187,7 +292,7 @@ DNS reads Redirects' state through `lib/redirect-domains.ts`, without importing
 Redirects and whether or not it is enabled:
 
 - **Row warning.** Rows matching a redirect source or its served hosts show a
-  "Redirected in Redirects" badge and link; DNS still plans them normally.
+  "Redirected" badge that links to Redirects; DNS still plans them normally.
 - **Stand-ins at the edge.** Blank static stand-in sites adopt the default HTTP
   role only, never the default Mail role. While Redirects serves the redirect
   at Cloudflare's edge, determined by `readEdgeSources` from Redirects'
@@ -204,17 +309,18 @@ Redirects migration finishes, ignoring them on v2 reads.
 
 ## Panel hostname
 
-The panel hostname is planned alongside sites and DNS-only domains with a fixed
-`A` and `AAAA`-only profile and no mail. Saving requires a DNS connection,
-refuses existing site domains, and exposes CloudPanel's current custom domain
-for one-click adoption when unset. The UI includes a Random generator producing
-an eight-character unambiguous lowercase label starting with `a-z` and
-continuing with `a-z` and `2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because
-Let's Encrypt publishes leaf names to Certificate Transparency logs, a random
-name deters casual guessing while [Panel access](firewall.md#panel-access) enforces
-access control. Records track as orphans on removal. While this name or
-CloudPanel's custom domain is a CNAME to a Cloudflare Tunnel, no plan touches it,
-whichever entry or row covers it, as addresses in its place would cut the panel off.
+The panel hostname, **CloudPanel's domain** on the page and in Setup, is planned
+alongside sites and DNS-only domains with a fixed `A` and `AAAA`-only profile
+and no mail. Saving requires a DNS connection, refuses existing site domains,
+and exposes CloudPanel's current custom domain for one-click adoption when
+unset. The UI includes a Random generator producing an eight-character
+unambiguous lowercase label starting with `a-z` and continuing with `a-z` and
+`2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because Let's Encrypt publishes
+leaf names to Certificate Transparency logs, a random name deters casual
+guessing while [Panel access](firewall.md#panel-access) enforces access control.
+Records track as orphans on removal. While this name or CloudPanel's custom
+domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
+row covers it, as addresses in its place would cut the panel off.
 
 On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
 and serves a CA-issued certificate checked by `lib/panel-custom-domain.ts`,
@@ -250,14 +356,22 @@ DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
 Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
 URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, and Panel access.
+Cloudflare edge defaults, Panel access, and the tunnel to the panel. It opens
+with the page's own scope and those of the other enabled addons ticked
+(`tokenScopePicks` in `lib/cloudflare/store.ts`), so an operator who uses one
+addon grants what that one uses. Panel access and the tunnel reach the whole
+Cloudflare account, so they start ticked only from the control that sets them
+up, or when replacing the token of the connection they already use. A scope asks
+for all it can use whatever the settings use today, and the dialog asks to limit
+the token to the server's addresses. Using more later means editing the token,
+so what lacks a permission names it.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
-`redirects`, `edge`, `panelGate`, and `shared`, and purpose. The template URL
-uses Cloudflare's documented keys plus undocumented dashboard keys
-`config_settings`, `zone_waf`, and `dynamic_redirect`; because Cloudflare drops
-unknown keys silently, the dialog also lists every permission by name and shows
+`redirects`, `edge`, `panelGate`, `panelTunnel`, and `shared`, and purpose. The
+template URL uses Cloudflare's documented keys plus undocumented dashboard keys
+`config_settings`, `zone_waf`, `dynamic_redirect`, and `argotunnel`; because
+Cloudflare drops unknown keys silently, the dialog also lists every permission by name and shows
 detected server IPs for Client IP Address Filtering. Refusals returning bare
 "Authentication error" are reported with the required permission label.
 
@@ -265,8 +379,11 @@ detected server IPs for Client IP Address Filtering. Refusals returning bare
 
 Saving a connection and running a full check verify the token and read its
 policies from `/user/tokens/{id}` or `/accounts/{account}/tokens/{id}`, needing
-API Tokens: Read or Account API Tokens: Read. Partial checks and transient
-429 or 5xx failures keep the previous read. Without self-read permission, the
+API Tokens: Read or Account API Tokens: Read. Partial checks,
+timeouts, 429s and 5xx failures keep the previous read, with the connection's
+accounts and zones and each site's zone; `withLastRead` in
+`lib/cloudflare/store.ts` decides it for every addon. A token Cloudflare
+refuses or calls inactive keeps none of it. Without self-read permission, the
 connection still works and displays permissions Cloudflare refused; partial
 checks accumulate refusals, and a full check clears those of permissions it saw
 work, so one addon's check never clears what another found. Refusals always
@@ -286,10 +403,11 @@ locally in `lib/cloudflare/access.ts` with zero page-load API calls:
   wildcard grants with no deny count as held. Reach summarizes DNS Write allows
   minus overlapping denies.
 - Required versus optional rows depend on the viewing addon via
-  `listedPermissions` scope flags: DNS requires DNS: Edit, Zone: Edit, Account
-  Settings: Read, and self-read, listing Redirects, edge defaults, and Panel
-  gate permissions as optional, shown as "Not added" or unknown and never
-  missing.
+  `listedPermissions` scope flags, which require only what a feature in use
+  needs: DNS its DNS: Edit and self-read, and Zone: Edit and Account Settings:
+  Read on the connection it has a zone to create through or is set to put new
+  zones in (`createsZones` in `addons/dns/engine.ts`). The rest is optional,
+  shown as "Not added" or unknown and never missing.
 - `connectionPermissions(stored, edge, options)` feeds Setup's Action needed;
   `cloudflareTokenHolds(connectionId, permission, zone)` lets other addons
   check permissions offline, returning `null` when unknown. **Edit in
@@ -346,24 +464,28 @@ identity hostname or alias, receives no roles.
 Panel Tweaks' completion page calls `POST /addons/dns/api/provision`, reachable
 by non-administrators for sites verified via `panelUserOwnsSite`. It returns
 readiness, a generic reason for non-admins to hide sibling domains and provider
-errors, pending or newly created zone nameservers, `zoneCreated`, and cert
-names from HTTP profile addresses or unobstructed wildcards only. Non-admin
-calls hit providers only for sites created within 15 minutes and reuse cached
-checks for older sites to protect `dns.lock` and rate limits. Newly created
-zones record `connectionId:zoneId`, timestamp, and nameservers in `status.json`
-for `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance
-even on PowerDNS Native zones that immediately report `status: "active"`. With
-`--ssl`, `provision` records an automatic SSL request; the 15-minute pass
-retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
-15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. Real certificates end the request; unassigned sites drop it.
+errors, pending or newly created zone nameservers, `zoneCreated`, and cert names
+from HTTP profile addresses or unobstructed wildcards only. Non-admin calls hit
+providers only for sites created within 15 minutes and reuse cached checks for
+older sites to protect `dns.lock` and rate limits. The pass that gives a new
+site its roles also answers for it, unless its DNS is not ready yet, which is
+tried once more, without creating a zone for a non-admin. Newly created zones
+record `connectionId:zoneId`, timestamp, and nameservers in `status.json` for
+`NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance even on
+PowerDNS Native zones that immediately report `status: "active"`. With `--ssl`,
+`provision` records an automatic SSL request; the 15-minute pass retries `clpctl
+lets-encrypt:install:certificate` after two minutes, then 5, 15, 60, and 360
+minutes up to five attempts, saving the count before invoking `clpctl`. As in a
+manual retry, `dns.lock` is free while `clpctl` runs, so each site is judged
+again, by its last saved plan, when its turn comes. Real certificates end the
+request; unassigned sites drop it.
 
-A site's SSL/TLS tab fetches `GET /addons/dns/api/site`, answering from cached
-state with zero provider calls or lock waits, and displays
-`lib/nameserver-notice.ts` with per-nameserver copy buttons while the zone is
-pending. Users with admin or delegated DNS access also fetch
+On a site's SSL/TLS tab, users with admin or delegated DNS access fetch
 `GET /addons/dns/api/site/detail?cached=1` to render a compact DNS and SSL card
-with a Retry Let's Encrypt button when `Site Write` applies. The injected
+with a Retry Let's Encrypt button when `Site Write` applies. For anyone else, or
+when that fails, `GET /addons/dns/api/site` displays `lib/nameserver-notice.ts`
+with per-nameserver copy buttons while the zone is pending. Both answer from
+cached state with zero provider calls or lock waits. The injected
 script's API URL is written server-side, never read from the page.
 
 ## Site DNS tab and delegated access
@@ -372,31 +494,34 @@ Each CloudPanel site mounts a **DNS** tab at `/addons/dns/?domain=<domain>` via
 `lib/shadow-embed.ts`. Administrators always see it; Site Managers and Users
 need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
 
-- **`Read` via `site-detail`.** Shows assigned role names, zone status,
-  provider kind, nameservers, live records versus assigned roles, safe
-  verification TXT records, SSL state, and sanitized diagnostics hiding
-  connection labels, account names, tokens, sibling domains, wildcard blockers,
-  and upstream error text. Records under other CloudPanel sites, stand-ins,
-  DNS-only domains, or the panel hostname are excluded. Live reads cache 60
-  seconds per viewer and drop on writes; during provider backoff `site-detail`
-  falls back to stored plans and records 429s under `dns.lock`.
-- **`Site Write`.** Adds `site-sync` for already-assigned roles under
-  Automatic, `site-retry-ssl` on ready self-signed sites, and verification TXT
-  create and delete via `site-txt-add` and `site-txt-delete`. Neither writes
-  for another site: when the planned record changes (additions, updates,
-  wildcard deletes, and Mailcow's DKIM included) would end an address or CNAME
-  wildcard serving another site (including Redirects stand-ins), a DNS-only
-  domain, a name of the panel, or any name another role writes in the zone, a
-  delegated caller is refused without naming it and without loading Mailcow for
-  other sites. A Mail-only site's own name is exempt only when no panel name or
-  other role in the zone relies on it. For an administrator both write the
-  replacement address records those same-zone roles want first (forcing explicit
-  records while the wildcard is still live), propagate provider errors to abort
-  the blocking write, and refuse when no role in the zone gives such a name an
-  address. Provider write failures return a generic error to delegated callers
-  and log details to the journal; validation errors return as-is.
-- **Manual SSL retry.** Limited to once per site per five minutes via
-  `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
+- **`Read` via `site-detail`.** Shows assigned role names, zone status, provider
+  kind, nameservers, live records versus assigned roles, safe verification TXT
+  records, SSL state, and sanitized diagnostics hiding connection labels,
+  account names, tokens, sibling domains, wildcard blockers, and upstream error
+  text. Records under other CloudPanel sites, stand-ins, DNS-only domains, or
+  the panel hostname are excluded. An administrator's live reads are cached for
+  60 seconds and dropped on writes; a non-admin's never are, since CloudPanel
+  can change who owns a site unseen. During provider backoff `site-detail` falls
+  back to stored plans and records 429s under `dns.lock`.
+- **`Site Write`.** Adds `site-sync` for already-assigned roles under Automatic,
+  `site-retry-ssl` on ready self-signed sites, and verification TXT create and
+  delete via `site-txt-add` and `site-txt-delete`. No panel user's own call
+  creates a missing zone; checks, new sites and administrators do. Neither TXT
+  nor sync writes for another site: when the planned record changes (additions,
+  updates, wildcard deletes, and Mailcow's DKIM included) would end an address
+  or CNAME wildcard serving another site (including Redirects stand-ins), a
+  DNS-only domain, a name of the panel, or any name another role writes in the
+  zone, a delegated caller is refused without naming it and without loading
+  Mailcow for other sites. A Mail-only site's own name is exempt only when no
+  panel name or other role in the zone relies on it. For an administrator both
+  write the replacement address records those same-zone roles want first
+  (forcing explicit records while the wildcard is still live), propagate
+  provider errors to abort the blocking write, and refuse when no role in the
+  zone gives such a name an address. Provider write failures return a generic
+  error to delegated callers and log details to the journal; validation errors
+  return as-is.
+- **Manual SSL retry.** Limited to once per site per five minutes, from the
+  start of the last one, via `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
   other DNS work or overlap. Checks keep a request with a recent manual
   attempt, so the limit outlives an old finished one.
@@ -425,7 +550,8 @@ Repair queues transient `clp-addon-dns-reconcile` via `queueAddonPass` with a
 holding the global operation lock across provider calls. Writing actions take
 `dns.lock`; page reads use the last saved check. Zones process in parallel with
 ordered writes per zone. HTTP calls enforce a 15-second deadline, 8 MiB body
-cap, and no redirects. Any 429 persists `Retry-After`, defaulting to five
+cap, and no redirects. When a write gets no reply, the zone's remaining writes
+wait for the next check. Any 429 persists `Retry-After`, defaulting to five
 minutes, blocking further calls to that provider across runs until expiry.
 Paginated Cloudflare lists whose count drifts or repeats or misses entries
 retry after 0.5s and 1.5s, then fail if still inconsistent.
@@ -443,7 +569,7 @@ disclosure. Provider errors are not logged since they live on the site plan.
 `/var/lib/clp-addons/cloudflare/` stores `connections.json`, `secrets.json`,
 and `status.json`. `/var/lib/clp-addons/dns/` stores `policy.json` including
 PowerDNS settings, `secrets.json` for PowerDNS and Mailcow keys, last check,
-tracked records, pending review, SSL requests, and change log. Every file is
+tracked records, pending review, SSL requests, sites left unmanaged, and change log. Every file is
 root-owned `0600`, written atomically, and refused otherwise. Secrets live in
 request headers only, never args, replies, or logs, and are redacted from error
 text. PowerDNS and Mailcow keys remain bound to their saved URL.

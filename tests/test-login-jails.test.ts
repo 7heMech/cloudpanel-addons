@@ -223,12 +223,12 @@ test("the page reads the bans of both jails and what sshd accepts", () => {
   ]);
   expect(status.sshd).toEqual({ password: true, keyboard: false, rootLogin: "yes" });
 
-  // Setup's check needs none of the bans, so it asks no jail for them.
+  // Setup's check needs neither, so it runs no command for them.
   b.state.commands.length = 0;
-  const quick = loginJailsStatus(b.options, { bans: false });
-  expect(quick).toEqual({ ...status, bans: [] });
+  const quick = loginJailsStatus(b.options, { details: false });
+  expect(quick).toEqual({ ...status, bans: [], sshd: null });
   expect(loginJailsCheck(quick).state).toBe("done");
-  expect(b.state.commands.filter((command) => command.startsWith("fail2ban-client get"))).toEqual([]);
+  expect(b.state.commands.filter((command) => /^(fail2ban-client get|sshd)/.test(command))).toEqual([]);
 });
 
 test("parseBans and sshLogin read only what they recognise", () => {

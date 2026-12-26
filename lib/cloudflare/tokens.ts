@@ -56,8 +56,8 @@ const PANEL_TUNNEL = "Firewall's Cloudflare Tunnel to the panel";
 const REDIRECTS = "Redirects";
 
 /**
- * In the order the page lists them. Zone: Edit is asked for before a profile
- * creates zones so it works later with the token already pasted.
+ * In the order the page lists them. The dialog's DNS scope asks for Zone: Edit
+ * before DNS creates zones, so it works later with the token already pasted.
  */
 export const PERMISSIONS = {
   dns: {
@@ -153,19 +153,22 @@ export interface PermissionScopeOptions {
   requireRedirects?: boolean;
   /** Require Panel gate permissions instead of marking them optional (default false). */
   requirePanelGate?: boolean;
-  /** Require what setting up the panel's tunnel takes, DNS: Edit included, instead of marking it optional (default false). */
+  /** Require what changing or removing the panel's tunnel takes, DNS: Edit included, instead of marking it optional (default false). */
   requirePanelTunnel?: boolean;
+  /** Require what creating a zone takes, while DNS does or would create one there, instead of marking it optional (default false). */
+  requireZoneCreation?: boolean;
 }
+
+/** The permissions a caller has in use: the same for every connection, or by connection id. */
+export type PermissionScopes = PermissionScopeOptions | ((connectionId: string) => PermissionScopeOptions);
 
 /**
  * Permissions for a connection, required first then optional, in the page's
- * order. On the DNS page (`includeDns: true, includeEdge: false,
- * requirePanelGate: false`) DNS permissions are required and Firewall's edge
- * and Panel gate permissions are optional. On the Firewall page
- * (`includeDns: false, includeEdge: true, requirePanelGate: true`) active edge
- * permissions and Panel gate permissions are required while DNS is optional.
- * On the Redirects page (`includeDns: false, requireRedirects: true`) DNS: Edit
- * and Single Redirect: Edit are required.
+ * order. A caller requires only what a feature in use needs, so a token that
+ * was never asked for the rest shows no fault: DNS its records, and zone
+ * creation once it creates zones; Redirects its two once a redirect goes
+ * through Cloudflare; Firewall its edge defaults once approved, and Cloudflare
+ * Access and the tunnel on the connection they were set up with.
  */
 export function listedPermissions(
   edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS,
@@ -174,8 +177,8 @@ export function listedPermissions(
   const includeDns = options.includeDns !== false;
   const includeEdge = options.includeEdge === true;
   const requirePanelGate = options.requirePanelGate === true;
-  const requireRedirects = options.requireRedirects === true;
   const requirePanelTunnel = options.requirePanelTunnel === true;
+  const requireRedirects = options.requireRedirects === true;
   const required: ListedPermission[] = [];
   const optional: ListedPermission[] = [];
 
@@ -215,7 +218,8 @@ export function listedPermissions(
     // DNS consumer
     const usedFor = permission.usedFor(edge);
     if (includeDns) {
-      if (usedFor) required.push({ name, permission, usedFor, optional: false });
+      if ((name === "zone" || name === "accounts") && !options.requireZoneCreation) optional.push({ name, permission, usedFor: usedFor!, optional: true });
+      else if (usedFor) required.push({ name, permission, usedFor, optional: false });
       else {
         const enables = permission.enables?.(edge);
         if (enables) optional.push({ name, permission, usedFor: enables, optional: true });
@@ -243,33 +247,19 @@ const PANEL_GATE_READ_EXTRAS: { key: string; type: "read" | "edit"; label: strin
   { key: "zone_settings", type: "read", label: "Zone Settings: Read" },
 ];
 
-export function tokenTemplate(
-  edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS,
-  scopes: { dns?: boolean; redirects?: boolean; edge?: boolean; panelGate?: boolean; panelTunnel?: boolean } = {},
-): TokenTemplate {
-  const dns = scopes.dns !== false;
-  const redirects = scopes.redirects === true;
-  const includeEdge = scopes.edge === true;
-  const panelGate = scopes.panelGate === true;
-  const panelTunnel = scopes.panelTunnel === true;
-  const items: { key: string; type: "read" | "edit"; label: string }[] = [];
-  const listed = listedPermissions(edge, { includeDns: dns, includeEdge, requireRedirects: redirects, requirePanelGate: panelGate, requirePanelTunnel: panelTunnel })
-    .filter(({ optional }) => !optional)
-    .map(({ permission }) => ({ key: permission.key, type: permission.type, label: permission.label }));
-  const extras = [
-    ...(includeEdge || redirects ? EDGE_READ_EXTRAS : []),
-    ...(panelGate || panelTunnel ? PANEL_GATE_READ_EXTRAS : []),
-  ];
-  for (const extra of extras) {
-    if (!listed.some((item) => item.key === extra.key) && !items.some((item) => item.key === extra.key)) {
-      items.push(extra);
-    }
-  }
-  for (const item of listed) {
-    if (!items.some((existing) => existing.key === item.key && existing.type === item.type)) items.push(item);
-  }
+/**
+ * Everything the chosen scopes can use, whatever the settings use today, so
+ * a later change of settings never sends the operator back to edit the token.
+ */
+export function tokenTemplate(scopes: Partial<Record<TokenScope, boolean>>): TokenTemplate {
+  const { dns, redirects, edge, panelGate, panelTunnel } = scopes;
+  const asked = Object.entries(PERMISSIONS as Record<string, PermissionDef>)
+    .filter(([name, { consumer }]) => consumer === "shared" || scopes[consumer] || (name === "dns" && (redirects || panelTunnel)))
+    .map(([, { key, type, label }]) => ({ key, type, label }));
+  const extras = panelGate || panelTunnel ? PANEL_GATE_READ_EXTRAS : edge || redirects ? EDGE_READ_EXTRAS : [];
+  const items = [...extras.filter((extra) => !asked.some((item) => item.key === extra.key)), ...asked];
   const keys = encodeURIComponent(JSON.stringify(items.map(({ key, type }) => ({ key, type }))));
-  const firewall = includeEdge || panelGate || panelTunnel;
+  const firewall = edge || panelGate || panelTunnel;
   const title = [dns, redirects, firewall].filter(Boolean).length > 1
     ? "CloudPanel Addons"
     : firewall
@@ -284,12 +274,11 @@ export function tokenTemplate(
 }
 
 /** Templates for every combination of the Connect Cloudflare dialog's scope checkboxes. */
-export function tokenTemplates(edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS): TokenTemplates {
+export function tokenTemplates(): TokenTemplates {
   const templates: Partial<TokenTemplates> = {};
   for (let mask = 1; mask < 1 << TOKEN_SCOPES.length; mask++) {
     const chosen = TOKEN_SCOPES.filter((_, index) => mask & (1 << index));
-    const has = (scope: TokenScope) => chosen.includes(scope);
-    templates[chosen.join("+") as TokenTemplateKey] = tokenTemplate(edge, { dns: has("dns"), redirects: has("redirects"), edge: has("edge"), panelGate: has("panelGate"), panelTunnel: has("panelTunnel") });
+    templates[chosen.join("+") as TokenTemplateKey] = tokenTemplate(Object.fromEntries(chosen.map((scope) => [scope, true])));
   }
   return templates as TokenTemplates;
 }

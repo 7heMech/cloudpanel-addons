@@ -1,6 +1,7 @@
 import { errorMessage } from "../../lib/errors";
-import { LOCK_DIR, PANEL_DB, addonConfigFile, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
+import { LOCK_DIR, PANEL_DB, addonStateDir, CLI_BIN, PANEL_IDENTITY_PATH, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { hasSite, readPanelSiteDomains, withPanelDb, withoutStandIns } from "../../lib/panel-db";
+import { connectedDatabase, databaseProblem, evaluatedDatabase, runForSite } from "./clone-database";
 import { STAGER_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
@@ -8,12 +9,13 @@ import {
   chmodSync, closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, readdirSync, readSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
-import { executeSmtpAction } from "../smtp/action";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { isCompleteZip } from "./complete-zip";
+import { copyMail, holdCloneMail, setCopyMail, syncCopyMail, type CopyMailPaths, type FinishedClone } from "./mail";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { learnVhostMapContent, managedVhostLines, moveSiteRoot, renderVhostBodyResult, replaceSiteVhost, withCloudPanelPlaceholders } from "../../lib/site-vhost";
 import {
-  diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState,
+  diagnostic, emitJob, failJob as failStoredJob, findOlderThan, forwardCommandOutput, isActiveJobState, isTerminalJobState,
   JobFailure, jobCommonFields, jobDir, jobGet, jobSet, jobTimestamp, listJobIds, markJobRunning, pruneJobs,
   queueJob, readJobResult, recordJobFailure, requireJobDir, runStdoutAsDiagnostic, setJobStep,
   startJobTranscript, jobViews, watchJob, writeJobResult,
@@ -22,12 +24,13 @@ import {
   ActionFailure, DELEGATED_FLAG_NAMES, emitActionOk, failAction, parseActionFlags,
   parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
-import { acquireFileLock, type FileLockHandle } from "../../lib/file-lock";
+import { acquireFileLock, tryAcquireFileLockSync, type FileLockHandle } from "../../lib/file-lock";
 import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTaken } from "../../lib/site-user";
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
-import { runCommand, type CommandResult } from "../../lib/command";
-import { at, removeNoFollow } from "../../lib/no-follow";
+import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
+import { at, existsNoFollow, removeNoFollow } from "../../lib/no-follow";
+import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
@@ -52,6 +55,8 @@ type StagerVerb = keyof typeof STAGER_VERBS;
  */
 const PRESERVED_COPIED = ["wp-config.php", ".env"] as const;
 const PRESERVED_MOVED = ["wp-content/uploads"] as const;
+/** What `php artisan config:cache` writes. Laravel reads it instead of the `.env`, so it belongs to the site it was made on. */
+const LARAVEL_CACHED_CONFIG = "bootstrap/cache/config.php";
 
 export interface StagerActionPaths {
   lockDir: string;
@@ -65,8 +70,8 @@ export interface StagerActionPaths {
   actionBinary: string;
   tempDir: string;
   sqlite3: string;
-  /** Present while SMTP Relay is enabled. */
-  smtpConfigFile?: string;
+  mysqlDir: string;
+  mail?: Partial<CopyMailPaths>;
   accessFile?: string;
   emitReply?: boolean;
 }
@@ -80,10 +85,10 @@ const DEFAULT_STAGER_ACTION_PATHS: StagerActionPaths = {
   panelIdentityFile: PANEL_IDENTITY_PATH,
   nginxVhostDir: DISTRO_NGINX_SITES_DIR,
   instaticDataDir: addonStateDir("instatic"),
+  mysqlDir: "/var/lib/mysql",
   actionBinary: CLI_BIN,
   tempDir: "/tmp",
   sqlite3: "sqlite3",
-  smtpConfigFile: addonConfigFile("smtp"),
 };
 
 interface ParsedStagerAction {
@@ -96,6 +101,8 @@ interface ParsedStagerAction {
   port: string;
   email: string;
   targetEmail: string;
+  /** Whether `set-mail` holds the copy's mail. */
+  hold: string;
   asUser: string;
   accessLevel: "" | "read" | "write";
   previewUser: string;
@@ -131,7 +138,6 @@ interface JobResult {
   phpVersion: string;
   vhostTemplate: string;
   vhostCarried: boolean;
-  vhostCarriedBy: string;
   database: { source: string; name: string; user: string; password: string } | null;
   instatic: { port: number; tag: string; email: string; password: string } | null;
   notes: string[];
@@ -162,17 +168,19 @@ function pathsFor(options?: StagerActionOptions): StagerActionPaths {
   };
 }
 
+const mailPaths = (paths: StagerActionPaths): Partial<CopyMailPaths> => ({ panelDb: paths.panelDb, ...paths.mail });
+
 function emitStagerOk(paths: StagerActionPaths, data: unknown): void {
   if (paths.emitReply !== false) emitActionOk(data);
 }
 
 function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerAction {
   if (argv.length === 0) {
-    failAction("usage: clp-addons action stager {sites|describe|clone|run|job|watch-job|jobs|prune} [options]");
+    failAction("usage: clp-addons action stager {sites|describe|clone|run|job|watch-job|jobs|mail|set-mail|prune} [options]");
   }
   const verb = argv[0] as string;
   const { values } = parseActionFlags(argv.slice(1), {
-    values: ["--source", "--target", "--domain", "--job", "--tls", "--port", "--email", "--target-email", ...DELEGATED_FLAG_NAMES],
+    values: ["--source", "--target", "--domain", "--job", "--tls", "--port", "--email", "--target-email", "--hold", ...DELEGATED_FLAG_NAMES],
   });
   let source = values["--source"] ?? "";
   let target = values["--target"] ?? "";
@@ -182,15 +190,21 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
   const port = values["--port"] ?? "";
   const email = values["--email"] ?? "";
   const targetEmail = values["--target-email"] ?? "";
+  const hold = values["--hold"] ?? "";
   const delegated = parseDelegatedFlags(values);
 
   switch (verb) {
     case "sites":
     case "jobs":
+    case "mail":
     case "prune":
       break;
     case "describe":
       domain = validateDomain(domain, paths.panelIdentityFile, "domain");
+      break;
+    case "set-mail":
+      domain = validateDomain(domain, paths.panelIdentityFile, "domain");
+      validateFlag(hold, "hold");
       break;
     case "clone":
       source = validateDomain(source, paths.panelIdentityFile, "source");
@@ -214,6 +228,7 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       failAction(`unknown verb: '${verb}'`);
   }
 
+  if (hold && verb !== "set-mail") failAction(`${verb} does not take --hold`);
   switch (verb) {
     case "clone":
       if (domain || job || targetEmail) {
@@ -228,6 +243,9 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
     case "describe":
       if (source || target || job || tls !== "no" || port || email || targetEmail) failAction("describe takes only --domain");
       break;
+    case "set-mail":
+      if (source || target || job || tls !== "no" || port || email || targetEmail) failAction("set-mail takes only --domain and --hold");
+      break;
     case "run":
     case "job":
     case "watch-job":
@@ -235,6 +253,7 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       break;
     case "sites":
     case "jobs":
+    case "mail":
     case "prune":
       if (source || target || domain || job || tls !== "no" || port || email || targetEmail) {
         failAction(`${verb} takes no arguments`);
@@ -242,12 +261,12 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
       break;
   }
 
-  if (delegated.asUser && (verb === "prune" || verb === "run")) failAction(`${verb} does not accept --as-user`);
+  if (delegated.asUser && ["prune", "run", "mail", "set-mail"].includes(verb)) failAction(`${verb} does not accept --as-user`);
   if (delegated.previewUser && verb !== "sites" && verb !== "jobs" && verb !== "job") {
     failAction(`${verb} does not accept --preview-user`);
   }
 
-  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, ...delegated };
+  return { verb: verb as StagerVerb, source, target, domain, job, tls, port, email, targetEmail, hold, ...delegated };
 }
 
 /**
@@ -258,6 +277,11 @@ function parseAction(argv: string[], paths: StagerActionPaths): ParsedStagerActi
  */
 function asSiteUser(user: string, command: string, args: string[]): CommandResult {
   return runCommand("runuser", ["-u", user, "--", command, ...args]);
+}
+
+/** Asked as the site's user, whose links may lead through the path. */
+function existsForSite(user: string, path: string): boolean {
+  return asSiteUser(user, "test", ["-e", path, "-o", "-L", path]).ok;
 }
 
 function readAsSiteUser(user: string, path: string): string | null {
@@ -406,33 +430,6 @@ function jsonField(path: string, field: string): string {
   return readFlatJsonField(path, field);
 }
 
-/** SMTP Relay's seeded profile that discards mail (DONT_SEND in addons/smtp/action.ts). */
-const SMTP_DONT_SEND = "dont-send";
-
-/**
- * A staging copy runs the live site's code against a copy of its customers, so
- * while SMTP Relay is enabled it starts in the Don't send profile. `assign`
- * marks the site as decided, so SMTP's new-site pass leaves it there. A failure
- * here never fails the clone; it becomes a note.
- */
-export async function holdCloneMail(
-  paths: Pick<StagerActionPaths, "smtpConfigFile">,
-  domain: string,
-  notes: string[],
-  assign: (input: string) => Promise<unknown> = (input) => executeSmtpAction(["assign"], { input }),
-): Promise<void> {
-  if (!existsSync(paths.smtpConfigFile ?? DEFAULT_STAGER_ACTION_PATHS.smtpConfigFile!)) return;
-  try {
-    await assign(JSON.stringify({ domains: [domain], profileId: SMTP_DONT_SEND }));
-    logLine(`SMTP Relay: ${domain} is in the Don't send profile`);
-    notes.push(`SMTP Relay discards ${domain}'s mail (Don't send profile); move it to another profile there to let it send`);
-  } catch (error) {
-    const reason = errorMessage(error);
-    warnLine(`SMTP Relay could not hold ${domain}'s mail: ${reason}`);
-    notes.push(`${domain} could not be put in SMTP Relay's Don't send profile, so it may send mail to real customers: ${reason}. Assign it there in SMTP Relay`);
-  }
-}
-
 function logLine(value: string): void {
   diagnostic(`[stager] ${value}\n`);
 }
@@ -482,7 +479,6 @@ interface RunContext {
   srcDb: string;
   cloneApplication: string;
   vhostCarried: boolean;
-  vhostBy: string;
   notes: string[];
 }
 
@@ -1156,7 +1152,9 @@ function instaticPost(
     "-sS", "--max-time", "900", "-o", output, "-w", "%{http_code}",
     "-c", jar, "-b", jar, "-X", "POST", `http://127.0.0.1:${port}${path}`,
     "-H", `Origin: https://${domain}`, "-H", `Content-Type: ${contentType}`,
-    "--data-binary", `@${request}`,
+    // Streamed: --data-binary would hold a whole site bundle in memory. Without
+    // Expect, curl does not wait for a go-ahead the server may never send.
+    "-H", "Expect:", "-T", request,
   ]);
   if (result.stderr) diagnostic(result.stderr);
   // curl prints 000 for a failed connection. A failed process without that
@@ -1164,15 +1162,28 @@ function instaticPost(
   return result.stdout.trim() || "000";
 }
 
-function instaticGet(ctx: { dir: string }, port: string, domain: string, jar: string, path: string, output: string): string {
+/** Downloads `domain`'s site bundle; anything but a complete one fails the job. */
+function downloadInstaticBundle(
+  ctx: { dir: string; failed: boolean }, port: string, domain: string, jar: string, output: string, consequence = "",
+): void {
   tempSecretFile(output);
   const result = runCommand("curl", [
     "-sS", "--max-time", "900", "-o", output, "-w", "%{http_code}",
-    "-c", jar, "-b", jar, `http://127.0.0.1:${port}${path}`,
+    "-c", jar, "-b", jar, `http://127.0.0.1:${port}/admin/api/cms/export?includeSite=1&includeMedia=1`,
     "-H", `Origin: https://${domain}`,
   ]);
   if (result.stderr) diagnostic(result.stderr);
-  return result.stdout.trim() || "000";
+  const code = result.stdout.trim() || "000";
+  let problem = "";
+  // The status comes before the bundle, so a 200 can still be cut off.
+  if (!/^2/.test(code)) problem = `${domain} refused the export (HTTP ${code}): ${instaticError(output)}`;
+  else if (!result.ok) problem = `${domain}'s export was cut off: ${commandOutput(result, 1).slice(0, 400) || `curl exit ${result.exitCode ?? "unknown"}`}`;
+  else if (!isCompleteZip(output)) problem = `${domain}'s export is not a complete zip`;
+  if (problem) {
+    rmSync(output, { force: true });
+    failJob(ctx, problem + consequence);
+  }
+  logLine(`exported ${statSync(output).size} bytes of ${domain}'s content`);
 }
 
 function instaticJsonCall(
@@ -1261,16 +1272,12 @@ function exportInstaticSource(
 ): void {
   setStep(ctx, `exporting ${domain}'s content`);
   ctx.exportZip = zipPath;
-  const exportCode = instaticGet(ctx, port, domain, join(ctx.dir, "cookies-src"), "/admin/api/cms/export?includeSite=1&includeMedia=1", zipPath);
-  if (!/^2/.test(exportCode)) failJob(ctx, `${domain} refused the export (HTTP ${exportCode}): ${instaticError(zipPath)}`);
+  downloadInstaticBundle(ctx, port, domain, join(ctx.dir, "cookies-src"), zipPath);
   instaticLogout(ctx, port, domain, join(ctx.dir, "cookies-src"));
-  let bytes = 0;
-  try { bytes = statSync(zipPath).size; } catch { bytes = 0; }
-  logLine(`exported ${bytes} bytes of site bundle`);
 }
 
 function importInstaticBundle(
-  ctx: { dir: string; step: string; failed: boolean; exportZip: string },
+  ctx: { dir: string; step: string; failed: boolean; exportZip: string; contentBackup?: string },
   port: string,
   domain: string,
   targetLabel: string,
@@ -1279,7 +1286,10 @@ function importInstaticBundle(
   setStep(ctx, stepLabel);
   const output = join(ctx.dir, ".api-out");
   const importCode = instaticPost(ctx, port, domain, join(ctx.dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
-  if (!/^2/.test(importCode)) failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}`);
+  if (!/^2/.test(importCode)) {
+    const kept = ctx.contentBackup ? `; ${ctx.contentBackup} is its content from just before` : "";
+    failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}${kept}`);
+  }
   const counts = {
     tables: jsonField(output, "tablesAffected") || "?",
     rows: jsonField(output, "rowsInserted") || "?",
@@ -1313,7 +1323,7 @@ export function runWpSearchReplace(user: string, path: string, replacements: [st
   let ok = true;
   let replaced = 0;
   for (const [from, to] of replacements) {
-    const result = runCommand("runuser", ["-u", user, "--", "env", `HOME=/home/${user}`, "wp", `--path=${path}`,
+    const result = runForSite(user, ["wp", `--path=${path}`,
       "--skip-plugins", "--skip-themes", "search-replace", from, to, ...(network ? ["--network"] : [])]);
     forwardCommandOutput(result);
     if (!result.ok) ok = false;
@@ -1327,11 +1337,16 @@ function wpDefine(name: string, flags = "g"): RegExp {
   return new RegExp(`define\\(\\s*(['"])${name}\\1\\s*,\\s*(['"])((?:(?!\\2)[^\\\\]|\\\\.)*)\\2\\s*\\)\\s*;`, flags);
 }
 
+/** A comment's text can look like code, and a quoted one like a comment. */
+function withoutPhpComments(content: string): string {
+  return content.replace(/('(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*")|\/\*[\s\S]*?\*\/|(?:\/\/|#).*/g, (_, quoted?: string) => quoted ?? "");
+}
+
 /** The database an application's configuration names, or null when it names none this can read as one literal value. */
 export function configuredDatabase(file: "wp-config.php" | ".env", content: string): string | null {
   let names: string[];
   if (file === "wp-config.php") {
-    const code = content.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^[ \t]*(?:\/\/|#).*$/gm, "");
+    const code = withoutPhpComments(content);
     names = wpDefineMentions(code, "DB_NAME") === 1 ? [...code.matchAll(wpDefine("DB_NAME"))].map((match) => match[3]!) : [];
   } else {
     const read = (key: string) => [...content.matchAll(new RegExp(`^[ \\t]*(?:export[ \\t]+)?${key}[ \\t]*=[ \\t]*(.*?)[ \\t]*$`, "gm"))]
@@ -1352,10 +1367,10 @@ export function configuredDatabase(file: "wp-config.php" | ".env", content: stri
  * for the site, or having several and naming none, is refused rather than
  * copying or backing up the wrong one.
  */
-export function chooseDatabase(domain: string, databases: string[], user: string, folders: string[]): string {
+export function chooseDatabase(domain: string, databases: string[], user: string, folders: ConfigFolders): string {
   if (!databases.length) return "";
-  for (const name of ["wp-config.php", ".env"] as const) {
-    const file = folders.map((folder) => join(folder, name)).find(isRegularFile);
+  for (const name of configNames(folders)) {
+    const file = folders[name].map((folder) => join(folder, name)).find(isRegularFile);
     const content = file ? readAsSiteUser(user, file) : null;
     const configured = content === null ? null : configuredDatabase(name, content);
     if (configured === null) continue;
@@ -1366,14 +1381,47 @@ export function chooseDatabase(domain: string, databases: string[], user: string
   failAction(`${domain} has ${databases.length} databases in CloudPanel (${databases.join(", ")}), and no wp-config.php or .env names the one it uses`);
 }
 
-/** The site's directory and, first, its root directory inside it, where an application keeps its configuration. */
-function configFolders(base: string, root: string, domain: string): string[] {
-  const sub = removePathPrefix(root, domain);
-  return [...new Set([sub && !sub.split("/").includes("..") ? join(base, sub) : base, base])];
+/** Where a site's applications may keep each configuration file, in the order they look, and its WordPress if it has one. */
+type ConfigFolders = Record<"wp-config.php" | ".env", string[]> & { core: string | null };
+
+/** The one the site uses first: without a WordPress to read it, a `wp-config.php` is only a leftover beside a `.env`. */
+function configNames(folders: ConfigFolders): readonly ("wp-config.php" | ".env")[] {
+  return folders.core ? ["wp-config.php", ".env"] : [".env", "wp-config.php"];
+}
+
+/** Every directory from a site's root directory up to its own, relative to that one, such as `app/public`, `app` and "". */
+function rootLevels(root: string, domain: string): string[] {
+  const parts = removePathPrefix(root, domain).split("/").filter(Boolean);
+  if (parts.includes("..")) return [""];
+  return [...parts.map((_, index) => parts.slice(0, parts.length - index).join("/")), ""];
+}
+
+/**
+ * The directory of the WordPress a site serves: one below its root directory
+ * that its `index.php` loads WordPress from, or its root directory, which may
+ * still hold the files of one that has moved. Null when there is none.
+ */
+function wordpressCore(user: string, webRoot: string): string | null {
+  const index = withoutPhpComments(readAsSiteUser(user, join(webRoot, "index.php")) ?? "");
+  const named = [...index.matchAll(/\b(?:require|include)(?:_once)?\b[^;]*?['"]\/?([\w.-]+(?:\/[\w.-]+)*)\/wp-blog-header\.php['"]/g)].map((match) => match[1]!);
+  return [...named.filter((below) => !below.split("/").includes("..")), ""].map((below) => join(webRoot, below))
+    .find((folder) => existsForSite(user, join(folder, "wp-load.php"))) ?? null;
+}
+
+/**
+ * WordPress reads its configuration beside itself or from one level above;
+ * Laravel, whose root directory is `public`, reads the `.env` above that.
+ */
+export function configFolders(base: string, root: string, domain: string, user: string): ConfigFolders & { webRoot: string } {
+  const levels = rootLevels(root, domain).map((level) => join(base, level));
+  const webRoot = levels[0]!;
+  const core = wordpressCore(user, webRoot);
+  const wordpress = core && core !== webRoot ? [core, dirname(core), ...levels] : levels;
+  return { webRoot, core, "wp-config.php": [...new Set(wordpress)], ".env": levels.length > 1 ? [levels[1]!, webRoot, ...levels.slice(2)] : levels };
 }
 
 function siteDatabase(paths: StagerActionPaths, domain: string, row: SiteRow): string {
-  return chooseDatabase(domain, databasesOf(paths, domain), row.user, configFolders(join(htdocsOf(row.user), domain), row.root, domain));
+  return chooseDatabase(domain, databasesOf(paths, domain), row.user, configFolders(join(htdocsOf(row.user), domain), row.root, domain, row.user));
 }
 
 function databaseFailure(error: unknown): string {
@@ -1390,9 +1438,11 @@ function wpDefineMentions(content: string, name: string): number {
  * clone keeps the live site's credentials until this succeeds, and the next
  * step runs `wp search-replace` against whatever database the file names, so a
  * credential this cannot rewrite fails the clone rather than leave the copy
- * writing to the live database.
+ * writing to the live database. `corePath` is where WordPress lies under the
+ * site's address, such as `/wp`. A file that is not the `main` one only has the
+ * addresses changed that it already sets.
  */
-export function rewriteWpConfig(content: string, target: string, db: { name: string; user: string; pass: string }): string {
+export function rewriteWpConfig(content: string, target: string, db: { name: string; user: string; pass: string }, { corePath = "", main = true } = {}): string {
   const values: Record<string, string> = { DB_NAME: db.name, DB_USER: db.user, DB_PASSWORD: db.pass };
   for (const [name, value] of Object.entries(values)) {
     const mentions = wpDefineMentions(content, name);
@@ -1403,13 +1453,13 @@ export function rewriteWpConfig(content: string, target: string, db: { name: str
     content = content.replace(wpDefine(name), () => `define( '${name}', '${value}' );`);
   }
   const url = `https://${target}`;
-  if (wpDefineMentions(content, "WP_HOME") > 0) {
-    content = content
-      .replace(wpDefine("WP_HOME"), () => `define( 'WP_HOME', '${url}' );`)
-      .replace(wpDefine("WP_SITEURL"), () => `define( 'WP_SITEURL', '${url}' );`);
-  } else {
-    content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => `${match}\ndefine( 'WP_HOME', '${url}' );\ndefine( 'WP_SITEURL', '${url}' );`);
+  const missing: string[] = [];
+  for (const [name, value] of [["WP_HOME", url], ["WP_SITEURL", `${url}${corePath}`]] as const) {
+    const line = `define( '${name}', '${value}' );`;
+    if (wpDefineMentions(content, name) > 0) content = content.replace(wpDefine(name), () => line);
+    else missing.push(line);
   }
+  if (main && missing.length) content = content.replace(wpDefine("DB_PASSWORD", ""), (match) => [match, ...missing].join("\n"));
   if (content.includes("DOMAIN_CURRENT_SITE")) {
     content = content.replace(wpDefine("DOMAIN_CURRENT_SITE"), () => `define( 'DOMAIN_CURRENT_SITE', '${target}' );`);
   }
@@ -1452,18 +1502,113 @@ function rewriteDotenv(file: string, ctx: RunContext): void {
   if (!writeAsSiteUser(ctx.stgUser, file, content)) failJob(ctx, `could not write the clone's .env`);
 }
 
+/** `php artisan config:cache` keeps the live credentials in a file, and Laravel then never reads the `.env`. */
+function dropCachedConfig(ctx: RunContext, folder: string): void {
+  const cached = join(folder, LARAVEL_CACHED_CONFIG);
+  if (!existsForSite(ctx.stgUser, cached)) return;
+  if (!asSiteUser(ctx.stgUser, "rm", ["-f", "--", cached]).ok) failJob(ctx, "could not remove the clone's cached Laravel configuration, which holds the live site's credentials, so the clone was removed");
+  ctx.notes.push("the clone's cached Laravel configuration held the live site's credentials, so it was removed; run php artisan config:cache on the clone if you want it cached");
+}
+
+/** Points the `wp-config.php` WordPress reads at the clone's database and URL, sees that PHP agrees, and returns what was written. */
+function rewriteClonedWpConfig(file: string, ctx: RunContext, webRoot: string, core: string): string {
+  const own = { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass };
+  let rewritten: string;
+  try {
+    const original = readAsSiteUser(ctx.stgUser, file);
+    if (original === null) failAction("could not read the clone's wp-config.php");
+    rewritten = rewriteWpConfig(original, ctx.target, own, { corePath: core.slice(webRoot.length) });
+  } catch (error) {
+    failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
+  }
+  if (!writeAsSiteUser(ctx.stgUser, file, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
+  const problem = databaseProblem("wp-config.php", evaluatedDatabase(ctx.stgUser, `php${ctx.phpVersion}`, core, webRoot, ctx.target, own.pass), own);
+  if (problem) failJob(ctx, `${problem}. The clone was removed before it could change ${ctx.source}'s database`);
+  return rewritten;
+}
+
+/**
+ * Points a configuration file beside the one the application reads at the
+ * clone's database. It may be a part of that one, which is checked with it, or
+ * belong to something else or to nothing, so one that names the live database
+ * in a way this cannot rewrite is told and does not fail the clone.
+ */
+function rewriteOtherConfig(name: "wp-config.php" | ".env", file: string, folder: string, ctx: RunContext, corePath: string): void {
+  const content = readAsSiteUser(ctx.stgUser, file) ?? "";
+  const live = RegExp.escape(ctx.srcDb);
+  const names = name === ".env"
+    ? new RegExp(`^\\s*(?:export\\s+)?\\w*(?:DB|DATABASE|SQL|DSN)\\w*\\s*=.*(?<![\\w-])${live}(?![\\w-])`, "im")
+    : new RegExp(`['"/]${live}['"?]`);
+  if (!names.test(content)) return;
+  if (configuredDatabase(name, content) === ctx.srcDb) {
+    if (name === ".env") {
+      if (!dotenvProblem(content)) return rewriteDotenv(file, ctx);
+    } else {
+      let rewritten: string | null = null;
+      try { rewritten = rewriteWpConfig(content, ctx.target, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass }, { corePath, main: false }); } catch {}
+      if (rewritten !== null) {
+        if (!writeAsSiteUser(ctx.stgUser, file, rewritten)) failJob(ctx, "could not write the clone's second wp-config.php, so the clone was removed");
+        return;
+      }
+    }
+  }
+  ctx.notes.push(`${join(basename(folder), name)} on the clone also names ${ctx.source}'s database and could not be rewritten. Change it before anything on the clone uses it`);
+}
+
+/**
+ * Points the clone at its own database, then rewrites a WordPress's URLs there.
+ * The copied files name the live database until this is done, so nothing here
+ * writes to a database that PHP, and then WP-CLI's own connection, did not
+ * first say is the clone's.
+ */
+export function repointClone(ctx: RunContext, destination: string): void {
+  setStep(ctx, "rewriting the application's database credentials");
+  const folders = configFolders(destination, ctx.srcRoot, ctx.source, ctx.stgUser);
+  const { webRoot } = folders;
+  const core = folders.core ?? webRoot;
+  for (const folder of folders[".env"]) dropCachedConfig(ctx, folder);
+  const found = configNames(folders).flatMap((name) => folders[name].map((dir) => ({ name, dir, file: join(dir, name) }))).filter(({ file }) => isRegularFile(file));
+  const main = found[0];
+  if (!main) failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
+  // The application reads the first.
+  for (const { name, file, dir } of found.slice(1)) rewriteOtherConfig(name, file, dir, ctx, core.slice(webRoot.length));
+  if (main.name === ".env") return rewriteDotenv(main.file, ctx);
+
+  const rewritten = rewriteClonedWpConfig(main.file, ctx, webRoot, core);
+  if (!Bun.which("wp", { PATH: process.env.PATH ?? "" })) {
+    ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
+    return;
+  }
+  setStep(ctx, "rewriting URLs with wp-cli");
+  const connected = connectedDatabase(ctx.stgUser, core);
+  if (!connected.ok) {
+    ctx.notes.push(`wp-cli could not load the clone (${connected.reason}), so URLs inside the database still name ${ctx.source}`);
+    return;
+  }
+  if (connected.name !== ctx.stgDbName) {
+    failJob(ctx, `the clone's WordPress connects to the database ${connected.name ?? "(none)"} instead of its own, so the clone was removed before it could change ${ctx.source}'s database. Look for a wp-content/db.php that chooses the database`);
+  }
+  const network = rewritten.includes("DOMAIN_CURRENT_SITE");
+  const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(ctx.paths, domain));
+  const { ok, replaced } = runWpSearchReplace(ctx.stgUser, core, urls, network);
+  if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
+  else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
+}
+
 /**
  * Read as the source's user and written as `owner`, who then owns every file.
  * Root reading by path would follow a site directory its user has replaced
  * with a link, and hand whatever it points at to `owner`. A file the source's
- * user cannot read is left out, and counted in `unread`.
+ * user cannot read is left out, and counted in `unread`. `skip` names paths
+ * below `source` that are not copied.
  */
-export async function runTarCopy(source: string, reader: string, destination: string, owner: string): Promise<{ code: number; unread: number }> {
+export async function runTarCopy(source: string, reader: string, destination: string, owner: string, skip: string[] = []): Promise<{ code: number; unread: number }> {
   let sender: Bun.Subprocess<"ignore", "pipe", "pipe"> | null = null;
   let receiver: Bun.Subprocess<ReadableStream, "pipe", "pipe"> | null = null;
   try {
     sender = Bun.spawn({
-      cmd: ["runuser", "-u", reader, "--", "env", "LC_ALL=C", "tar", "--ignore-failed-read", "-C", source, "-cf", "-", "."],
+      cmd: ["runuser", "-u", reader, "--", "env", "LC_ALL=C", "tar", "--ignore-failed-read", "-C", source,
+        "--anchored", "--no-wildcards", ...skip.map((path) => `--exclude=./${path}`), "-cf", "-", "."],
       stdin: "ignore",
       stdout: "pipe",
       stderr: "pipe",
@@ -1497,6 +1642,25 @@ export async function runTarCopy(source: string, reader: string, destination: st
     receiver?.kill();
     return { code: 2, unread: 0 };
   }
+}
+
+/** What one of a site's databases takes on disk; MySQL spells other characters in its directory's name as @ and a number. */
+function databaseUse(paths: StagerActionPaths, name: string): number {
+  const folder = name.replace(/[^A-Za-z0-9_$]/g, (char) => `@${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return name ? diskUse(join(paths.mysqlDir, folder)) : 0;
+}
+
+/** What an Instatic site's database and uploads take, in its site user's home or where older versions kept them. */
+function instaticUse(paths: StagerActionPaths, user: string, domain: string): number {
+  const asUser = (command: string, args: string[]) => asSiteUser(user, command, args);
+  const state = join(paths.instaticDataDir, domain);
+  return diskUse(join(dirname(htdocsOf(user)), "instatic", domain), [], asUser) + diskUse(join(htdocsOf(user), domain, "uploads"), [], asUser)
+    + diskUse(join(state, "data")) + diskUse(join(state, "uploads"));
+}
+
+function requireDiskSpace(ctx: { dir: string; step: string; failed: boolean }, needs: DiskNeed[]): void {
+  const shortage = diskShortage(needs);
+  if (shortage) failJob(ctx, `${shortage}; nothing was changed`);
 }
 
 function unreadNote(unread: number, source: string): string {
@@ -1774,6 +1938,8 @@ function cmdPromote(action: ParsedStagerAction, paths: StagerActionPaths, releas
   } else {
     if (email || targetEmail) failAction("--email and --target-email apply only to promoting an Instatic site");
     if (!staging.user || !live.user) failAction("both sites must have a site user recorded");
+    const unfinished = unfinishedRoot(paths, target);
+    if (unfinished) failAction(`an earlier promote of ${target} was interrupted and its uploads are still in ${unfinished}; run clp-addons repair to move them back, then try again`);
     const stagingRoot = `/home/${staging.user}/htdocs/${source}`;
     const liveRoot = `/home/${live.user}/htdocs/${target}`;
     if (!isDirectory(stagingRoot)) failAction(`staging directory not found: ${stagingRoot}`);
@@ -1865,7 +2031,7 @@ export function newRunContext(id: string, dir: string, paths: StagerActionPaths)
     templateName: "", templateStage: "", templateFile: "", vhostStage: "",
     srcPort: "", srcTag: "", exportZip: "", srcUser: "", stgUser: "", srcType: "",
     srcRoot: "", srcApp: "", phpVersion: "", srcDb: "", cloneApplication: "",
-    vhostCarried: false, vhostBy: "stock", notes: [],
+    vhostCarried: false, notes: [],
   };
 }
 
@@ -1932,6 +2098,17 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       ctx.srcApp = "";
     }
     if (!ctx.srcApp) ctx.srcApp = "Generic";
+
+    setStep(ctx, "checking the disk space");
+    if (ctx.srcType === "reverse-proxy") {
+      const bytes = instaticUse(paths, ctx.srcUser, ctx.source);
+      requireDiskSpace(ctx, [{ path: dir, bytes }, { path: "/home", bytes }]);
+    } else {
+      const database = databaseUse(paths, ctx.srcDb);
+      const files = diskUse(join(htdocsOf(ctx.srcUser), ctx.source), [], (command, args) => asSiteUser(ctx.srcUser, command, args));
+      // The dump is compressed, and is there until it has been imported.
+      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: paths.mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
+    }
 
     if (ctx.srcType === "reverse-proxy") {
       const backend = instaticBackendOf(paths, ctx.source);
@@ -2024,7 +2201,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     // Before anything is copied in: from here on the clone is a site that serves
     // the live site's code, and the new-site watcher would otherwise give it the
     // default profile's relay.
-    await holdCloneMail(paths, ctx.target, ctx.notes);
+    await holdCloneMail(mailPaths(paths), ctx.target, ctx.notes);
 
     if (ctx.templateName) {
       const removed = runCommand(paths.clpctl, ["vhost-template:delete", `--name=${ctx.templateName}`]);
@@ -2053,7 +2230,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
 
     if (templateRoute) {
       ctx.vhostCarried = true;
-      ctx.vhostBy = "template";
       let currentApplication = "";
       try { currentApplication = applicationOf(paths, ctx.target); } catch { currentApplication = ""; }
       if (currentApplication !== ctx.cloneApplication && !panelUpdateSite(ctx, ctx.srcType, ctx.cloneApplication)) {
@@ -2064,7 +2240,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       const carried = carryVhost(ctx, ctx.srcType, ctx.cloneApplication);
       if (carried.ok) {
         ctx.vhostCarried = true;
-        ctx.vhostBy = "rendered";
         logLine(`carried ${ctx.source}'s vhost across by writing the clone's panel record and rendering its file`);
       } else {
         ctx.notes.push(`${ctx.source}'s vhost was not carried across: ${carried.reason}. The clone keeps the stock ${ctx.cloneApplication} vhost; copy the edits across in Site -> Vhost`);
@@ -2140,49 +2315,15 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (!stepUp.ok) failJob(ctx, stepUp.reason);
       const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`);
       ctx.notes.push(
-        `the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s); that is everything the export contained, so check it against ${ctx.source} rather than against what you expect`,
-        `the clone's PUBLIC_ORIGIN is https://${ctx.target}, but absolute links typed into a page still name ${ctx.source}; the bundle carries content, not a URL rewrite`,
-        `integration secrets such as API keys and TOTP seeds are encrypted under ${ctx.source}'s own key and are deliberately absent from the bundle; re-enter them on the clone`,
-        `publish the clone in its own admin before using it: the site bundle carries content, not the runtime assets a publish produces, so /_instatic/assets/* on ${ctx.target} will 404 until it has been published once`,
-        `plugins are not part of the site bundle, so any plugin installed on ${ctx.source} has to be installed again on the clone`,
-        `the export contains only the rows the account you signed in as may see: without the content.manage capability Instatic exports that account's own rows and still answers 200, so compare the clone's pages against ${ctx.source}'s before trusting it`,
+        `Publish ${ctx.target} once in its own admin before using it. Until then /_instatic/assets/* answers 404.`,
+        `Compare its pages with ${ctx.source}'s. The import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s), but an account without the content.manage capability exports only its own rows, with no error.`,
+        "Enter integration secrets such as API keys and TOTP seeds again. They were not copied.",
+        `Install ${ctx.source}'s plugins again. They were not copied.`,
+        `Absolute links typed into a page still name ${ctx.source}.`,
       );
     }
 
-    if (ctx.srcDb) {
-      setStep(ctx, "rewriting the application's database credentials");
-      // WordPress also reads wp-config.php from one level above a `public` root.
-      const folders = configFolders(destination, ctx.srcRoot, ctx.source);
-      const webRoot = folders[0]!;
-      const found = (name: string) => folders.map((dir) => join(dir, name)).find(isRegularFile);
-      const wpConfig = found("wp-config.php");
-      const dotenv = found(".env");
-      if (wpConfig) {
-        let rewritten: string;
-        try {
-          const original = readAsSiteUser(ctx.stgUser, wpConfig);
-          if (original === null) failAction("could not read the clone's wp-config.php");
-          rewritten = rewriteWpConfig(original, ctx.target, { name: ctx.stgDbName, user: ctx.stgDbUser, pass: ctx.stgDbPass });
-        } catch (error) {
-          failJob(ctx, `${errorMessage(error)}, so the clone was removed before it could reach ${ctx.source}'s database`);
-        }
-        if (!writeAsSiteUser(ctx.stgUser, wpConfig, rewritten)) failJob(ctx, "could not write the clone's wp-config.php, so the clone was removed");
-        if (Bun.which("wp")) {
-          setStep(ctx, "rewriting URLs with wp-cli");
-          const network = rewritten.includes("DOMAIN_CURRENT_SITE");
-          const urls = urlReplacements(ctx.source, ctx.target, network, (domain) => siteExists(paths, domain));
-          const { ok, replaced } = runWpSearchReplace(ctx.stgUser, webRoot, urls, network);
-          if (!ok) ctx.notes.push("wp-cli search-replace reported problems; check the log");
-          else if (!replaced) ctx.notes.push(`no URL in the database named ${ctx.source}, so none was rewritten; check that the clone's links do not lead to another address of the live site`);
-        } else {
-          ctx.notes.push(`wp-cli is not installed, so URLs inside the database still name ${ctx.source}`);
-        }
-      } else if (dotenv) {
-        rewriteDotenv(dotenv, ctx);
-      } else {
-        failJob(ctx, `found no wp-config.php or .env to point at the clone's database, so the clone was removed before it could reach ${ctx.source}'s database`);
-      }
-    }
+    if (ctx.srcDb) repointClone(ctx, destination);
 
     if (ctx.vhostCarried && vhostDiffers(paths, ctx.source, ctx.target, ctx.srcUser, ctx.stgUser)) {
       ctx.notes.push(`${ctx.source}'s vhost still differs from the clone's after carrying it across. Compare them in Site -> Vhost`);
@@ -2201,7 +2342,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       phpVersion: ctx.phpVersion,
       vhostTemplate: ctx.cloneApplication,
       vhostCarried: ctx.vhostCarried,
-      vhostCarriedBy: ctx.vhostBy,
       database: ctx.srcDb ? { source: ctx.srcDb, name: ctx.stgDbName, user: ctx.stgDbUser, password: ctx.stgDbPass } : null,
       instatic: ctx.srcType === "reverse-proxy" ? { port: Number(ctx.port), tag: ctx.srcTag, email: instaticEmail, password: instaticPassword } : null,
       notes: ctx.notes,
@@ -2217,12 +2357,21 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       recordJobFailure("stager", dir, message, { finishedAt: false });
     }
     // After the reason is on record, which it adds to when it leaves something behind.
-    if (ctx.rollbackActive) rollbackRun(ctx);
+    if (ctx.rollbackActive) {
+      rollbackRun(ctx);
+      await syncCopyMail(mailPaths(paths)).catch((reason) => warnLine(`the removed copy's mail hold is left for repair: ${errorMessage(reason)}`));
+    }
     if (error instanceof JobFailure) throw error;
     throw new JobFailure(error instanceof Error ? error.message : "clone failed");
   } finally {
     transcript.stop();
   }
+}
+
+/** What the live site keeps: its real place in the document root, and the one it gets in the release. */
+export interface PreservedPlace {
+  from: string;
+  to: string;
 }
 
 interface PromoteResult {
@@ -2255,7 +2404,7 @@ interface PromoteContext {
   stageRoot: string;
   prevRoot: string;
   swapped: boolean;
-  movedPreserved: string[];
+  movedPreserved: PreservedPlace[];
   copiedPreserved: string[];
   dbBackup: string;
   contentBackup: string;
@@ -2287,6 +2436,10 @@ function pathExists(path: string): boolean {
   }
 }
 
+function isLink(path: string): boolean {
+  return lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
+}
+
 /** The user of a site whose document root, or one kept beside it, is `/home/<user>/htdocs/<name>`. */
 const userOfRoot = (root: string) => basename(dirname(dirname(root)));
 
@@ -2301,18 +2454,140 @@ function moveRoot(user: string, from: string, to: string): boolean {
  * same site user's htdocs. The retained previous root therefore holds the
  * replaced code, not a second copy of the live site's user data.
  */
-function movePreserved(from: string, to: string, relative: string, user: string): "absent" | "moved" | "failed" {
-  const origin = join(from, relative);
+function movePreserved(origin: string, destination: string, user: string): "absent" | "moved" | "failed" {
   if (!pathExists(origin)) return "absent";
-  const destination = join(to, relative);
   return asSiteUser(user, "mkdir", ["-p", "--", dirname(destination)]).ok
     && asSiteUser(user, "rm", ["-rf", "--", destination]).ok
     && moveRoot(user, origin, destination) ? "moved" : "failed";
 }
 
+/** Moves what the live site owns onto a release that is live already, with what the site got there since beside it. */
+function mergePreserved(from: string, to: string, user: string): "absent" | "moved" | "failed" {
+  if (!pathExists(from) || !pathExists(to)) return movePreserved(from, to, user);
+  if (isDirectory(from, true) && isDirectory(to, true)
+    && asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) return movePreserved(from, to, user);
+  // They do not fit into each other, as where one is a link, so what the site made there is kept beside it.
+  return asSiteUser(user, "mv", ["-T", "--backup=numbered", "--", from, to]).ok ? "moved" : "failed";
+}
+
 /** Records how far the switch got; a rollback goes on when even that cannot be written. */
 function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
   try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
+}
+
+/** Where `path` in `root` really is, from `root`; null when a link on the way leads out of it. */
+function placeIn(user: string, root: string, path: string): string | null {
+  const [base, found] = asSiteUser(user, "realpath", ["-mz", "--", root, join(root, path)]).stdout.split("\0");
+  if (!base || !found) return null;
+  if (found === base) return ".";
+  return found.startsWith(`${base}/`) ? found.slice(base.length + 1) : null;
+}
+
+/** Whether following `path` link by link ever comes to one of `roots`; `realpath` tells only where it ends. */
+function passesThrough(user: string, path: string, roots: string[]): boolean {
+  const names = path.split("/");
+  let [at, links] = ["/", 0];
+  while (names.length) {
+    const name = names.shift()!;
+    if (name === "" || name === ".") continue;
+    const next = join(at, name);
+    if (roots.some((root) => next === root || next.startsWith(`${root}/`))) return true;
+    const link = name === ".." ? "" : asSiteUser(user, "readlink", ["-z", "--", next]).stdout.split("\0")[0];
+    if (!link) {
+      at = next;
+      continue;
+    }
+    if (++links > 40) return true;
+    if (link.startsWith("/")) at = "/";
+    names.unshift(...link.split("/"));
+  }
+  return false;
+}
+
+/**
+ * Whether the link at `place` leads to the same thing once the release is live:
+ * straight to another of `places`, or out of the site for good. One that goes
+ * through anything else in the site would meet the staging copy's there.
+ */
+function linkHolds(ctx: PromoteContext, place: PreservedPlace, places: PreservedPlace[]): boolean {
+  const real = (path: string) => asSiteUser(ctx.dstUser, "realpath", ["-ez", "--", path]).stdout.split("\0")[0];
+  const [base, htdocs] = [real(ctx.dstRoot), real(dirname(ctx.dstRoot))];
+  if (!base || !htdocs) return false;
+  const link = asSiteUser(ctx.dstUser, "readlink", ["-z", "--", join(base, place.from)]).stdout.split("\0")[0];
+  const parts = link?.split("/") ?? [];
+  // `..` after a name may leave a linked folder, which only the kernel resolves.
+  if (!link || parts.slice(0, Math.max(0, parts.lastIndexOf(".."))).some((part) => !["", ".", ".."].includes(part))) return false;
+  // A document root that is a link itself gives way to a real one beside it.
+  const next = join(htdocs, basename(ctx.dstRoot));
+  const [before, after] = [resolve(base, dirname(place.from), link), resolve(next, dirname(place.to), link)];
+  // Another place that is a link too is checked on its own.
+  return places.some((target) => target.from !== place.from
+      && [base, ctx.dstRoot].some((root) => before === join(root, target.from))
+      && [next, ctx.dstRoot].some((root) => after === join(root, target.to)))
+    || (before === after && !passesThrough(ctx.dstUser, before, [base, next, ctx.dstRoot]));
+}
+
+/**
+ * The real places of what a promote keeps, each once however many links lead to
+ * it. They may differ on the two sides, as where `current` leads to another
+ * release, but two that are one on the other side would lose files.
+ */
+export function preservedPlaces(ctx: PromoteContext, copied: string[], moved: string[]): { copied: PreservedPlace[]; moved: PreservedPlace[] } {
+  const folders = new Map<string, string>();
+  const placeOf = (path: string): PreservedPlace | null => {
+    const [from, to] = [ctx.dstRoot, ctx.stageRoot].map((root) => placeIn(ctx.dstUser, root, dirname(path)));
+    if (from == null || to == null || (folders.get(from) ?? to) !== to || [...folders].some(([other, its]) => its === to && other !== from)) return null;
+    folders.set(from, to);
+    return { from: join(from, basename(path)), to: join(to, basename(path)) };
+  };
+  const placesOf = (relatives: string[]) => {
+    const places = new Map<string, PreservedPlace>();
+    for (const path of relatives) {
+      const place = placeOf(path);
+      if (!place) failJob(ctx, `links lead to ${path} differently on ${ctx.target} than in the staging copy, or out of the site, so it could be lost; nothing was changed`);
+      places.set(place.from, place);
+    }
+    return [...places.values()];
+  };
+  const present = new Set([...copied, ...moved].filter((path) => pathExists(join(ctx.dstRoot, path))));
+  const places = { copied: placesOf(copied.filter((path) => present.has(path))), moved: placesOf(moved.filter((path) => present.has(path))) };
+  const all = [...places.copied, ...places.moved];
+  for (const place of all) {
+    if (places.moved.some((outer) => place.from.startsWith(`${outer.from}/`) || place.to.startsWith(`${outer.to}/`))) {
+      failJob(ctx, `${ctx.target}'s ${place.from} lies inside its uploads, so it could be lost; nothing was changed`);
+    }
+    if (isLink(join(ctx.dstRoot, place.from)) && !linkHolds(ctx, place, all)) {
+      failJob(ctx, `${ctx.target}'s ${place.from} is a link that would lead elsewhere in the new release; nothing was changed`);
+    }
+  }
+  // Uploads the live site first gets between here and the switch go along too. With none to lose yet, they refuse nothing.
+  for (const path of moved) {
+    const place = present.has(path) ? null : placeOf(path);
+    const apart = (a: string, b: string) => a !== b && !a.startsWith(`${b}/`) && !b.startsWith(`${a}/`);
+    if (place && [...places.copied, ...places.moved].every((other) => apart(place.from, other.from) && apart(place.to, other.to))) places.moved.push(place);
+  }
+  return places;
+}
+
+/** Refuses first when a link in the release leads out of it: what is there may be the live site's own. */
+export function clearFromRelease(ctx: PromoteContext, relatives: string[]): void {
+  for (const folder of new Set(relatives.map((relative) => dirname(relative)))) {
+    if (placeIn(ctx.dstUser, ctx.stageRoot, folder) === null) {
+      failJob(ctx, `${folder} in the staging copy is a link to a place outside it, so the live site's own files there cannot be kept apart; nothing was changed`);
+    }
+  }
+  for (const relative of relatives) {
+    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
+      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
+    }
+  }
+}
+
+/** The staging copy's uploads, which a promote drops for the live site's own: in the site's directory and in its root directory. */
+export function stagingUploads(root: string, domain: string): string[] {
+  const sub = removePathPrefix(root, domain).replace(/^\/+|\/+$/g, "");
+  const roots = sub && !sub.split("/").includes("..") ? ["", sub] : [""];
+  return roots.flatMap((folder) => PRESERVED_MOVED.map((name) => join(folder, name)));
 }
 
 export function rollbackPromote(ctx: PromoteContext): void {
@@ -2326,10 +2601,15 @@ export function rollbackPromote(ctx: PromoteContext): void {
     warnLine(`putting ${ctx.target}'s own document root back`);
     // The preserved paths were moved onto the new root; they belong to the
     // live site either way, so they go back with it.
-    const stranded = ctx.movedPreserved.filter((relative) => movePreserved(ctx.dstRoot, ctx.prevRoot, relative, ctx.dstUser) === "failed");
+    const stranded = ctx.movedPreserved
+      .filter(({ from, to }) => movePreserved(join(ctx.dstRoot, to), join(ctx.prevRoot, from), ctx.dstUser) === "failed").map(({ to }) => to);
     // Derived from prevRoot, not from stageRoot: the successful swap cleared
     // stageRoot, and a discard path of ".discard" would be relative to nothing.
     const discard = `${ctx.prevRoot}.discard`;
+    // Recorded for repair only when nothing of the live site is in it.
+    if (!stranded.length) {
+      try { jobSet(ctx.dir, "discard", discard); } catch (error) { warnLine(`could not record ${discard}: ${errorMessage(error)}`); }
+    }
     if (moveRoot(ctx.dstUser, ctx.dstRoot, discard)) {
       noteSwap(ctx, "moved");
       if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) {
@@ -2342,19 +2622,54 @@ export function rollbackPromote(ctx: PromoteContext): void {
     } else if (stranded.length) {
       warnLine(`could not move ${stranded.join(" or ")} back; it is still in ${discard}`);
     } else {
-      try { removeNoFollow(discard); } catch (error) { warnLine(`could not remove ${discard}: ${errorMessage(error)}`); }
+      try { removeNoFollow(discard); } catch (error) {
+        if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", discard]).ok) warnLine(`could not remove ${discard}: ${errorMessage(error)}`);
+      }
     }
   } else if (ctx.prevRoot && pathExists(ctx.prevRoot) && !pathExists(ctx.dstRoot)) {
     if (moveRoot(ctx.dstUser, ctx.prevRoot, ctx.dstRoot)) noteSwap(ctx, "rolled-back");
     else warnLine(`could not put ${ctx.dstRoot} back; ${ctx.prevRoot} still holds what was there before`);
   }
-  if (ctx.stageRoot) asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
+  if (ctx.stageRoot) {
+    try { removeNoFollow(ctx.stageRoot); } catch (error) {
+      // Behind a linked htdocs, where root does not follow but its user may.
+      if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]).ok) warnLine(`could not remove ${ctx.stageRoot}: ${errorMessage(error)}`);
+    }
+  }
 
   if (jobGet(ctx.dir, "state") !== "failed") {
     try {
       jobSet(ctx.dir, "error", `promote failed during '${ctx.step}'`);
       jobSet(ctx.dir, "state", "failed");
     } catch {
+    }
+  }
+}
+
+/**
+ * The directories of a release whose configuration and uploads are the live
+ * site's own, which are those a clone looks in, on either site.
+ */
+export function liveOwnedRoots(ctx: PromoteContext, root: string): string[] {
+  const levels = rootLevels(root, ctx.target);
+  const looked = [ctx.dstRoot, ctx.stageRoot].flatMap((base) =>
+    configFolders(base, root, ctx.target, ctx.dstUser)["wp-config.php"].map((folder) => folder.slice(base.length + 1)));
+  return [...new Set([...levels.toReversed(), ...looked])]
+    .filter((folder) => levels.includes(folder) || existsForSite(ctx.dstUser, join(ctx.stageRoot, folder)));
+}
+
+/**
+ * Keeps Laravel's cached configuration out of a new release: the staging copy's
+ * names the staging database, and the live site's was made from the code being
+ * replaced. Laravel reads the live `.env` without one.
+ */
+export function leaveCachedConfig(ctx: PromoteContext, roots: string[]): void {
+  for (const cached of roots.map((root) => join(root, LARAVEL_CACHED_CONFIG))) {
+    const staged = join(ctx.stageRoot, cached);
+    const had = existsForSite(ctx.dstUser, staged);
+    if (had && !asSiteUser(ctx.dstUser, "rm", ["-f", "--", staged]).ok) failJob(ctx, `could not clear ${cached} from the new release; nothing was changed`);
+    if (had || existsForSite(ctx.dstUser, join(ctx.dstRoot, cached))) {
+      ctx.notes.push(`Laravel's cached configuration was left out, because it holds the credentials of the site it was made on; ${ctx.target} now reads its own .env, and php artisan config:cache there caches it again`);
     }
   }
 }
@@ -2366,12 +2681,25 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   if (!isDirectory(ctx.srcRoot)) failJob(ctx, `staging directory not found: ${ctx.srcRoot}`);
   if (!isDirectory(ctx.dstRoot)) failJob(ctx, `live directory not found: ${ctx.dstRoot}`);
 
+  const uploads = stagingUploads(live.root, ctx.target);
+  let liveDb = "";
+  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
+
+  // Where they really are, as neither tar nor du finds them behind a link in the site.
+  const skipped = uploads.flatMap((path) => {
+    const folder = placeIn(ctx.srcUser, ctx.srcRoot, dirname(path));
+    return folder === null ? [] : [join(folder, basename(path))];
+  });
+  setStep(ctx, "checking the disk space");
+  requireDiskSpace(ctx, [
+    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
+    { path: ctx.dir, bytes: databaseUse(paths, liveDb) / 2 },
+  ]);
+
   // Taken before anything is touched, and taken even though this promote never
   // writes to the database: the code being promoted can run a destructive
   // migration on its first request, and by then the only copy of what the
   // database held is this one.
-  let liveDb = "";
-  try { liveDb = siteDatabase(paths, ctx.target, live); } catch (error) { failJob(ctx, `${databaseFailure(error)}; nothing was changed`); }
   if (liveDb) {
     setStep(ctx, `backing up the live database ${liveDb}`);
     const backup = join(ctx.dir, "live-db.sql.gz");
@@ -2386,82 +2714,85 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
 
   setStep(ctx, "assembling the new release");
   ctx.stageRoot = join(htdocsOf(ctx.dstUser), `.clp-stager-promote-${ctx.id}`);
+  jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
   if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
-  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser);
+  const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, skipped);
   if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
-  // A clone rewrites the configuration in its site directory or in its root
-  // directory, such as `public`, so both are the live site's own.
-  const sub = removePathPrefix(siteRow(ctx.paths, ctx.target)?.root ?? "", ctx.target).replace(/^\/+/, "");
-  const roots = sub && !sub.split("/").includes("..") ? ["", sub] : [""];
+  const roots = liveOwnedRoots(ctx, siteRow(ctx.paths, ctx.target)?.root ?? "");
   const copied = roots.flatMap((root) => PRESERVED_COPIED.map((name) => join(root, name)));
   const moved = roots.flatMap((root) => PRESERVED_MOVED.map((name) => join(root, name)));
 
   // Whatever the staging copy holds at these paths is dropped here rather than
   // after the switch, so the release that goes live never contains the staging
   // site's database credentials even for an instant.
-  for (const relative of [...copied, ...moved]) {
-    if (!asSiteUser(ctx.dstUser, "rm", ["-rf", "--", join(ctx.stageRoot, relative)]).ok) {
-      failJob(ctx, `could not clear ${relative} from the new release; nothing was changed`);
-    }
-  }
+  clearFromRelease(ctx, [...copied, ...moved]);
+  const places = preservedPlaces(ctx, copied, moved);
+
+  leaveCachedConfig(ctx, roots);
 
   // Then the live site's own copies go in, so the root that becomes live has
-  // them from its first served request. lstat rather than stat: a symlink at
-  // this name in the live root would otherwise be resolved and its target
-  // copied into the new release under a configuration file's name.
-  for (const relative of copied) {
-    const origin = join(ctx.dstRoot, relative);
-    let info;
-    try { info = lstatSync(origin); } catch { continue; }
-    if (!info.isFile()) {
-      warnLine(`${ctx.target}'s ${relative} is not a plain file, so it was left where it is`);
-      continue;
-    }
-    if (!asSiteUser(ctx.dstUser, "cp", ["-P", "--preserve=mode,timestamps", "--", origin, join(ctx.stageRoot, relative)]).ok) {
-      failJob(ctx, `could not copy ${ctx.target}'s own ${relative}; nothing was changed`);
-    }
-    ctx.copiedPreserved.push(relative);
-    logLine(`kept the live site's own ${relative}`);
-  }
+  // them from its first served request. A link is copied as one: its target
+  // must not land in the new release under a configuration file's name.
+  copyPreserved(ctx, places.copied);
 
-  switchOver(ctx, moved);
+  switchOver(ctx, places.moved);
   if (ctx.copiedPreserved.length === 0) {
     ctx.notes.push(`${ctx.target} had neither a wp-config.php nor a .env of its own, so the promoted release has none either; if the application needs one, write it with the live database's credentials`);
   }
 
-  ctx.notes.push(`the live database was not touched: it holds what ${ctx.target}'s own visitors created since the staging copy was taken, and no part of a promote can tell that apart from a stale row`);
-  ctx.notes.push(`absolute URLs written into the live database still name whatever was there before; a promote moves files, not database content`);
+  noteDatabase(ctx);
+}
+
+/** A site without a CloudPanel database may keep one in the files that were replaced. */
+export function noteDatabase(ctx: PromoteContext): void {
   if (ctx.dbBackup) {
-    ctx.notes.push(`a dump of the live database was taken before the switch and is kept with this job for ${JOB_RETENTION_DAYS} days`);
+    ctx.notes.push(`The live database was not changed, so content edited in ${ctx.source}'s database is not on ${ctx.target}.`);
+  } else if (ctx.siteType === "php") {
+    ctx.notes.push(`CloudPanel lists no database for ${ctx.target}, so none was dumped. An SQLite database in its files was replaced with them, and is now only in the replaced files.`);
   }
-  ctx.notes.push(`${ctx.prevRoot} holds the document root that was replaced, for ${JOB_RETENTION_DAYS} days; it still has ${ctx.target}'s own configuration files, which were copied onto the new release${ctx.movedPreserved.length ? `, but not ${ctx.movedPreserved.join(" or ")}, which ${ctx.movedPreserved.length === 1 ? "was" : "were"} moved` : ""}`);
+}
+
+export function copyPreserved(ctx: PromoteContext, copied: PreservedPlace[]): void {
+  for (const { from, to } of copied) {
+    const origin = join(ctx.dstRoot, from);
+    if (!isRegularFile(origin) && !isLink(origin)) {
+      warnLine(`${ctx.target}'s ${from} is not a file, so it was left where it is`);
+      continue;
+    }
+    if (!asSiteUser(ctx.dstUser, "cp", ["-P", "--preserve=mode,timestamps", "--", origin, join(ctx.stageRoot, to)]).ok) {
+      failJob(ctx, `could not copy ${ctx.target}'s own ${from}; nothing was changed`);
+    }
+    ctx.copiedPreserved.push(to);
+    logLine(`kept the live site's own ${from}`);
+  }
 }
 
 /** Puts the assembled release live and moves what the live site owns onto it. */
-export function switchOver(ctx: PromoteContext, moved: string[]): void {
+export function switchOver(ctx: PromoteContext, moved: PreservedPlace[]): void {
   setStep(ctx, `switching ${ctx.target} over`);
   ctx.prevRoot = join(dirname(ctx.dstRoot), `.clp-stager-prev-${ctx.target}-${ctx.id}`);
   jobSet(ctx.dir, "liveRoot", ctx.dstRoot);
   jobSet(ctx.dir, "prevRoot", ctx.prevRoot);
-  jobSet(ctx.dir, "preserved", JSON.stringify(moved));
-  if (!moveRoot(ctx.dstUser, ctx.dstRoot, ctx.prevRoot)) failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
+  // One path where both sides agree, as 2.2.0-rc.5 wrote and reads it.
+  jobSet(ctx.dir, "preserved", JSON.stringify(moved.map((place) => place.from === place.to ? place.from : place)));
+  // Before the root goes, so that one killed right after it is put back too.
   jobSet(ctx.dir, "swap", "moved");
+  if (!moveRoot(ctx.dstUser, ctx.dstRoot, ctx.prevRoot)) failJob(ctx, `could not move ${ctx.dstRoot} aside; nothing was changed`);
   if (!moveRoot(ctx.dstUser, ctx.stageRoot, ctx.dstRoot)) failJob(ctx, `could not put the new release in place at ${ctx.dstRoot}`);
   ctx.swapped = true;
   ctx.stageRoot = "";
 
   setStep(ctx, "restoring what the live site owns");
-  for (const relative of moved) {
-    const outcome = movePreserved(ctx.prevRoot, ctx.dstRoot, relative, ctx.dstUser);
+  for (const place of moved) {
+    const outcome = mergePreserved(join(ctx.prevRoot, place.from), join(ctx.dstRoot, place.to), ctx.dstUser);
     if (outcome === "failed") {
-      failJob(ctx, `could not move ${ctx.target}'s own ${relative} onto the new release; check that ${ctx.dstUser} owns it`);
+      failJob(ctx, `could not move ${ctx.target}'s own ${place.from} onto the new release; check that ${ctx.dstUser} owns it`);
     } else if (outcome === "moved") {
-      ctx.movedPreserved.push(relative);
-      logLine(`kept the live site's own ${relative}`);
+      ctx.movedPreserved.push(place);
+      logLine(`kept the live site's own ${place.from}`);
     }
-    // An absent one may be a second name, through a link, for what just moved: nothing is deleted there.
   }
   jobSet(ctx.dir, "swap", "done");
 }
@@ -2490,6 +2821,12 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   const sourceMfa = jobGet(dir, "mfa");
   const targetMfa = jobGet(dir, "targetMfa");
 
+  setStep(ctx, "checking the disk space");
+  // Two bundles are kept with the job, and the live site takes one of them in.
+  const staged = instaticUse(paths, ctx.srcUser, ctx.source);
+  const imported = instaticMeta(paths, ctx.target, "storage") === "site-home" ? htdocsOf(ctx.dstUser) : paths.instaticDataDir;
+  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: imported, bytes: staged }]);
+
   setStep(ctx, `signing in to ${ctx.source}`);
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);
   if (!sourceLogin.ok) failJob(ctx, sourceLogin.reason);
@@ -2509,17 +2846,14 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   // export is taken first. It is the only way back.
   setStep(ctx, `backing up ${ctx.target}'s current content`);
   const backup = join(dir, "live-bundle.zip");
-  const backupCode = instaticGet(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), "/admin/api/cms/export?includeSite=1&includeMedia=1", backup);
-  if (!/^2/.test(backupCode)) failJob(ctx, `${ctx.target} refused to export its current content (HTTP ${backupCode}): ${instaticError(backup)}; nothing was changed`);
+  downloadInstaticBundle(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), backup, "; nothing was changed");
   ctx.contentBackup = backup;
 
   const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`);
   ctx.notes.push(
-    `the import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s)`,
-    `the import replaced ${ctx.target}'s content: anything written on the live instance since the staging copy was taken is gone, and ${backup} is the copy taken just before it`,
-    `publish ${ctx.target} in its own admin before trusting it: the site bundle carries content, not the runtime assets a publish produces`,
-    `integration secrets such as API keys and TOTP seeds are encrypted under each instance's own key and are not part of a bundle, so ${ctx.target} keeps the ones it already had`,
-    `plugins are not part of the site bundle, so a plugin installed on ${ctx.source} has to be installed again on ${ctx.target}`,
+    `Publish ${ctx.target} once in its own admin before trusting it. The import brings no runtime assets.`,
+    `The import replaced ${ctx.target}'s content with ${tables} table(s), ${rows} row(s) and ${media} media file(s). Anything written there since the staging copy was taken is only in the content export kept with this job.`,
+    `Plugins and integration secrets are not copied. ${ctx.target} keeps its own, so install there any plugin you added on ${ctx.source}.`,
   );
 }
 
@@ -2581,7 +2915,7 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
       siteType: ctx.siteType,
       siteUser: ctx.dstUser,
       previousRoot: ctx.prevRoot,
-      preserved: [...ctx.copiedPreserved, ...ctx.movedPreserved],
+      preserved: [...ctx.copiedPreserved, ...ctx.movedPreserved.map(({ to }) => to)],
       databaseBackup: ctx.dbBackup || null,
       contentBackup: ctx.contentBackup || null,
       notes: ctx.notes,
@@ -2604,25 +2938,66 @@ async function cmdRunPromote(id: string, dir: string, paths: StagerActionPaths):
   }
 }
 
+/** What a promote was to move onto its release and is still in the replaced root; null when its record does not say. */
+function leftBehind(dir: string, prevRoot: string): PreservedPlace[] | null {
+  let preserved: unknown;
+  try { preserved = JSON.parse(jobGet(dir, "preserved")); } catch { return null; }
+  if (!Array.isArray(preserved)) return null;
+  return preserved
+    .map((place) => typeof place === "string" ? { from: place, to: place } : place as PreservedPlace)
+    .filter((place) => typeof place?.from === "string" && typeof place.to === "string" && pathExists(join(prevRoot, place.from)));
+}
+
+/** The replaced root that still holds uploads of `target`, after a promote that was cut off. Their place is in that promote's release. */
+function unfinishedRoot(paths: StagerActionPaths, target: string): string | null {
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    if (jobGet(dir, "kind") !== "promote" || jobGet(dir, "target") !== target || jobGet(dir, "swap") !== "moved") continue;
+    const prevRoot = jobGet(dir, "prevRoot");
+    if (prevRoot && leftBehind(dir, prevRoot)?.length) return prevRoot;
+  }
+  return null;
+}
+
 /**
  * Moves the uploads a promote that died after its second rename left in the
  * previous root. What the site got since is linked in beside them first.
  */
 function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boolean {
-  let preserved: unknown;
-  try { preserved = JSON.parse(jobGet(dir, "preserved")); } catch { return false; }
-  if (!Array.isArray(preserved)) return false;
+  const left = leftBehind(dir, prevRoot);
+  if (!left) return false;
   const user = userOfRoot(liveRoot);
-  const left = preserved.filter((relative): relative is string => typeof relative === "string" && pathExists(join(prevRoot, relative)));
-  for (const relative of left) {
-    const [from, to] = [join(prevRoot, relative), join(liveRoot, relative)];
-    if ((pathExists(to) && !asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) || movePreserved(prevRoot, liveRoot, relative, user) === "failed") {
+  for (const place of left) {
+    const from = join(prevRoot, place.from);
+    if (mergePreserved(from, join(liveRoot, place.to), user) !== "moved") {
       warnLine(`could not move ${from} onto ${liveRoot}, where a promote was interrupted; it is kept there`);
       return false;
     }
   }
   jobSet(dir, "swap", "done");
   return left.length > 0;
+}
+
+const stagerLock = (paths: Pick<StagerActionPaths, "lockDir">, target: string) => join(paths.lockDir, `stager-${target}.lock`);
+
+/**
+ * Every finished promote whose target nothing works on, with that target's
+ * lock held. A failed one is recorded as such before it has rolled back, and
+ * keeps the lock until it has.
+ */
+function* settledPromotes(paths: StagerActionPaths): Generator<{ id: string; dir: string }> {
+  for (const id of listJobIds(paths.jobsDir)) {
+    const dir = jobDir(paths.jobsDir, id);
+    const target = jobGet(dir, "target");
+    if (jobGet(dir, "kind") !== "promote" || !target) continue;
+    const lock = tryAcquireFileLockSync(stagerLock(paths, target));
+    if (!lock) continue;
+    try {
+      if (isTerminalJobState(jobGet(dir, "state"))) yield { id, dir };
+    } finally {
+      lock.release();
+    }
+  }
 }
 
 /**
@@ -2632,15 +3007,16 @@ function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boole
  */
 export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
   let recovered = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote") continue;
-    if (isActiveJobState(jobGet(dir, "state"))) continue;
+  for (const { dir } of settledPromotes(paths)) {
     if (jobGet(dir, "swap") !== "moved") continue;
     const liveRoot = jobGet(dir, "liveRoot");
     const prevRoot = jobGet(dir, "prevRoot");
     if (!liveRoot || !prevRoot) continue;
-    if (!pathExists(prevRoot)) continue;
+    if (!pathExists(prevRoot)) {
+      // An operator already put it back, so nothing is left to recover.
+      if (pathExists(liveRoot)) jobSet(dir, "swap", "done");
+      continue;
+    }
     if (pathExists(liveRoot)) {
       if (finishPreserved(dir, liveRoot, prevRoot)) recovered++;
       continue;
@@ -2656,27 +3032,51 @@ export function recoverInterruptedPromotions(paths: StagerActionPaths): number {
   return recovered;
 }
 
+/** The replaced document root a promote's record names, while it is there. */
+function retiredRoot(dir: string): string | null {
+  const prevRoot = jobGet(dir, "prevRoot");
+  return prevRoot.includes("/.clp-stager-prev-") && prevRoot.endsWith(`-${basename(dir)}`) && existsNoFollow(prevRoot) ? prevRoot : null;
+}
+
 /**
  * Driven from the records, not a directory scan, because the record is what
  * says which path this addon put there; so it runs before pruneJobs.
  */
 export function dropExpiredPromoteRoots(paths: StagerActionPaths): number {
   let removed = 0;
-  for (const id of listJobIds(paths.jobsDir)) {
-    const dir = jobDir(paths.jobsDir, id);
-    if (jobGet(dir, "kind") !== "promote") continue;
-    if (isActiveJobState(jobGet(dir, "state"))) continue;
+  for (const { dir } of settledPromotes(paths)) {
     if (!findOlderThan(dir, 24 * 60 * 60 * 1000, JOB_RETENTION_DAYS)) continue;
     // An unfinished switch may still have the site's uploads there.
     if (jobGet(dir, "swap") === "moved") continue;
-    const prevRoot = jobGet(dir, "prevRoot");
-    if (!prevRoot || !prevRoot.includes("/.clp-stager-prev-")) continue;
-    if (!isDirectory(prevRoot)) continue;
+    const prevRoot = retiredRoot(dir);
+    if (!prevRoot) continue;
     try {
       removeNoFollow(prevRoot);
       removed++;
     } catch (error) {
       warnLine(`could not remove ${prevRoot}: ${errorMessage(error)}`);
+    }
+  }
+  return removed;
+}
+
+/** The release a killed promote was assembling, or the one its rollback had taken off: each a copy of the staging site. */
+function promoteLeftovers(id: string, dir: string): string[] {
+  // Until the live site has a document root again, nothing is thrown away.
+  if (jobGet(dir, "kind") !== "promote" || jobGet(dir, "swap") === "moved") return [];
+  const stageRoot = jobGet(dir, "stageRoot");
+  const discard = jobGet(dir, "discard");
+  return [
+    stageRoot.endsWith(`/.clp-stager-promote-${id}`) ? stageRoot : "",
+    discard.includes("/.clp-stager-prev-") && discard.endsWith(`-${id}.discard`) ? discard : "",
+  ].filter((path) => path && existsNoFollow(path));
+}
+
+export function dropPromoteLeftovers(paths: StagerActionPaths): number {
+  let removed = 0;
+  for (const { id, dir } of settledPromotes(paths)) {
+    for (const path of promoteLeftovers(id, dir)) {
+      try { removeNoFollow(path); removed++; } catch (error) { warnLine(`could not remove ${path}: ${errorMessage(error)}`); }
     }
   }
   return removed;
@@ -2747,6 +3147,16 @@ function cmdJobs(paths: StagerActionPaths, redact: Redaction = NO_REDACTION): vo
   const panel = panelDomains(paths);
   const jobs = jobViews(paths.jobsDir, (dir, id) => jobJson(paths, dir, id, panel.readable, panel.domains, redact));
   emitStagerOk(paths, { jobs });
+}
+
+function finishedClones(paths: StagerActionPaths): FinishedClone[] {
+  return listJobIds(paths.jobsDir).map((id) => jobDir(paths.jobsDir, id))
+    .filter((dir) => jobGet(dir, "kind") !== "promote" && jobGet(dir, "state") === "done")
+    .map((dir) => ({ domain: jobGet(dir, "target"), user: readJobResult<JobResult>(dir)?.siteUser ?? "" }));
+}
+
+function cmdMail(paths: StagerActionPaths): void {
+  emitStagerOk(paths, { copies: copyMail(mailPaths(paths), finishedClones(paths)) });
 }
 
 const siteVhostPaths = (paths: StagerActionPaths) =>
@@ -2857,16 +3267,18 @@ export function repairCopies(paths: StagerActionPaths, homeRoot = "/home"): stri
 }
 
 function cmdPrune(paths: StagerActionPaths): void {
-  const promotionsRecovered = recoverInterruptedPromotions(paths);
-  const rootsRemoved = dropExpiredPromoteRoots(paths);
+  const expiredRoots = dropExpiredPromoteRoots(paths);
   const { removed, stuck } = pruneJobs({
     addon: "stager",
     jobsDir: paths.jobsDir,
     retentionDays: JOB_RETENTION_DAYS,
     stuckMessage: "the clone job stopped without recording a result",
     warnStuck: true,
-    keep: (dir) => jobGet(dir, "kind") === "promote" && jobGet(dir, "swap") === "moved",
+    keep: (dir) => jobGet(dir, "kind") === "promote" && (jobGet(dir, "swap") === "moved" || retiredRoot(dir) !== null || promoteLeftovers(basename(dir), dir).length > 0),
   });
+  // After pruneJobs, which marks a killed promote failed.
+  const promotionsRecovered = recoverInterruptedPromotions(paths);
+  const rootsRemoved = expiredRoots + dropPromoteLeftovers(paths);
 
   const vhostsRecovered = recoverCarriedVhosts(paths);
   try {
@@ -2924,7 +3336,19 @@ async function dispatch(
   switch (action.verb) {
     case "sites": cmdSites(paths); return;
     case "jobs": cmdJobs(paths, redactSecrets()); return;
-    case "prune": cmdPrune(paths); return;
+    case "mail": cmdMail(paths); return;
+    case "set-mail":
+      await setCopyMail(mailPaths(paths), finishedClones(paths), action.domain, action.hold === "yes");
+      cmdMail(paths);
+      return;
+    case "prune":
+      try {
+        await syncCopyMail(mailPaths(paths), finishedClones(paths));
+      } catch (error) {
+        warnLine(`the mail of staging copies could not be checked: ${errorMessage(error)}`);
+      }
+      cmdPrune(paths);
+      return;
     case "describe": cmdDescribe(paths, action.domain); return;
     case "clone": cmdClone(action, paths, releaseLock, instaticWrite); return;
     case "promote": cmdPromote(action, paths, releaseLock, instaticWrite); return;
@@ -2955,7 +3379,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
     try {
       if (action.verb === "clone" || action.verb === "promote") {
         lock = await acquireFileLock(
-          join(paths.lockDir, `stager-${action.target}.lock`),
+          stagerLock(paths, action.target),
           30,
           `another operation is already running for ${action.target}`,
         );
@@ -2964,7 +3388,7 @@ export async function runStagerAction(argv: string[], options?: StagerActionOpti
         if (target) {
           const normalized = validateDomain(target, paths.panelIdentityFile, "target");
           lock = await acquireFileLock(
-            join(paths.lockDir, `stager-${normalized}.lock`),
+            stagerLock(paths, normalized),
             30,
             `another operation is already running for ${normalized}`,
           );

@@ -2,6 +2,7 @@ import type { ActionNeeded, ActionNeededCheck } from "../../lib/addon-definition
 import { connectionPermissions, type StoredAccess } from "../../lib/cloudflare/access";
 import { readCloudflareStore } from "../../lib/cloudflare/store";
 import { DEFAULT_EDGE_DEFAULTS } from "../../lib/cloudflare/edge";
+import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
 import { readState } from "../../lib/root-state";
 import { emptyPolicy, parsePolicy, type Policy } from "./model";
@@ -24,21 +25,24 @@ function redirectsState(stateDir = addonStateDir("redirects"), rootUid = 0, clou
 }
 
 /**
- * One item per Cloudflare connection whose token lacks a permission Redirects
- * requires (`DNS: Edit` or `Single Redirect: Edit`), when Redirects actually
- * has an auto-mode redirect under that connection's zones or Cloudflare already
- * refused one of those permissions.
+ * Whether Redirects works in Cloudflare through this connection: a redirect that
+ * goes through Cloudflare has its domain in one of the connection's zones, or
+ * Cloudflare already refused the connection redirect rules, which only
+ * Redirects asks for. With no such redirect it needs nothing of any connection.
  */
+export function redirectsUse(policy: Pick<Policy, "redirects">, report: { zoneNames?: string[]; refused?: string[] } | undefined): boolean {
+  const viaCloudflare = policy.redirects.filter((redirect) => redirect.mode !== "local");
+  if (!viaCloudflare.length || !report) return false;
+  return viaCloudflare.some(({ source }) => (report.zoneNames ?? []).some((zone) => source === zone || source.endsWith(`.${zone}`)))
+    || (report.refused ?? []).includes(PERMISSIONS.redirects.label);
+}
+
+/** One item per Cloudflare connection Redirects uses whose token lacks a permission it requires (`DNS: Edit` or `Single Redirect: Edit`). */
 export function permissionActions(state: RedirectsSetupState): ActionNeeded[] {
-  const autoRedirects = state.policy.redirects.filter((redirect) => redirect.mode !== "local");
   return state.connections.flatMap((connection) => {
     const report = state.reports.find((entry) => entry.id === connection.id);
-    if (!report?.active || !state.tokens.has(connection.id)) return [];
-    const zoneNames = report.zoneNames ?? [];
-    const relevant = autoRedirects.some((redirect) =>
-      zoneNames.some((zone) => redirect.source === zone || redirect.source.endsWith(`.${zone}`)))
-      || (report.refused ?? []).some((label) => label === "Single Redirect: Edit" || label === "DNS: Edit");
-    if (!relevant) return [];
+    if (!(report?.active || report?.token?.readable) || !state.tokens.has(connection.id)) return [];
+    if (!redirectsUse(state.policy, report)) return [];
     const { missing } = connectionPermissions(report, DEFAULT_EDGE_DEFAULTS, { includeDns: false, requireRedirects: true });
     if (!missing.length) return [];
     return [{

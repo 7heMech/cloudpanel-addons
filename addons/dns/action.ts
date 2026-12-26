@@ -29,31 +29,33 @@ import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "..
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
-  DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
+  createsZones, DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
+import { dmarcSection, isMisplacedDmarc } from "./dmarc";
 import { MailcowApi } from "./mailcow";
 import {
   composeProfiles, connectionId, hostname, isMailcowLinked, legacyProfileZones, parseAccountRef, parseMailcow, parsePolicy, parsePowerDnsConnection, parseProfile,
-  parseSecrets, profileEffect, profileId, providerId, secretText, ipAddress, EMPTY_MAILCOW, MAX_CONNECTIONS,
+  parseSecrets, profileEffect, profileId, providerId, secretText, ipAddress, EMPTY_MAILCOW, MAX_CONNECTIONS, withDmarcFields,
   MAX_DOMAINS, MAX_PROFILES, type HttpRole, type MailcowSettings, type Policy, type PowerDnsConnection, type Profile, type ProfileRole, type Secrets,
 } from "./model";
 import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
 import { PROVIDER_LABELS, type DnsRecord, type ProviderKind } from "./provider";
 import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./presets";
+import { decisionKey, parseDecisions, type Decisions, type SiteFit } from "./takeover";
 import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
-import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, retryCertificates, type Issue, type SslRequest } from "./ssl";
+import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
 import { accessView, type AccessView } from "../../lib/cloudflare/access";
 import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
   readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
-  withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
+  tokenScopePicks, withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
 } from "../../lib/cloudflare/store";
-import { tokenTemplate, tokenTemplates, type PermissionName, type TokenTemplate, type TokenTemplates } from "../../lib/cloudflare/tokens";
+import { tokenTemplates, type PermissionName, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
@@ -142,6 +144,12 @@ const DEFAULT_DNS_PATHS: DnsPaths = {
 // What the page is sent
 // ---------------------------------------------------------------------------
 
+/** An automatic certificate request that was counted and is about to run. */
+interface SslAttempt {
+  siteId: number;
+  alternativeNames: string[];
+}
+
 /** A manual Let's Encrypt retry between its checks and the certificate request. */
 interface SslRetry {
   site: PanelSite;
@@ -161,6 +169,8 @@ export interface SiteView {
   ssl: string | null;
   /** True when this domain's Mail role uses Mailcow while Mailcow is not connected. */
   mailcowMissing?: true;
+  /** For a site with no role that nobody left so on purpose: how it compares with the profiles. */
+  fit?: SiteFit;
   /** The redirect in Redirects whose source or hosts include this domain. */
   redirectedBy?: { source: string; target: string };
 }
@@ -184,7 +194,8 @@ export type DnsConnectionView = Omit<ConnectionReport, "token" | "refused" | "zo
 export interface DnsState {
   automatic: boolean;
   createIn: Policy["createIn"];
-  profiles: (Profile & { sites: number })[];
+  /** `dmarc` is the row the editor shows as fields, for a Mail profile that has one. */
+  profiles: (Profile & { sites: number; dmarc: ReturnType<typeof dmarcSection> })[];
   defaultHttpProfileId: string | null;
   defaultMailProfileId: string | null;
   sites: SiteView[];
@@ -199,16 +210,17 @@ export interface DnsState {
   orphans: { domain: string; zone: string; records: number }[];
   checkedAt: string | null;
   waitUntil: number;
-  token: TokenTemplate;
-  tokens?: TokenTemplates;
+  tokens: TokenTemplates;
+  tokenScopes: TokenScopePicks;
   firewallEnabled?: boolean;
-  redirectsEnabled?: boolean;
   presets: Preset[];
   /** Newest first. */
   log: LogLine[];
   /** CloudPanel's custom domain, even when DNS does not manage a panel hostname yet. */
   customDomain: { name: string; issued: boolean } | null;
   panelHost: PanelHostView | null;
+  /** The sites DNS took over that still have the roles it gave them, until undone or dismissed. */
+  taken: { at: string; sites: number } | null;
 }
 
 export interface PanelHostView {
@@ -333,6 +345,8 @@ interface Status {
   connectionIds?: string[];
   /** Zones recently created by DNS, keyed by `connectionId:zoneId`, so provision() after sync-sites knows the zone is new and its nameservers. */
   createdZones?: Record<string, CreatedZoneRecord>;
+  /** How the sites with no role compared with the profiles when last read. */
+  fits?: Record<string, SiteFit>;
 }
 
 interface Pending {
@@ -448,6 +462,15 @@ class Files extends JsonStateDir<Pending, LogLine> {
     this.write("status", { ...status, connections });
   }
 
+  /** Null until first written. */
+  decisions(): Decisions | null {
+    const raw = this.read<unknown>("takeover", () => null);
+    return parseDecisions(raw);
+  }
+  /** Whether DNS ever saved a policy or a check, with a provider connected now or not. */
+  usedBefore(): boolean { return ["policy", "status"].some((name) => this.read<unknown>(name, () => null) !== null); }
+  saveDecisions(decisions: Decisions): void { this.write("takeover", decisions); }
+
   managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
   saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
   ssl(): Record<string, SslRequest> { return this.read("ssl", () => ({})); }
@@ -473,7 +496,6 @@ const ENDS_WILDCARD = "That would end the wildcard DNS record another site here 
 class Action {
   readonly files: Files;
   readonly cfPaths: CloudflareStorePaths;
-  readonly now: number;
   private cachedSites: PanelSite[] | null = null;
   private cachedRedirects: RedirectDomain[] | null = null;
   private cachedEdge: { panel: PanelSite[]; hidden: Set<string> } | null = null;
@@ -486,7 +508,11 @@ class Action {
   constructor(readonly paths: DnsPaths, readonly options: DnsActionOptions) {
     this.cfPaths = cloudflarePathsOf(paths);
     this.files = new Files(paths, this.cfPaths);
-    this.now = options.now?.() ?? Date.now();
+  }
+
+  /** Asked anew each time: a wait for the lock or for a certificate takes minutes. */
+  private get now(): number {
+    return this.options.now?.() ?? Date.now();
   }
 
   /** CloudPanel's sites as the panel lists them, stand-ins included. */
@@ -511,6 +537,7 @@ class Action {
   edgeStandIns(fresh = false): Set<string> {
     const panel = this.panelSites(fresh);
     if (!fresh && this.cachedEdge?.panel === panel) return this.cachedEdge.hidden;
+    if (fresh) this.cachedRedirects = null;
     const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid);
     const edge = readEdgeSources({ statusFile: this.paths.redirectsStatusFile, rootUid: this.paths.rootUid });
     const sources = marks ? null : new Set(this.redirects().map((redirect) => redirect.source));
@@ -571,15 +598,17 @@ class Action {
     return custom?.name === policy.panelHost && custom.issued;
   }
 
-  run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean }): DnsRun {
+  run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean; review?: boolean }): DnsRun {
     const status = this.files.status();
     const run = new DnsRun({
       policy, secrets, sites: this.sites(), addresses: this.addresses(), fetch: this.options.fetch,
       backoff: status.backoff,
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
+      review: overrides?.review,
+      managed: this.files.managed(),
       panelDomain: this.customDomain()?.name,
-      tokens: Object.fromEntries(status.connections.filter((report) => report?.active).map((report) => [report.id, report.token])),
+      tokens: Object.fromEntries(status.connections.filter((report) => report?.token).map((report) => [report.id, report.token])),
     });
     this.runs.push(run);
     return run;
@@ -621,6 +650,224 @@ class Action {
     try { before = this.files.policy(); } catch { /* nothing to compare with */ }
     this.files.savePolicy(next);
     this.cleanupManagedForPolicy(next, before);
+    this.noteCleared(next, before);
+    this.forgetFits(next, before);
+  }
+
+  // -------------------------------------------------------------------------
+  // Sites with no role
+  // -------------------------------------------------------------------------
+
+  private decisions(): Decisions {
+    return this.files.decisions() ?? { connected: false, sites: {}, unmanaged: [], offered: [], taken: null };
+  }
+
+  /**
+   * Brings what was decided in line with the panel's sites. Runs before anything
+   * else can save a policy: before this version nothing told a site set to None
+   * from one nobody looked at, so where DNS was used every site is only offered
+   * a profile.
+   */
+  syncDecisions(): void {
+    const panel = this.panelSites();
+    const saved = this.files.decisions();
+    const used = saved !== null || this.files.usedBefore();
+    // An empty read is a panel database being restored, not every site deleted.
+    if (used && !panel.length) return;
+    const policy = this.files.policy();
+    const { connections, powerdns } = policy;
+    const decisions = saved ?? { ...this.decisions(), connected: used, offered: used ? panel.map((site) => site.domain) : [] };
+    const connected = decisions.connected || connections.length + (powerdns?.length ?? 0) > 0;
+    const sites = Object.fromEntries(panel.map((site) => [site.domain, site.id]));
+    // Nothing decided about a deleted site holds for a new one with its name.
+    const same = (domain: string) => domain in sites && (!saved || saved.sites[domain] === sites[domain]);
+    // One read may lack a site for a moment, so what was decided on it is remembered with its ID.
+    const kept = (domain: string) => !(domain in sites) || same(domain);
+    const unmanaged = decisions.unmanaged.filter(kept);
+    // Once a provider was connected, a site that comes back is offered anyway.
+    const offered = decisions.offered.filter(connected ? same : kept);
+    // Until a provider is connected, every site there is one to compare on connecting, unless its name or ID was decided on.
+    const decided = new Set([...decisions.unmanaged, ...decisions.offered].flatMap((domain) => [domain, decisions.sites[domain]]));
+    const later = Object.keys(sites).filter((domain) => !same(domain) && (connected || decided.has(domain) || decided.has(sites[domain])));
+    const taken = takenStill(decisions.taken, policy, kept);
+    const known = [...unmanaged, ...offered, ...Object.keys(taken?.sites ?? {})].map((domain) => [domain, decisions.sites[domain]]);
+    const next: Decisions = { connected, sites: { ...Object.fromEntries(known), ...sites }, unmanaged, offered: [...offered, ...later], taken };
+    if (JSON.stringify(next) !== JSON.stringify(saved)) this.files.saveDecisions(next);
+  }
+
+  /** A site whose last role is cleared was cleared on purpose, however that was done; one given a role is decided. */
+  private noteCleared(next: Policy, before?: Policy): void {
+    const sites = new Set(this.panelSites().map((site) => site.domain));
+    const cleared = before ? Object.keys(before.assignments).filter((domain) => sites.has(domain) && hasRole(before, domain) && !hasRole(next, domain)) : [];
+    this.leaveUnmanaged(cleared, next);
+  }
+
+  /** A comparison with a profile that changed says nothing any more; the next check makes a new one. */
+  private forgetFits(next: Policy, before?: Policy): void {
+    const status = this.files.status();
+    const effect = (policy: Policy | undefined, id: string) => { const profile = policy?.profiles.find((candidate) => candidate.id === id); return profile && profileEffect(profile); };
+    const stale = Object.entries(status.fits ?? {}).filter(([, fit]) => [fit.http, fit.mail].some((id) => id !== null && effect(before, id) !== effect(next, id)));
+    if (!stale.length) return;
+    const fits = { ...status.fits };
+    for (const [domain] of stale) delete fits[domain];
+    this.files.saveStatus({ ...status, fits });
+  }
+
+  /**
+   * Adds `domains` to the sites left with no role on purpose. Those with a role
+   * count as offered: an older release may clear it without saying so here. One
+   * whose role changed is no longer among those taken over, so Undo leaves it.
+   */
+  leaveUnmanaged(domains: string[], policy = this.files.policy()): void {
+    const decisions = this.decisions();
+    const managed = this.panelSites().map((site) => site.domain).filter((domain) => hasRole(policy, domain));
+    const unmanaged = [...new Set([...decisions.unmanaged, ...domains])].filter((domain) => !hasRole(policy, domain));
+    const next: Decisions = { ...decisions, unmanaged, offered: [...new Set([...decisions.offered, ...managed])], taken: takenStill(decisions.taken, policy) };
+    if (JSON.stringify(next) !== JSON.stringify(decisions)) this.files.saveDecisions(next);
+  }
+
+  /** The sites with no role that may be offered one: not those left so on purpose, nor any at the panel's own names. */
+  private undecided(policy: Policy): string[] {
+    const { unmanaged } = this.decisions();
+    const servesPanel = this.panelNameTest(policy);
+    return this.sites().map((site) => site.domain)
+      .filter((domain) => !hasRole(policy, domain) && !unmanaged.includes(domain) && !servesPanel(domain));
+  }
+
+  /** How each of `domains` compares with the profiles, from zones `run` has read; a site that could not be read is left out. */
+  private fits(run: DnsRun, domains: string[]): Record<string, SiteFit> {
+    const marks = readStandInMarks(this.paths.standInsFile, this.paths.rootUid) ?? {};
+    const fits: Record<string, SiteFit> = {};
+    for (const domain of domains) {
+      // A redirect's stand-in takes an HTTP role only; mail for it is added in DNS by hand.
+      const fit = run.fit(domain, !isStandInSite(marks[domain], this.site(domain), this.now));
+      if (fit) fits[domain] = fit;
+    }
+    return fits;
+  }
+
+  /**
+   * Compares the sites with no role with the profiles, and gives a site the
+   * roles its records already have the first time its zone is read, once a full
+   * plan shows they change nothing. `policy` is the one `run` plans with.
+   * Nothing is written at a provider. Answers the sites taken over.
+   */
+  private async takeOver(run: DnsRun, policy: Policy, undecided: string[]): Promise<string[]> {
+    const status = this.files.status();
+    const decisions = this.decisions();
+    const read = this.fits(run, undecided);
+    const matching = Object.keys(read).filter((domain) => read[domain]!.state === "match");
+    for (const domain of matching) policy.assignments[domain] = { http: read[domain]!.http, mail: read[domain]!.mail };
+    if (matching.length) await run.load(matching);
+    const plans = matching.length ? new Map(run.planAll(matching, true).map((plan) => [plan.domain, plan])) : new Map<string, SitePlan>();
+    const taken: string[] = [];
+    for (const domain of matching) {
+      const plan = plans.get(domain)!;
+      const settled = !plan.problems.length && !plan.changes.length;
+      if (settled && !decisions.offered.includes(domain)) { taken.push(domain); continue; }
+      delete policy.assignments[domain];
+      const fit = read[domain]!;
+      if (plan.problems.length) read[domain] = { ...fit, state: "none", http: null, mail: null, title: "" };
+      else if (plan.changes.length) read[domain] = { ...fit, state: "near", mailcowOnly: true, changes: plan.changes, title: fit.title.replace("every record matches", "but Mailcow is not set up for it") };
+    }
+    const fits = Object.fromEntries(undecided.flatMap((domain) => {
+      const fit = read[domain] ?? status.fits?.[domain];
+      return fit && !taken.includes(domain) ? [[domain, fit]] : [];
+    }));
+    this.files.saveStatus({ ...status, fits });
+    if (taken.length) this.savePolicy(policy);
+    const seen = Object.keys(read).filter((domain) => read[domain]!.read && !taken.includes(domain));
+    const latest = this.decisions();
+    const next: Decisions = {
+      ...latest,
+      offered: [...new Set([...latest.offered, ...seen])],
+      taken: taken.length ? {
+        at: new Date(this.now).toISOString(),
+        sites: { ...latest.taken?.sites, ...Object.fromEntries(taken.map((domain) => [domain, { ...policy.assignments[domain]! }])) },
+      } : latest.taken,
+    };
+    if (JSON.stringify(next) !== JSON.stringify(latest)) this.files.saveDecisions(next);
+    return taken;
+  }
+
+  /** The sites taken over that still have the roles they were given. */
+  private stillTaken(policy: Policy, taken: Decisions["taken"]): string[] {
+    const sites = new Set(this.sites().map((site) => site.domain));
+    return Object.keys(takenStill(taken, policy)?.sites ?? {}).filter((domain) => sites.has(domain));
+  }
+
+  undoTakeover(): DnsReply {
+    const { taken } = this.decisions();
+    if (!taken) failAction("There is nothing left to undo");
+    const policy = this.files.policy();
+    const domains = this.stillTaken(policy, taken);
+    const next = structuredClone(policy);
+    for (const domain of domains) delete next.assignments[domain];
+    next.held = next.held.filter((domain) => !domains.includes(domain));
+    this.savePolicy(next);
+    this.files.savePending(null);
+    this.dismissTakeover();
+    return this.reply({ notice: `${domains.length} site${domains.length === 1 ? " is" : "s are"} not managed again. Their records stay as they are.` });
+  }
+
+  dismissTakeover(): void {
+    this.files.saveDecisions({ ...this.decisions(), taken: null });
+  }
+
+  /**
+   * Saves what sites that differ alike have as profiles of their own, and gives
+   * them those once a fresh read shows nothing would change. `key` is the
+   * `decisionKey` of what the administrator was shown.
+   */
+  async keepAsPublished(domains: string[], key: unknown): Promise<DnsReply> {
+    const policy = this.files.policy();
+    const stale = "These sites changed since the last check. Choose Check now, then decide again";
+    const undecided = new Set(this.undecided(policy));
+    if (!domains.length || domains.some((domain) => !undecided.has(domain))) failAction(stale);
+    const run = this.run(policy);
+    await run.discover();
+    await run.loadZones(domains);
+    const fits = this.fits(run, domains);
+    const first = fits[domains[0]!];
+    if (!first || first.state !== "near" || domains.some((domain) => !fits[domain] || decisionKey(fits[domain]!, domain) !== key)) failAction(stale);
+
+    const next = structuredClone(policy);
+    const made: string[] = [];
+    const roleAs = (id: string | null): string | null => {
+      const profile = policy.profiles.find((candidate) => candidate.id === id);
+      const own = profile && run.asPublished(domains[0]!, profile);
+      if (!own) return null;
+      if (!own.difference) return id;
+      const same = next.profiles.find((candidate) => profileEffect(candidate) === profileEffect(own.profile));
+      if (same) return same.id;
+      if (next.profiles.length >= MAX_PROFILES) failAction(`At most ${MAX_PROFILES} profiles can be created; delete an unused profile first`);
+      const taken = new Set(next.profiles.map((candidate) => candidate.id));
+      const names = new Set(next.profiles.map((candidate) => candidate.name));
+      const label = `${profile.name}, ${own.difference}`;
+      let name = label.slice(0, 40).trimEnd();
+      for (let n = 2; names.has(name); n++) name = `${label.slice(0, 36).trimEnd()} ${n}`;
+      const base = nameSlug(name, "the profile name", 36);
+      let newId = base;
+      for (let n = 2; taken.has(newId); n++) newId = `${base}-${n}`;
+      const saved = parseProfile({ ...own.profile, id: newId, name });
+      this.checkProfile(saved, profile);
+      next.profiles.push(saved);
+      made.push(name);
+      return newId;
+    };
+    const roles = { http: roleAs(first.http), mail: roleAs(first.mail) };
+    for (const domain of domains) next.assignments[domain] = { ...roles };
+
+    const check = this.run(next);
+    await check.discover();
+    await check.load(domains);
+    const plans = check.planAll(domains, true).filter((plan) => domains.includes(plan.domain));
+    const off = plans.find((plan) => plan.problems.length || plan.changes.length);
+    if (off) failAction(off.problems.length ? `${off.domain}: ${off.problems[0]}` : `${off.domain}'s records cannot be kept as a profile; use a profile for it, or leave it unmanaged`);
+    this.savePolicy(next);
+    this.files.savePending(null);
+    await this.record(check, check.planAll(domains, true), domains);
+    return this.reply({ notice: `${domains.length === 1 ? domains[0] : `${domains.length} sites`} kept as published${made.length ? `, with the new profile ${made.join(" and ")}` : ""}.` });
   }
 
   private cleanupManagedForPolicy(next: Policy, before?: Policy): void {
@@ -660,20 +907,16 @@ class Action {
   }
 
   /**
-   * A run that did not read a live token afresh, or could not reach
-   * Cloudflare to, keeps the last read; a token that is no longer active keeps
-   * none. A run over some sites adds its refusals to the ones the last full
+   * What a run could not read keeps the last read. A run over some sites adds its refusals to the ones the last full
    * check found, which only another full check clears: a call that succeeded
    * on one zone says nothing of the zones that refused it.
    */
   private withEarlier(run: DnsRun, earlier: ConnectionReport[], domains: string[] | "all"): ConnectionReport[] {
     return run.reports().map((report) => {
       const before = earlier.find((entry) => entry.id === report.id);
-      const { token: fresh, refused: seen, allowed: _allowed, ...rest } = report;
-      const stale = !fresh || (!fresh.readable && fresh.transient);
-      const token = !report.active ? undefined : stale && before?.token ? before.token : fresh;
+      const { refused: seen, allowed: _allowed, ...rest } = withLastRead(report, before);
       const refused = [...new Set([...domains === "all" ? [] : before?.refused ?? [], ...seen ?? []])];
-      return { ...rest, ...(token ? { token } : {}), ...(refused.length ? { refused } : {}) };
+      return { ...rest, ...(refused.length ? { refused } : {}) };
     });
   }
 
@@ -682,9 +925,13 @@ class Action {
     const status = this.files.status();
     const current = new Set(run.entries.map((site) => site.domain));
     const plansByDomain = domains === "all" ? {} : Object.fromEntries(Object.entries(status.plans).filter(([domain]) => current.has(domain)));
+    const unasked = new Set(run.reports().filter((report) => report.transient).map((report) => report.id));
     for (const plan of plans) {
       if (domains !== "all" && !domains.includes(plan.domain)) continue;
-      if (plan.httpProfileId || plan.mailProfileId) plansByDomain[plan.domain] = plan;
+      if (plan.httpProfileId || plan.mailProfileId) {
+        const last = plan.zone || plan.zoneChoices.length ? null : status.plans[plan.domain]?.zone;
+        plansByDomain[plan.domain] = last?.connectionId && unasked.has(last.connectionId) ? { ...plan, zone: last } : plan;
+      }
       else delete plansByDomain[plan.domain];
     }
     const panelHost = run.entries.find((entry) => entry.panel)?.domain;
@@ -723,7 +970,7 @@ class Action {
     });
     const managed = this.files.managed();
     const checked = plans.filter((plan) => domains === "all" || domains.includes(plan.domain));
-    const tracked = run.managed(checked);
+    const tracked = run.managed(checked, managed);
     for (const plan of checked) {
       if (tracked[plan.domain]) managed[plan.domain] = tracked[plan.domain]!;
       // A settled enforcing entry handed off to a wildcard has no explicit records left to track.
@@ -757,6 +1004,9 @@ class Action {
       connectionId: connection.id, accountId: account.id, label: `${account.name || account.id} (${connection.label})`,
     })));
     const managed = this.files.managed();
+    const decisions = this.decisions();
+    const fits = status.fits ?? {};
+    const stillTaken = this.stillTaken(policy, decisions.taken).length;
     const mailcowLinked = isMailcowLinked(policy.mailcow, secrets);
     const mailcowAffected = mailcowLinked ? [] : this.mailcowSites(policy).sort();
     const mailcowAffectedSet = new Set(mailcowAffected);
@@ -773,6 +1023,7 @@ class Action {
       const plan = status.plans[domain];
       const request = ssl[domain];
       const redirect = redirectedBy.get(domain);
+      const fit = siteId !== null && !httpProfileId && !mailProfileId && !decisions.unmanaged.includes(domain) ? fits[domain] : undefined;
       return {
         domain, type,
         httpRole: httpProfileId ? "site" : "dns-only",
@@ -781,6 +1032,7 @@ class Action {
         plan: plan && plan.httpProfileId === httpProfileId && plan.mailProfileId === mailProfileId ? plan : null,
         ssl: httpProfileId && siteId !== null && request && request.siteId === siteId ? request.state : null,
         ...(mailcowAffectedSet.has(domain) ? { mailcowMissing: true as const } : {}),
+        ...(fit ? { fit } : {}),
         ...(redirect ? { redirectedBy: redirect } : {}),
       };
     };
@@ -797,6 +1049,7 @@ class Action {
       createIn: policy.createIn,
       profiles: policy.profiles.map((profile) => ({
         ...profile,
+        dmarc: profile.role === "mail" ? dmarcSection(profile.records) : null,
         sites: Object.entries(policy.assignments).filter(([domain, assigned]) =>
           domains.has(domain) && (profile.role === "http" ? assigned.http : assigned.mail) === profile.id).length,
       })),
@@ -812,7 +1065,7 @@ class Action {
           return {
             ...base,
             hasToken: Boolean(secrets.cloudflare[connection.id]),
-            access: stored?.active ? accessView(stored, edgeNeeds, { includeDns: true, includeEdge: false, requirePanelGate: false }) : null,
+            access: stored?.active ? accessView(stored, edgeNeeds, { requireZoneCreation: createsZones(policy, status.plans, connection.id) }) : null,
           };
         }),
         ...(policy.powerdns ?? []).map((connection): DnsConnectionView => {
@@ -836,14 +1089,14 @@ class Action {
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
-      token: tokenTemplate(edgeNeeds, { dns: true }),
-      tokens: tokenTemplates(edgeNeeds),
+      tokens: tokenTemplates(),
+      tokenScopes: tokenScopePicks("dns", { rootUid: this.paths.rootUid }),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
-      redirectsEnabled: existsSync(addonConfigFile("redirects")),
       presets: presetsFor(mailcowLinked),
       log: this.files.log().slice(0, PAGE_LOG),
       customDomain: this.customDomain() ?? null,
       panelHost: this.panelHostView(policy, status.plans, sites, dnsOnly),
+      taken: decisions.taken && stillTaken ? { at: decisions.taken.at, sites: stillTaken } : null,
     };
   }
 
@@ -917,18 +1170,24 @@ class Action {
     if (!chosen.length && domains !== "all") return;
     await run.discover(domains === "all");
     await run.load(chosen);
+    if (domains === "all") {
+      const undecided = this.undecided(policy);
+      await run.loadZones(undecided);
+      await this.takeOver(run, policy, undecided);
+    }
     await this.record(run, run.planAll(domains === "all" ? undefined : chosen, true), domains === "all" ? "all" : chosen);
   }
 
   /** Every site: read, write what Automatic writes, and record the result. */
-  async check(retrySsl: boolean): Promise<void> {
+  async check(): Promise<SitePlan[]> {
     const before = this.files.policy();
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
     const run = this.run(policy);
     await run.discover(true);
     const planned = run.plannedDomains();
-    await run.load(planned);
+    const undecided = this.undecided(policy);
+    await Promise.all([run.load(planned), run.loadZones(undecided)]);
     this.hold(run, policy, this.joined(before, policy).map((site) => site.domain));
     const released = run.releaseHeld();
     if (released.length) {
@@ -936,9 +1195,10 @@ class Action {
       this.savePolicy(policy);
     }
     await run.enforce(planned);
+    await this.takeOver(run, policy, undecided);
     const plans = run.planAll(undefined, true);
     await this.record(run, plans, "all");
-    if (retrySsl) await this.retrySsl(plans);
+    return plans;
   }
 
   /**
@@ -951,6 +1211,7 @@ class Action {
     const panel = this.panelSites();
     // An empty read is a panel database being restored, not every site deleted.
     if (!panel.length) return policy;
+    this.syncDecisions();
     const sites = this.sites();
     const domains = new Set(sites.map((site) => site.domain));
     const hidden = this.edgeStandIns();
@@ -1046,17 +1307,17 @@ class Action {
     return entry;
   }
 
-  private async syncSitesRun(): Promise<{ joined: string[]; createdZones: Set<string> }> {
+  private async syncSitesRun(): Promise<{ joined: string[]; createdZones: Set<string>; plans: SitePlan[] }> {
     const before = this.files.policy();
     const known = new Set(before.knownSiteIds);
     const added = this.sites().filter((site) => !known.has(site.id) || before.domains.includes(site.domain));
     const current = new Set([...this.domainsOf(before), ...this.edgeStandIns()]);
     const removed = Object.keys(before.assignments).some((domain) => !current.has(domain));
-    if (!added.length && !removed) return { joined: [], createdZones: new Set() };
+    if (!added.length && !removed) return { joined: [], createdZones: new Set(), plans: [] };
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
     const joined = this.joined(before, policy);
-    if (!joined.length) return { joined: [], createdZones: new Set() };
+    if (!joined.length) return { joined: [], createdZones: new Set(), plans: [] };
     const joinedDomains = joined.map((site) => site.domain);
     const domains = this.wildcardAffected(policy, policy, joinedDomains);
     const run = this.run(policy);
@@ -1064,8 +1325,9 @@ class Action {
     await run.load(domains);
     this.hold(run, policy, joinedDomains);
     await run.enforce(domains);
-    await this.record(run, run.planAll(domains, true), domains);
-    return { joined: joinedDomains, createdZones: new Set(run.newlyCreatedZones().keys()) };
+    const plans = run.planAll(domains, true);
+    await this.record(run, plans, domains);
+    return { joined: joinedDomains, createdZones: new Set(run.newlyCreatedZones().keys()), plans };
   }
 
   async syncSites(): Promise<string[]> {
@@ -1115,7 +1377,10 @@ class Action {
     }
     // A site owner's call reaches the DNS provider only for a site made in the last
     // few minutes, the moment it is for; for any other the last check answers.
-    let plan: SitePlan | undefined;
+    // A new site was brought in line just above; one that is not ready yet is tried once more.
+    let missingZone: string | null = null;
+    let plan = synced.joined.includes(domain) ? synced.plans.find((candidate) => candidate.domain === domain) : undefined;
+    const settled = readiness(plan).ready;
     const createdInCall = new Set(synced.createdZones);
     const checkedLive = !(asUser && site && this.now - site.createdAt > NEW_SITE_WINDOW);
     if (!checkedLive) {
@@ -1125,21 +1390,25 @@ class Action {
         const requests = this.files.ssl();
         if (site && requestSsl(requests, site, this.now)) this.files.saveSsl(requests);
       }
-      const domains = this.wildcardAffected(policy, policy, [domain]);
-      const run = this.run(policy);
-      await run.discover();
-      await run.load(domains);
-      await run.enforce(domains);
-      for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
-      const plans = run.planAll(domains, true);
-      await this.record(run, plans, domains);
-      plan = plans.find((candidate) => candidate.domain === domain);
+      if (!settled) {
+        const domains = this.wildcardAffected(policy, policy, [domain]);
+        const run = this.run(policy);
+        await run.discover();
+        await run.load(domains);
+        await run.enforce(domains, { createZones: !asUser });
+        for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
+        const plans = run.planAll(domains, true);
+        await this.record(run, plans, domains);
+        plan = plans.find((candidate) => candidate.domain === domain);
+        if (asUser) missingZone = run.missingZone(domain);
+      }
     }
     const ready = readiness(plan);
     // A plan's problems can name other customers' sites and quote provider
     // or Mailcow errors, which are an administrator's to read. The rest, such
     // as the nameservers a pending zone needs, are the site owner's to act on.
     if (asUser && plan?.problems.length) ready.reason = "an administrator can see why on the DNS page";
+    else if (missingZone) ready.reason = zoneIsMissing(missingZone);
     const zone = plan?.zone ?? null;
     const provider = zone?.provider;
     let zoneCreated = false;
@@ -1312,7 +1581,7 @@ class Action {
       ...(current !== undefined ? { current } : {}),
     });
     if (diff) {
-      for (const matched of diff.matched) {
+      for (const matched of [...diff.matched, ...diff.kept]) {
         if (ownRecordName(matched.name)) records.push(toRow(matched, "ok"));
       }
       for (const op of diff.ops) {
@@ -1456,7 +1725,8 @@ class Action {
    * Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings
    * and other sites untouched. When its new records would end the wildcard that
    * gives another site its address, an administrator's sync gives that site one
-   * of its own, and a delegated one is refused.
+   * of its own, and a delegated one is refused. A missing zone is a whole-zone
+   * change, so only an administrator's sync creates it.
    */
   async siteSync(domain: string, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
     const site = this.site(domain);
@@ -1472,6 +1742,8 @@ class Action {
       const run = this.run(policy);
       await run.discover(false);
       await run.load([domain]);
+      const missingZone = delegated ? run.missingZone(domain) : null;
+      if (missingZone) failAction(zoneIsMissing(missingZone));
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
@@ -1481,6 +1753,7 @@ class Action {
       if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       const beforeLog = run.log.length;
       await run.enforce([domain], allowRecordName ? {
+        createZones: false,
         allowRecordName,
         onSkippedRecord: () => { skippedOutside++; },
       } : undefined);
@@ -1547,14 +1820,14 @@ class Action {
 
   /** Last half of a manual retry, under the DNS lock again: records the outcome and leaves any automatic schedule as it was. */
   finishSslRetry(domain: string, retry: SslRetry, issued: boolean, delegated: boolean): { detail: SiteDnsDetail; notice: string } {
-    const refreshedSite = this.sites(true).find((candidate) => candidate.domain === domain) ?? retry.site;
+    const refreshedSite = this.sites(true).find((candidate) => candidate.id === retry.site.id) ?? retry.site;
     const installed = issued && !refreshedSite.selfSigned;
     const requests = this.files.ssl();
     const current = requests[domain]?.siteId === retry.site.id ? requests[domain] : undefined;
     if (current) {
       requests[domain] = installed
         ? { ...current, done: true, state: "Certificate installed" }
-        : { ...current, manualAttemptAt: this.now, state: "Manual retry did not install a certificate" };
+        : { ...current, state: "Manual retry did not install a certificate" };
       this.files.saveSsl(requests);
     }
     if (!installed) {
@@ -1565,7 +1838,7 @@ class Action {
   }
 
   /** Requests the certificate for a prepared retry; runs outside the DNS lock, since CloudPanel's CLI may take minutes. */
-  issueSslRetry(domain: string, retry: SslRetry): Promise<boolean> {
+  issueSslRetry(domain: string, retry: Pick<SslRetry, "alternativeNames">): Promise<boolean> {
     const issue = this.options.issue ?? clpctlIssue(this.paths.clpctl);
     return issue(domain, retry.alternativeNames);
   }
@@ -1720,14 +1993,35 @@ class Action {
     });
   }
 
-  async retrySsl(plans: SitePlan[]): Promise<void> {
+  /** Sites whose certificate the scheduled check should request now. */
+  dueSsl(plans: SitePlan[]): string[] {
     const requests = this.files.ssl();
-    if (!Object.keys(requests).length) return;
-    await retryCertificates(
-      requests, plans, () => this.sites(true), this.options.issue ?? clpctlIssue(this.paths.clpctl), this.now,
-      () => this.files.saveSsl(requests),
-      (domain) => tryAcquireFileLockSync(sslLockPath(this.paths.lockFile, domain)),
-    );
+    if (!Object.keys(requests).length) return [];
+    const due = dueRequests(requests, plans, this.sites(true), this.now);
+    this.files.saveSsl(requests);
+    return due;
+  }
+
+  /** Records an attempt for `domain`, or answers null when a change since the check means it is not due any more. */
+  beginSslAttempt(domain: string): SslAttempt | null {
+    // Earlier certificates may have taken minutes, so neither the plans nor the time of the check still hold.
+    const { now } = this;
+    const policy = this.files.policy();
+    const plan = this.files.status().plans[domain];
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (!request || !policy.automatic || !plan?.httpProfileId || plan.httpProfileId !== policy.assignments[domain]?.http) return null;
+    if (!dueRequests({ [domain]: request }, [plan], this.sites(true), now).length) return null;
+    beginAttempt(request, now);
+    this.files.saveSsl(requests);
+    return { siteId: request.siteId, alternativeNames: plan.certificateNames.filter((name) => name !== domain) };
+  }
+
+  endSslAttempt(domain: string, attempt: SslAttempt, issued: boolean): void {
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (request?.siteId !== attempt.siteId) return;
+    endAttempt(request, issued && this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned === false);
     this.files.saveSsl(requests);
   }
 
@@ -1848,9 +2142,9 @@ class Action {
   }
 
   /** Saves `next`, and a new Mailcow key with it, straight away, or answers with the review it needs first. */
-  async change(next: Policy, notice: string, refresh: string[] | "all" = [], mailcowKey?: string): Promise<DnsReply> {
+  async change(next: Policy, notice: string, refresh: string[] | "all" = [], mailcowKey?: string, waiting: string[] = []): Promise<DnsReply> {
     const before = this.files.policy();
-    const domains = this.affected(before, next);
+    const domains = [...new Set([...this.affected(before, next), ...waiting])];
     if (!domains.length) {
       this.savePolicy(next);
       if (mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(mailcowKey));
@@ -1859,6 +2153,12 @@ class Action {
       return this.reply({ notice });
     }
     return this.review(before, next, domains, undefined, mailcowKey);
+  }
+
+  /** Those of `domains` with changes that wait for a review of their own. */
+  waitingForReview(policy: Policy, domains: string[]): string[] {
+    const { plans } = this.files.status();
+    return policy.automatic ? domains.filter((domain) => policy.assignments[domain] && plans[domain]?.changes.some((change) => change.waits)) : [];
   }
 
   private async tryRefresh(domains: string[] | "all"): Promise<void> {
@@ -1870,7 +2170,7 @@ class Action {
   }
 
   private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string): Promise<DnsReply> {
-    const run = this.run(next, this.secretsWith(mailcowKey));
+    const run = this.run(next, this.secretsWith(mailcowKey), { review: true });
     await run.discover();
     await run.load(domains);
     const plans = run.planAll(domains).filter((plan) => domains.includes(plan.domain));
@@ -1881,6 +2181,7 @@ class Action {
     });
     const changes = plans.reduce((count, plan) => count + plan.changes.filter((change) => change.action !== "note").length, 0);
     const turningOn = !before.automatic;
+    const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.reply({
       notice,
       review: {
@@ -1890,11 +2191,12 @@ class Action {
           ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
           : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
             ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
-            : ", and kept from then on"}. Records at names a profile does not write are left alone.`,
-        sites: plans,
+            : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
+            ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
+        sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
         blocked,
         confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
-        danger: plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
+        danger: warned.length > 0 || plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
       },
     });
   }
@@ -1967,7 +2269,7 @@ class Action {
     if (pending.removal) return this.confirmRemoval(pending);
     const next = parsePolicy(pending.policy);
     const panelOnly = pending.panelOnly === true;
-    const run = this.run(next, this.secretsWith(pending.mailcowKey), panelOnly ? { panelProxied: false, panelOnly: true } : undefined);
+    const run = this.run(next, this.secretsWith(pending.mailcowKey), panelOnly ? { panelProxied: false, panelOnly: true } : { review: true });
     await run.discover();
     const plans = panelOnly
       ? await this.planPanelHost(run, current, next, pending.domains[0]!)
@@ -1979,7 +2281,8 @@ class Action {
     this.savePolicy(next);
     if (pending.mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(pending.mailcowKey));
     this.files.savePending(null);
-    this.cause = panelOnly ? "Panel hostname" : "Confirmed review";
+    this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
+    run.confirm(plans);
     await run.enforce(pending.domains);
     const afterPlans = run.planAll(pending.domains, true);
     await this.record(run, afterPlans, pending.domains);
@@ -2091,14 +2394,23 @@ class Action {
   // Settings
   // -------------------------------------------------------------------------
 
-  /** Checks rows the way a real site would use them, at an apex and in a subdomain. */
-  checkProfile(profile: Profile): void {
+  /**
+   * Checks rows the way a real site would use them, at an apex and in a
+   * subdomain. A DMARC row that never works is refused, but one `before` already
+   * has does not keep the rest from being saved.
+   */
+  checkProfile(profile: Profile, before: Profile | null = null): void {
+    const misplaced = profile.records.findIndex((row) => isMisplacedDmarc(row) && !before?.records.some((had) => had.name === row.name && isMisplacedDmarc(had)));
+    if (misplaced >= 0) failAction(`Record ${misplaced + 1} is DMARC at ${profile.records[misplaced]!.name}, where no mail server looks for it; name it _dmarc.{domain}`);
     for (const domain of ["example.com", "shop.example.com"]) {
-      const rendered = renderProfile(profile, {
+      const render = (rows: Profile) => renderProfile(rows, {
         domain, zone: "example.com", ipv4: "192.0.2.10", ipv6: "2001:db8::10", mailcowHost: "mail.example.net",
         mailcowSelector: "dkim", mailcowDkim: "v=DKIM1;k=rsa;p=TUlJQklq",
       });
-      if (rendered.problems.length) failAction(rendered.problems[0]!.replace(/example\.com/g, "the site's domain"));
+      const rendered = render(profile);
+      const had = before ? render(before).doubleDmarcAt : [];
+      const problem = rendered.problems[0] ?? rendered.doubleDmarcAt.filter((name) => !had.includes(name)).map((name) => `${name}: only one DMARC row may write to a name`)[0];
+      if (problem) failAction(problem.replace(/example\.com/g, "the site's domain"));
     }
   }
 
@@ -2137,6 +2449,7 @@ class Action {
     if (isPowerDns) return this.savePowerDnsConnection(body);
     const saved = await saveCloudflareConnection(body, { paths: this.cfPaths, fetch: this.options.fetch });
     this.noticeConnections();
+    this.syncDecisions();
     await this.tryRefresh("all");
     return this.reply({ notice: saved.notice });
   }
@@ -2215,6 +2528,7 @@ class Action {
       backoff: { ...latestStatus.backoff, powerdns: Math.max(latestStatus.backoff.powerdns ?? 0, backoff.until) },
     });
 
+    this.syncDecisions();
     await this.tryRefresh("all");
     return this.reply({ notice: `${connection.label} reaches ${checked.zones.length} zone${checked.zones.length === 1 ? "" : "s"}.` });
   }
@@ -2354,6 +2668,22 @@ function profileById(policy: Policy, id: unknown, role?: ProfileRole): Profile {
   return profile;
 }
 
+/** The sites DNS took over without those whose roles changed since, or that `keep` drops. */
+function takenStill(taken: Decisions["taken"], policy: Policy, keep: (domain: string) => boolean = () => true): Decisions["taken"] {
+  const left = Object.entries(taken?.sites ?? {}).filter(([domain, gave]) => {
+    const has = policy.assignments[domain];
+    return has && has.http === gave.http && has.mail === gave.mail && keep(domain);
+  });
+  return taken && left.length ? { at: taken.at, sites: Object.fromEntries(left) } : null;
+}
+
+const zoneIsMissing = (zone: string): string => `The DNS zone ${zone} does not exist yet; ask an administrator to add it`;
+
+function hasRole(policy: Policy, domain: string): boolean {
+  const assigned = policy.assignments[domain];
+  return Boolean(assigned?.http || assigned?.mail);
+}
+
 function domainsUsing(policy: Policy, profile: Profile): string[] {
   return Object.entries(policy.assignments)
     .filter(([, assigned]) => profile.role === "http" ? assigned.http === profile.id : assigned.mail === profile.id)
@@ -2397,8 +2727,10 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     for (let n = 2; !existing && taken.has(id); n++) id = `${nameSlug(String(body.name), "the profile name", 36)}-${n}`;
     if (!existing && policy.profiles.length >= MAX_PROFILES) failAction(`At most ${MAX_PROFILES} profiles can be created; delete an unused profile first`);
     const role = existing?.role ?? body.role;
-    const profile = parseProfile({ ...body, id, ...(role !== undefined ? { role } : {}) });
-    action.checkProfile(profile);
+    if (body.dmarcFields != null && role !== "mail") failAction("only a Mail profile has DMARC settings");
+    const records = body.dmarcFields == null ? body.records : withDmarcFields(body.records, body.dmarcFields);
+    const profile = parseProfile({ ...body, records, id, ...(role !== undefined ? { role } : {}) });
+    action.checkProfile(profile, existing);
     if (existing) next.profiles = next.profiles.map((candidate) => candidate.id === id ? profile : candidate);
     else next.profiles.push(profile);
     return action.change(next, existing ? `Saved ${profile.name}.` : `Created ${profile.name}.`, domainsUsing(next, profile));
@@ -2457,7 +2789,12 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const summary = hasHttp && hasMail
       ? (!httpId && !mailId ? "not managed" : `HTTP ${httpName}, Mail ${mailName}`)
       : hasHttp ? `HTTP ${httpName}` : `Mail ${mailName}`;
-    return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains);
+    const reply = await action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains, undefined, action.waitingForReview(next, domains));
+    // None chosen for a site that had none is a decision too.
+    const none = sites.filter((domain) => !next.assignments[domain]);
+    if (!none.length) return reply;
+    action.leaveUnmanaged(none);
+    return { ...reply, ...action.state() };
   }
   if (verb === "set-default") {
     const { hasHttp, hasMail, httpId, mailId } = resolveRoleSelection(policy, body);
@@ -2588,13 +2925,15 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
     return action.siteDetail(provision!.domain, Boolean(delegatedUser), provision!.cached);
   }
   if (verb === "site-retry-ssl") return retrySiteSsl(action, paths, provision!);
+  if (verb === "reconcile") return reconcile(action, paths);
   // Every certificate CloudPanel writes wakes this, renewals included, so nothing waits for the lock unless there is work.
   if (verb === "sync-panel-host" && (!existsSync(paths.configFile) || !action.panelHostDue())) return { line: null };
 
   // Long enough for a check of the whole fleet; a page action waits less and says so.
-  const wait = verb === "reconcile" || verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
+  const wait = verb === "sync-sites" || verb === "sync-panel-host" || verb === "provision" ? 240 : 30;
   return underDnsLock(action, paths, wait, async () => {
-    if ((verb === "reconcile" || verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
+    if ((verb === "sync-sites" || verb === "sync-panel-host") && !existsSync(paths.configFile)) return { checked: 0, joined: [], line: null };
+    action.syncDecisions();
     action.noticeConnections();
     return perform(action, verb, body, provision);
   });
@@ -2630,6 +2969,37 @@ export function sslLockPath(lockFile: string, domain: string): string {
 }
 
 /**
+ * The scheduled check, then the certificates it found due. As in a manual
+ * retry, CloudPanel's CLI runs with only the site's own lock held.
+ */
+async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
+  const { checked, due } = await underDnsLock(action, paths, 240, async () => {
+    if (!existsSync(paths.configFile)) return { checked: 0, due: [] };
+    action.syncDecisions();
+    action.noticeConnections();
+    const plans = await action.check();
+    return { checked: action.sites().length, due: action.dueSsl(plans) };
+  });
+  for (const domain of due) {
+    const lock = tryAcquireFileLockSync(sslLockPath(paths.lockFile, domain));
+    if (!lock) continue;
+    try {
+      const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain) : null));
+      if (!attempt) continue;
+      let issued = false;
+      try { issued = await action.issueSslRetry(domain, attempt); }
+      catch (error) { log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`); }
+      await underDnsLock(action, paths, 240, async () => action.endSslAttempt(domain, attempt, issued));
+    } catch (error) {
+      log.warn(`DNS automatic SSL for ${domain} could not be recorded: ${errorMessage(error)}`);
+    } finally {
+      lock.release();
+    }
+  }
+  return { checked };
+}
+
+/**
  * A manual Let's Encrypt retry. CloudPanel's CLI may take minutes, so the DNS
  * lock is held only to check and record the attempt and then to record its
  * outcome; a lock of the site's own keeps manual and automatic retries of one
@@ -2652,17 +3022,20 @@ async function retrySiteSsl(action: Action, paths: DnsPaths, provision: SiteVerb
   });
 }
 
+/** Current sites named in a request, each once. */
+function siteList(action: Action, value: unknown): string[] {
+  if (!Array.isArray(value) || !value.length) failAction("Select at least one site");
+  return [...new Set(value.map((domain) => action.site(hostname(domain, "a site")).domain))];
+}
+
 async function perform(
   action: Action, verb: DnsVerb, body: Record<string, unknown>, provision: SiteVerbArguments | null,
 ): Promise<unknown> {
   switch (verb) {
     case "check":
       action.cause = "Check now";
-      await action.check(false);
+      await action.check();
       return action.reply({ notice: "Checked every site." });
-    case "reconcile":
-      await action.check(true);
-      return { checked: action.sites().length };
     case "sync-sites":
       action.cause = "New site";
       return { joined: await action.syncSites() };
@@ -2681,6 +3054,16 @@ async function perform(
     case "site-txt-delete":
       action.cause = provision!.asUser ? `delegated:${provision!.asUser}` : "Verification TXT";
       return action.siteTxtDelete(provision!.domain, body, Boolean(provision!.asUser));
+    case "undo-takeover":
+      return action.undoTakeover();
+    case "dismiss-takeover":
+      action.dismissTakeover();
+      return action.reply();
+    case "leave-unmanaged":
+      action.leaveUnmanaged(siteList(action, body.domains));
+      return action.reply({ notice: "Left as they are. Choose a role in a site's row to have DNS manage it." });
+    case "keep-published":
+      return action.keepAsPublished(siteList(action, body.domains), body.key);
     case "confirm":
       return action.confirm(body.token);
     case "save-connection":

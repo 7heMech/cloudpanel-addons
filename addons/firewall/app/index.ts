@@ -3,7 +3,7 @@ import type { ActionResult } from "../../../lib/gateway-client";
 import { lockState } from "../../../lib/root-locks";
 import { FIREWALL_PROTOCOLS, ruleKey, type FirewallProtocol, type FirewallStatus } from "../protocols";
 import { firewallService } from "./service";
-import { cloudflareSitesCard, dashboardView, layout, panelGateCard } from "./views";
+import { cloudflareSitesCard, dashboardView, layout, panelGateCard, providerReply } from "./views";
 import { PANEL_LEVELS, seenFromRequest, type PanelLevel } from "../panel-access";
 
 /** What CloudPanel's Firewall pages read: whether to show a protocol, each rule's, and the rules Panel access holds closed. */
@@ -50,6 +50,13 @@ export async function handle(
     const result = await firewallService.panelGate(seenFromRequest(req));
     const view = result.ok && result.data ? result.data : { error: result.error ?? "Panel access could not be read" };
     return jsonResponse({ ok: true, html: panelGateCard(view) });
+  }
+
+  if (req.method === "GET" && (path === "/api/hetzner" || path === "/api/netcup")) {
+    const provider = path === "/api/hetzner" ? "hetzner" : "netcup";
+    const result = await firewallService[provider]();
+    const view = result.ok && result.data ? result.data : { state: "error" as const, connected: true, error: result.error ?? `${provider} could not be read` };
+    return jsonResponse({ ok: true, ...providerReply(provider, view) });
   }
 
   if (req.method !== "POST") return jsonResponse({ ok: false, error: "not found" }, 404);

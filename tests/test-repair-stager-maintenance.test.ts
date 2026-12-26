@@ -297,15 +297,28 @@ test.serial("repair runs addon maintenance after the anchors and Nginx, and --an
       ...realAction,
       runStagerAction: async (argv) => { globalThis.__order.push(argv.join(" ")); return 0; },
     }));
+    const realHooks = await import("./cli/addon-hooks.ts");
+    mock.module("./cli/addon-hooks.ts", () => ({
+      ...realHooks,
+      runNewSiteWork: async () => { globalThis.__order.push("new-site hooks"); },
+      tendDisabledStager: async (installed) => { globalThis.__order.push("held mail, " + installed.length + " enabled"); },
+    }));
     const { cmdRepair } = await import("./cli/repair.ts");
     await cmdRepair([]);
     const full = globalThis.__order.splice(0);
     await cmdRepair(["--anchors-only"]);
-    process.stdout.write(JSON.stringify({ full, anchorsOnly: globalThis.__order }));
+    const anchorsOnly = globalThis.__order.splice(0);
+    // There is no panel database here, so the hooks run.
+    const { runSyncSites } = await import("./cli/new-sites.ts");
+    await runSyncSites([]);
+    process.stdout.write(JSON.stringify({ full, anchorsOnly, newSites: globalThis.__order }));
   `;
   const result = spawnSync(process.execPath, ["-e", script], { cwd: repo, encoding: "utf8" });
   expect(result.status, result.stderr).toBe(0);
-  const output = JSON.parse(result.stdout.trim().split("\n").pop() ?? "") as { full: string[]; anchorsOnly: string[] };
+  const output = JSON.parse(result.stdout.trim().split("\n").pop() ?? "") as { full: string[]; anchorsOnly: string[]; newSites: string[] };
+  // Stager's held copies are looked after here too, for when it is disabled.
+  expect(output.full.at(-1)).toMatch(/^held mail, [1-9]/);
+  expect(output.newSites).toEqual(["held mail, 0 enabled", "new-site hooks"]);
   expect(output.full.indexOf("prune")).toBeGreaterThan(output.full.lastIndexOf("anchors"));
   expect(output.full.indexOf("prune")).toBeGreaterThan(output.full.lastIndexOf("nginx"));
   expect(output.full.filter((step) => step === "prune")).toHaveLength(1);

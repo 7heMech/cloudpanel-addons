@@ -1,17 +1,22 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, planZoneEdge, type EdgeDefaults,
 } from "../lib/cloudflare/edge";
-import { cloudflareConnectionViews, removeCloudflareConnection, saveCloudflareConnection, type CloudflareStorePaths } from "../lib/cloudflare/store";
 import {
-  checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
+  checkCloudflareConnections, cloudflareConnectionViews, readCloudflareStatus, removeCloudflareConnection, saveCloudflareConnection,
+  type CloudflareStorePaths,
+} from "../lib/cloudflare/store";
+import { connections, findZone } from "../addons/firewall/panel-cloudflare";
+import {
+  MAX_ZONES_PER_CHECK, checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgeActionNeeded, edgePageView,
   edgeSetupCheck, readEdgeConfig, reconcileCloudflareEdge, reviewCloudflareEdgeZone, saveCloudflareEdge,
-  type EdgeOptions,
+  type EdgeOptions, type EdgeZoneStatus,
 } from "../addons/firewall/edge";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
+import { esc } from "../lib/app-http";
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
 import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, hexId, policy } from "./fixtures/dns-api";
@@ -301,6 +306,803 @@ describe("Cloudflare edge planner (lib/cloudflare/edge.ts)", () => {
 });
 
 describe("Firewall approve-once Cloudflare edge defaults", () => {
+  test("a check reads no more zones than Cloudflare's limit allows, new and longest unread ones first", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: MAX_ZONES_PER_CHECK + 10 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
+    await env.connect();
+    const approve = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, env.options);
+    await confirmCloudflareEdge(approve.review!.token, env.options);
+    /** The zones whose settings a check read. */
+    const readBy = async (check: () => Promise<unknown>) => {
+      env.advance(15 * 60_000);
+      const from = env.cf.calls.length;
+      await check();
+      return new Set(env.cf.calls.slice(from).flatMap(({ path }) => /\/zones\/([^/]+)\/settings\/ssl/.exec(path)?.[1] ?? []));
+    };
+    const first = await readBy(() => reconcileCloudflareEdge(env.options));
+    expect(first.size).toBe(MAX_ZONES_PER_CHECK);
+    const missed = zones.filter((zone) => !first.has(zone.id));
+    env.cf.settings.set(`${missed[0]!.id}:ssl`, "strict");
+
+    const added = env.cf.zone("new.example", env.agency);
+    // A new site reads only the zone it brought, and once.
+    expect(await readBy(() => reconcileCloudflareEdge(env.options, true))).toEqual(new Set([added.id]));
+    expect((await readBy(() => reconcileCloudflareEdge(env.options, true))).size).toBe(0);
+
+    const second = await readBy(() => reconcileCloudflareEdge(env.options));
+    expect(second.size).toBe(MAX_ZONES_PER_CHECK);
+    expect(missed.every((zone) => second.has(zone.id))).toBe(true);
+    const view = edgePageView(env.options);
+    expect(view.zones).toHaveLength(zones.length + 1);
+    expect(view.zones.find((zone) => zone.zoneName === missed[0]!.name)!.status).toBe("needs_review");
+    // What waits for a decision still does when it is not read again.
+    env.advance(15 * 60_000);
+    expect((await checkCloudflareEdge(env.options)).notice).toContain("11 of 161 zones left for the next check");
+    expect(edgePageView(env.options).zones.filter((zone) => zone.status === "needs_review")).toHaveLength(1);
+  });
+
+  test("approving more zones than Cloudflare's limit allows at once reads some, and the checks after it do the rest", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: 320 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
+    const [last, strict] = [zones.at(-1)!, zones.at(-2)!];
+    await env.connect();
+    // Cloudflare's own limit, refilled every five minutes.
+    const window = () => { env.cf.limit = { after: 1200, retryAfter: "300" }; };
+    const four = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const, skipFirewallIps: ["203.0.113.7"] };
+    window();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: four }, env.options);
+    expect(review!.zones).toHaveLength(75);
+    expect(review!.text).toContain("allows 75 of your 320 zones in one review. The other 245 are read over about 30 minutes after you confirm");
+    env.cf.settings.set(`${strict.id}:ssl`, "strict");
+    // Zones added since do not change what was reviewed.
+    env.cf.zone("aaa.example", env.agency);
+    const { notice } = await confirmCloudflareEdge(review!.token, { ...env.options, env: { CLP_ADDONS_STEP_UP: "1" } });
+    expect(notice).toContain("Applied changes to 75 zones");
+    expect(notice).toContain("The other 246 zones are read over about 30 minutes.");
+    expect(notice).not.toContain("errors");
+    expect(edgePageView(env.options)).toMatchObject({ approved: true, unread: 246, waitUntil: 0 });
+
+    for (let check = 0; check < 2; check++) {
+      env.advance(15 * 60_000);
+      window();
+      await reconcileCloudflareEdge(env.options);
+    }
+    const view = edgePageView(env.options);
+    expect(view.unread).toBe(0);
+    expect(view.zones).toHaveLength(321);
+    expect(env.cf.settings.get(`${last.id}:always_use_https`)).toBe("on");
+    // What would lower a zone the review did not show still waits.
+    expect(view.zones.filter((zone) => zone.status !== "synced").map((zone) => [zone.zoneName, zone.status])).toEqual([[strict.name, "needs_review"]]);
+    expect(env.cf.settings.get(`${strict.id}:ssl`)).toBe("strict");
+  });
+
+  test("a review of zones in different states is confirmed once", async () => {
+    const env = makeEnv();
+    const [, second] = ["a.example", "b.example"].map((name) => env.cf.zone(name, env.agency));
+    await env.connect();
+    const full = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const };
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: full }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    env.cf.settings.set(`${second!.id}:ssl`, "strict");
+    env.advance(15 * 60_000);
+    await checkCloudflareEdge(env.options);
+    expect(edgePageView(env.options).zones.map((zone) => zone.status)).toEqual(["synced", "needs_review"]);
+
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...full, webmailFullSsl: true } }, env.options);
+    expect(review!.zones.map((zone) => zone.zoneName)).toEqual(["b.example", "a.example"]);
+    const reply = await confirmCloudflareEdge(review!.token, { ...env.options, env: { CLP_ADDONS_STEP_UP: "1" } });
+    expect("review" in reply).toBe(false);
+  });
+
+  test("a review whose zones are all gone approves nothing", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 100; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const four = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: four }, env.options);
+    const read = new Set(review!.zones.map((zone) => zone.zoneName));
+    env.cf.zones = env.cf.zones.filter((zone) => !read.has(zone.name));
+    expect(env.cf.zones).toHaveLength(25);
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("review again");
+    expect(edgePageView(env.options).approved).toBe(false);
+  });
+
+  test("zones that keep failing do not keep the others waiting when the limit cuts a check short", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: 40 }, (_, i) => env.cf.zone(`site${String(i).padStart(2, "0")}.example`, env.agency));
+    await env.connect();
+    const broken = new Set(zones.slice(0, 30).map((zone) => zone.id));
+    const failing: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => {
+        const reply = await env.cf.fetch(address, init);
+        const id = /\/zones\/([^/?]+)\//.exec(String(address))?.[1];
+        return id && broken.has(id) ? new Response("{}", { status: 503, headers: reply.headers }) : reply;
+      },
+    };
+    await checkCloudflareEdge(failing);
+    const firstRead = edgePageView(env.options).zones.find((zone) => zone.zoneName === "site39.example")!.checkedAt;
+    // Room for about ten zones in each check.
+    for (let check = 0; check < 6; check++) {
+      env.advance(15 * 60_000);
+      env.cf.quota = { left: 330, of: 1200 };
+      await checkCloudflareEdge(failing);
+    }
+    const healthy = edgePageView(env.options).zones.filter((zone) => zone.zoneName >= "site30.example");
+    expect(healthy).toHaveLength(10);
+    expect(healthy.filter((zone) => zone.checkedAt === firstRead)).toEqual([]);
+  });
+
+  test("new defaults do not leave a zone that was not read as in sync", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 100; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const first = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    await confirmCloudflareEdge(first.review!.token, env.options);
+    env.advance(15 * 60_000);
+    await reconcileCloudflareEdge(env.options);
+    expect(edgePageView(env.options).zones.every((zone) => zone.status === "synced")).toBe(true);
+
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] } }, env.options);
+    expect(review!.zones).toHaveLength(75);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const states = () => edgePageView(env.options).zones.map((zone) => zone.status);
+    expect(states().filter((state) => state === "synced")).toHaveLength(75);
+    env.advance(15 * 60_000);
+    await reconcileCloudflareEdge(env.options);
+    expect(states().every((state) => state === "synced")).toBe(true);
+  });
+
+  test("a connection that returns between review and confirm does not change what is confirmed", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true } }, env.options);
+    for (let i = 0; i < 320; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    env.cf.limit = { after: 1200, retryAfter: "300" };
+    const reply = await confirmCloudflareEdge(review!.token, env.options);
+    expect("notice" in reply && reply.notice).toContain("The other 320 zones are read over about 45 minutes.");
+    expect(env.cf.limit.after).toBeGreaterThan(1100);
+  });
+
+  test("zone reads that hang stop a check in time and keep what was read", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 100; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const start = Date.now();
+    let clock = start;
+    setSystemTime(start);
+    try {
+      const slow: EdgeOptions = {
+        ...env.options,
+        fetch: (address, init) => {
+          if (/\/zones\/[^/?]+\//.test(String(address))) setSystemTime(clock += 1000);
+          return env.cf.fetch(address, init);
+        },
+      };
+      expect((await checkCloudflareEdge(slow)).notice).toContain("of 100 zones left for the next check");
+      expect(clock - start).toBeLessThan(110_000);
+      const { zones, unread } = edgePageView(env.options);
+      expect(zones.length).toBeGreaterThan(20);
+      expect(zones.length + unread).toBe(100);
+      await expect(saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, slow)).resolves.toHaveProperty("review");
+    } finally { setSystemTime(); }
+  });
+
+  test("one zone can be reviewed and confirmed while the limit is nearly used up", async () => {
+    const env = makeEnv();
+    const zone = env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const full = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const };
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: full }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    env.cf.settings.set(`${zone.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    env.cf.quota = { left: 200, of: 1200 };
+    const reviewed = await reviewCloudflareEdgeZone(edgePageView(env.options).zones[0]!.zoneKey, env.options);
+    await confirmCloudflareEdge(reviewed.review!.token, { ...env.options, env: { CLP_ADDONS_STEP_UP: "1" } });
+    expect(env.cf.settings.get(`${zone.id}:ssl`)).toBe("full");
+  });
+
+  test("a wait that starts at a write keeps what is left to confirm, without an error", async () => {
+    const env = makeEnv();
+    const zones = ["a.example", "b.example", "c.example"].map((name) => env.cf.zone(name, env.agency));
+    await env.connect();
+    const full = { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" as const };
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: full }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    const stepUp = { CLP_ADDONS_STEP_UP: "1" };
+    /** Lets `writes` changes through before Cloudflare asks to wait. */
+    const stopAfter = (writes: number): EdgeOptions => ({
+      ...env.options,
+      env: stepUp,
+      fetch: (address, init) => {
+        if (init.method !== "GET" && writes-- <= 0) env.cf.limit ??= { after: 0, retryAfter: "240" };
+        return env.cf.fetch(address, init);
+      },
+    });
+    const statusFile = join(env.cfPaths.stateDir, "status.json");
+    const resume = () => {
+      env.cf.limit = null;
+      writeFileSync(statusFile, JSON.stringify({ ...JSON.parse(readFileSync(statusFile, "utf8")), backoffUntil: 0 }));
+      env.advance(15 * 60_000);
+    };
+    const states = () => edgePageView(env.options).zones.map((zone) => [zone.status, zone.error]);
+
+    // One zone: nothing written, so the same review is confirmed after the wait.
+    env.cf.settings.set(`${zones[0]!.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const key = edgePageView(env.options).zones[0]!.zoneKey;
+    const one = (await reviewCloudflareEdgeZone(key, env.options)).review!;
+    const refused = await confirmCloudflareEdge(one.token, stopAfter(0)).catch((error) => error);
+    expect(refused.message).toMatch(/asked this server to wait until \d\d:\d\d UTC\. Nothing was changed/);
+    expect(refused.data).toBeUndefined();
+    expect(states()[0]).toEqual(["needs_review", null]);
+    resume();
+    expect((await confirmCloudflareEdge(one.token, { ...env.options, env: stepUp })).notice).toBe("Applied 1 change to a.example.");
+    // A review that is over says so, which closes it.
+    expect((await confirmCloudflareEdge(one.token, env.options).catch((error) => error)).data).toEqual({ reviewEnded: true });
+
+    // One zone, written in part.
+    env.cf.settings.set(`${zones[0]!.id}:ssl`, "strict");
+    env.cf.settings.set(`${zones[0]!.id}:always_use_https`, "off");
+    await checkCloudflareEdge(env.options);
+    const part = (await reviewCloudflareEdgeZone(key, env.options)).review!;
+    expect((await confirmCloudflareEdge(part.token, stopAfter(1))).notice).toMatch(/^Applied 1 change to a\.example\. Cloudflare asked this server to wait until/);
+    expect(states()[0]![1]).toBeNull();
+    resume();
+
+    // A check: the safe change is left for the next one.
+    env.cf.settings.set(`${zones[0]!.id}:ssl`, "full");
+    env.cf.settings.set(`${zones[0]!.id}:always_use_https`, "on");
+    await checkCloudflareEdge(env.options);
+    env.cf.settings.set(`${zones[1]!.id}:always_use_https`, "off");
+    const checked = await checkCloudflareEdge(stopAfter(0));
+    expect(checked).toMatchObject({ applied: 0, errors: 0 });
+    expect(checked.notice).toContain("1 of 3 zones left for the next check");
+    expect(states()).toEqual([["synced", null], ["pending", null], ["synced", null]]);
+    resume();
+    await checkCloudflareEdge(env.options);
+    expect(states().every(([status]) => status === "synced")).toBe(true);
+
+    // Every zone: the one that met the wait and those after it need confirming again.
+    const flexible = { ...full, ssl: "flexible" as const };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: flexible }, env.options);
+    const { notice } = await confirmCloudflareEdge(review!.token, stopAfter(1));
+    expect(notice).toContain("Applied changes to 1 zone;");
+    expect(notice).toContain("2 zones need confirming again under Cloudflare zones");
+    expect(notice).not.toContain("errors");
+    expect(states()).toEqual([["synced", null], ["needs_review", null], ["needs_review", null]]);
+  });
+
+  test("a draft with other defaults leaves no zone as in sync", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    await saveCloudflareEdge({ pause: true }, env.options);
+    await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(edgePageView(env.options).zones[0]!.status).toBe("synced");
+    await saveCloudflareEdge({ defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true } }, env.options);
+    expect(edgePageView(env.options).zones[0]!.status).toBe("pending");
+  });
+
+  test("a connection near its limit keeps its zones waiting, not those of another", async () => {
+    const env = makeEnv();
+    const second = env.cf.account("Second");
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [second],
+      policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)],
+    });
+    // More than a check or a review takes, and before the others in every order.
+    for (let i = 0; i < MAX_ZONES_PER_CHECK + 10; i++) env.cf.zone(`a${String(i).padStart(3, "0")}.example`, env.agency);
+    for (let i = 0; i < 4; i++) env.cf.zone(`b${i}.example`, second);
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    const read: string[] = [];
+    const near: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => {
+        const first = new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`;
+        const zone = /\/zones\/([^/?]+)\//.exec(String(address))?.[1];
+        if (zone) read.push(env.cf.zones.find(({ id }) => id === zone)!.name);
+        const reply = await env.cf.fetch(address, init);
+        reply.headers.set("Ratelimit", `"default";r=${first ? 100 : 1100};t=60`);
+        reply.headers.set("Ratelimit-Policy", '"default";q=1200;w=300');
+        return reply;
+      },
+    };
+    expect((await checkCloudflareEdge(near)).notice).toContain("160 of 164 zones left for the next check");
+    expect([...new Set(read)].sort()).toEqual(["b0.example", "b1.example", "b2.example", "b3.example"]);
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, near);
+    expect(review!.zones.map((zone) => zone.zoneName)).toEqual(["b0.example", "b1.example", "b2.example", "b3.example"]);
+  });
+
+  test("a rule left by a run cut short is found after its default is turned off", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 200; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const skip = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: skip }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const config = join(env.dir, "firewall", "cloudflare-edge.json");
+    const status = join(env.dir, "firewall", "cloudflare-edge-status.json");
+    const before = [config, status].map((file) => readFileSync(file, "utf8"));
+    env.advance(15 * 60_000);
+    await reconcileCloudflareEdge(env.options);
+    const late = env.cf.zones.at(-1)!;
+    expect(env.cf.rulesets.get(`${late.id}:http_request_firewall_custom`)!.rules).toHaveLength(1);
+    for (const draftFirst of [false, true]) {
+      // The run wrote the rules but not what it had done.
+      [config, status].forEach((file, index) => writeFileSync(file, before[index]!));
+      if (draftFirst) {
+        await saveCloudflareEdge({ pause: true }, env.options);
+        await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+      }
+      const { review: cleared } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+      expect(cleared!.zones.map((zone) => zone.zoneName)).not.toContain(late.name);
+      await confirmCloudflareEdge(cleared!.token, { ...env.options, env: { CLP_ADDONS_STEP_UP: "1" } });
+      env.advance(15 * 60_000);
+      await reconcileCloudflareEdge(env.options);
+      expect(edgePageView(env.options).zones.find((zone) => zone.zoneName === late.name)).toMatchObject({
+        status: "needs_review", changes: [{ action: "delete" }],
+      });
+      // Removing it still waits for the operator.
+      expect(env.cf.rulesets.get(`${late.id}:http_request_firewall_custom`)!.rules).toHaveLength(1);
+    }
+  });
+
+  test("a rule is tracked before it is written, so no cut-short run loses it, also through a draft or a failed read", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const skip = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: skip }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const added = env.cf.zone("new.example", env.agency);
+    const files = ["cloudflare-edge.json", "cloudflare-edge-status.json"].map((name) => join(env.dir, "firewall", name));
+    const written = () => env.cf.rulesets.get(`${added.id}:http_request_firewall_custom`)?.rules.length ?? 0;
+    // What is on disk when the rule reaches Cloudflare is all a run cut short leaves.
+    let left: string[] = [];
+    await reconcileCloudflareEdge({
+      ...env.options,
+      fetch: async (address, init) => {
+        const reply = await env.cf.fetch(address, init);
+        if (!left.length && written()) left = files.map((file) => readFileSync(file, "utf8"));
+        return reply;
+      },
+    });
+    const stepUp = { CLP_ADDONS_STEP_UP: "1" };
+    const failing: EdgeOptions = {
+      ...env.options,
+      env: stepUp,
+      fetch: (address, init) => String(address).includes(`/zones/${added.id}/`) ? Promise.resolve(new Response("{}", { status: 503 })) : env.cf.fetch(address, init),
+    };
+    const paths: (() => Promise<unknown>)[] = [
+      // Turned off in a draft, then approved.
+      async () => {
+        await saveCloudflareEdge({ pause: true }, env.options);
+        await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+        const draft = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, failing);
+        await confirmCloudflareEdge(draft.review!.token, failing);
+      },
+      // Turned off while the zone cannot be read.
+      async () => {
+        const cleared = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, failing);
+        await confirmCloudflareEdge(cleared.review!.token, failing);
+      },
+    ];
+    // Also with nothing tracked for the zone, as a version that did not track first left it.
+    const untracked = left.map((text) => {
+      const { trackedManagedRules, ...rest } = JSON.parse(text);
+      return JSON.stringify(trackedManagedRules ? { ...rest, trackedManagedRules: {} } : rest);
+    });
+    expect(untracked).not.toEqual(left);
+    for (const [turnOff, saved] of paths.flatMap((path) => [[path, left], [path, untracked]] as const)) {
+      files.forEach((file, index) => writeFileSync(file, saved[index]!));
+      await turnOff();
+      env.advance(15 * 60_000);
+      await reconcileCloudflareEdge(env.options);
+      expect(edgePageView(env.options).zones.find((zone) => zone.zoneName === "new.example")).toMatchObject({
+        status: "needs_review", changes: [{ action: "delete" }],
+      });
+      expect(written()).toBe(1);
+    }
+  });
+
+  test("a rule DNS wrote is found when a draft turns it off before the first approval", async () => {
+    const env = makeEnv();
+    const zone = env.cf.zone("a.example", env.agency);
+    await env.connect();
+    env.cf.rulesets.set(`${zone.id}:http_request_firewall_custom`, {
+      id: hexId(),
+      rules: [{
+        id: hexId(), ref: "clp_dns_skip", action: "skip", enabled: true, expression: "ip.src in {203.0.113.7}", description: "Skip",
+        action_parameters: { phases: ["http_request_firewall_managed", "http_request_sbfm"] },
+      }],
+    } as never);
+    mkdirSync(join(env.dir, "firewall"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(env.dir, "firewall", "cloudflare-edge.json"), JSON.stringify({
+      ...readEdgeConfig(env.options), defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] }, migrationNote: "Moved from DNS",
+    }), { mode: 0o600 });
+    await saveCloudflareEdge({ defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(review!.zones[0]!.changes).toContainEqual(expect.objectContaining({ action: "delete", destructive: true }));
+  });
+
+  test("a rule turned off while a connection is down is found once it is back", async () => {
+    const env = makeEnv();
+    const second = env.cf.account("Second");
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [second],
+      policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)],
+    });
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] } }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const files = ["cloudflare-edge.json", "cloudflare-edge-status.json"].map((name) => join(env.dir, "firewall", name));
+    const before = files.map((file) => readFileSync(file, "utf8"));
+    env.cf.zone("late.example", second);
+    await reconcileCloudflareEdge(env.options);
+    files.forEach((file, index) => writeFileSync(file, before[index]!));
+    const down: EdgeOptions = {
+      ...env.options, env: { CLP_ADDONS_STEP_UP: "1" },
+      fetch: (address, init) => new Headers(init.headers).get("authorization") === `Bearer ${TOKEN_2}`
+        ? Promise.resolve(new Response("{}", { status: 503 })) : env.cf.fetch(address, init),
+    };
+    const { review: cleared } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, down);
+    await confirmCloudflareEdge(cleared!.token, down);
+    await reconcileCloudflareEdge(down);
+    await reconcileCloudflareEdge(env.options);
+    expect(edgePageView(env.options).zones.find((zone) => zone.zoneName === "late.example")!.changes).toContainEqual(expect.objectContaining({ action: "delete" }));
+    expect(JSON.parse(readFileSync(files[1]!, "utf8")).cleanupKeys).toEqual([]);
+  });
+
+  test("an automatic check of one new zone leaves a nearly used limit alone and counts the zone as unread", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const added = env.cf.zone("new.example", env.agency);
+    env.cf.quota = { left: 200, of: 1200 };
+    const from = env.cf.calls.length;
+    const before = edgePageView(env.options);
+    await reconcileCloudflareEdge(env.options, true);
+    expect(env.cf.calls.slice(from).filter(({ path }) => path.includes(`/zones/${added.id}/`))).toEqual([]);
+    expect(edgePageView(env.options)).toEqual({ ...before, unread: 1 });
+  });
+
+  test("a review kept through a wait can still be confirmed when its own time is over", async () => {
+    const env = makeEnv();
+    env.cf.zone("a.example", env.agency);
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    env.advance(12 * 60_000);
+    env.cf.limit = { after: 0, retryAfter: "300" };
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("try again after that");
+    env.cf.limit = null;
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    // Its own time passes during another wait.
+    env.advance(20 * 60_000);
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: Date.now() + 60_000 }));
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("try again after that");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    env.advance(14 * 60_000);
+    expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
+
+    // One that ended long before a wait is over.
+    const { review: old } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true } }, env.options);
+    env.advance(72 * 3_600_000);
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: Date.now() + 60_000 }));
+    await expect(confirmCloudflareEdge(old!.token, env.options)).rejects.toThrow("expired");
+  });
+
+  test("a review cut short by Cloudflare's wait says until when, and is confirmed after it", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 20; i++) env.cf.zone(`a${String(i).padStart(2, "0")}.example`, env.agency);
+    await env.connect();
+    env.cf.limit = { after: 40, retryAfter: "240" };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(review!.zones.length).toBeGreaterThan(0);
+    expect(review!.zones.length).toBeLessThan(20);
+    expect(review!.zones.every((zone) => zone.error === null)).toBe(true);
+    expect(review!.text).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC, so confirm after that\.$/);
+    env.cf.limit = null;
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    expect((await confirmCloudflareEdge(review!.token, env.options)).notice).toContain("approved");
+  });
+
+  test("zones skipped once their connection nears its limit during a check take no place of others", async () => {
+    const env = makeEnv();
+    const second = env.cf.account("Second");
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [second],
+      policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)],
+    });
+    for (let i = 0; i < MAX_ZONES_PER_CHECK + 10; i++) env.cf.zone(`a${String(i).padStart(3, "0")}.example`, env.agency);
+    for (let i = 0; i < 4; i++) env.cf.zone(`b${i}.example`, second);
+    await env.connect();
+    await env.connect(TOKEN_2, "Second");
+    let left = 340;
+    await checkCloudflareEdge({
+      ...env.options,
+      fetch: async (address, init) => {
+        const first = new Headers(init.headers).get("authorization") === `Bearer ${TOKEN}`;
+        const reply = await env.cf.fetch(address, init);
+        reply.headers.set("Ratelimit", `"default";r=${first ? --left : 1100};t=60`);
+        reply.headers.set("Ratelimit-Policy", '"default";q=1200;w=300');
+        return reply;
+      },
+    });
+    const names = edgePageView(env.options).zones.map((zone) => zone.zoneName);
+    expect(names.filter((name) => name.startsWith("a")).length).toBeGreaterThan(5);
+    expect(names.filter((name) => name.startsWith("b"))).toHaveLength(4);
+    expect(names.length).toBeLessThan(30);
+  });
+
+  test("the zones a turned-off rule may be left on are saved before the new defaults are", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 200; i++) env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency);
+    await env.connect();
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] } }, env.options);
+    await confirmCloudflareEdge(review!.token, env.options);
+    const { review: cleared } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    const config = join(env.dir, "firewall", "cloudflare-edge.json");
+    // The new defaults cannot be saved, so what is on disk is what came before them.
+    await expect(confirmCloudflareEdge(cleared!.token, {
+      ...env.options, env: { CLP_ADDONS_STEP_UP: "1" },
+      fetch: (address, init) => {
+        if (/\/zones\/[^/?]+\//.test(String(address)) && statSync(config).isFile()) { rmSync(config); mkdirSync(config); }
+        return env.cf.fetch(address, init);
+      },
+    })).rejects.toThrow();
+    const saved = JSON.parse(readFileSync(join(env.dir, "firewall", "cloudflare-edge-status.json"), "utf8"));
+    expect(env.cf.zones.filter((zone) => saved.trackedManagedRules[zone.id]?.includes("skip"))).toHaveLength(200);
+  });
+
+  test("a review that uses up the limit says until when to wait before confirming", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 10; i++) env.cf.zone(`a${i}.example`, env.agency);
+    await env.connect();
+    env.cf.quota = { left: 325, of: 1200 };
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    expect(review!.text).toMatch(/Cloudflare's API limit is nearly used up until \d\d:\d\d UTC, so confirm after that\.$/);
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow("try again after that");
+    // So does the review that replaces it when Cloudflare changed meanwhile.
+    env.cf.settings.set(`${env.cf.zones[0]!.id}:ssl`, "strict");
+    env.cf.quota = { left: 325, of: 1200 };
+    const { review: updated } = await confirmCloudflareEdge(review!.token, env.options);
+    expect(updated!.text).toContain("so confirm after that.");
+    env.cf.quota = { left: 1100, of: 1200 };
+    expect((await confirmCloudflareEdge(updated!.token, env.options)).notice).toContain("approved");
+  });
+
+  test("a wait or a nearly used limit leaves zones as they were, says until when, and reads few at once", async () => {
+    const env = makeEnv();
+    for (let i = 0; i < 40; i++) env.cf.zone(`site${String(i).padStart(2, "0")}.example`, env.agency);
+    await env.connect();
+    let running = 0;
+    let most = 0;
+    const slow: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => {
+        most = Math.max(most, ++running);
+        await Bun.sleep(1);
+        try { return await env.cf.fetch(address, init); } finally { running--; }
+      },
+    };
+    await checkCloudflareEdge(slow);
+    // Five zones, each two settings and one ruleset.
+    expect(most).toBe(15);
+    const before = edgePageView(env.options);
+    expect(before.zones).toHaveLength(40);
+
+    // A quarter of the limit stays for DNS and other servers.
+    env.advance(60_000);
+    env.cf.quota = { left: 340, of: 1200 };
+    expect((await checkCloudflareEdge(env.options)).notice).toContain("of 40 zones left for the next check");
+    expect(env.cf.quota.left).toBeGreaterThan(280);
+    expect(edgePageView(env.options).zones.map((zone) => zone.status)).toEqual(before.zones.map((zone) => zone.status));
+    const near = edgePageView(env.options);
+    expect((await checkCloudflareEdge(env.options)).notice).toMatch(/^Cloudflare's API limit is nearly used up until \d\d:\d\d UTC/);
+    await expect(saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options)).rejects.toThrow("Nothing was changed; try again after that");
+    expect(edgePageView(env.options)).toEqual(near);
+
+    // A review confirmed while Cloudflare asks to wait can be confirmed after it.
+    env.cf.quota = null;
+    const { review } = await saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options);
+    env.cf.limit = { after: 30, retryAfter: "240" };
+    await expect(confirmCloudflareEdge(review!.token, env.options)).rejects.toThrow(/Cloudflare asked this server to wait until \d\d:\d\d UTC\. Nothing was changed/);
+    const calls = env.cf.calls.length;
+    expect((await checkCloudflareEdge(env.options)).notice).toContain("Checks resume after that");
+    await expect(saveCloudflareEdge({ approve: true, defaults: DEFAULT_EDGE_DEFAULTS }, env.options)).rejects.toThrow("asked this server to wait");
+    expect(env.cf.calls.length).toBe(calls);
+    const waiting = edgePageView(env.options);
+    expect(waiting.waitUntil).toBeGreaterThan(Date.now());
+    expect(waiting.zones).toEqual(near.zones);
+
+    env.cf.limit = null;
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    // Writes Cloudflare stops wait for the next check without turning into errors.
+    env.cf.limit = { after: 170, retryAfter: "240" };
+    const { notice } = await confirmCloudflareEdge(review!.token, env.options);
+    expect(notice).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC; \d+ zones are left for the next check/);
+    env.cf.limit = null;
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    env.advance(15 * 60_000);
+    await reconcileCloudflareEdge(env.options);
+    expect(edgePageView(env.options).zones.every((zone) => zone.status === "synced")).toBe(true);
+  });
+
+  test("zones that wait or fail take their turn like others, and a refused permission stays while its zone is unread", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: MAX_ZONES_PER_CHECK + 10 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
+    await env.connect();
+    const answer = (status: number, matches: (path: string) => boolean): EdgeOptions => ({
+      ...env.options,
+      fetch: async (address, init) => matches(new URL(address).pathname)
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: "No" }] }), { status })
+        : env.cf.fetch(address, init),
+    });
+    const check = (options = env.options, newOnly = false) => {
+      env.advance(15 * 60_000);
+      return checkCloudflareEdge(options, "Scheduled check", newOnly);
+    };
+    const statusOf = (id: string) => edgePageView(env.options).zones.find((zone) => zone.zoneId === id);
+    // Before the defaults are approved no zone is known, and all are still read in turn.
+    await check();
+    expect(edgePageView(env.options).zones).toHaveLength(MAX_ZONES_PER_CHECK);
+    await check();
+    expect(edgePageView(env.options).zones).toHaveLength(zones.length);
+
+    const approve = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, env.options);
+    await confirmCloudflareEdge(approve.review!.token, env.options);
+    for (const zone of zones) env.cf.settings.set(`${zone.id}:ssl`, "strict");
+    await check();
+    expect((await check()).held).toBe(zones.length);
+
+    // One zone refuses a permission the others grant.
+    const bad = zones[0]!;
+    const refused = () => readCloudflareStatus(env.cfPaths).reports[0]!.refused ?? [];
+    const refusing = answer(403, (path) => path.includes(bad.id) && path.includes("/rulesets/"));
+    for (let i = 0; i < 2 && statusOf(bad.id)!.status !== "error"; i++) await check(refusing);
+    expect(refused()).toHaveLength(1);
+    expect((await check(refusing)).errors).toBe(1);
+    expect(refused()).toHaveLength(1);
+    await check();
+    await check();
+    expect(statusOf(bad.id)!.status).toBe("needs_review");
+    expect(refused()).toEqual([]);
+
+    // A zone that got no answer is read again by the next check.
+    const oldest = [...edgePageView(env.options).zones].sort((a, b) => a.checkedAt! < b.checkedAt! ? -1 : 1)[0]!;
+    await check(answer(503, (path) => path.includes(oldest.zoneId)));
+    expect(statusOf(oldest.zoneId)!.error).not.toBeNull();
+    await check();
+    expect(statusOf(oldest.zoneId)!.error).toBeNull();
+
+    // As many as fill a check never answer, and the others are still read.
+    const silent = new Set([...edgePageView(env.options).zones].sort((a, b) => a.checkedAt! < b.checkedAt! ? -1 : 1).slice(0, MAX_ZONES_PER_CHECK).map((zone) => zone.zoneId));
+    const others = zones.filter((zone) => !silent.has(zone.id));
+    const down = answer(503, (path) => [...silent].some((id) => path.includes(id)));
+    await check(down);
+    for (const zone of others) env.cf.settings.set(`${zone.id}:ssl`, "full");
+    await check(down);
+    expect(others.map((zone) => statusOf(zone.id)!.status)).toEqual(others.map(() => "synced"));
+  });
+
+  test("a new site's check leaves the zones it does not read as they are, and says nothing about them", async () => {
+    const env = makeEnv();
+    env.cf.zone("calm.example", env.agency);
+    const strict = env.cf.zone("strict.example", env.agency);
+    await env.connect();
+    const approve = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, env.options);
+    await confirmCloudflareEdge(approve.review!.token, env.options);
+    env.cf.settings.set(`${strict.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const before = edgePageView(env.options).zones;
+    expect(before.map((zone) => zone.status)).toEqual(["synced", "needs_review"]);
+    expect(await reconcileCloudflareEdge(env.options, true)).toBeNull();
+    const down: EdgeOptions = { ...env.options, fetch: async () => new Response("{}", { status: 503 }) };
+    expect(await reconcileCloudflareEdge(down, true)).toBeNull();
+    expect(edgePageView(env.options).zones).toEqual(before);
+  });
+
+  test("while one of two connections is down, its zones and choices stay, also when the defaults change", async () => {
+    const env = makeEnv();
+    const other = env.cf.account("Branch Account");
+    env.cf.token(TOKEN_2, {
+      owner: "user", accounts: [other],
+      policies: [policy(["Zone Read", "Zone Settings Write", "Config Settings Write", "Zone WAF Write", "API Tokens Read"], ALL_ZONES)],
+    });
+    const mine = env.cf.zone("mine.example", env.agency);
+    const theirs = env.cf.zone("theirs.example", other);
+    const picked = env.cf.zone("picked.example", other);
+    for (const name of ["picked.example", "twice.example"]) env.cf.zone(name, env.agency);
+    env.cf.zone("twice.example", other);
+    await env.connect();
+    const branch = await env.connect(TOKEN_2, "Branch");
+    const base: EdgeDefaults = { ssl: "full", alwaysHttps: null, acmeFullSsl: false, webmailFullSsl: false, skipFirewallIps: [] };
+    await chooseCloudflareEdgeZone({ zone: "picked.example", connectionId: branch.id, zoneId: picked.id }, env.options);
+    const approve = await saveCloudflareEdge({ approve: true, defaults: base }, env.options);
+    await confirmCloudflareEdge(approve.review!.token, env.options);
+    env.cf.settings.set(`${theirs.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const view = () => edgePageView(env.options).zones;
+    const before = view();
+    expect(before.map((zone) => [zone.zoneName, zone.status])).toEqual([
+      ["mine.example", "synced"], ["picked.example", "synced"], ["theirs.example", "needs_review"], ["twice.example", "conflict"],
+    ]);
+
+    const down: EdgeOptions = {
+      ...env.options,
+      fetch: async (address, init) => (new Headers(init?.headers).get("authorization") ?? "").includes(TOKEN_2)
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: "Upstream outage" }] }), { status: 503 })
+        : env.cf.fetch(address, init),
+    };
+    expect(await reconcileCloudflareEdge(down, true)).toBeNull();
+    expect(view()).toEqual(before);
+
+    const stillWaiting = () => {
+      expect(view().map((zone) => zone.zoneName)).toEqual(before.map((zone) => zone.zoneName));
+      expect(view().find((zone) => zone.zoneName === "theirs.example")!.status).toBe("needs_review");
+      expect(view().find((zone) => zone.zoneName === "twice.example")).toMatchObject({ status: "conflict", zoneChoices: before[3]!.zoneChoices });
+    };
+    await checkCloudflareEdge(down);
+    stillWaiting();
+    const change = await saveCloudflareEdge({ defaults: { ...base, alwaysHttps: true } }, down);
+    await confirmCloudflareEdge(change.review!.token, down);
+    expect(env.cf.settings.get(`${mine.id}:always_use_https`)).toBe("on");
+    stillWaiting();
+  });
+
+  test("a refusal a review found outlasts checks that did not read its zone, and an unanswered write is tried first", async () => {
+    const env = makeEnv();
+    const zones = Array.from({ length: MAX_ZONES_PER_CHECK + 10 }, (_, i) => env.cf.zone(`site${String(i).padStart(3, "0")}.example`, env.agency));
+    await env.connect();
+    const approve = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, env.options);
+    await confirmCloudflareEdge(approve.review!.token, env.options);
+    const answer = (status: number, matches: (path: string, method: string) => boolean): EdgeOptions => ({
+      ...env.options,
+      fetch: async (address, init) => matches(new URL(address).pathname, init?.method ?? "GET")
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 10000, message: "No" }] }), { status })
+        : env.cf.fetch(address, init),
+    });
+    const check = (options = env.options) => { env.advance(15 * 60_000); return checkCloudflareEdge(options); };
+    const viewOf = (id: string) => edgePageView(env.options).zones.find((zone) => zone.zoneId === id)!;
+    const refused = () => readCloudflareStatus(env.cfPaths).reports[0]!.refused ?? [];
+
+    const last = zones.at(-1)!;
+    env.cf.settings.set(`${last.id}:ssl`, "strict");
+    await check();
+    await check();
+    expect(viewOf(last.id).status).toBe("needs_review");
+    env.advance(60_000);
+    await reviewCloudflareEdgeZone(viewOf(last.id).zoneKey, answer(403, (path) => path.includes(last.id) && path.includes("/rulesets/")));
+    expect(refused()).toHaveLength(1);
+    await check();
+    expect(refused()).toHaveLength(1);
+    await check();
+    await check();
+    expect(refused()).toEqual([]);
+
+    const oldest = [...edgePageView(env.options).zones].sort((a, b) => a.checkedAt! < b.checkedAt! ? -1 : 1)[0]!;
+    env.cf.settings.set(`${oldest.zoneId}:ssl`, "flexible");
+    await check(answer(503, (path, method) => method === "PATCH" && path.includes(oldest.zoneId)));
+    expect(viewOf(oldest.zoneId).status).toBe("error");
+    await check();
+    expect(env.cf.settings.get(`${oldest.zoneId}:ssl`)).toBe("full");
+  });
+
   test("stays read-only before approval, approves once, and applies to new zones automatically with no review hold", async () => {
     const env = makeEnv();
     const zone1 = env.cf.zone("example.com", env.agency);
@@ -354,7 +1156,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
 
     // New Cloudflare zone added later inherits approved defaults automatically with zero review hold.
     const zone2 = env.cf.zone("new-site.example", env.agency, "pending");
-    const reconciled = await reconcileCloudflareEdge(env.options, "New zone");
+    const reconciled = await reconcileCloudflareEdge(env.options, true);
     expect(reconciled).toContain("Applied approved defaults to 1 zone");
     expect(env.cf.settings.get(`${zone2.id}:ssl`)).toBe("strict");
     expect(env.cf.settings.get(`${zone2.id}:always_use_https`)).toBe("on");
@@ -439,6 +1241,72 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(editReview.review!.zones.some((z) => z.changes.some((c) => c.action === "delete" && c.destructive))).toBe(true);
     await confirmCloudflareEdge(editReview.review!.token, env.options);
     expect(env.cf.rulesets.get(`${safeZone.id}:http_config_settings`)!.rules).toEqual([]);
+  });
+
+  test("a check Cloudflare does not answer keeps what waits for review, and its 429 is remembered", async () => {
+    const env = makeEnv();
+    env.cf.zone("calm.example", env.agency);
+    const strict = env.cf.zone("strict.example", env.agency);
+    await env.connect();
+    await saveCloudflareEdge({
+      approve: true,
+      defaults: { ssl: "full", alwaysHttps: null, acmeFullSsl: false, webmailFullSsl: false, skipFirewallIps: [] },
+    }, env.options);
+    env.cf.settings.set(`${strict.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const zone = (name: string) => edgePageView(env.options).zones.find((entry) => entry.zoneName === name)!;
+    const waiting = () => edgeActionNeeded(env.options).some((item) => item.reason.includes("strict.example"));
+    expect(zone("strict.example").status).toBe("needs_review");
+
+    // The token and its zones answer, but one zone does not.
+    const answer = (status: number, matches: (path: string) => boolean): EdgeOptions => ({
+      ...env.options,
+      fetch: async (address, init) => matches(new URL(address).pathname)
+        ? new Response(JSON.stringify({ success: false, errors: [{ code: 1, message: "Upstream outage" }] }), { status })
+        : env.cf.fetch(address, init),
+    });
+    await checkCloudflareEdge(answer(503, (path) => path.includes(strict.id)));
+    expect(zone("strict.example")).toMatchObject({ status: "needs_review", error: expect.stringContaining("Upstream outage") });
+    expect(zone("calm.example").status).toBe("synced");
+
+    // Nothing answers.
+    const down = await checkCloudflareEdge(answer(503, () => true));
+    expect(down).toMatchObject({ held: 1, errors: 1 });
+    expect(waiting()).toBe(true);
+    expect(zone("strict.example").changes).toHaveLength(1);
+    expect(zone("calm.example")).toMatchObject({ status: "error", error: expect.stringContaining("Upstream outage") });
+    expect(cloudflareConnectionViews(undefined, {}, env.cfPaths).zones).toEqual(["calm.example", "strict.example"]);
+    const report = () => readCloudflareStatus(env.cfPaths).reports[0]!;
+    expect(report()).toMatchObject({ active: false, zones: 2, token: { readable: true } });
+    expect(report()).not.toHaveProperty("transient");
+
+    // A 429 while the zones are read, after the token was checked, stops the next run.
+    await checkCloudflareEdge(answer(429, (path) => path.includes("/settings/")));
+    expect(readCloudflareStatus(env.cfPaths).backoffUntil).toBeGreaterThan(Date.now());
+    const calls = env.cf.calls.length;
+    const [connection] = connections({ cloudflareDir: env.cfPaths.stateDir, cloudflareLockFile: env.cfPaths.lockFile, rootUid: uid });
+    expect((await findZone("strict.example", [connection!], { fetch: env.cf.fetch })).errors[0]).toContain("asked to wait");
+    expect(env.cf.calls.length).toBe(calls);
+    expect(waiting()).toBe(true);
+  });
+
+  test("Panel access's 429 is remembered, and a revoked token keeps nothing", async () => {
+    const env = makeEnv();
+    env.cf.zone("calm.example", env.agency);
+    await env.connect();
+    const list = () => connections({ cloudflareDir: env.cfPaths.stateDir, cloudflareLockFile: env.cfPaths.lockFile, rootUid: uid });
+    env.cf.limit = { after: 0, retryAfter: "600" };
+    await findZone("calm.example", list(), { fetch: env.cf.fetch });
+    expect(readCloudflareStatus(env.cfPaths).backoffUntil).toBeGreaterThan(Date.now() + 500_000);
+
+    const status = join(env.cfPaths.stateDir, "status.json");
+    writeFileSync(status, JSON.stringify({ ...JSON.parse(readFileSync(status, "utf8")), backoffUntil: 0 }));
+    env.cf.limit = null;
+    env.cf.tokens.get(TOKEN)!.status = "disabled";
+    await checkCloudflareConnections({ paths: env.cfPaths, fetch: env.cf.fetch });
+    const report = readCloudflareStatus(env.cfPaths).reports[0]!;
+    expect(report).toMatchObject({ active: false, status: "disabled", zones: 0, accounts: [] });
+    expect(report.token).toBeUndefined();
   });
 
   test("lowering a zone, or letting another address skip the WAF, needs step-up; raising does not", async () => {
@@ -814,7 +1682,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], templates: tokenTemplates(view.defaults), serverIps: [], dnsEnabled: false },
+      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
       cloudflareEdge: view,
     });
     expect(html).not.toContain("fwReviewEdgeZone");
@@ -919,9 +1787,9 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(clearReview.review).toBeDefined();
     await confirmCloudflareEdge(clearReview.review!.token, wrapped);
 
-    // Alpha's skip rule is removed; Beta is temporarily absent from reachable zones but tracked for cleanup.
+    // Alpha's skip rule is removed; Beta cannot be asked, so it keeps its place and stays tracked for cleanup.
     expect(env.cf.rulesets.get(`${zoneA.id}:http_request_firewall_custom`)!.rules).toEqual([]);
-    expect(edgePageView(wrapped).zones.map((z) => z.zoneName)).toEqual(["alpha.example"]);
+    expect(edgePageView(wrapped).zones.map((z) => [z.zoneName, z.status])).toEqual([["alpha.example", "synced"], ["beta.example", "error"]]);
     const statusRaw = JSON.parse(readFileSync(join(env.dir, "firewall", "cloudflare-edge-status.json"), "utf8"));
     expect(statusRaw.trackedManagedRules[zoneB.id]).toContain("skip");
     expect(statusRaw.trackedManagedRules[zoneA.id] ?? []).not.toContain("skip");
@@ -957,13 +1825,13 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [], templates: tokenTemplates(DEFAULT_EDGE_DEFAULTS), serverIps: [], dnsEnabled: false },
+      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     };
     const unconfigured = dashboardView({
       ...base,
       cloudflareEdge: {
         connected: false, defaults: DEFAULT_EDGE_DEFAULTS, approved: false, approvedAt: null,
-        needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [],
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [],
       },
     });
     expect(unconfigured).toContain("Cloudflare edge defaults");
@@ -975,12 +1843,49 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       cloudflare: { ...base.cloudflare, connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }] },
       cloudflareEdge: {
         connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: false, approvedAt: null,
-        needsApproval: true, migrationNote: null, checkedAt: null, zones: [], log: [],
+        needsApproval: true, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [],
       },
     });
-    expect(midSetup).toContain('id="fw-edge-approval-banner"');
+    expect(midSetup).toContain("Not approved");
+    expect(midSetup).toContain("writes nothing to Cloudflare until you approve");
     expect(midSetup).toContain('id="fw-edge-form"');
     expect(midSetup).toContain("Review and approve defaults");
+
+    const zone = (zoneName: string, checkedAt: string): EdgeZoneStatus => ({
+      zoneKey: `cf-1:${zoneName}`, zoneId: zoneName, zoneName, zoneStatus: "active", connectionId: "cf-1", connectionLabel: "Agency", accountName: "",
+      current: {}, changes: [], conflicts: [], error: null, status: "synced", managedRules: [], checkedAt,
+    });
+    const partlyRead = dashboardView({
+      ...base,
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: "2026-12-24T10:15:00.000Z", waitUntil: Date.now() + 60_000, unread: 245, log: [],
+        zones: [zone("read.example", "2026-12-24T10:15:00.000Z"), zone("left.example", "2026-12-24T10:00:00.000Z")],
+      },
+    });
+    expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier · 245 more to read in the next checks</);
+    const zonesPage = (zones: EdgeZoneStatus[]) => dashboardView({
+      ...base,
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, log: [], zones,
+      },
+    });
+    const sorted = zonesPage(([
+      ["z.example", "synced"], ["y.example", "conflict"], ["b.example", "synced"], ["x.example", "needs_review"],
+      ["w.example", "pending"], ["c.example", "conflict"], ["v.example", "error"], ["a.example", "error"],
+    ] as const).map(([name, status]) => ({ ...zone(name, ""), status })));
+    expect([...sorted.matchAll(/data-zone-key="cf-1:([a-z])/g)].map((match) => match[1]).join("")).toBe("cxyavwbz");
+
+    const at = "2026-12-24T10:15:00.000Z";
+    const current = (change: Partial<EdgeZoneStatus>) => zonesPage([{ ...zone("one.example", at), ...change }]).match(/data-label="Current edge">(.*?)<\/td>/)![1];
+    expect(current({ current: { acmeRule: true } })).toBe(`<span class="hint">${esc("Rules: Let's Encrypt")}</span>`);
+    expect(current({ current: { acmeRule: false } })).toContain("No rules from these defaults");
+    expect(current({})).toContain("No rules from these defaults");
+    expect(current({ checkedAt: undefined })).toContain("Not read");
+    expect(current({ status: "error", error: "Cloudflare: refused" })).toContain("Not read");
+    expect(partlyRead).toMatch(/Cloudflare asked this server to wait until \d\d:\d\d UTC\. Checks resume after that/);
+    expect(midSetup).not.toContain("asked this server to wait");
     expect(() => new Function(CLIENT_JS)).not.toThrow();
   });
 

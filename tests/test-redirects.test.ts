@@ -10,16 +10,17 @@ import {
   executeRedirectsAction, type CreateSiteHelper, type PanelSiteInfo, type RedirectsReply,
 } from "../addons/redirects/action";
 import { REDIRECTS_ADDON } from "../addons/redirects/addon";
-import { dashboardContent } from "../addons/redirects/app/views";
+import { dashboardContent, redirectStatus } from "../addons/redirects/app/views";
 import {
   CREATE_SITE_TARGETS, NATIVE_SITE_TYPES, createSiteRedirectSnippet,
 } from "../addons/redirects/inject/create-site";
 import { migrateRedirectsFromDns, redirectsMigrationPending } from "../addons/redirects/migration";
+import { FLEET_ROW_SELECTION_JS } from "../lib/app-ui";
 import { readEdgeSources } from "../lib/redirect-domains";
 import { upgradeSavedPolicy } from "../addons/dns/model";
 import { parsePolicy, parseRedirect, type Redirect } from "../addons/redirects/model";
 import {
-  foundRedirect, isOurRedirectRef, legacyDnsRedirectRef, patternMatchesHost, redirectRef, redirectRuleState, wholeHostHosts,
+  foundRedirect, isOurRedirectRef, legacyDnsRedirectRef, patternMatchesHost, redirectAction, redirectRef, redirectRuleState, wholeHostHosts,
 } from "../addons/redirects/rules";
 import { permissionActions } from "../addons/redirects/setup";
 import {
@@ -514,6 +515,43 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
     expect(review.review!.sites[0]!.zone!.connectionId).toBe(full.id);
   });
 
+  test("the import reads a zone through a second connection when the first may not read its rules", async () => {
+    const env = setup();
+    const allZones = { "com.cloudflare.api.account.zone.*": "*" };
+    env.cf.token(TOKEN_TWO, { owner: "user", accounts: [env.account], zoneEdit: true, id: hexId(), policies: [policy(["DNS Write", "Single Redirect Write", "API Tokens Read"], allZones)] });
+    seededZone(env.cf, env.account, "both.example", "https://example.com");
+    await env.act("save-connection", { token: TOKEN, label: "A first" });
+    await env.act("save-connection", { token: TOKEN_TWO, label: "B second" });
+    env.cf.failOn = (method, path) => method === "GET" && path.endsWith("/http_request_dynamic_redirect/entrypoint");
+    const reply = await env.act("find-redirects");
+    expect(env.cf.failOn).toBeNull();
+    expect(reply.found).toMatchObject({ redirects: [{ source: "both.example" }], notes: [] });
+  });
+
+  test("a target's own query goes along with the visitor's, and a rule that would drop it is rewritten", async () => {
+    const env = setup();
+    env.cf.zone("shop-old.example", env.account);
+    await env.act("save-connection", { token: TOKEN });
+    await env.automatic();
+    const target = "https://shop.example/?ref=old";
+    await env.confirmed(await env.act("save-redirect", found("shop-old.example", target, false)));
+    const wanted = { from_value: { status_code: 301, target_url: { expression: `concat("${target}&", http.request.uri.query)` }, preserve_query_string: false } };
+    const rule = () => env.redirectRules("shop-old.example")[0]!;
+    expect(rule().action_parameters).toEqual(wanted);
+    expect(redirectAction(rule() as never)).toEqual({ target, status: 301, keepPath: false, keepQuery: true });
+
+    const writes = env.cf.writes().length;
+    await env.act("check");
+    expect(env.cf.writes().length).toBe(writes);
+
+    // As every version before this wrote it.
+    rule().action_parameters = { from_value: { status_code: 301, target_url: { value: target }, preserve_query_string: true } };
+    const review = await env.act("save-redirect", found("shop-old.example", `${target}er`, false));
+    expect(review.review!.sites[0]!.changes).toMatchObject([{ action: "update", before: expect.stringContaining("loses the target's own query") }]);
+    await env.act("check");
+    expect(rule().action_parameters).toEqual(wanted);
+  });
+
   test("blocks a redirect whose hosts include an existing CloudPanel site or another redirect's hosts", async () => {
     const env = setup();
     env.cf.zone("example.com", env.account);
@@ -553,6 +591,10 @@ describe("Cloudflare Single Redirects and placeholder records", () => {
     expect(patternMatchesHost('http.request.full_uri wildcard "https://shop.other.com/*"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.request.full_uri wildcard "https://old.example.com.other.com/*"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.host wildcard "*.example.com"', "example.com")).toBe(false);
+    // Names and operators count in any case.
+    expect(patternMatchesHost('LOWER( RAW.HTTP.Host) Strict  WildCard R#"*.example.com"#', "old.example.com")).toBe(true);
+    expect(patternMatchesHost('Ends_With(HTTP.host, ".EXAMPLE.com")', "old.example.com")).toBe(true);
+    expect(patternMatchesHost('httpXhost contains "example"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.host matches "^ol[d]\\.example"', "old.example.com")).toBe(true);
     expect(patternMatchesHost('http.request.full_uri matches "^https://new"', "old.example.com")).toBe(false);
     expect(patternMatchesHost('http.request.full_uri matches r"^https://shop[.]example[.]com/"', "old.example.com")).toBe(false);
@@ -953,6 +995,15 @@ describe("local stand-in sites, provider transitions, and leftover rule cleanup"
     expect(env.standIns.current["later.example"]).toBeDefined();
     expect(env.redirectRules("later.example")).toEqual([]);
     expect((await env.act("list")).redirects[0]!.plan!.held).toBe(true);
+  });
+
+  test("a redirect held with only a note to read never looks in sync", () => {
+    const redirect = parseRedirect({ source: "old.example", target: "https://new.example" });
+    const plan = { domain: "old.example", mode: "auto", zone: null, problems: [], zoneChoices: [], held: true, changes: [{ action: "note", subject: "Cloudflare redirect rule", detail: "No connection lists it" }] };
+    const zone = { name: "old.example", status: "active", connection: "main", account: "acme" };
+    for (const view of [{ ...redirect, standIn: true, plan }, { ...redirect, standIn: false, plan: { ...plan, zone } }]) {
+      expect(redirectStatus(view as unknown as Parameters<typeof redirectStatus>[0], true)).toMatchObject({ label: "Waits for review", tone: "warn" });
+    }
   });
 
   test("turning on Automatic counts only the changes it applies, not those held for their own review", async () => {
@@ -1960,7 +2011,7 @@ describe("migration from addons/dns and DNS stand-in exclusion", () => {
 });
 
 describe("UI layout and setup actions", () => {
-  test("shows first-run card when unconfigured, section-shell when configured, phone cut past 10 rows, and permission actions only when needed", async () => {
+  test("shows first-run card when unconfigured, section-shell when configured, search in a long list, and permission actions only when needed", async () => {
     const env = setup();
     const unconfigured = await env.act("list");
     const firstRunHtml = dashboardContent(unconfigured);
@@ -1974,15 +2025,15 @@ describe("UI layout and setup actions", () => {
     expect(askHtml).toContain("Redirects asks first");
     expect(askHtml).not.toContain("Find in Cloudflare");
 
-    // Phone cut past 10 redirects.
+    // Search, over domains and targets, once the list is long.
     const many = Array.from({ length: 11 }, (_, i) => ({
       source: `old-${i}.example`, target: "https://example.com/new", status: 301 as const,
       keepPath: true, keepQuery: true, mode: "local" as const, standIn: true, plan: null,
     }));
     const manyHtml = dashboardContent({ ...configured, redirects: many });
-    expect(manyHtml).toContain('data-phone-cut="redir-list"');
-    expect(manyHtml).toContain("Show all 11 redirects");
-    expect(dashboardContent({ ...configured, redirects: many.slice(0, 10) })).not.toContain("data-phone-more");
+    expect(manyHtml).toContain('id="fleet-find"');
+    expect(manyHtml).toContain('data-find="old-3.example example.com/new" data-sort-target="example.com/new" data-sort-status="4"');
+    expect(dashboardContent({ ...configured, redirects: many.slice(0, 5) })).not.toContain('id="fleet-find"');
 
     // Setup permissionActions: quiet for local-only redirects, flags missing permissions when auto-mode redirects exist with active CF.
     const missingToken = {
@@ -2000,6 +2051,14 @@ describe("UI layout and setup actions", () => {
       reports: [{ id: "cf-1", active: true, zoneNames: ["a.example"], error: null, token: missingToken }],
     })).toEqual([]);
 
+    // Nor with none at all, whatever was refused on a token made for something else.
+    expect(permissionActions({
+      policy: parsePolicy({ version: 1, automatic: true, redirects: [] }),
+      connections: [{ id: "cf-1", label: "Agency" }],
+      tokens: new Set(["cf-1"]),
+      reports: [{ id: "cf-1", active: true, zoneNames: ["a.example"], error: null, token: missingToken, refused: ["DNS: Edit", "Single Redirect: Edit"] }],
+    })).toEqual([]);
+
     const autoPolicy = parsePolicy({
       version: 1, automatic: true,
       redirects: [{ source: "a.example", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "auto" }],
@@ -2014,4 +2073,66 @@ describe("UI layout and setup actions", () => {
     expect(actions[0]!.reason).toContain("Single Redirect: Edit");
     expect(actions[0]!.reason).toContain("DNS: Edit");
   });
+
+  test("sorts by the target alone, whatever the line below it says", async () => {
+    const state = await setup().act("list");
+    const entry = (source: string, target: string, extra: { status?: 302; keepPath?: boolean } = {}) => ({
+      source, target, status: 301 as const, keepPath: true, keepQuery: true, mode: "local" as const, standIn: true, plan: null, ...extra,
+    });
+    const html = dashboardContent({ ...state, redirects: [
+      entry("c.example", "https://example.com"), entry("a.example", "https://example.com/offer"),
+      entry("b.example", "https://example.com", { status: 302, keepPath: false }), entry("d.example", "https://blog.example"),
+    ] });
+    let order: string[] = [];
+    const rows = [...html.matchAll(/<tr (data-domain="[^>]*)>(.*?)<\/tr>/gs)].map(([, attributes, cells]) => {
+      const attribute = (name: string) => attributes!.match(new RegExp(`${name}="([^"]*)"`))?.[1] ?? null;
+      const row = {
+        hidden: false, dataset: { domain: attribute("data-domain")! },
+        cells: [...cells!.matchAll(/<td[^>]*>(.*?)<\/td>/gs)].map((cell) => ({ textContent: cell[1]!.replace(/<[^>]*>/g, "") })),
+        parentNode: { appendChild: (moved: { dataset: { domain: string } }) => order.push(moved.dataset.domain) },
+        getAttribute: attribute, hasAttribute: (name: string) => attribute(name) !== null,
+        setAttribute: () => {}, removeAttribute: () => {}, toggleAttribute: () => {}, querySelector: () => null,
+      };
+      return row;
+    });
+    const root = {
+      getElementById: () => null, querySelector: () => null,
+      querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows
+        : sel.includes("th[data-sort]") ? [{ dataset: { sort: "target" }, cellIndex: 1, setAttribute: () => {} }] : [],
+    };
+    const { sortFleetBy } = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { sortFleetBy };`)(root, {}, String);
+    order = [];
+    sortFleetBy("target");
+    expect(order).toEqual(["d.example", "b.example", "c.example", "a.example"]);
+  });
+
+  test("requires its permissions only of a connection a redirect goes through", async () => {
+    const env = setup();
+    const other = env.cf.account("Shop");
+    env.cf.zone("a.example", env.account);
+    env.cf.zone("shop.example", other);
+    const dnsOnly = policy(["DNS Write", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" });
+    env.cf.token(TOKEN, { owner: "user", accounts: [env.account], id: hexId(), policies: [dnsOnly] });
+    env.cf.token(TOKEN_TWO, { owner: "user", accounts: [other], id: hexId(), policies: [dnsOnly] });
+    await env.act("save-connection", { token: TOKEN, label: "Agency" });
+    await env.act("save-connection", { token: TOKEN_TWO, label: "Shop" });
+    const lacking = async () => (await env.act("list")).connections
+      .filter((connection) => connection.access!.rows.some((row) => row.held === "no" && !row.optional)).map((connection) => connection.label);
+
+    expect(await lacking()).toEqual([]);
+    await env.act("save-redirect", { ...found("shop.example", "https://example.com"), mode: "local" });
+    expect(await lacking()).toEqual([]);
+    await env.act("save-redirect", found("www.a.example", "https://example.com"));
+    expect(await lacking()).toEqual(["Agency"]);
+  });
+});
+
+test("a row names the status code and what is dropped only where they differ from the default", async () => {
+  const state = await setup().act("list");
+  const row = (extra: { status?: 302; keepPath?: boolean; keepQuery?: boolean }) => dashboardContent({ ...state, redirects: [{
+    source: "old.example", target: "https://example.com/new", status: 301, keepPath: true, keepQuery: true, mode: "local", standIn: true, plan: null, ...extra,
+  }] });
+  expect(row({})).toContain('redir-target-plain"><span class="redir-target" title="https://example.com/new">example.com/new</span></td>');
+  expect(row({ status: 302, keepPath: false })).toContain('<span class="hint">302, drops path</span>');
+  expect(row({ keepPath: false, keepQuery: false })).toContain('<span class="hint">drops path and query</span>');
 });

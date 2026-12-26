@@ -14,13 +14,41 @@ and writing CloudPanel's `#{"rootDirectory",...}` template header so copies keep
 their source's subdirectory root and Varnish flag, failing the clone before
 copying files if the target root cannot match), and writes the new database
 credentials into supported application configuration: a `wp-config.php` or
-`.env` in the copy or in its root directory, such as `public`; `export` in front
+`.env` of the copy; `export` in front
 of a `.env` key is kept. Until that is rewritten the copy names the live
 database, and the WP-CLI step that follows would rewrite the live site's URLs.
 So a source with a database fails the clone, which is then removed, when neither
 file is found, when a `wp-config.php` sets `DB_NAME`, `DB_USER` or `DB_PASSWORD`
 as anything but one quoted value, or when a `.env` sets `DATABASE_URL` or
 `DB_URL` or lacks `DB_DATABASE`, `DB_USERNAME` or `DB_PASSWORD`.
+
+The text of a `wp-config.php` does not settle which database it uses: an
+included file, a condition or another way of defining a constant can decide it.
+So after rewriting it, `addons/stager/clone-database.ts` has the site's own PHP
+version run WordPress's `wp-load.php` as the copy's user, with a stand-in for
+`wp-settings.php` that answers with the credentials and ends there. The
+stand-in is in place only for that run and answers nothing to a visitor. The
+clone fails unless `DB_NAME`, `DB_USER` and `DB_PASSWORD` are then the copy's
+own; PHP compares the password itself and answers only yes or no. This is PHP's
+command line, so a file that asks for `PHP_SAPI`, or settings only PHP-FPM gets
+from a `fastcgi_param` or a `.user.ini`, can still answer a visitor differently.
+WP-CLI is asked the same of its open connection before any URL is rewritten,
+because a `wp-content/db.php` can choose another database; when WP-CLI cannot
+load the copy, the URLs are left as they are and a note says so.
+
+The files are looked for in every directory from the root directory up to the
+site's own. WordPress may also lie below the root directory, where its
+`index.php` says, and its `wp-config.php` beside it or one level above.
+Without a WordPress, a `.env` goes before a leftover `wp-config.php`. A `.env`
+above the root directory goes before one inside it, as Laravel reads it. Any
+other `wp-config.php` or `.env` that names the live database is rewritten too.
+When it cannot be rewritten, a note says so and the clone goes on, because the
+application does not read it on its own.
+
+Of a failed check the job tells only the kind of error and its place, because
+what PHP says can hold a credential. Laravel's `bootstrap/cache/config.php` is removed from the copy,
+because Laravel reads that instead of the `.env` and it holds the live
+credentials. A promote leaves it out of the new release for the same reason.
 
 The site's database is the one its `wp-config.php` or `.env` names. When neither
 names one, a site's only database is used. A clone or promote is refused when
@@ -75,8 +103,13 @@ reply carries `panelSite` and `sourcePanelSite` from the panel database, and the
 list, the job page, the Staging tab and the promote page all refuse up front
 rather than after the confirmation. An unknown answer, when the panel database
 cannot be read, refuses too, since the action would. `/promote` without `?job=` returns to the
-list. The promote page is one card; the operator types the live hostname in
-the shared confirmation.
+list. The promote page is one card that lists in a few
+words what is replaced, not changed, not copied and kept for 14 days, by the
+site's type: an Instatic promote overwrites what was added on the live site since
+the clone, and a PHP site cloned without a CloudPanel database may keep an SQLite
+one in the files that are replaced. The page does not look up whether the live
+site still has a database, so it promises a dump only if CloudPanel lists one. The operator types
+the live hostname in the shared confirmation, which repeats the main effect.
 
 A clone starts from that page, from the site's own Staging tab, or from a Sites
 row's action menu. Not from a link in the row
@@ -89,7 +122,7 @@ sites it has the shared search and filters by type and application.
 
 The clone form names the source in one line from the `sites` listing and
 prefills the hostname `stg`. It does not measure the source, because measuring
-a large site as root takes tens of seconds. A bare label goes
+a large site as root takes tens of seconds; the job does, as below. A bare label goes
 under the source's domain, without a leading `www.`; `expandTarget` in
 `app/service.ts` is the one copy, and the page's script carries its source.
 
@@ -133,18 +166,34 @@ a fragment and mounted in a shadow root, so the panel draws its own header,
 site information, tab strip and footer and only the content below them is this
 addon's.
 
+A clone or promote first measures what it is about to copy, with `du` as the
+source site's user, and stops when that would leave less than 5% of the disk, or
+less than 512 MiB, free: a full disk takes the database and every other site
+down. The figures are estimates, and what cannot be measured refuses nothing.
+
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.
 The live site keeps its own `wp-config.php`, `.env` and `wp-content/uploads`,
-in its site directory and in its root directory, such as `public`:
+in every directory a clone looks in:
 the staging copy's are dropped before the switch, because the staging
 `wp-config.php` names the staging database and pointing the live site at it
 would be worse than any missed edit. The two configuration files are then
 copied from the live root into the staged one before the rename. A root that went live without a `wp-config.php` and gained
 one a moment later would be a WordPress offering its installer to whoever asked
 in between, however short that moment was. `wp-content/uploads` can be
-gigabytes, so it is moved onto the new root after the switch instead: the cost
-is a rename rather than a second copy, and a moment without it costs images.
+gigabytes, so the staging copy's is left out, and the live site's is moved
+onto the new root after the switch: the cost is a rename rather than a second
+copy, and a moment without it costs images. What the site gets there in
+that moment is merged in. A staging copy in which one of these
+paths lies behind a link that leads out of it, as a shared `wp-content` does, is
+refused: clearing it there would delete the live site's own. What is kept is the
+real place, once, whatever links lead to it, and it goes to the real place in the
+release: those may differ, as where `current` leads to `releases/5` and
+`releases/6`. Refused is a site where two of these places are one on the other
+side, where one lies inside another's uploads, or where one is itself a link,
+unless that leads out of the site and never back in, or straight to another of
+these places: through any other folder of the site it would reach the staging copy's
+file there, and so its database.
 Uploads that cannot be moved, such as ones root owns, fail the promote and put
 the live root back; a rollback that cannot move them back keeps the release
 that holds them.
@@ -155,12 +204,16 @@ request.
 
 For Instatic sites the staging instance's content replaces the live instance's
 through Instatic's export and import APIs. The live instance's own content is
-exported first and kept with the job. It keeps its container, port, key, users
-and integration secrets; the operator must publish it once afterwards.
+exported first and kept with the job. An export that was cut off fails the job
+before anything is replaced: curl has to finish, and the zip has to reach its
+end, because the HTTP status is sent before the content. The live instance
+keeps its container, port, key, users and integration secrets; the operator
+must publish it once afterwards.
 
 Every read, write, removal and move inside a site's document root, and every
-rename of the root itself, runs as that site's user; a retired root is removed
-through its open parent, following no link. Both trees belong to site users, and root acting by path there
+rename of the root itself, runs as that site's user; root only looks whether a
+path is there and what kind it is; a retired root or an
+unfinished release is removed through its open parent, following no link. Both trees belong to site users, and root acting by path there
 would follow a link such as a `wp-content`, or the document root itself,
 pointing at another site or at root's own files. The copy is read as the source
 site's user, so a file that user cannot read is left out, named in the job's
@@ -169,20 +222,91 @@ written, for a clone as for a promote.
 
 The replaced document root, the database dump and the content export are kept
 with the job record and expire with it. A promote that dies between the two
-renames is put back by the repair pass, which is also what removes the
-retained roots once their records expire.
+renames is put back by the repair pass that marks it failed, which also removes
+the release it was assembling, or the one its rollback took off unless that
+holds the live site's uploads, and the retained roots once their records
+expire. A failing promote is recorded as failed before it has rolled back, so
+repair takes the target's lock, which the runner holds until it ends, before it
+touches any of these. While uploads are still in a replaced root, the site takes
+no other promote: they belong in that promote's release. A record is kept while a
+release or root it names is still there, but not for one behind a linked
+`htdocs`, which root does not follow and so never removes.
 
 ## Mail
 
-While SMTP Relay is enabled, a clone is assigned to its seeded
-`dont-send` profile through SMTP's own `assign` verb, so mail a copy of a shop
-sends through PHP's `mail()` does not reach the shop's customers; an SMTP or
-API mail plugin in the copy still sends. Once assigned, SMTP Relay's routing is
-on for the whole server, as for any routed site. That happens as soon as its site exists, before
-any of the live site's code is copied in. `assign` records the site as decided, so SMTP's
-new-site pass does not move it into the default profile. A failed assignment is
-a job note, not a failed clone. A promote leaves the live site's assignment
-alone.
+A copy runs the live site's code against the live site's customers, so its mail
+is held as soon as its site exists, before any of that code is copied in. What
+holds it depends on SMTP Relay, and `addons/stager/mail.ts` picks.
+
+With SMTP Relay off, Postfix refuses the copy's login: its
+`authorized_submit_users` becomes `!<site user>, <the value it had>`, and letting
+the copy send puts that value back, an empty one, which lets nobody send, included.
+`postdrop` reads that for every submission and knows the caller's Unix login, so
+it covers PHP's `mail()` in web requests, cron and the command line, `sendmail`
+run by any program, and Instatic's mail bridge, and it takes effect without a
+reload. sendmail then exits 75. Up to PHP 8.4 `mail()` returns false for that,
+which an application may show as a failed send; from 8.5 it returns true, as it
+does for any temporary failure, so the application takes the mail for sent.
+Instatic would keep trying for a day and deliver it all once the copy is let go,
+so the bridge answers this refusal as permanent. A `sendmail_path` was not used: a PHP version's conf.d is shared by all
+its sites, a pool setting does not reach the command line, and a pool setting
+would also go around SMTP Relay.
+
+With SMTP Relay on, the copy is assigned to its seeded `dont-send` profile
+through SMTP's own `assign` verb, which records the site as decided, so SMTP's
+new-site pass does not move it into the default profile. Routing is then on for
+the whole server, as for any routed site.
+
+Neither covers mail an application sends itself, over SMTP (to this server's
+port 25 too while SMTP Relay is off) or through a provider's API. The clone form
+and the job say so. A hold that fails is a job note saying that the copy may
+send, not a failed clone. It counts as failed when the copy's login is one of the
+server's own or another site's too. Without SMTP Relay it also does when the
+copy's PHP has a `sendmail_path`, in a `php.ini`, conf.d or its pool, that runs
+something other than sendmail; one set later is not noticed.
+
+`mail-holds.json` in Stager's state lists the copies on record by site id,
+domain and site user, held or not, and says of each whether Postfix is to refuse
+it. `lib/mail-hold.ts` keeps it and the Postfix setting in step under SMTP
+Relay's lock, since both change `main.cf`. While SMTP Relay is on, repair adds the
+finished clones that are missing, such as those an earlier release made.
+
+A clone is always put on record as refused first, and given to `dont-send` after
+that if SMTP Relay is on. Its config file is there before enabling takes the
+copies over and until after disabling hands them back, so it does not tell which
+of them is done, while a recorded refusal is found by both. A copy that SMTP
+Relay fails to take over stays refused, and the job note names whichever holds
+it.
+
+Enabling SMTP Relay puts the refused copies in `dont-send` and then lifts the
+refusal, unless a copy is one it cannot route. A copy whose place there would
+take the senders of a live site, one granted the copy's domain before it was
+made, stays in no profile and refused until an administrator lets it send. A
+copy on record is never a new site for the default profile, so one that was let
+go stays so. Disabling it has Postfix refuse
+the recorded copies that are in `dont-send`, whatever was chosen for them
+before, or all of them if its policy cannot be read, and only then withdraws
+anything. Their assignment is taken out of the saved policy, so a copy let go
+while SMTP Relay is off is in no profile when it is enabled again. A copy an
+administrator moved to another profile, or to none, is left to send.
+
+A copy whose site is gone is forgotten when CloudPanel's sites next change, by
+the new-site watcher, and by repair at the latest, before its login can be
+another site's. Both do that with Stager disabled too, though the watcher runs
+only while an addon that uses it is enabled. Repair also puts back a refusal
+somebody took out. The record and the setting name only the copy's own login, so
+a promote carries nothing to the live site. Disabling Stager keeps the refusals,
+and so does removing `clp-addons`: lifting them would let the copies write to
+real customers. Both print which logins are still refused.
+
+Stager's page has a Mail tab once there is a copy, with each copy's state and a
+button to hold it or let it send, or a link to SMTP Relay while that decides.
+Its verbs, `mail` and `set-mail`, are for administrators only, because letting a
+copy send reaches people outside the site. A copy SMTP Relay has blocked is shown
+as able to send, wherever it is assigned. A copy that is not on record, such as
+one an earlier release made with SMTP Relay off, is not changed; the tab shows it
+as able to send for as long as its clone record exists, which is 14 days, and
+while the site at its domain still has the login the clone gave it.
 
 ## Jobs and cleanup
 

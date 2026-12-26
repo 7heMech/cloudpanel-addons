@@ -86,27 +86,20 @@ interface PanelBlock {
   inspect: () => { ok: boolean; text: string; hold?: PanelHold };
 }
 
-/** The Setup checklist's goal-oriented paths, in the order its tabs show them. */
-export const SETUP_LEVELS = {
-  secure: "Secure this server",
-  domain: "Panel domain & sign-in",
-  sites: "Automate & run sites",
-} as const;
-export type SetupLevel = keyof typeof SETUP_LEVELS;
-
 export interface SetupCheck {
   state: "done" | "todo" | "na";
   /** One line: what was found, or what is missing. */
   reason: string;
+  /** Lists a `hostSpecific` step although it answers `na`: the host is right, but the server does not use what it is for. */
+  listed?: true;
   /** Optional destination override when the check routes elsewhere, such as /admin/settings without Cloudflare. */
   href?: string;
 }
 
-/** A step the Setup checklist suggests; an administrator may skip any. */
+/** A step Setup checks; `manager/setup-guides.ts` names the guides that list it, and an administrator may skip any. */
 export interface SetupStep {
   /** Unique across addons; a skip is remembered by it. */
   id: string;
-  level: SetupLevel;
   title: string;
   /** The page, and card, that sets it up. */
   href: string;
@@ -114,7 +107,7 @@ export interface SetupStep {
   why?: string;
   /** Step ids that must be done before this step can run; unmet ones lock it inline behind its prerequisite. */
   requires?: string[];
-  /** Omit from Setup when the check answers `na`, for host-specific cloud vendors such as Hetzner or netcup. */
+  /** Omit from Setup when the check answers `na` without `listed`, for host-specific cloud vendors such as Hetzner or netcup. */
   hostSpecific?: true;
   /**
    * Run as root on every addon page an administrator opens, so it reads local
@@ -123,8 +116,8 @@ export interface SetupStep {
    * something merely optional belongs on the addon's page, never here.
    */
   check: (options?: Record<string, unknown>) => SetupCheck | Promise<SetupCheck>;
-  /** Also checked while the addon is off, for a step that can be done without it. */
-  whileOff?: true;
+  /** Also checked while the addon is off, for a step that can be done without it; `na` when only not applying counts then. */
+  whileOff?: true | "na";
 }
 
 /** Something an administrator must fix now, such as a token missing a permission a release needs. */
@@ -139,8 +132,8 @@ export interface ActionNeeded {
 }
 
 /**
- * A check that raises Action needed in Setup: never skipped, shown even while
- * an administrator hid Setup, and gone once fixed.
+ * A check that raises Action needed in Setup: never skipped, shown whether or
+ * not the administrator started a guide, and gone once fixed.
  */
 export interface ActionNeededCheck {
   /** Unique across addons. */
@@ -175,12 +168,29 @@ export interface AddonDefinition {
   docs?: string;
   /** systemd units this addon cannot work without, such as `["postfix"]` or `["docker"]`. Checked as root before enable. */
   requiresUnits?: string[];
-  /** Stable release the addon first ships in (such as `"2.2.0"`, never an rc). Marks the addon New from that release's first rc. */
+  /** Stable release the addon first ships in (such as `"2.5.0"`, never an rc). Marks the addon New from that release's first rc. */
   added?: string;
   /** Marks the addon Recommended on the Addons page while it is off. */
   recommended?: true;
   /** Operator-facing release notices tagged with the stable release they ship in (never an rc). Omit layout or speed tweaks. */
   changed?: { in: string; note: string }[];
+  /**
+   * What enabling changes on the server at once, before anyone sets anything
+   * up: a few short, plain sentences, shown before the Addons page enables it and
+   * printed by `clp-addons enable`. Leave out for an addon that changes nothing
+   * until it is set up, which is then enabled without asking. A missing unit in
+   * `requiresUnits`, access Site Managers start with and root's lock are added
+   * by `lib/addon-changes.ts`.
+   */
+  enabling?: string[];
+  /**
+   * What disabling leaves on the server, stops or sets back, each with how to
+   * remove it first: short plain sentences, shown before the Addons page
+   * disables it and printed by `clp-addons disable`. That its settings are kept
+   * and its additions to CloudPanel's pages are removed is said for every
+   * addon; leave out when that is all.
+   */
+  disabling?: string[];
   /** CloudPanel Twig template snippets reconciled as root by install, update, repair, and toggles. Pass `[]` when the addon injects no templates. */
   targets: AddonTarget[];
   /**
@@ -271,14 +281,14 @@ export interface AddonDefinition {
    */
   panelBlock?: PanelBlock;
   /**
-   * Root-evaluated Setup checklist items shown on `/addons/setup`.
+   * Root-evaluated steps of the guides on `/addons/setup`.
    * Checks run as root when an administrator opens addon pages, so every `check`
    * must read local state only and never make network calls.
    */
   setup?: SetupStep[];
   /**
    * Root-evaluated urgent findings shown as Action needed in Setup.
-   * Never skippable, shown even when Setup is hidden, and cleared once fixed.
+   * Never skippable, shown whether or not a guide was started, and cleared once fixed.
    * Must read local state only.
    */
   actionNeeded?: ActionNeededCheck[];
@@ -329,7 +339,7 @@ export interface AddonSpec extends AddonDefinition {
 /** What the Addons page says is new about an addon until it is read. */
 export interface AddonNews {
   kind: "new" | "changed";
-  /** The notices the badge stands for, such as `dns@2.0.0` for New or `dns@2.2.0#1a2b3c4d` for one change; reading the badge reads them all. */
+  /** The notices the badge stands for, such as `dns@2.0.0` for New or `dns@2.5.0#1a2b3c4d` for one change; reading the badge reads them all. */
   keys: string[];
   /** What changed, newest first. */
   notes: string[];

@@ -1,5 +1,9 @@
 let dnsState = JSON.parse(CLP_ROOT.getElementById('dns-state')?.textContent || '{}');
 let dnsRowsState = [];
+/** The profile's DMARC row while its section shows it as fields, and where it goes back. */
+let dnsDmarcRow = null;
+let dnsDmarcIndex = null;
+let dnsDmarcReports = '';
 let dnsLastField = null;
 let dnsReviewToken = '';
 let dnsSiteShown = '';
@@ -98,7 +102,89 @@ function dnsRenderRows() {
     tr.addEventListener('focusin', function (event) { if (event.target.matches('input[type="text"], input:not([type])')) dnsLastField = event.target; });
     body.appendChild(tr);
   });
-  CLP_ROOT.getElementById('dns-empty-rows').hidden = dnsRowsState.length > 0;
+  dnsPaintDmarc();
+}
+
+/** The same tests as `isDmarcRow` and `isMisplacedDmarc` in dmarc.ts, for rows still being typed. */
+function dnsIsDmarcTxt(row) {
+  return row.type === 'TXT' && /^\s*v\s*=\s*DMARC1(?:;|\s|$)/i.test(row.content);
+}
+
+function dnsHasDmarcRow() {
+  return dnsRowsState.some(function (row) { return /^\s*_dmarc\./i.test(row.name) && (row.type === 'CNAME' || dnsIsDmarcTxt(row)); });
+}
+
+/** What to say of two DMARC rows for one name, which at a zone's own domain {domain} and {zone} are. */
+function dnsDoubleDmarc() {
+  const seen = {};
+  let says = '';
+  dnsRowsState.forEach(function (row, index) {
+    const name = row.name.trim().toLowerCase().replace(/(?:\{sub\}\.)?\{zone\}/g, '{domain}');
+    if (!/^_dmarc\./.test(name) || !dnsIsDmarcTxt(row)) return;
+    if (seen[name] !== undefined && !says) says = 'Records ' + (seen[name] + 1) + ' and ' + (index + 1) + ' are both DMARC for one name. DNS leaves the DMARC there as it is until one is removed.';
+    seen[name] = index;
+  });
+  return says;
+}
+
+function dnsPaintDmarc() {
+  const form = CLP_ROOT.getElementById('dns-profile-form');
+  const mail = form.elements.namedItem('role').value === 'mail';
+  const typed = dnsHasDmarcRow();
+  const on = !typed && form.elements.namedItem('dmarc').checked;
+  CLP_ROOT.getElementById('dns-dmarc-note').hidden = mail || !typed;
+  CLP_ROOT.getElementById('dns-dmarc-section').hidden = !mail;
+  CLP_ROOT.getElementById('dns-dmarc-typed').hidden = !typed;
+  CLP_ROOT.getElementById('dns-dmarc-fields').hidden = typed;
+  CLP_ROOT.getElementById('dns-dmarc-grid').hidden = !on;
+  CLP_ROOT.getElementById('dns-dmarc-kept').hidden = !on || !dnsDmarcRow;
+  CLP_ROOT.getElementById('dns-dmarc-replace').hidden = !typed && !on;
+  const double = dnsDoubleDmarc();
+  const misplaced = dnsRowsState.findIndex(function (row) { return dnsIsDmarcTxt(row) && !/^\s*_dmarc\.|\._report\._dmarc\./i.test(row.name); });
+  const note = CLP_ROOT.getElementById('dns-dmarc-misplaced');
+  note.hidden = misplaced < 0 && !double;
+  note.textContent = misplaced < 0 ? double : 'Record ' + (misplaced + 1) + ' is DMARC at ' + (dnsRowsState[misplaced].name || 'no name') + ', where no mail server looks for it. Name it _dmarc.{domain}.';
+  const empty = CLP_ROOT.getElementById('dns-empty-rows');
+  empty.hidden = dnsRowsState.length > 0;
+  empty.textContent = mail && on ? 'Only DMARC, set below.' : 'No records yet. Add one, or start from a preset.';
+}
+
+/** The same edit as `editDmarc` in dmarc.ts, which the server makes when the fields are saved. */
+function dnsEditDmarc(content, policy, was, reports) {
+  const tags = content.split(';');
+  const find = function (key) { return tags.findIndex(function (tag) { return tag.split('=')[0].trim().toLowerCase() === key; }); };
+  const level = find('p');
+  if (tags[level].slice(tags[level].indexOf('=') + 1).trim().toLowerCase() !== policy) tags[level] = tags[level].replace(/=[^]*$/, '=' + policy);
+  if (reports.toLowerCase() === was) return tags.join(';');
+  const address = function (target) {
+    const found = /^mailto:([^!]+)(?:!\d+[kmgt]?)?$/i.exec(target.trim());
+    try { return found ? decodeURIComponent(found[1]).toLowerCase() : ''; } catch (error) { return ''; }
+  };
+  const targets = [];
+  let first = 0;
+  const rua = find('rua');
+  if (rua >= 0) tags[rua].slice(tags[rua].indexOf('=') + 1).split(',').forEach(function (target) {
+    if (!target.trim()) return;
+    if (was && address(target) === was) { was = ''; return; }
+    if (was) first++;
+    targets.push(target);
+  });
+  if (reports) targets.splice(first, 0, 'mailto:' + reports.replace(/[%!?]/g, function (char) { return '%' + char.charCodeAt(0).toString(16); }));
+  if (rua >= 0 && targets.length) tags[rua] = tags[rua].replace(/=[^]*$/, '=' + targets.join(','));
+  else if (rua >= 0) tags.splice(rua, 1);
+  else tags.splice(level + 1, 0, ' rua=' + targets[0]);
+  return tags.join(';');
+}
+
+/** Puts the row among the records, for what its fields do not show. */
+function dnsDmarcAsRecord() {
+  const index = Math.min(dnsDmarcIndex, dnsRowsState.length);
+  const form = CLP_ROOT.getElementById('dns-profile-form').elements;
+  dnsDmarcRow.content = dnsEditDmarc(dnsDmarcRow.content, form.namedItem('dmarcPolicy').value, dnsDmarcReports, form.namedItem('dmarcReports').value.trim());
+  dnsRowsState.splice(index, 0, dnsDmarcRow);
+  dnsDmarcRow = null;
+  dnsRenderRows();
+  CLP_ROOT.querySelectorAll('#dns-rows tr')[index].querySelector('[data-field="content"]').focus();
 }
 
 function dnsRowChanged(index, target, settled) {
@@ -118,6 +204,7 @@ function dnsRowChanged(index, target, settled) {
   }
   // Only what changes which fields apply redraws the rows, so typing keeps its focus.
   if (settled && (key === 'type' || key === 'proxied')) dnsRenderRows();
+  else dnsPaintDmarc();
 }
 
 function dnsAddRow() {
@@ -179,6 +266,17 @@ function dnsEditProfile(id, role) {
   }).join('');
   presetSelect.hidden = matchingPresets.length === 0;
   dnsRowsState = profile ? profile.records.map(function (record) { return Object.assign({}, record); }) : [];
+  const dmarc = profile && profile.dmarc;
+  dnsDmarcIndex = dmarc ? dmarc.index : null;
+  dnsDmarcRow = dmarc ? dnsRowsState.splice(dmarc.index, 1)[0] : null;
+  dnsDmarcReports = dmarc ? dmarc.reports : '';
+  form.elements.namedItem('dmarc').checked = Boolean(dmarc);
+  form.elements.namedItem('replaceDmarc').checked = Boolean(profile && profile.replaceDmarc);
+  if (dmarc) {
+    form.elements.namedItem('dmarcPolicy').value = dmarc.policy;
+    form.elements.namedItem('dmarcReports').value = dmarc.reports;
+    CLP_ROOT.querySelector('#dns-dmarc-kept span').textContent = dmarc.kept.length ? 'Also set, and kept: ' + dmarc.kept.join('; ') + '.' : '';
+  }
   dnsLastField = null;
   CLP_ROOT.getElementById('dns-advanced').checked = false;
   dnsSyncProfileSections();
@@ -205,12 +303,16 @@ function dnsSaveProfile(event) {
   const form = event.currentTarget;
   const value = function (name) { return form.elements.namedItem(name).value; };
   const role = value('role') || 'http';
+  const typed = dnsHasDmarcRow();
+  const dmarc = role === 'mail' && !typed && form.elements.namedItem('dmarc').checked;
   dnsPost('/api/profiles', {
     id: value('id') || null,
     role: role,
     name: value('name'),
     records: dnsRowsState,
     mailcow: role === 'mail' && form.elements.namedItem('mailcow').checked,
+    dmarcFields: dmarc ? { policy: value('dmarcPolicy'), reports: value('dmarcReports'), row: dnsDmarcRow, index: dnsDmarcIndex } : null,
+    replaceDmarc: role === 'mail' && (dmarc || typed) && form.elements.namedItem('replaceDmarc').checked,
   }, CLP_ROOT.getElementById('dns-profile-dialog'));
 }
 
@@ -254,6 +356,34 @@ async function dnsAssignMail(select) {
   await dnsPost('/api/assign', { domains: [row.dataset.domain], mailProfileId: id || null });
 }
 
+function dnsReadyToAssign() {
+  CLP_ROOT.getElementById('assign-selected').disabled = !CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value;
+}
+
+function dnsPicked(group) {
+  return Array.from(group.querySelectorAll('.pick-list :checked')).map(function (box) { return box.value; });
+}
+
+function dnsPaintGroup(group) {
+  const count = dnsPicked(group).length;
+  const scope = group.querySelector('.dns-scope');
+  const each = group.querySelector('[data-each]');
+  if (each) each.hidden = count === 1;
+  scope.textContent = count ? 'Only for ' + (count === 1 ? 'this site.' : 'these ' + count + ' sites.') : scope.dataset.all;
+}
+
+/** One answer under To decide, for its picked sites or else all of them. */
+function dnsDecide(button, choice) {
+  const group = button.closest('details');
+  const picked = dnsPicked(group);
+  const body = { domains: picked.length ? picked : JSON.parse(group.dataset.domains) };
+  if (choice === 'leave') return dnsPost('/api/sites/leave', body);
+  if (choice === 'keep') return dnsPost('/api/sites/keep', { ...body, key: group.dataset.key });
+  body.httpProfileId = group.dataset.http || null;
+  if (group.dataset.mail) body.mailProfileId = group.dataset.mail;
+  return dnsPost('/api/assign', body);
+}
+
 async function dnsAssignSelected() {
   const rows = selectedRows();
   const httpPicker = CLP_ROOT.getElementById('bulk-http');
@@ -263,17 +393,19 @@ async function dnsAssignSelected() {
   if (!changeHttp && !changeMail) return notify('Choose an HTTP or Mail role to assign first.', 'warn');
   const httpId = changeHttp ? (httpPicker.value === '-' ? null : httpPicker.value) : undefined;
   const mailId = changeMail ? (mailPicker.value === '-' ? null : mailPicker.value) : undefined;
+  const clearingOnly = (!changeHttp || httpId === null) && (!changeMail || mailId === null);
   const moving = rows.filter(function (row) {
     const httpDiff = changeHttp && (row.dataset.httpProfileId || '') !== (httpId || '');
     const mailDiff = changeMail && (row.dataset.mailProfileId || '') !== (mailId || '');
-    const heldReview = Boolean(row.dataset.held) && (Boolean(httpId) || Boolean(mailId));
-    return httpDiff || mailDiff || heldReview;
+    const heldReview = 'waits' in row.dataset && (Boolean(httpId) || Boolean(mailId));
+    // None for a site that has none says to leave it so.
+    const left = clearingOnly && !row.dataset.httpProfileId && !row.dataset.mailProfileId;
+    return httpDiff || mailDiff || heldReview || left;
   });
   if (!moving.length) return notify('Those sites already have those roles; nothing to change.', 'ok');
   const body = { domains: moving.map(function (row) { return row.dataset.domain; }) };
   if (changeHttp) body.httpProfileId = httpId;
   if (changeMail) body.mailProfileId = mailId;
-  const clearingOnly = (!changeHttp || httpId === null) && (!changeMail || mailId === null);
   const keepsRole = moving.some(function (row) {
     return (!changeHttp && row.dataset.httpProfileId) || (!changeMail && row.dataset.mailProfileId);
   });
@@ -336,6 +468,10 @@ function dnsConfirm() {
   dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog'));
 }
 
+function dnsWaits(plan) {
+  return plan.held || plan.changes.some(function (change) { return change.waits; });
+}
+
 // The site's state and what it needs first, then what will change, then the
 // facts that only describe it.
 function dnsShowSite(domain) {
@@ -366,6 +502,9 @@ function dnsShowSite(domain) {
     if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
     }
+    else if (dnsWaits(plan) && !plan.problems.length) {
+      html += '<div class="notice">This would lower the domain\'s DMARC or take it from the service that hosts it. DNS leaves it as it is until you review it.</div>';
+    }
     if (!plan.problems.length && plan.changes.length) {
       html += '<h3 class="dns-section">' + (dnsState.automatic ? 'To change' : 'Differences, not changed until DNS is Automatic') + '</h3>'
         + (plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '')
@@ -378,16 +517,16 @@ function dnsShowSite(domain) {
       ' in <a href="' + DNS_REDIRECTS + '">Redirects</a>. DNS still keeps this domain\'s records to its roles below.</div>';
   }
   html += '<h3 class="dns-section">' + (site.type === 'domain' ? 'Domain' : 'Site') + '</h3><dl class="dns-facts">';
-  const httpDesc = httpProfile ? 'Site · ' + escHtml(httpProfile.name) : 'DNS-only (no web records)';
+  const httpDesc = httpProfile ? escHtml(httpProfile.name) : 'DNS-only (no web records)';
   const mailDesc = mailProfile ? escHtml(mailProfile.name) + (site.mailcowMissing ? ' <span class="badge tone-warn">Mailcow unlinked</span>' : '') : 'None';
   html += '<dt>HTTP role</dt><dd>' + httpDesc + '</dd>' +
-    '<dt>Mail role</dt><dd>' + mailDesc + '</dd>' +
-    '<dt>Sync mode</dt><dd>' + (dnsState.automatic ? 'Automatic' : 'Ask first') + '</dd>';
+    '<dt>Mail role</dt><dd>' + mailDesc + '</dd>';
   if (plan && plan.zone) {
     const providerLabel = plan.zone.provider === 'powerdns' ? 'PowerDNS' : 'Cloudflare';
     html += '<dt>Zone</dt><dd>' + escHtml(plan.zone.name) + ' · ' + escHtml(plan.zone.status) + '</dd>' +
       '<dt>Through</dt><dd>' + escHtml(plan.zone.connection) + ' (' + providerLabel + ') · ' + escHtml(plan.zone.account) + '</dd>';
   }
+  if (plan && plan.dmarc) html += '<dt>DMARC</dt><dd>' + escHtml(plan.dmarc) + '</dd>';
   if (plan && plan.wildcard) html += '<dt>Covered by</dt><dd class="mono">' + escHtml(plan.wildcard) + '</dd>';
   else if (plan && !plan.problems.length && !plan.changes.length && plan.wildcardBlocked) {
     html += '<dt>Wildcard</dt><dd>' + escHtml(plan.wildcardBlocked) + '.</dd>';
@@ -399,14 +538,14 @@ function dnsShowSite(domain) {
   const pending = plan && !plan.problems.length && plan.changes.some(function (change) { return change.action !== 'note'; });
   const apply = CLP_ROOT.getElementById('dns-site-apply');
   apply.hidden = !(dnsState.automatic && pending && (httpProfile || mailProfile));
-  apply.textContent = plan && plan.held ? 'Review changes' : 'Apply now';
+  apply.textContent = plan && dnsWaits(plan) ? 'Review changes' : 'Apply now';
   dnsOpen('dns-site-dialog');
 }
 
 async function dnsApplySite() {
   const dialog = CLP_ROOT.getElementById('dns-site-dialog');
   const site = dnsState.sites.find(function (candidate) { return candidate.domain === dnsSiteShown; });
-  if (site.plan && site.plan.held) {
+  if (site.plan && dnsWaits(site.plan)) {
     return dnsPost('/api/assign', { domains: [site.domain], httpProfileId: site.httpProfileId, mailProfileId: site.mailProfileId }, dialog);
   }
   const reply = await dnsPost('/api/provision', { domain: dnsSiteShown });
@@ -501,9 +640,9 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    templates: dnsState.tokens || { dns: dnsState.token },
+    templates: dnsState.tokens,
+    picks: dnsState.tokenScopes,
     serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
-    scopes: { dns: true, redirects: dnsState.redirectsEnabled, edge: dnsState.firewallEnabled, panelGate: false },
   });
   if (!filled) return;
   const form = filled.form;
@@ -715,7 +854,7 @@ async function dnsRemovePanelHost() {
     ? 'PowerDNS'
     : dnsProviderLabel();
   const accepted = await confirmAction({
-    title: 'Remove the panel hostname?',
+    title: 'Remove CloudPanel\'s domain from DNS?',
     text: 'DNS stops managing ' + dnsState.panelHost.name + '.' + (viaWildcard ? ' ' : ' Any explicit records stay in ' + panelProvider + ', listed with the records of deleted sites, and ') + 'CloudPanel keeps its custom domain.',
     confirmLabel: 'Remove', danger: true,
   });

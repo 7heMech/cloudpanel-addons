@@ -54,7 +54,7 @@ async function cmdAction(argv: string[]): Promise<number> {
      */
     const ops: ManagerOps = {
       enable: async (name) => (await import("./toggle")).applyEnable(name),
-      disable: async (name) => (await import("./toggle")).applyDisable(name),
+      disable: async (name, check) => (await import("./toggle")).applyDisable(name, check),
       update: async (beforeManagerRestart, onStep, onProgress) =>
         (await import("./update")).cmdUpdate([], { beforeManagerRestart, onStep, onProgress }),
       // Short: this one answers a live request from the panel, so it refuses and
@@ -139,7 +139,7 @@ async function cmdSetup(argv: string[]): Promise<void> {
   const { switchSetup } = await import("../manager/setup");
   const on = state === "on";
   if (!switchSetup(on)) log.plain(`Setup is already ${state}`);
-  else log.ok(on ? "Setup is on: administrators see its suggestions and Action needed again" : "Setup is off: nothing is checked and no page shows it");
+  else log.ok(on ? "Setup is on: administrators see its guides and Action needed again" : "Setup is off: nothing is checked, and administrators get no guides, reminders or pop-ups from it");
 }
 
 async function cmdShareUsage(argv: string[]): Promise<void> {

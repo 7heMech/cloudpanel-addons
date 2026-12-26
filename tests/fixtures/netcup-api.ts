@@ -267,6 +267,11 @@ export class FakeNetcup {
         return json(this.policies.filter((policy) => !copied.has(policy.id)).slice(offset, offset + limit)
           .map(({ id, name, description }) => ({ id, name, description })));
       }
+      // Since its release of December 22, 2026; which characters it means is not documented.
+      const texts = [body?.name, body?.description, ...(body?.rules ?? []).map((rule: NetcupRule) => rule.description)];
+      if (texts.some((text) => /[<>&"'`=]/.test(text ?? ""))) {
+        return json({ code: "VALIDATION", message: "Validation failed", errors: [{ field: "Description", message: "Unsafe HTML content is not allowed" }] }, 422);
+      }
       if (!match[2] && method === "POST") {
         const policy = this.policy(body.name, body.rules ?? [], [], body.description ?? null);
         return json(structuredClone(policy), 201);

@@ -6,6 +6,7 @@ import {
   createAddonChrome, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
+import { taskNotice } from "../../../lib/notices";
 import { mountPath } from "../../../lib/mount";
 import {
   DEFAULT_CATEGORY_PROFILE, PM_MODES, type ResourceLimitsState, type PoolCategory, type PoolProfile,
@@ -204,13 +205,12 @@ function categoryRow(category: PoolCategory, sites: number): string {
 function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
   const category = categories.find((candidate) => candidate.id === site.categoryId);
   const show = [site.drifted ? "drifted" : "", filterWord("php", `PHP ${site.phpVersion}`), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
-  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(workerSummary(site.current))}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-    <td class="site-cell">${esc(site.domain)}<span class="hint">PHP ${esc(site.phpVersion)}${
-      site.drifted ? ' · <span class="tone-warn">its pool file no longer matches its category</span>' : ""
-    }</span></td>
+    <td class="site-cell">${esc(site.domain)}<span class="hint">PHP ${esc(site.phpVersion)}</span></td>
     <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
-    <td class="limit-cell wide-cell" data-label="Now running">${esc(workerSummary(site.current))}</td>
+    <td class="limit-cell wide-cell" data-label="Now running">${esc(workerSummary(site.current))}${
+      site.drifted ? `<div class="hint"><span class="tone-warn">${category ? `Not ${esc(category.name)}'s limits` : "Not its category's limits"}</span></div>` : ""}</td>
   </tr>`;
 }
 
@@ -238,8 +238,11 @@ export function dashboardView(state: ResourceLimitsState): string {
   const total = state.sites.length;
 
   const sitesPanel = `${drifted
-    ? `<div class="notice">${drifted} ${drifted === 1 ? "site no longer matches the category it is" : "sites no longer match the category they are"} in, which is what changing a PHP version leaves behind. Repair puts ${drifted === 1 ? "it" : "them"} back within fifteen minutes.
-      <div class="actions notice-actions"><button class="btn" type="button" onclick="repairDrifted()">Put them back now</button></div></div>`
+    ? taskNotice({
+      title: drifted === 1 ? "1 site no longer matches its category" : `${drifted} sites no longer match their category`,
+      text: `Changing a PHP version does this. Repair puts ${drifted === 1 ? "it" : "them"} back within fifteen minutes.`,
+      action: `<button class="btn" type="button" onclick="repairDrifted()">Put ${drifted === 1 ? "it" : "them"} back now</button>`,
+    })
     : ""}
   <div class="card card-table">
   ${total
@@ -285,8 +288,7 @@ export function dashboardView(state: ResourceLimitsState): string {
 
   return `<div class="page-heading">
     <div><h1>Resource Limits</h1>
-      <p>Set PHP worker limits and share this server’s memory between PHP, MySQL and Redis.</p>
-      <p class="hint">PHP’s <code>memory_limit</code> and <code>upload_max_filesize</code> stay in CloudPanel’s PHP Settings tab.</p></div>
+      <p>Limits for PHP workers, MySQL and Redis. PHP’s <code>memory_limit</code> and <code>upload_max_filesize</code> are in each site’s Settings tab in CloudPanel.</p></div>
   </div>
   ${sectionShellHtml("resource-limits", "Resource Limits sections", tabs, "memory")}
   <dialog id="category-dialog" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">

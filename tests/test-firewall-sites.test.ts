@@ -1,5 +1,5 @@
 import { tokenTemplates } from "../lib/cloudflare/tokens";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,6 +11,8 @@ import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
 import type { CommandResult } from "../lib/command";
 import { trustedVhost, withNginxTransaction } from "../lib/nginx-transaction";
 import { stdio } from "../lib/stdio";
+import { connectHetzner } from "../addons/firewall/hetzner";
+import { FakeHetzner } from "./fixtures/hetzner-api";
 
 const realUid = process.getuid?.() ?? 0;
 const originalGetuid = process.getuid;
@@ -96,12 +98,12 @@ const protocols = { available: true, enabled: true, protocols: {}, udpPorts: [],
 const hetzner = { state: "absent" as const };
 const netcup = { state: "absent" as const };
 const panelGate = { error: "not read" };
-const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [] };
+const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] };
 const cloudflare = {
   connections: [],
   templates: tokenTemplates(),
+  tokenScopes: { page: [], connections: {} },
   serverIps: [],
-  dnsEnabled: false,
 };
 
 test("dashboard puts the sites first, with the summary in their header and the new-site switch below", () => {
@@ -835,6 +837,47 @@ test("a pass with no new site leaves the policy file alone", async () => {
     await Bun.sleep(20);
     expect(await reconcileNewSites(f.paths, successCommand)).toEqual({ discovered: 0, enabled: 0, failed: [] });
     expect(statSync(f.paths.policyFile).mtimeMs).toBe(before);
+  } finally {
+    try { f.db.close(); } catch {}
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test.serial("the page's state asks a connected provider nothing, and its own action reads the card", async () => {
+  const f = fixture();
+  try {
+    addSite(f.db, f.paths, "shop.example.test", "shop", true);
+    const fake = new FakeHetzner("hz0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ");
+    const state = (name: string) => join(f.root, name);
+    const provider = { rootUid: realUid, vendor: state("no-vendor"), panelDb: f.paths.panelDb, ranges: state("no-ranges") };
+    const hetzner = {
+      paths: { ...provider, tokenFile: state("hetzner-token.json"), syncFile: state("hetzner.json"), lockFile: state("hetzner.lock") },
+      fetch: fake.fetchAs(166224552),
+    };
+    await connectHetzner({ token: "hz0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ" }, hetzner);
+    const netcup = { paths: { ...provider, tokenFile: state("netcup-token.json"), syncFile: state("netcup.json"), lockFile: state("netcup.lock") } };
+    const read = async (verb: string) => {
+      const out = spyOn(stdio, "out").mockImplementation((() => true) as typeof stdio.out);
+      try {
+        await runFirewallAction([verb], { paths: f.paths, hetzner, netcup });
+        return JSON.parse(String(out.mock.calls[0]![0])).data;
+      } finally { out.mockRestore(); }
+    };
+    const asked = fake.calls.length;
+    const page = await read("list");
+    expect(page.sites).toEqual([{ domain: "shop.example.test", enabled: true }]);
+    expect(page.hetzner).toEqual({ state: "pending", web: false });
+    expect(page.netcup).toEqual({ state: "absent" });
+    expect(fake.calls).toHaveLength(asked);
+    expect(await read("hetzner")).toMatchObject({ state: "connected", serverId: 166224552 });
+    expect(fake.calls.length).toBeGreaterThan(asked);
+    expect(await read("netcup")).toEqual({ state: "absent" });
+
+    // Damaged files take nothing from the cards that replace or remove the credentials.
+    writeFileSync(netcup.paths.tokenFile, JSON.stringify({ refreshToken: "r".repeat(40) }), { mode: 0o600 });
+    for (const file of [hetzner.paths.syncFile, netcup.paths.syncFile]) writeFileSync(file, "{", { mode: 0o600 });
+    const damaged = await read("list");
+    expect([damaged.hetzner, damaged.netcup]).toEqual([{ state: "pending", web: false }, { state: "pending", web: false }]);
   } finally {
     try { f.db.close(); } catch {}
     rmSync(f.root, { recursive: true, force: true });

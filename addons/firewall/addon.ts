@@ -4,32 +4,38 @@ import {
 } from "./action";
 import { FIREWALL_TARGETS } from "./inject/targets";
 import { syncFirewall } from "./protocols";
-import { syncHetzner } from "./hetzner";
-import { keepNetcupTimeSync, syncNetcup } from "./netcup";
+import { hetznerListChanged, syncHetzner } from "./hetzner";
+import { keepNetcupTimeSync, netcupListChanged, syncNetcup } from "./netcup";
 import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
 import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
 import { keepPanelTunnel, panelTunnelSummary } from "./panel-tunnel";
-import { gateClosedAtProvider, runFirewallCommand } from "./server-access";
+import { gateClosedAtProvider, providersInUse, runFirewallCommand, stopProviderSync } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
 } from "./visitor-ip";
 import { CLI_BIN, PANEL_TUNNEL_UNIT } from "../../lib/paths";
 import { runCommand } from "../../lib/command";
+import { queueAddonPass } from "../../lib/job-store";
 import { OPERATION_LOCK_ENV } from "../../lib/operation-lock";
 import { defineAddon } from "../../lib/addon-definition";
 import { errorMessage } from "../../lib/errors";
 import { log } from "../../lib/log";
 
-async function protectNewSites(options?: Record<string, unknown>): Promise<string | null> {
+async function limitNewSites(options?: Record<string, unknown>): Promise<string | null> {
   const paths = { ...DEFAULT_CLOUDFLARE_ACTION_PATHS, ...(options?.paths as Partial<CloudflareActionPaths> | undefined) };
   const result = await reconcileNewSites(paths);
   for (const failure of result.failed) log.warn(`Firewall: ${failure.error}`);
+  return result.enabled ? `${result.enabled} new site${result.enabled === 1 ? "" : "s"} allow Cloudflare only` : null;
+}
+
+async function protectNewSites(options?: Record<string, unknown>): Promise<string | null> {
   const lines: string[] = [];
-  if (result.enabled) lines.push(`${result.enabled} new site${result.enabled === 1 ? "" : "s"} allow Cloudflare only`);
+  const limited = await limitNewSites(options);
+  if (limited) lines.push(limited);
   try {
-    const edgeLine = await reconcileCloudflareEdge(undefined, "New zone");
+    const edgeLine = await reconcileCloudflareEdge(undefined, true);
     if (edgeLine) lines.push(edgeLine);
   } catch (error) {
     log.warn(`Firewall Cloudflare edge: ${errorMessage(error)}`);
@@ -52,12 +58,17 @@ function cleanUpPanelGateNow(): void {
   }
 }
 
-/** Repair: new sites, the protocols, Panel access, the panel's tunnel, then the Hetzner firewalls and netcup policies, each whatever the others do. */
+/** Cloudflare, Hetzner and netcup can each keep a request waiting, which repair's lock must not. */
+function queueProviderSync(): void {
+  queueAddonPass({ addon: "firewall", verb: "provider-sync", description: "Keep Cloudflare, Hetzner and netcup in line with Firewall", runtime: 1800 });
+}
+
+/** Repair: this server's own rules, each whatever the others do, then the queued pass for Cloudflare, Hetzner and netcup. */
 async function repair(options?: Record<string, unknown>): Promise<string | null> {
   const lines: string[] = [];
   const failures: string[] = [];
   try {
-    const line = await protectNewSites(options);
+    const line = await limitNewSites(options);
     if (line) lines.push(line);
   } catch (error) { failures.push(`Cloudflare-only sites: ${errorMessage(error)}`); }
   try {
@@ -69,23 +80,15 @@ async function repair(options?: Record<string, unknown>): Promise<string | null>
     if (changed) lines.push(`protocols: ${changed}`);
   } catch (error) { failures.push(`protocols: ${errorMessage(error)}`); }
   try {
-    const changed = await repairPanelGate();
+    const changed = repairPanelGate();
     if (changed) lines.push(changed);
   } catch (error) { failures.push(errorMessage(error)); }
   try {
     const changed = keepPanelTunnel();
     if (changed) lines.push(changed);
   } catch (error) { failures.push(errorMessage(error)); }
-  try {
-    const changed = await reconcileCloudflareEdge();
-    if (changed) lines.push(changed);
-  } catch (error) { failures.push(`Cloudflare edge: ${errorMessage(error)}`); }
-  for (const sync of [syncHetzner, syncNetcup]) {
-    try {
-      const changed = await sync("repair");
-      if (changed) lines.push(changed);
-    } catch (error) { failures.push(errorMessage(error)); }
-  }
+  try { if (providersInUse()) queueProviderSync(); }
+  catch (error) { failures.push(errorMessage(error)); }
   if (failures.length) throw new Error([...failures, ...lines].join("; "));
   return lines.join("; ") || null;
 }
@@ -113,13 +116,15 @@ export const FIREWALL_ADDON = defineAddon({
   title: "Firewall",
   description: "Cloudflare-only sites, visitor IPs and edge defaults, Panel access, Hetzner or netcup firewalls, and UDP rules.",
   docs: "docs/firewall.md",
+  enabling: ["For sites behind Cloudflare, Nginx's access logs and PHP (REMOTE_ADDR) show each visitor's own IP instead of Cloudflare's. Nginx reloads; a switch on Firewall's page turns this off."],
+  disabling: [
+    "Panel access goes to Open and stays there when you enable Firewall again: anyone can reach CloudPanel's sign-in at the server's IP on port 8443. Cloudflare visitor IPs stop, and UDP rules go back to TCP.",
+    "Hetzner firewalls and netcup policies stay attached but stop following Cloudflare's IPs and CloudPanel's Firewall page, so a port you open there can stay closed. Turn Sites through Cloudflare only off first.",
+    "A Cloudflare Tunnel that Firewall set up keeps running. To remove it, use Remove under Panel access first.",
+    "Sites set to Cloudflare only, and edge settings in Cloudflare, stay as they are.",
+  ],
   changed: [
-    { in: "2.2.0", note: "Cloudflare IP Access is now Firewall, split into Cloudflare only, Cloudflare edge, Server access and Protocols tabs. It also sets each CloudPanel firewall rule's protocol (TCP, UDP or both), shares Cloudflare connections directly without enabling DNS, and can be locked by root with clp-addons lock firewall." },
-    { in: "2.2.0", note: "Switching Cloudflare visitor IPs, a site's Cloudflare only, Enable on new sites or Sites through Cloudflare only at Hetzner or netcup off, lowering Panel access or moving it to another domain, or disabling Firewall, now asks for your 2FA code or a passkey. 2FA or an administrator added in the last 24 hours does not count until root runs clp-addons step-up trust <user>." },
-    { in: "2.2.0", note: "Cloudflare visitor IPs moved here from System Tweaks and are on by default. Enabling Firewall points Nginx's access logs and PHP's REMOTE_ADDR (FastCGI) at the visitor's IP. Where System Tweaks applied visitor IPs, the upgrade enables Firewall to keep them with Enable on new sites off, and carries a System Tweaks root lock to Firewall so visitor IPs stays locked." },
-    { in: "2.2.0", note: "Cloudflare zone-wide edge defaults (SSL/TLS mode, Always Use HTTPS, Let's Encrypt and webmail Full SSL rules, and WAF skip IPs) moved here from DNS profiles under the Cloudflare edge tab. Approve defaults once so new Cloudflare zones inherit them automatically without per-site review holds; destructive changes and rule conflicts still ask first. Existing DNS profile options move here on upgrade and are not applied until you approve them, since they now cover every zone your tokens reach." },
-    { in: "2.2.0", note: "Panel access, Open by default, chooses who reaches CloudPanel's sign-in. Only through its domain answers only at the domain you open the page at, admitting only Cloudflare or only a Cloudflare Tunnel when that is how the page came, with no Cloudflare token needed. Cloudflare Access adds an emailed-code sign-in for each active panel user. Either closes the server's IP on port 8443, which Hetzner and netcup then close too, as does ufw, where CloudPanel's Firewall page marks the rule Closed by Panel access. Disabling Firewall sets it to Open. A server without a Cloudflare Tunnel can set one up for the panel's domain on the same card, with a token that holds Cloudflare Tunnel: Edit, DNS: Edit, and API Tokens: Read." },
-    { in: "2.2.0", note: "Cloud firewalls: on a Hetzner Cloud or netcup server, connect your provider and turn on Sites through Cloudflare only to let only Cloudflare reach the sites (80, 443); port 8443 follows Panel access. While the switch is on and no firewall or policy of your own is attached, Firewall adds clp-addons-rules-<server id> to keep every rule on CloudPanel's Firewall page open (SSH, FTP, WireGuard and the like), reviews any port that would still close, and on netcup points systemd-timesyncd at time.cloudflare.com and ptbtime1.ptb.de while a policy is active." },
+    { in: "2.5.0", note: "Cloudflare IP Access is now Firewall, with Cloudflare edge defaults, panel access, and Hetzner and netcup firewalls." },
   ],
   targets: FIREWALL_TARGETS,
   setup: FIREWALL_SETUP,
@@ -134,8 +139,8 @@ export const FIREWALL_ADDON = defineAddon({
   anchors: [
     { label: "Cloudflare visitor IPs", run: () => keepVisitorIp() },
     { label: "Panel access", run: () => keepPanelGateNginx() },
-    { label: "Hetzner firewalls", run: () => syncHetzner("ranges") },
-    { label: "netcup policies", run: () => syncNetcup("ranges") },
+    { label: "Hetzner firewalls", run: () => { if (hetznerListChanged()) queueProviderSync(); return null; } },
+    { label: "netcup policies", run: () => { if (netcupListChanged()) queueProviderSync(); return null; } },
   ],
   conffiles: [
     { path: DEFAULT_VISITOR_IP_PATHS.nginxConf, marker: [VISITOR_IP, UNTRUSTED_LOOPBACK], release: () => releaseVisitorIp("nginxConf") },
@@ -150,6 +155,9 @@ export const FIREWALL_ADDON = defineAddon({
   },
   // CloudPanel's next change on its Firewall page rebuilds ufw without these rules anyway.
   deactivate: () => {
+    // First, or a pass still running could close at a provider what is opened below.
+    try { stopProviderSync(); }
+    catch (error) { log.warn(`Firewall's last pass at Hetzner or netcup was left running: ${errorMessage(error)}`); }
     try { withdrawVisitorIp(); }
     catch (error) { log.warn(`Cloudflare visitor IPs could not be withdrawn: ${errorMessage(error)}`); }
     let leftover = false;

@@ -9,6 +9,7 @@ export const SECURITY_KEYS_ADDON = defineAddon({
   name: "security-keys",
   title: "Security Keys",
   description: "Sign in to CloudPanel with a passkey or a hardware key such as a YubiKey, instead of a password.",
+  disabling: ["Passkeys stop working, so everyone signs in with their password. Saved keys are kept."],
   added: "2.0.0",
   targets: SECURITY_KEYS_TARGETS,
   setup: SECURITY_KEYS_SETUP,

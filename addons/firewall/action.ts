@@ -1,7 +1,10 @@
-import { LOCK_DIR, addonConfigFile, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
+import { LOCK_DIR, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { detectAddresses } from "../../lib/addresses";
-import { cloudflareConnectionViews, readFirewallEdgeNeeds, type CloudflareConnectionView, type CloudflareStoreOptions } from "../../lib/cloudflare/store";
+import {
+  cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds, tokenScopePicks,
+  type CloudflareConnectionView, type CloudflareStoreOptions, type TokenScopePicks,
+} from "../../lib/cloudflare/store";
 import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
@@ -16,13 +19,14 @@ import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/
 import { SITE_LOG_DIR } from "../../lib/site-vhost";
 import { FIREWALL_VERBS } from "./verbs";
 import { firewallStatus, setProtocolsEnabled, setRuleProtocol, type FirewallOptions, type FirewallStatus } from "./protocols";
-import { connectHetzner, disconnectHetzner, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
+import type { CloudPendingView, CloudSetupState } from "./cloud-firewall";
+import { connectHetzner, disconnectHetzner, hetznerConnected, hetznerSetupState, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
 import {
-  connectNetcup, disconnectNetcup, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
+  connectNetcup, disconnectNetcup, netcupConnected, netcupSetupState, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
 } from "./netcup";
 import { panelGateSummary, panelGateView, type GateOptions, type PanelGateView } from "./panel-gate";
 import { PANEL_LEVELS, readSeen, type PanelLevel } from "./panel-access";
-import { cleanUpServerAccess, switchPanelGate } from "./server-access";
+import { cleanUpServerAccess, switchPanelGate, syncProviders } from "./server-access";
 import {
   checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZone,
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
@@ -69,8 +73,8 @@ interface FirewallActionOptions {
 export interface FirewallCloudflareView {
   connections: CloudflareConnectionView[];
   templates: TokenTemplates;
+  tokenScopes: TokenScopePicks;
   serverIps: string[];
-  dnsEnabled: boolean;
 }
 
 export interface CloudflareSiteView {
@@ -337,13 +341,10 @@ async function tryOrAsync<T>(read: () => Promise<T>, fallback: (message: string)
 }
 
 function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: EdgeOptions): FirewallCloudflareView {
-  const edgeNeeds = readFirewallEdgeNeeds({
-    firewallDir: edgeOptions?.paths?.stateDir,
-    rootUid: edgeOptions?.paths?.rootUid ?? options?.paths?.rootUid,
-  });
+  const files = { firewallDir: edgeOptions?.paths?.stateDir, rootUid: edgeOptions?.paths?.rootUid ?? options?.paths?.rootUid };
   let connections: CloudflareConnectionView[] = [];
   try {
-    connections = cloudflareConnectionViews(edgeNeeds, { includeDns: false, includeEdge: true, requirePanelGate: true }, options?.paths).connections;
+    connections = cloudflareConnectionViews(readFirewallEdgeNeeds(files), firewallPermissionScopes(files), options?.paths).connections;
   } catch { /* unreadable store renders empty */ }
   let serverIps: string[] = [];
   try {
@@ -352,9 +353,9 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   } catch { /* best effort */ }
   return {
     connections,
-    templates: tokenTemplates(edgeNeeds),
+    templates: tokenTemplates(),
+    tokenScopes: tokenScopePicks("edge", files),
     serverIps,
-    dnsEnabled: existsSync(addonConfigFile("dns")),
   };
 }
 
@@ -367,13 +368,30 @@ function forgeable(options: FirewallActionOptions): boolean {
   return realIpStatus({ paths: { ...options.realIp?.paths, panelConf: null } }).trustsAnyAddress;
 }
 
+/** The switch shows off when its last state cannot be read, so the card still offers to replace or remove the credential. */
+const pendingView = (setup: () => CloudSetupState): CloudPendingView => ({ state: "pending", web: tryOr(() => Boolean(setup().seen.web), () => false) });
+
+/** `later` leaves a provider with a saved credential unasked. */
+function readHetzner({ hetzner, gate }: FirewallActionOptions, later = false): Promise<HetznerView | CloudPendingView> {
+  return tryOrAsync(async () => later && hetznerConnected(hetzner)
+    ? pendingView(() => hetznerSetupState(hetzner))
+    : hetznerView({ ...hetzner, gate }), (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
+}
+
+function readNetcup({ netcup, gate }: FirewallActionOptions, later = false): Promise<NetcupView | CloudPendingView> {
+  return tryOrAsync(async () => later && netcupConnected(netcup)
+    ? pendingView(() => netcupSetupState(netcup))
+    : netcupView({ ...netcup, gate }), (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
+}
+
 async function listState(paths: CloudflareActionPaths, options: FirewallActionOptions): Promise<{
-  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; forgeable: boolean; protocols: FirewallStatus | { error: string }; hetzner: HetznerView;
-  netcup: NetcupView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
+  sites: CloudflareSiteView[]; autoEnableNewSites: boolean; visitorIp: VisitorIpState; forgeable: boolean; protocols: FirewallStatus | { error: string }; hetzner: HetznerView | CloudPendingView;
+  netcup: NetcupView | CloudPendingView; panelGate: PanelGateView | { error: string }; cloudflareEdge: EdgePageView | { error: string }; cloudflare: FirewallCloudflareView;
 }> {
-  const { protocols, hetzner, gate } = options;
-  const hetznerState = tryOrAsync(() => hetznerView({ ...hetzner, gate }), (error) => ({ state: "error" as const, connected: false, error: `Hetzner could not be read: ${error}` }));
-  const netcupState = tryOrAsync(() => netcupView({ ...options.netcup, gate }), (error) => ({ state: "error" as const, connected: false, error: `netcup could not be read: ${error}` }));
+  const { protocols, gate } = options;
+  // A connected provider can take many seconds to answer, so the page asks for its card once it is drawn.
+  const hetznerState = readHetzner(options, true);
+  const netcupState = readNetcup(options, true);
   const gateState = tryOr<PanelGateView | { error: string }>(() => ({ ...panelGateSummary(gate), tunnel: panelTunnelSummary({ ...options.tunnel, gate }) }), (error) => ({ error: `Panel access could not be read: ${error}` }));
   const edgeState = tryOr<EdgePageView | { error: string }>(() => edgePageView(options.edge), (error) => ({ error: `Cloudflare edge defaults could not be read: ${error}` }));
   const visitorIp = tryOr<VisitorIpState>(() => visitorIpState(options.visitorIp), (problem) => ({ enabled: true, applied: false, problem }));
@@ -506,12 +524,14 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       case "set-protocols":
         setProtocolsEnabled(action.enabled!, protocols);
         return firewallStatus(protocols);
+      case "hetzner": return readHetzner(options);
       case "hetzner-connect": return connectHetzner(readInputObject("hetzner-connect", options.input), options.hetzner);
       case "hetzner-disconnect": return disconnectHetzner(options.hetzner);
       case "hetzner-switch": {
         const { confirm, typed } = readSwitchInput("hetzner-switch", options.input);
         return setHetznerSites(action.enabled!, confirm, { ...options.hetzner, gate: options.gate }, typed);
       }
+      case "netcup": return readNetcup(options);
       case "netcup-connect": return connectNetcup(options.netcup);
       case "netcup-poll": return pollNetcup(options.netcup);
       case "netcup-disconnect": return disconnectNetcup(options.netcup);
@@ -525,6 +545,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       }
       case "panel-tunnel": return setPanelTunnel(action.enabled!, readSwitchInput("panel-tunnel", options.input).confirm, tunnel);
       case "panel-gate-cleanup": return cleanUpServerAccess({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols });
+      case "provider-sync": return syncProviders({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, edge: options.edge });
       case "panel-gate-switch": {
         const { confirm, seen } = readSwitchInput("panel-gate-switch", options.input) as { confirm?: unknown; seen?: unknown };
         return switchPanelGate(action.level!, confirm, { gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols }, readSeen(seen));

@@ -4,7 +4,7 @@
 // Everything here is about the seam that makes those safe to offer from a web
 // page: which verbs the root gateway will run at all, and the job record that
 // carries the outcome across the manager restart each of them ends with.
-import { afterEach, beforeEach, describe, test, expect } from "bun:test";
+import { afterEach, beforeEach, describe, test, expect, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,13 +12,18 @@ import { join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
 import {
   activeManagerJob, createJob, type CreateJobOptions, latestManagerJob, markNewsSeen, parseManagerFlags, pruneManagerJobs,
-  keepNewsSince, readManagerJob, readNewsSeen, readNewsSince, recordNewsSince, runManagerJob, type ManagerOps,
+  keepNewsSince, readManagerJob, readNewsSeen, readNewsSince, recordNewsSince, runManagerAction, runManagerJob, type AddonProgress, type ManagerJobView, type ManagerOps,
 } from "../manager/action";
 import { installedInjections } from "../cli/reconcile";
 import { handleManagerRoute } from "../manager/index";
+import { panelUpdateParts } from "../lib/panel-nav";
+import type { CliUpdateInfo } from "../lib/update-check";
 import { indexPage, updatePage } from "../manager/views";
 import { ADDONS, addonNews } from "../addons/catalog";
-import { listJobIds } from "../lib/job-store";
+import { diagnostic, listJobIds } from "../lib/job-store";
+import { log } from "../lib/log";
+import { OperationBusy } from "../lib/operation-lock";
+import { stdio } from "../lib/stdio";
 import { csrfCookieHeader, newCsrfToken, safeDecodePathSegment } from "../lib/app-http";
 
 function makeJobsDir(): string {
@@ -116,6 +121,50 @@ describe("the manager's job record", () => {
     }
   });
 
+  test("keeps what an enable or a disable warned about, for the page to show, also when it fails", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = [spyOn(console, "warn").mockImplementation(() => {}), spyOn(console, "error").mockImplementation(() => {}), spyOn(stdio, "err").mockImplementation(() => {})];
+    try {
+      log.warn("said by something else before the job");
+      const work = async () => {
+        log.warn("Port 8443 may still be closed");
+        await Promise.resolve();
+        log.err("two\nlines");
+        diagnostic("[instatic] WARN: example.com is not supervised yet\n");
+        diagnostic("[instatic] a step, not a warning\n");
+      };
+      const kept = ["Port 8443 may still be closed", "two\nlines", "example.com is not supervised yet"];
+      for (const kind of ["enable", "disable"] as const) {
+        for (const fails of [false, true]) {
+          const id = `20260908T12000${fails ? 1 : 0}Z-${kind === "enable" ? "aaaaaa" : "bbbbbb"}`;
+          writeJob(jobsDir, id, { kind, addon: "dns", state: "queued" });
+          expect(await runManagerJob(id, { ...NOOP_OPS, [kind]: async () => { await work(); if (fails) throw new Error("no"); } }, jobsDir)).toBe(fails ? 1 : 0);
+          expect(readManagerJob(id, jobsDir)?.job).toMatchObject({ state: fails ? "failed" : "done", warnings: kept });
+        }
+      }
+    } finally {
+      for (const spy of printed) spy.mockRestore();
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps the warnings that fit when there are too many to save", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const id = "20260908T120000Z-abcabc";
+      writeJob(jobsDir, id, { kind: "disable", addon: "dns", state: "queued" });
+      const many = Array.from({ length: 60 }, (_, i) => `${i} ${"é".repeat(500)}`);
+      await runManagerJob(id, { ...NOOP_OPS, disable: () => { log.warn("x".repeat(40_000)); for (const line of many) log.warn(line); } }, jobsDir);
+      const warnings = readManagerJob(id, jobsDir)!.job.warnings!;
+      expect(warnings.length).toBeGreaterThan(20);
+      expect(warnings).toEqual(many.slice(0, warnings.length));
+    } finally {
+      printed.mockRestore();
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
   // The failure has to survive in the record: the process that asked for the
   // work is restarted by the work, so there is no connection left to answer.
   test("keeps the reason a failed operation failed", async () => {
@@ -172,8 +221,8 @@ describe("the manager's job record", () => {
       const code = await runManagerJob(id, {
         ...NOOP_OPS,
         update: async (_beforeManagerRestart, onStep, onProgress) => {
-          onStep?.("installing clp-addons v2.2.0");
-          onStep?.("fetching checksums for v2.2.0");
+          onStep?.("installing clp-addons v2.5.0");
+          onStep?.("fetching checksums for v2.5.0");
           onProgress?.("downloading clp-addons-linux-arm64", false);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
           onProgress?.("downloading clp-addons-linux-arm64: 42% (25.1 of 59.4 MB)", false);
@@ -313,6 +362,168 @@ describe("one click, one job", () => {
   });
 });
 
+describe("one job for several addons", () => {
+  const ID = "20260908T120000Z-aaaaaa";
+  const queued = (jobsDir: string, kind: string, names: string[]) => writeJob(jobsDir, ID, {
+    kind, addon: names.length === 1 ? names[0]! : "", state: "queued", addons: JSON.stringify(names.map((name) => ({ name, state: "queued", error: "" }))),
+  });
+  /** What a request for these addons answers, and the job it left. */
+  async function request(kind: "enable" | "disable", names: string[], over: CreateJobOptions = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "manager-several-"));
+    const replies: any[] = [];
+    let started = 0;
+    try {
+      const code = await createJob(kind, names, {
+        jobsDir: join(dir, "jobs"), lockDir: join(dir, "lock"), stateDir: join(dir, "state"), emitReply: false, unitInstalled: () => true,
+        startUnit: () => { started++; return { ok: true, stdout: "", stderr: "" }; }, onReply: (data) => replies.push(data), ...over,
+      });
+      return { code, started, reply: replies[0] };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const off = Object.keys(ADDONS).every((name) => !existsSync(ADDONS[name]!.configFile));
+
+  test("root refuses the whole list for one name it does not know, or one named twice", async () => {
+    for (const [names, error] of [[["dns", "nope"], "unknown addon 'nope'"], [["dns", "constructor"], "unknown addon 'constructor'"], [["dns", "git", "dns"], "'dns' is named twice"]] as const) {
+      const { code, started, reply } = await request("enable", [...names]);
+      expect([code, started, reply.error]).toEqual([1, 0, error]);
+    }
+  });
+
+  test("a locked addon among several refuses them all, and one locked since stops only itself", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "manager-locks-"));
+    try {
+      const locks = { file: join(dir, "locks.json"), rootUid: process.getuid?.() ?? 0 };
+      writeFileSync(locks.file, JSON.stringify({ addons: ["system-tweaks"] }));
+      const { code, started, reply } = await request("disable", ["dns", "system-tweaks"], { locks });
+      expect([code, started]).toEqual([1, 0]);
+      expect(reply.error).toStartWith("root has locked system-tweaks;");
+
+      const jobsDir = join(dir, "jobs");
+      queued(jobsDir, "disable", ["dns", "system-tweaks", "git"]);
+      const disabled: string[] = [];
+      expect(await runManagerJob(ID, { ...NOOP_OPS, disable: (name) => { disabled.push(name); } }, jobsDir, locks)).toBe(1);
+      expect(disabled).toEqual(["dns", "git"]);
+      expect(readManagerJob(ID, jobsDir)!.job).toMatchObject({ state: "partial", addons: [{ state: "done" }, { state: "failed", error: expect.stringContaining("root has locked system-tweaks") }, { state: "done" }] });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test.skipIf(!off)("runs in catalog order, with what must install Docker or Postfix last, and only when enabling", async () => {
+    const asked = ["smtp", "instatic", "git", "dns", "stager"];
+    const catalog = Object.keys(ADDONS).filter((name) => asked.includes(name));
+    const names = async (installed: boolean) => (await request("enable", asked, { unitInstalled: () => installed })).reply.data.job.addons.map((item: AddonProgress) => item.name);
+    expect(await names(true)).toEqual(catalog);
+    const installing = catalog.filter((name) => ["smtp", "instatic"].includes(name));
+    expect(await names(false)).toEqual([...catalog.filter((name) => !installing.includes(name)), ...installing]);
+  });
+
+  test("goes on after a failure, one at a time, and ends partly done", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = [spyOn(console, "warn").mockImplementation(() => {}), spyOn(stdio, "err").mockImplementation(() => {}), spyOn(console, "error").mockImplementation(() => {})];
+    try {
+      queued(jobsDir, "enable", ["dns", "git", "stager"]);
+      const seen: string[] = [];
+      let running = 0;
+      const states = () => readManagerJob(ID, jobsDir)!.job.addons!.map((item) => item.state).join();
+      const code = await runManagerJob(ID, { ...NOOP_OPS, enable: async (name) => {
+        expect(++running).toBe(1);
+        await Bun.sleep(1);
+        seen.push(`${name}: ${states()}`);
+        running--;
+        if (name === "dns") log.warn("check the zone");
+        if (name === "git") throw new Error("no space left");
+      } }, jobsDir);
+      expect(code).toBe(1);
+      expect(seen).toEqual(["dns: running,queued,queued", "git: done,running,queued", "stager: done,failed,running"]);
+      const { job } = readManagerJob(ID, jobsDir)!;
+      expect(job).toMatchObject({ state: "partial", error: "Git Deploy: no space left", step: "enabled 2 of 3 addons", warnings: ["DNS: check the zone"] });
+      expect(job.addons![1]).toEqual({ name: "git", title: "Git Deploy", state: "failed", error: "no space left", enabled: false });
+      expect(activeManagerJob(jobsDir)).toBeNull();
+    } finally {
+      for (const spy of printed) spy.mockRestore();
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("asks root's lock again under the operation lock, and stops when another operation keeps that", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "manager-locks-"));
+    const printed = [spyOn(stdio, "err").mockImplementation(() => {}), spyOn(console, "error").mockImplementation(() => {})];
+    try {
+      const locks = { file: join(dir, "locks.json"), rootUid: process.getuid?.() ?? 0 };
+      const jobsDir = join(dir, "jobs");
+      queued(jobsDir, "disable", ["dns", "system-tweaks"]);
+      const disabled: string[] = [];
+      await runManagerJob(ID, { ...NOOP_OPS, disable: (name, check) => {
+        // Locked while this one waited for its turn.
+        if (name === "system-tweaks") writeFileSync(locks.file, JSON.stringify({ addons: ["system-tweaks"] }));
+        check();
+        disabled.push(name);
+      } }, jobsDir, locks);
+      expect(disabled).toEqual(["dns"]);
+      expect(readManagerJob(ID, jobsDir)!.job.addons![1]!.error).toContain("root has locked system-tweaks");
+
+      queued(jobsDir, "enable", ["dns", "git", "stager"]);
+      const tried: string[] = [];
+      expect(await runManagerJob(ID, { ...NOOP_OPS, enable: (name) => { tried.push(name); if (name === "git") throw new OperationBusy("clp-addons repair has been running"); } }, jobsDir)).toBe(1);
+      expect(tried).toEqual(["dns", "git"]);
+      expect(readManagerJob(ID, jobsDir)!.job).toMatchObject({ state: "partial", error: "Git Deploy: clp-addons repair has been running", addons: [{ state: "done" }, { state: "failed" }, { state: "queued" }] });
+    } finally {
+      for (const spy of printed) spy.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("failed when every one did", async () => {
+    const jobsDir = makeJobsDir();
+    const printed = spyOn(stdio, "err").mockImplementation(() => {});
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      queued(jobsDir, "enable", ["dns", "git"]);
+      expect(await runManagerJob(ID, { ...NOOP_OPS, enable: () => { throw new Error("no"); } }, jobsDir)).toBe(1);
+      expect(readManagerJob(ID, jobsDir)!.job).toMatchObject({ state: "failed", error: "DNS: no Git Deploy: no" });
+    } finally {
+      printed.mockRestore();
+      errors.mockRestore();
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a second request while one runs gets that job and starts nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "manager-several-"));
+    try {
+      const jobsDir = join(dir, "jobs");
+      queued(jobsDir, "enable", ["dns", "git"]);
+      for (const names of [["stager", "smtp"], ["dns"]]) {
+        const { code, started, reply } = await request("enable", names, { jobsDir });
+        expect([code, started]).toEqual([0, 0]);
+        expect(reply.data).toMatchObject({ jobId: ID, existing: true, job: { kind: "enable", addons: [{ name: "dns", title: "DNS" }, { name: "git" }] } });
+      }
+      expect(listJobIds(jobsDir)).toEqual([ID]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("clears the setup checks once, when all have run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "manager-several-"));
+    try {
+      const jobsDir = join(dir, "jobs");
+      const checks = join(dir, "setup-checks.json");
+      writeFileSync(checks, "{}");
+      queued(jobsDir, "enable", ["dns", "git"]);
+      const kept: boolean[] = [];
+      expect(await runManagerJob(ID, { ...NOOP_OPS, enable: () => { kept.push(existsSync(checks)); } }, jobsDir, undefined, checks)).toBe(0);
+      expect(kept).toEqual([true, true]);
+      expect(existsSync(checks)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("the panel's Addons entry", () => {
   // It used to be derived from "at least one addon is enabled", which was the
   // same thing until an addon could be disabled from the page the entry leads
@@ -390,15 +601,23 @@ describe("opened badges", () => {
     }
   });
 
-  test("are all read at once, available addons included", () => {
+  test("root marks only the addons it is given, all of them known", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clp-news-"));
-    const file = join(dir, "news-seen.json");
+    const uid = spyOn(process, "getuid").mockReturnValue(0);
+    const out: any[] = [];
+    const printed = spyOn(stdio, "out").mockImplementation((text: string) => { out.push(JSON.parse(text)); });
     try {
-      const seen = markNewsSeen(undefined, file, "2.0.0", "1.5.2");
-      expect(seen).toContain("dns@2.0.0");
-      expect(seen).toContain(stagerKey);
-      expect(Object.keys(ADDONS).filter((name) => addonNews(name, "2.0.0", "1.5.2", seen))).toEqual([]);
+      const sinceFile = join(dir, "since");
+      writeFileSync(sinceFile, "1.5.2\n");
+      const options = { newsFile: join(dir, "news-seen.json"), sinceFile, version: "2.0.0" };
+      const mark = async (...args: string[]) => { await runManagerAction(["mark-news-seen", ...args], NOOP_OPS, options); return out.pop(); };
+      expect((await mark()).error).toBe("'mark-news-seen' needs --addon");
+      expect((await mark("--addon=dns", "--addon=constructor")).error).toBe("unknown addon 'constructor'");
+      expect(existsSync(options.newsFile)).toBe(false);
+      expect((await mark("--addon=dns", "--addon=stager")).data).toEqual(["dns@2.0.0", stagerKey]);
     } finally {
+      printed.mockRestore();
+      uid.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -420,14 +639,14 @@ describe("opened badges", () => {
   test("add up across releases, newest first, and an unread New covers them", () => {
     const original = ADDONS.dns!;
     try {
-      ADDONS.dns = { ...original, added: "2.0.0", changed: [{ in: "2.1.0", note: "First." }, { in: "2.2.0", note: "Second." }] };
+      ADDONS.dns = { ...original, added: "2.0.0", changed: [{ in: "2.1.0", note: "First." }, { in: "2.5.0", note: "Second." }] };
       const first = noteKey("dns", "2.1.0", "First.");
-      const second = noteKey("dns", "2.2.0", "Second.");
-      expect(addonNews("dns", "2.2.0-rc.1", "2.0.0")).toEqual({ kind: "changed", keys: [second, first], notes: ["Second.", "First."] });
-      expect(addonNews("dns", "2.2.0", "2.0.0", [second])).toEqual({ kind: "changed", keys: [first], notes: ["First."] });
-      expect(addonNews("dns", "2.2.0", "1.5.2")?.kind).toBe("new");
-      expect(addonNews("dns", "2.2.0", "1.5.2")?.keys).toEqual(["dns@2.0.0", first, second]);
-      expect(addonNews("dns", "2.2.0", "1.5.2", ["dns@2.0.0", first, second])).toBeNull();
+      const second = noteKey("dns", "2.5.0", "Second.");
+      expect(addonNews("dns", "2.5.0-rc.1", "2.0.0")).toEqual({ kind: "changed", keys: [second, first], notes: ["Second.", "First."] });
+      expect(addonNews("dns", "2.5.0", "2.0.0", [second])).toEqual({ kind: "changed", keys: [first], notes: ["First."] });
+      expect(addonNews("dns", "2.5.0", "1.5.2")?.kind).toBe("new");
+      expect(addonNews("dns", "2.5.0", "1.5.2")?.keys).toEqual(["dns@2.0.0", first, second]);
+      expect(addonNews("dns", "2.5.0", "1.5.2", ["dns@2.0.0", first, second])).toBeNull();
     } finally {
       ADDONS.dns = original;
     }
@@ -436,11 +655,11 @@ describe("opened badges", () => {
   test("show a note a later rc adds to a release whose earlier notes were read", () => {
     const original = ADDONS.dns!;
     try {
-      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.2.0", note: "First." }] };
-      const read = addonNews("dns", "2.2.0-rc.2", "2.1.0")!.keys;
-      expect(addonNews("dns", "2.2.0-rc.2", "2.1.0", read)).toBeNull();
-      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.2.0", note: "Second." }, { in: "2.2.0", note: "First." }] };
-      expect(addonNews("dns", "2.2.0-rc.3", "2.1.0", read)).toEqual({ kind: "changed", keys: [noteKey("dns", "2.2.0", "Second.")], notes: ["Second."] });
+      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.5.0", note: "First." }] };
+      const read = addonNews("dns", "2.5.0-rc.2", "2.1.0")!.keys;
+      expect(addonNews("dns", "2.5.0-rc.2", "2.1.0", read)).toBeNull();
+      ADDONS.dns = { ...original, added: undefined, changed: [{ in: "2.5.0", note: "Second." }, { in: "2.5.0", note: "First." }] };
+      expect(addonNews("dns", "2.5.0-rc.3", "2.1.0", read)).toEqual({ kind: "changed", keys: [noteKey("dns", "2.5.0", "Second.")], notes: ["Second."] });
     } finally {
       ADDONS.dns = original;
     }
@@ -498,13 +717,13 @@ describe("opened badges", () => {
         const render = (seen: string[]) => indexPage(["dns"], null, { version: current, since: previous, seen }).text();
         const fresh = await render(openedBefore);
         expect(fresh).not.toContain(">New<");
-        expect(fresh).toContain(">Changed<");
+        expect(fresh).toContain(">Updated</button>");
         expect(fresh).toContain("New DNS controls.");
         expect(fresh).toContain(`data-news="${key}"`);
         const openedNow = markNewsSeen(["dns"], file, current, previous);
         expect(openedNow).toEqual([key]);
         const seen = await render(openedNow);
-        expect(seen).not.toContain(">Changed<");
+        expect(seen).not.toContain(">Updated</button>");
         expect(seen).not.toContain("New DNS controls.");
       }
     } finally {
@@ -522,40 +741,64 @@ describe("the manager index", () => {
 
   test("offers an addon that is compiled in but not enabled", async () => {
     const html = await render(["instatic"], null, { available: ["stager"] });
-    expect(html).toContain('<h2>Available <span class="hint">1</span></h2>');
-    expect(html).toContain("enableAddon('stager', this)");
-    expect(html).toContain('aria-label="Open Instatic CMS">Open</a>');
-    // The slug the route takes, then the name the card shows, which is what
-    // the dialog puts in its question.
-    expect(html).toContain(`disableAddon('instatic', 'Instatic CMS', this)`);
+    expect(html).toContain('<h2>Available</h2>');
+    expect(html).toContain('<a href="/addons/instatic/">Instatic CMS</a>');
+    // The slug the route takes, and the name the dialog puts in its question.
+    expect(html).toMatch(/<input class="addon-pick" type="checkbox"[^>]* value="stager" data-title="Stager"[^>]* aria-label="Enable Stager"/);
+    expect(html).toMatch(/<input class="addon-pick" type="checkbox"[^>]* value="instatic" data-title="Instatic CMS"[^>]* aria-label="Disable Instatic CMS"[^>]* hidden>/);
   });
 
-  test("shows a Locked button that tells how to unlock in place of Disable on an addon root has locked", async () => {
+  test("shows a Locked button that tells how to unlock in place of the checkbox on an addon root has locked", async () => {
     const html = await render(["system-tweaks"], null, { locks: () => "locked" });
-    expect(html).toMatch(/<button class="btn addon-locked" type="button" aria-disabled="true" [^>]*>Locked<\/button>/);
+    expect(html).toMatch(/<button class="addon-lock" type="button" aria-disabled="true" [^>]*>Locked<\/button>/);
     expect(html).toContain('data-unlock="Root runs clp-addons unlock system-tweaks on the server to unlock."');
-    expect(html).not.toContain("disableAddon('system-tweaks'");
+    expect(html).not.toContain('value="system-tweaks"');
   });
 
   test("shows new and changed notices declared since the box's previous release", async () => {
     for (const version of ["2.0.0-rc.1", "2.0.0-rc.4", "2.0.0"]) {
-      const html = await render(["dns"], null, { available: ["stager"], version, since: "1.5.2" });
+      const html = await render(["dns", "stager"], null, { version, since: "1.5.2" });
       expect(html.match(/>New</g)).toHaveLength(1);
-      expect(html.match(/>Changed</g)).toHaveLength(1);
       expect(html).toContain('data-news="dns@2.0.0"');
       expect(html).toContain(`data-news="${noteKey("stager", "2.0.0", STAGER_NOTE)}"`);
-      expect(html).toContain('<ul class="addon-changed">');
-      expect(html).toContain("readAllNews(this)");
+      // New without notes has nothing to open.
+      expect(html).toContain('<span class="addon-badge addon-news">New</span>');
+      expect(html).toContain('aria-label="Updated: what changed in Stager" aria-expanded="false" aria-controls="notes-of-stager" onclick="toggleNotes(this)">Updated</button>');
+      expect(html).toMatch(new RegExp(`<div class="addon-notes" id="notes-of-stager" hidden><p>${STAGER_NOTE}</p></div>`));
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
     for (const since of ["2.0.0", "2.0.1"]) {
       const updated = await render(["dns"], null, { available: ["stager"], version: "2.0.1", since });
       expect(updated).not.toContain(">New<");
-      expect(updated).not.toContain(">Changed<");
+      expect(updated).not.toContain(" data-notes ");
       expect(updated).not.toContain('data-news="');
-      expect(updated).not.toContain('<ul class="addon-changed">');
-      expect(updated).not.toContain("readAllNews(this)");
     }
+  });
+
+  test("an addon that is off shows that it is new, and nothing about what changed", async () => {
+    const options = { version: "2.0.0", since: "1.5.2" };
+    const changed = await render(["git"], null, { available: ["stager"], ...options });
+    for (const gone of [" data-notes ", 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
+    const added = await render([], null, { available: ["dns"], ...options });
+    expect(added).toContain('<span class="addon-badge addon-news">New</span>');
+  });
+
+  test("New on an addon that is off ends with the next minor release, and on one that is on when it is read", async () => {
+    const shown = async (version: string, enabled: string[] = []) =>
+      (await render(enabled, null, { available: enabled.length ? [] : ["dns"], version, since: "1.5.2" })).includes(">New</span>");
+    for (const version of ["2.0.0-rc.1", "2.0.0", "v2.0.7", "2.0.8-rc.2"]) expect(await shown(version), version).toBe(true);
+    for (const version of ["2.1.0-rc.1", "2.1.0", "2.10.0", "3.0.0"]) {
+      expect(await shown(version), version).toBe(false);
+      expect(await shown(version, ["dns"]), version).toBe(true);
+    }
+  });
+
+  test("names itself in the tab, and says how to pick while nothing is", async () => {
+    const html = await render(["dns"], null, { available: ["stager"] });
+    expect(html).toContain('<div id="clp-content"><h1 class="visually-hidden">Addons</h1>');
+    expect(html).toContain('data-hint="Select the ones you want">Select the ones you want</span>');
+    // Only once Disable mode is pressed.
+    expect(html).toContain('data-hint="Select to disable"></span>');
   });
 
   test("leaves out a badge an administrator has opened", async () => {
@@ -567,8 +810,7 @@ describe("the manager index", () => {
   test("shows no Available section when every addon is on", async () => {
     const html = await render(["instatic", "stager"], null, { available: [] });
     expect(html).not.toContain("<h2>Available");
-    // The handlers are always defined; what must be absent is anything calling them.
-    expect(html).not.toContain("enableAddon('");
+    expect(html).not.toContain('addon-group" data-group="enable"');
   });
 
   test("takes the operator to the update page without installing from the index", async () => {
@@ -582,22 +824,31 @@ describe("the manager index", () => {
     expect(withoutUpdate).not.toContain('onclick="updateNow()"');
   });
 
+  const progress = (name: string, state: AddonProgress["state"], over: Partial<AddonProgress> = {}): AddonProgress =>
+    ({ name, title: ADDONS[name]!.title, state, error: "", ...over });
+
   test("follows a job that is still going and hides the panel when none is", async () => {
-    const job = {
+    const job: ManagerJobView = {
       id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "stager", state: "running",
-      step: "enabling stager", error: "", createdAt: "", startedAt: "", finishedAt: "",
+      step: "enabling stager", error: "", createdAt: "", startedAt: "", finishedAt: "", addons: [progress("stager", "running")],
     };
     const running = await render(["instatic"], null, { available: ["stager"], job });
     expect(running).toContain("watchJob('20260908T120000Z-aaaaaa', managerJobTarget");
-    expect(running).toContain("Enabling stager");
-    expect(running).toContain('data-manager-job-card="stager"');
-    expect(running).toContain('data-manager-job-status');
-    expect(running).not.toContain('id="job-card"');
-    expect(running.indexOf('data-manager-job-status')).toBeGreaterThan(running.indexOf('data-manager-job-card="stager"'));
+    expect(running).toContain("managerJobFinished, paintAddonJob);");
+    const group = running.slice(running.indexOf('data-group="enable"'));
+    expect(group).toContain('<div class="addon-progress" data-manager-job-status>');
+    expect(group).toContain('<span role="status" data-progress>Enabling</span>');
     // Enabling an addon can spend minutes installing Docker, and what it is
-    // doing is in the log. The card keeps it, closed.
-    expect(running).toContain('<details class="job-log-details">');
-    expect(running).toContain('<pre id="job-log">');
+    // doing is in the log. The heading keeps it, closed.
+    expect(group).toContain('<details data-user-closed="true"><summary>Output</summary><pre id="job-log">');
+    expect(running.match(/ data-manager-job-status>/g)).toHaveLength(1);
+
+    // One that is on already stays where it was until the whole job has ended.
+    const several = await render(["instatic", "git"], null, { available: ["stager"], job: { ...job, addon: "", addons: [progress("git", "done"), progress("stager", "running")] } });
+    const waiting = several.slice(several.indexOf('data-group="enable"'));
+    expect(waiting).toContain("Enabling 2 of 2");
+    expect(waiting).toContain('id="addon-git"');
+    expect(waiting).toContain('<span class="badge addon-state state-done">Enabled</span>');
 
     // An update has no addon card to live in, so it takes a block of its own
     // rather than going unreported until the page reloads.
@@ -609,6 +860,7 @@ describe("the manager index", () => {
 
     const idle = await render(["instatic"], null, { job: null });
     expect(idle).not.toContain('<div class="manager-job-status"');
+    expect(idle).not.toContain(" data-manager-job-status>");
     expect(idle).not.toContain("watchJob('");
   });
 
@@ -624,13 +876,94 @@ describe("the manager index", () => {
     expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
   });
 
+  test("shows what a finished disable warned about until it is dismissed", async () => {
+    const job: ManagerJobView = {
+      id: "20260908T120000Z-aaaaaa", kind: "disable", addon: "firewall", state: "done",
+      step: "", error: "", createdAt: "", startedAt: "", finishedAt: "", addons: [progress("firewall", "done")],
+    };
+    const html = await render(["instatic"], null, { job: { ...job, warnings: ["The tunnel for <panel> keeps running."] } });
+    expect(html).toContain("Disabled Firewall, but check this:");
+    expect(html).toContain("<li>The tunnel for &lt;panel&gt; keeps running.</li>");
+    expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
+    expect(await render(["instatic"], null, { job: { ...job, warnings: [] } })).not.toContain('id="job-failure"');
+
+    // Under a failure's reason too.
+    const failed = await render(["instatic", "firewall"], null, { job: { ...job, state: "failed", error: "Nginx refused it",
+      addons: [progress("firewall", "failed", { error: "Nginx refused it", enabled: true })], warnings: ["Port 8443 may still be closed"] } });
+    expect(failed).toMatch(/Firewall<\/a> was not disabled\.<\/strong> Nginx refused it<\/p>\s*<ul><li>Port 8443 may still be closed<\/li><\/ul>/);
+  });
+
+  test("a job that ended in part says which failed and why, and which are on", async () => {
+    const job: ManagerJobView = {
+      id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "", state: "partial", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "",
+      addons: [progress("git", "done"), progress("dns", "done"), progress("redirects", "done"), progress("stager", "failed", { error: "<docker> is not active", enabled: false }),
+        progress("smtp", "failed", { error: "postfix did not reload", enabled: true })],
+    };
+    const html = await render(["git", "dns", "redirects", "smtp"], null, { available: ["stager"], job });
+    expect(html).toContain('<a href="#addon-stager">Stager</a> was not enabled.</strong> &lt;docker&gt; is not active');
+    expect(html).toContain('<a href="#addon-smtp">SMTP Relay</a> is on, but its last step failed.</strong> postfix did not reload');
+    expect(html).toContain("<p>Git Deploy, DNS, and Redirects are on.</p>");
+    // Only the one that is off is marked, and picked to try again.
+    expect(html.match(/<span class="badge addon-state state-failed">/g)).toHaveLength(1);
+    expect(html).toMatch(/value="stager"[^>]* checked>/);
+    expect(html).not.toContain("watchJob('");
+  });
+
+  test("a job that was killed says why, what did not run and what is on", async () => {
+    const job: ManagerJobView = {
+      id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "", state: "failed", step: "", error: "the job's runner is gone", createdAt: "", startedAt: "", finishedAt: "",
+      addons: [progress("git", "done"), progress("redirects", "failed", { error: "no space", enabled: false }), progress("dns", "running"), progress("stager", "queued"), progress("smtp", "queued")],
+    };
+    const html = await render(["git"], null, { available: ["dns", "redirects", "stager", "smtp"], job });
+    expect(html).toContain("<strong>Enabling 5 addons stopped early.</strong> the job&#x27;s runner is gone");
+    expect(html).toContain('Redirects</a> was not enabled.</strong> no space');
+    expect(html).toContain("<p>DNS did not finish.</p><p>Stager and SMTP Relay did not run.</p><p>Git Deploy is on.</p>");
+    expect(html.match(/class="badge addon-state/g)).toHaveLength(1);
+    // One addon needs no list.
+    const one = await render([], null, { available: ["git"], job: { ...job, addon: "git", addons: [progress("git", "running")] } });
+    expect(one).toContain("<strong>Enabling git stopped early.</strong> the job&#x27;s runner is gone</p>");
+    expect(one).not.toContain("did not finish");
+    // When the failed one is the reason the rest did not run, it is said once.
+    const busy = await render([], null, { available: ["git", "dns"], job: { ...job, error: "Git Deploy: another operation is running",
+      addons: [progress("git", "failed", { error: "another operation is running", enabled: false }), progress("dns", "queued")] } });
+    expect(busy.match(/another operation is running/g)).toHaveLength(1);
+    expect(busy).toContain("<p>DNS did not run.</p>");
+  });
+
+  test("a failure since put right is no longer reported, and the Updates page links to where the addon is", async () => {
+    const job: ManagerJobView = {
+      id: "20260908T120000Z-aaaaaa", kind: "enable", addon: "stager", state: "failed", step: "", error: "no space", createdAt: "", startedAt: "", finishedAt: "",
+      addons: [progress("stager", "failed", { error: "no space", enabled: false })],
+    };
+    const fixed = await render(["stager"], null, { job });
+    expect(fixed).not.toContain('id="job-failure"');
+    expect(fixed).not.toContain('class="badge addon-state');
+    const updates = (enabled: string[]) => updatePage(null, "2.5.0", { job, enabled }).text();
+    expect(await updates([])).toContain('<a href="/addons/#addon-stager">Stager</a> was not enabled.');
+    expect(await updates(["stager"])).not.toContain('id="job-failure"');
+  });
+
+  test("does not say that none is enabled while the last ones are being disabled, or the first enabled", async () => {
+    const job = (kind: string, addons: AddonProgress[]): ManagerJobView => ({
+      id: "20260908T120000Z-aaaaaa", kind, addon: "", state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "", addons,
+    });
+    const disabling = await render([], null, { available: ["git", "dns"], job: job("disable", [progress("git", "done"), progress("dns", "done")]) });
+    expect(disabling).toContain('<h2>Enabled</h2>');
+    expect(disabling).not.toContain("No addons are enabled");
+    const enabling = await render(["git"], null, { available: ["dns"], job: job("enable", [progress("git", "done"), progress("dns", "running")]) });
+    expect(enabling).not.toContain("No addons are enabled");
+  });
+
   // Serving nothing is a legitimate state now, so the page has to read as an
   // offer rather than as a dead end.
   test("offers the addons back when none is enabled", async () => {
-    const html = await render([], null, { available: ["instatic", "stager"] });
-    expect(html).toContain("No addons are enabled. Enable one below to add it to CloudPanel.");
-    expect(html).toContain("enableAddon('instatic', this)");
-    expect(html).toContain("enableAddon('stager', this)");
+    const html = await render([], null, { available: ["instatic", "stager"], setupOff: () => false });
+    expect(html).toContain("No addons are enabled. Enable one below, or pick a guide in");
+    // With Setup off there is no guide to pick.
+    const off = await render([], null, { available: ["instatic", "stager"], setupOff: () => true });
+    expect(off).toContain("No addons are enabled. Enable one below.</div>");
+    expect(html).toContain('aria-label="Enable Instatic CMS"');
+    expect(html).toContain('aria-label="Enable Stager"');
   });
 
   test("still says so plainly when this binary carries no addon at all", async () => {
@@ -722,12 +1055,11 @@ describe("the dedicated update page", () => {
     expect(failure).toContain('onclick="updateNow(this)">Install update</button>');
   });
 
-  test("highlights an urgent release on the update page and in its header", async () => {
+  test("highlights an urgent release on the update page, without the header notice that leads there", async () => {
     const html = await updatePage({ ...release, urgent: true }, "1.0.0").text();
     expect(html).toContain('class="badge tone-warn">Urgent update</span>');
     expect(html).toContain('class="notice">This release is marked urgent. Review the changelog and update soon.</p>');
-    expect(html).toContain('id="clp-addons-update-notice" class="is-urgent"');
-    expect(html).toContain("Addons · v1.1.0 urgent");
+    expect(html).not.toContain('id="clp-addons-update-notice"');
   });
 });
 
@@ -744,6 +1076,16 @@ describe("manager route decoding and safe segment decoder", () => {
     expect(response!.status).toBe(200);
     expect(response!.headers.get("cache-control")).toBe("no-store");
     expect(await response!.json()).toEqual({ ok: true, data: info });
+  });
+
+  test("CloudPanel's header gets the notice's style and markup only while an update waits", async () => {
+    const ask = async (info: CliUpdateInfo | null) =>
+      await (await handleManagerRoute(new Request("http://localhost/api/update?panel=1"), "/api/update", {} as any, info))!.json();
+    const waiting = { current: "1.0.0", latest: "1.1.0", hasUpdate: true };
+    expect(await ask(waiting)).toEqual({ ok: true, data: { ...waiting, panel: panelUpdateParts() } });
+    const none = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
+    expect(await ask(none)).toEqual({ ok: true, data: none });
+    expect(await ask(null)).toEqual({ ok: true, data: null });
   });
 
   test("safeDecodePathSegment decodes valid percent encodings and normal strings", () => {

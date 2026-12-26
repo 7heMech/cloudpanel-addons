@@ -69,7 +69,7 @@ function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cl
     fetch: async (url, init) => url.startsWith("https://pkg.cloudflare.com/") ? new Response(KEY) : cf.fetch(url, init),
     gate: { paths: {
       stateFile: join(dir, "state", "panel-gate.json"), lockFile: join(dir, "locks", "gate.lock"), operationLockDir: join(dir, "locks"),
-      cloudflareDir: join(dir, "cloudflare"), customDomain: join(dir, "custom-domain"), customDomainVhost: join(dir, "sites", "custom-domain.conf"), rootUid: uid, panelUid: uid,
+      cloudflareDir: join(dir, "cloudflare"), cloudflareLockFile: join(dir, "cloudflare.lock"), customDomain: join(dir, "custom-domain"), customDomainVhost: join(dir, "sites", "custom-domain.conf"), rootUid: uid, panelUid: uid,
     } },
   };
   const at = () => cf.recordsOf("example.com").filter((record) => record.name === HOST)
@@ -343,8 +343,16 @@ describe("the card", () => {
     const plan = (route: "tunnel" | "proxied") => ({ plan: { domain: HOST, route, custom: true } });
     expect((await card(b, plan("proxied"))).html).toContain('onclick="setPanelTunnel(true)">Set up</button>');
     expect((await card(b, plan("tunnel"))).html).not.toContain("Cloudflare Tunnel</strong>");
+    // An offer waits under Other choices, and says so when the domain is already proxied, by this page's way in or by its record.
+    const folded = (html: string) => html.slice(html.indexOf('<details class="pa-more"'));
+    expect(folded((await card(b, plan("proxied"))).html)).toContain("already comes through Cloudflare's proxy");
+    const orange = box();
+    for (const record of orange.cf.recordsOf("example.com")) if (record.name === HOST) record.proxied = true;
+    expect((await card(orange)).tunnel).toMatchObject({ state: "off", proxied: true });
     await change(b, true);
-    expect((await card(b, plan("tunnel"))).html).toContain('onclick="setPanelTunnel(false)">Remove</button>');
+    const running = (await card(b, plan("tunnel"))).html;
+    expect(running).toContain('onclick="setPanelTunnel(false)">Remove</button>');
+    expect(folded(running)).not.toContain("setPanelTunnel");
     // One of the operator's own, seen in DNS though this page came another way.
     const own = box();
     own.cf.recordsOf("example.com").splice(0, 2, { id: "a".repeat(32), type: "CNAME", name: HOST, content: "0000.cfargotunnel.com", proxied: true, ttl: 1 });
@@ -355,7 +363,7 @@ describe("the card", () => {
     const none = box();
     writeFileSync(join(none.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [] }), { mode: 0o600 });
     writeFileSync(join(none.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: {} }), { mode: 0o600 });
-    expect((await card(none)).html).toContain("panelTunnel: true })\">Connect Cloudflare</button>");
+    expect((await card(none)).html).toContain("fwEditCloudflare('', 'panelTunnel')\">Connect Cloudflare</button>");
     const lacking = await card(box(["DNS Write", "API Tokens Read"]));
     expect(lacking.html).toContain("lacks Cloudflare Tunnel: Edit");
     expect(lacking.html).toContain('disabled onclick="setPanelTunnel(true)"');
@@ -524,7 +532,7 @@ describe("the card", () => {
     untouched(b);
   });
 
-  test("Server access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
+  test("Panel access tab raises attention for down, unfinished, or mispointed tunnels, not off", () => {
     const base = { level: "open" as const, on: false, hostname: HOST, domain: null, route: null, customDomain: HOST, domainProblems: [], problems: [], drift: [], checkedAt: null, leftover: false, editUrl: null };
     expect(panelGateAttention({ ...base, tunnel: { state: "off", hostname: HOST, problems: ["lacks permission"] } })).toBeUndefined();
     expect(panelGateAttention({ ...base, tunnel: { state: "on", hostname: HOST, problems: [] } })).toBeUndefined();

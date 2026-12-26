@@ -375,7 +375,7 @@ describe("learning what CloudPanel substituted into a vhost", () => {
         add("live.example.com", "live", "Laravel 13", placeholder);
         db.close();
         const paths = {
-          lockDir: "", dataBaseDir: "", jobsDir: `${dir}/jobs`, clpctl: "", panelIdentityFile: "", instaticDataDir: "", actionBinary: "",
+          lockDir: "", dataBaseDir: "", jobsDir: `${dir}/jobs`, clpctl: "", panelIdentityFile: "", instaticDataDir: "", mysqlDir: "/nonexistent", actionBinary: "",
           panelDb: `${dir}/panel.db`, nginxVhostDir: `${dir}/vhosts`, tempDir: `${dir}/tmp`, sqlite3: `${bin}/sqlite3`,
         };
         expect(repairCopies(paths, `${dir}/home`)).toEqual(["copy.example.com", "blog.example.com", "edited.example.com"]);
@@ -446,7 +446,7 @@ describe("learning what CloudPanel substituted into a vhost", () => {
         const paths = {
           lockDir: `${dir}/lock`, dataBaseDir: `${dir}/data`, jobsDir: `${dir}/jobs`, panelDb,
           clpctl: `${bin}/clpctl`, panelIdentityFile: `${dir}/identity`, nginxVhostDir: `${dir}/vhosts`,
-          instaticDataDir: `${dir}/instatic`, actionBinary: `${bin}/clp-addons`, tempDir: `${dir}/tmp`, sqlite3: `${bin}/sqlite3`,
+          instaticDataDir: `${dir}/instatic`, mysqlDir: "/nonexistent", actionBinary: `${bin}/clp-addons`, tempDir: `${dir}/tmp`, sqlite3: `${bin}/sqlite3`,
         };
         process.env.PATH = `${bin}:${oldPath ?? ""}`;
         const ctx = { paths, source: "example.com", target: "stg.example.com", siteCreated: true, vhostStage: "" };
@@ -627,7 +627,7 @@ describe("a killed clone does not leave the box worse off", () => {
       const paths = {
         lockDir: `${dir}/lock`, dataBaseDir: `${dir}/data`, jobsDir: `${dir}/jobs`, panelDb: `${dir}/panel.db`,
         clpctl: `${bin}/clpctl`, panelIdentityFile: `${dir}/identity`, nginxVhostDir: `${dir}/vhosts`,
-        instaticDataDir: `${dir}/instatic`, actionBinary: `${bin}/clp-addons`, tempDir: `${dir}/tmp`, sqlite3: "sqlite3",
+        instaticDataDir: `${dir}/instatic`, mysqlDir: "/nonexistent", actionBinary: `${bin}/clp-addons`, tempDir: `${dir}/tmp`, sqlite3: "sqlite3",
       };
       mkdirSync(paths.tempDir, { recursive: true });
       process.env.PATH = `${bin}:${oldPath ?? ""}`;

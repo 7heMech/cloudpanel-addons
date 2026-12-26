@@ -1,5 +1,5 @@
 import { handle } from "./app/index";
-import { pruneInstaticJobs, runInstaticAction, runInstaticSupervisor, superviseInstances } from "./action";
+import { pruneInstaticJobs, runInstaticAction, runInstaticSupervisor, superviseInstances, sweepUnfinishedCopies } from "./action";
 import { INSTATIC_TARGETS } from "./inject/targets";
 import { ensureMailBridge, mailGateway, syncMailFirewall, withdrawMailBridge } from "./mail-bridge";
 import { runInstaticMail } from "./mail";
@@ -21,10 +21,12 @@ export const INSTATIC_ADDON = defineAddon({
   title: "Instatic CMS",
   description: "Instant static site hosting and staging on CloudPanel.",
   docs: "https://github.com/CoreBunch/Instatic",
+  disabling: [
+    "Instatic sites keep running, but their nightly recovery backups stop and they can no longer send mail through this server. A backup schedule you changed is lost.",
+    "To remove a site, delete it in Instatic CMS first. Docker stays installed.",
+  ],
   changed: [
-    { in: "2.2.0", note: "Instatic access for Site Managers and Users is now managed under Addons -> Access (Site Managers keep Site Write by default; Users start Off and can never create or delete Instatic sites)." },
-    { in: "2.2.0", note: "systemd now starts Instatic containers again after a crash or a reboot, one clp-instatic@<domain> unit per site, instead of Docker. Stop a site from the panel or with clp-addons: one stopped with docker stop comes back. A site whose data or uploads folder is a link no longer starts." },
-    { in: "2.2.0", note: "Instatic sites send email through the server's Postfix, and so through SMTP Relay. A site whose Instatic has email and no mail setup of its own gets an SMTP connector for it, sending as noreply@ its domain, when it is next created, updated or recreated." },
+    { in: "2.5.0", note: "Sites are down for less time during an update, and can send email." },
   ],
   requiresUnits: ["docker"],
   targets: INSTATIC_TARGETS,
@@ -52,9 +54,11 @@ export const INSTATIC_ADDON = defineAddon({
       const { removed, stuck } = pruneInstaticJobs();
       keepMailBridge();
       const migrated = superviseInstances();
+      const swept = sweepUnfinishedCopies();
       return [
         removed || stuck ? `job records: ${removed} expired, ${stuck} marked failed` : "",
         migrated ? `${migrated} container(s) now started again by systemd instead of Docker` : "",
+        swept ? `${swept} unfinished snapshot ${swept === 1 ? "copy" : "copies"} removed` : "",
       ].filter(Boolean).join("; ") || null;
     },
   },

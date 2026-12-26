@@ -81,3 +81,33 @@ test("several selects are read before any is written, and the same options are m
   expect(list.map((item) => item.style.minWidth)).toEqual(["min(24px, 100vw - 32px)", "min(24px, 100vw - 32px)", "min(80px, 100vw - 32px)"]);
   expect(measured).toBe(2);
 });
+
+test("a root the page replaced is let go, and the page's own listeners are added once", () => {
+  const listeners: string[] = [];
+  const document = {
+    addEventListener: (type: string) => { listeners.push(type); },
+    fonts: { addEventListener: (type: string) => { listeners.push(type); } },
+  };
+  const { hold, roots, remeasure } = new Function("getComputedStyle", "document", "window",
+    `${SELECT_WIDTH_JS}\nreturn { hold: clpHoldSelectWidths, roots: () => clpSelectRoots, remeasure: clpRemeasureSelects };`,
+  )(() => ({}), document, {});
+  const root = () => ({ isConnected: true, querySelectorAll: () => [] });
+  const page = root();
+  hold(page);
+  let section = root();
+  hold(section);
+  for (let repaint = 0; repaint < 3; repaint++) {
+    section.isConnected = false;
+    section = root();
+    hold(section);
+    hold(page);
+    expect(roots()).toEqual([page, section]);
+  }
+  page.isConnected = section.isConnected = false;
+  remeasure();
+  expect(roots()).toEqual([]);
+  hold(root());
+  hold({ isConnected: false, querySelectorAll: () => [] });
+  expect(roots()).toHaveLength(1);
+  expect(listeners).toEqual(["loadingdone", "pointerdown", "focusin"]);
+});

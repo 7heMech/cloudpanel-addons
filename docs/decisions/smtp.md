@@ -40,6 +40,14 @@ Unix login, so a site's identity does not depend on PHP.
   interfaces and relays anything from 127.0.0.0/8, which would let any site
   process send through any profile by naming its domain. While any site is
   routed, `smtpd_relay_restrictions` loses `permit_mynetworks`.
+- For the same reason `smtpd_sender_restrictions` refuses, over SMTP, every
+  envelope sender that is routed, and every routed login at `$myorigin`: mail for
+  a local mailbox can be forwarded on, and would then leave through that sender's
+  relay. The logins are a `hash:` table because Postfix finds `login+extension`
+  in one, as it does in `sender_canonical_maps`. An operator's own restrictions
+  follow ours. The cost is that this server no longer accepts SMTP mail from a
+  routed domain for one of its own mailboxes; an app that writes to a local user
+  has to use sendmail.
 
 A site whose envelope senders overlap another profile's, counting literal
 template addresses and granted domains, is blocked: it is not relayed and its
@@ -94,7 +102,7 @@ receives relay host, port and username, never the password. A blank password
 keeps the saved one only while the host and username stay the same. Before changing
 Postfix, the action records the operator's value of every key it manages and
 restores them once no site is routed or the addon is disabled. Its maps go ahead
-of the operator's existing `smtp_sasl_password_maps`, `smtp_tls_policy_maps`,
+of the operator's existing `smtpd_sender_restrictions`, `smtp_sasl_password_maps`, `smtp_tls_policy_maps`,
 `sender_dependent_default_transport_maps` and `sender_canonical_maps`; an
 operator `transport_maps` is refused, because it overrides sender routing.
 
@@ -123,7 +131,11 @@ profile, Don't handle, or Discard (never delivered). Profiles lists the
 profiles that have an SMTP server, with where new sites' mail goes in its
 header. A `dont-send` default is called out above the tabs, since new sites'
 mail would be discarded. A site's extra sending domains
-show under its name, and its row opens the domains dialog and the test. Test is
+show under its name, and its row opens the domains dialog and the test. Why a
+site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
+by Mail puts those first. From says in words what the app decides, as in Any
+name at example.com, and is empty for a site that is Not handled, Discarded,
+Blocked or Bypassed; the template itself shows under Profiles. Test is
 offered only for a site whose mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
@@ -142,7 +154,12 @@ Repair runs the full reconcile, which also undoes drift, every 15 minutes.
 
 Stager assigns each staging clone to `dont-send` through `assign` as soon as
 its site exists, which marks the site known, so the new-site pass leaves it
-there.
+there. While this addon is off, Postfix refuses the clones' logins instead (see
+[Stager](stager.md#mail)). Every verb therefore first counts the clones Postfix
+refuses as in `dont-send`, and a saved policy lifts the refusal of those it
+routes or an administrator moved. Disabling hands the clones in
+`dont-send` back to that refusal, and takes them out of the saved profile, before
+it withdraws the policy.
 
 ## Limits
 

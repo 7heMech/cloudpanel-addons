@@ -9,11 +9,12 @@
  * becomes a symlink to `/var/log/clp-addons-nginx/<user>` so CloudPanel's Logs
  * viewer, SFTP and logrotate keep working.
  */
+import { randomBytes } from "node:crypto";
 import type { Database } from "bun:sqlite";
 import {
   chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, lchownSync,
   lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync,
-  rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
+  rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type Stats,
 } from "node:fs";
 import { join } from "node:path";
 import { at } from "../../lib/no-follow";
@@ -21,7 +22,7 @@ import { failAction } from "../../lib/action";
 import { fatal, log } from "../../lib/log";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { runCommand, type CommandResult } from "../../lib/command";
-import { isFileLockHeldSync } from "../../lib/file-lock";
+import { acquireFileLockSync, isFileLockHeldSync, type FileLockHandle } from "../../lib/file-lock";
 import { trustedVhost, withNginxTransaction, type NginxChange } from "../../lib/nginx-transaction";
 import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
 import { CLI_BIN, DISTRO_NGINX_SITES_DIR, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
@@ -38,7 +39,9 @@ const ERROR_LOG_PLACEHOLDER = "{{nginx_error_log}}";
 const NO_VARNISH = "proxy_pass http://127.0.0.1:8080;";
 /** What CloudPanel renders under the access log of a site that takes only Cloudflare's traffic. */
 const CLOUDFLARE_INCLUDE = "include /etc/nginx/cloudflare/ips;";
+/** The most one log is copied, and the most a site's logs are together on their way into root's directory. */
 const MAX_LOG_MIGRATE_BYTES = 64 * 1024 * 1024;
+const MAX_LOG_MIGRATE_FILES = 32;
 
 const DEFAULT_VARNISH_BACKEND_PATHS = {
   panelDb: PANEL_DB,
@@ -50,6 +53,8 @@ const DEFAULT_VARNISH_BACKEND_PATHS = {
   logrotateDir: "/etc/logrotate.d",
   dropIn: `${SYSTEMD_DIR}/nginx.service.d/zz-clp-addons-varnish.conf`,
   reloadLock: join(LOCK_DIR, "nginx-reload.lock"),
+  /** Null outside root, as in tests, where no reload runs the sync. */
+  syncLock: (process.geteuid?.() ?? 0) === 0 ? join(LOCK_DIR, "varnish-sync.lock") : null as string | null,
   unit: "nginx.service",
   bin: CLI_BIN,
   vhostUid: ROOT_UID,
@@ -176,6 +181,9 @@ type Owner = { uid: number; gid: number };
 /** Names logrotate and nginx give a site's logs: access.log, error.log-2026-11-03, access.log.1.gz. */
 const LOG_NAME = /^[A-Za-z0-9._-]+\.log(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|\.[0-9]+)?(?:\.gz)?$/;
 
+/** The logs nginx itself writes for a site, and their rotated copies. */
+const NGINX_LOG_NAME = /^(?:access|error)\.log(?:-[0-9]{4}-[0-9]{2}-[0-9]{2}|\.[0-9]+)?(?:\.gz)?$/;
+
 function openDirNoFollow(path: string): number | null {
   try {
     return openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -185,10 +193,11 @@ function openDirNoFollow(path: string): number | null {
 }
 
 /**
- * The last {@link MAX_LOG_MIGRATE_BYTES} of a regular file with one link,
- * opened without following a link or blocking on a FIFO, and whether that is all of it.
+ * The last `limit` bytes of a regular file with one link, opened without
+ * following a link or blocking on a FIFO, and whether that is all of it, with
+ * nothing written to it meanwhile. With `onlyWhole`, null when it is not.
  */
-function readLogTail(path: string): { data: Buffer; whole: boolean } | null {
+function readLogTail(path: string, limit = MAX_LOG_MIGRATE_BYTES, onlyWhole = false): { data: Buffer; whole: boolean; info: Stats } | null {
   let fd: number;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -197,8 +206,8 @@ function readLogTail(path: string): { data: Buffer; whole: boolean } | null {
   }
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.nlink !== 1) return null;
-    const length = Math.min(info.size, MAX_LOG_MIGRATE_BYTES);
+    if (!info.isFile() || info.nlink !== 1 || (onlyWhole && info.size > limit)) return null;
+    const length = Math.min(info.size, limit);
     const data = Buffer.alloc(length);
     let read = 0;
     while (read < length) {
@@ -206,7 +215,8 @@ function readLogTail(path: string): { data: Buffer; whole: boolean } | null {
       if (n === 0) break;
       read += n;
     }
-    return { data: data.subarray(0, read), whole: length === info.size };
+    const whole = read === info.size && fstatSync(fd).size === read;
+    return onlyWhole && !whole ? null : { data: data.subarray(0, read), whole, info };
   } catch {
     return null;
   } finally {
@@ -274,39 +284,67 @@ function withHomeLogs(site: Site, paths: VarnishBackendPaths, use: (logsFd: numb
   }
 }
 
+/** A log's place from newest to oldest: the current one, then by its number, or by its date. */
+function logAge(name: string): number {
+  if (name.endsWith(".log")) return -1;
+  const [, date, number] = /\.log(?:-([0-9-]+)|\.([0-9]+))?/.exec(name) ?? [];
+  return date ? 99_999_999 - Number(date.replaceAll("-", "")) : Number(number ?? 0);
+}
+
 /**
- * Copy the logs from the site's own `~/logs/nginx` into root's directory, then
- * make `~/logs/nginx` a link to it. A log-named entry is removed once all of it
- * is copied; anything else is moved aside with the directory, never deleted.
+ * Copy nginx's logs from the site's own directory into root's, the current ones
+ * first and then the newest, until one of the limits is reached or the disk is
+ * full. Only a log that was copied whole, and not written to since, is removed;
+ * anything else stays where it is.
  */
-function linkHomeLogs(site: Site, paths: VarnishBackendPaths, siteLogDir: string, owner: Owner): void {
+function migrateLogs(nginxFd: number, siteLogDir: string, owner: Owner): void {
+  let left = MAX_LOG_MIGRATE_BYTES;
+  const names = readdirSync(at(nginxFd, ".")).filter((name) => NGINX_LOG_NAME.test(name));
+  for (const name of names.sort((a, b) => logAge(a) - logAge(b) || (a < b ? -1 : 1)).slice(0, MAX_LOG_MIGRATE_FILES)) {
+    if (left <= 0) return;
+    const path = at(nginxFd, name);
+    // The end of a gzip file cannot be read without its start.
+    const log = readLogTail(path, left, name.endsWith(".gz"));
+    if (log === null) continue;
+    try {
+      if (!createFileAt(join(siteLogDir, name), log.data, owner, 0o640)) continue;
+    } catch {
+      return;
+    }
+    left -= log.data.length;
+    try {
+      const now = lstatSync(path);
+      if (log.whole && now.ino === log.info.ino && now.size === log.info.size && now.mtimeMs === log.info.mtimeMs) unlinkSync(path);
+    } catch {}
+  }
+}
+
+/**
+ * Make `~/logs/nginx` a link to root's directory. With `migrate`, the logs in
+ * it are copied there first. What is not copied is moved aside with the
+ * directory, never deleted.
+ */
+function linkHomeLogs(site: Site, paths: VarnishBackendPaths, siteLogDir: string, owner: Owner, migrate: boolean): void {
   withHomeLogs(site, paths, (logsFd) => {
     const entry = at(logsFd, "nginx");
+    const linked = () => { try { return readlinkSync(entry) === siteLogDir; } catch { return false; } };
+    if (linked()) return;
     let info: ReturnType<typeof lstatSync> | null = null;
     try { info = lstatSync(entry); } catch {}
-    if (info?.isSymbolicLink() && readlinkSync(entry) === siteLogDir) return;
     if (info?.isDirectory()) {
       const nginxFd = openDirNoFollow(entry);
       if (nginxFd === null) return;
       try {
-        for (const name of readdirSync(at(nginxFd, "."))) {
-          if (!LOG_NAME.test(name)) continue;
-          const log = readLogTail(at(nginxFd, name));
-          const copied = log !== null
-            && createFileAt(join(siteLogDir, name), log.data, { uid: paths.vhostUid, gid: owner.gid }, 0o640)
-            && log.whole;
-          // A link or a FIFO under a log's name is not a log; removing the name never follows it.
-          if (copied || log === null) {
-            try { unlinkSync(at(nginxFd, name)); } catch {}
-          }
-        }
+        if (migrate) migrateLogs(nginxFd, siteLogDir, { uid: paths.vhostUid, gid: owner.gid });
       } finally {
         closeSync(nginxFd);
       }
       try {
         rmdirSync(entry);
       } catch {
-        try { renameSync(entry, at(logsFd, `nginx.before-clp-addons-${Date.now()}`)); } catch { return; }
+        // Another run may have moved it and made the link meanwhile.
+        if (linked()) return;
+        try { renameSync(entry, at(logsFd, `nginx.before-clp-addons-${Date.now()}-${randomBytes(3).toString("hex")}`)); } catch { return; }
       }
     } else if (info) {
       try { unlinkSync(entry); } catch { return; }
@@ -400,8 +438,16 @@ function renderedCloudflare(site: Site, paths: VarnishBackendPaths): boolean | n
 /** Keep the site's logs in root's directory, linked from `~/logs/nginx`, and the rendered vhost's log lines pointed there. */
 function syncSiteLogs(site: Site, paths: VarnishBackendPaths, owner: Owner, rendered: string, transactionActive = false): void {
   const siteLogDir = join(paths.logDir, site.user);
+  // Only the run that makes the directory copies logs into it, even with
+  // another at the same time or after one that was cut short: from then on
+  // nginx writes there, and any later `~/logs/nginx` is one the site's user made.
+  let fresh = false;
+  try {
+    mkdirSync(siteLogDir, { mode: 0o750 });
+    fresh = true;
+  } catch {}
   ensureRootDir(siteLogDir, 0o750, paths.vhostUid, owner.gid);
-  linkHomeLogs(site, paths, siteLogDir, owner);
+  linkHomeLogs(site, paths, siteLogDir, owner, fresh);
   for (const name of ["access.log", "error.log"]) {
     createFileAt(join(siteLogDir, name), new Uint8Array(), { uid: paths.vhostUid, gid: owner.gid }, 0o640);
   }
@@ -528,6 +574,15 @@ function unstageSiteLogs(all: Site[], paths: VarnishBackendPaths, passwd: Map<st
  */
 export function syncVarnishBackends(options: VarnishBackendOptions = {}): string[] {
   const { paths } = contextOf(options);
+  // One at a time, or a second run makes empty logs while the first still
+  // copies the old ones. Nginx is waiting, so it goes on without after a while.
+  let lock: FileLockHandle | null = null;
+  try { if (paths.syncLock) lock = acquireFileLockSync(paths.syncLock, 30, "another sync is running"); } catch {}
+  try { return syncUnlocked(paths); }
+  finally { lock?.release(); }
+}
+
+function syncUnlocked(paths: VarnishBackendPaths): string[] {
   const { all, users } = withPanelDb(paths.panelDb, (db) => ({ all: sites(db), users: siteUsers(db) }));
   const passwd = passwdUsers(paths.passwdFile);
   mkdirSync(paths.includeDir, { recursive: true, mode: 0o755 });
@@ -866,6 +921,12 @@ export function varnishBackendSummary(
     }
   }
   return { active, homeLogs, ownLogrotate };
+}
+
+/** Whether anything the sync writes outside the vhosts is there; switching off removes it all. */
+export function varnishBackendsPresent(options: VarnishBackendOptions = {}): boolean {
+  const { paths } = contextOf(options);
+  return [paths.dropIn, paths.includeDir, paths.logDir].some(present);
 }
 
 /** In force when the sync runs before nginx loads, and no site's vhost is left for CloudPanel to fill from a user-owned path. */

@@ -13,16 +13,18 @@ import { errorMessage } from "../errors";
 import { withFileLock } from "../file-lock";
 import { log } from "../log";
 import { createFileRollback, parseJsonObject, restoreFile, snapshotFile, type SavedFile } from "../migration";
-import { addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../paths";
-import { type ApiFetch, ProviderError, redact } from "../provider-http";
+import { addonConfigFile, addonStateDir, CLOUDFLARE_STATE_DIR, LOCK_DIR, ROOT_UID } from "../paths";
+import { type ApiFetch, type Backoff, isTransient, ProviderError, redact } from "../provider-http";
 import { readState, writeState } from "../root-state";
 import { oneLine } from "../validate";
 import {
   accessView, grants, readAccess, selfReadPermission, targetFor, uncertain, type AccessView, type Reached, type TokenAccess,
 } from "./access";
 import { CloudflareApi, UnreadableToken, type CfAccount, type CfZone, type Verified } from "./api";
-import { DEFAULT_EDGE_DEFAULTS, parseEdgeDefaults, pendingRuleCleanup } from "./edge";
-import { PERMISSIONS, type EdgePermissionNeeds, type PermissionName, type PermissionScopeOptions } from "./tokens";
+import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, pendingRuleCleanup } from "./edge";
+import {
+  PERMISSIONS, TOKEN_SCOPES, type EdgePermissionNeeds, type PermissionName, type PermissionScopeOptions, type PermissionScopes, type TokenScope,
+} from "./tokens";
 
 export const MAX_CLOUDFLARE_CONNECTIONS = 12;
 const LABEL_MAX = 40;
@@ -49,6 +51,8 @@ export interface PlanChange {
   subject: string;
   detail: string;
   before?: string;
+  /** What gets worse, shown before anything is written. */
+  warning?: string;
   /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold. */
   waits?: true;
 }
@@ -276,6 +280,8 @@ export interface CloudflareConnectionReport {
   refused?: string[];
   /** Permissions the pass saw work, never stored: a full pass clears earlier refusals of these only. */
   allowed?: string[];
+  /** The connection could not be asked, so its last read stands; never stored. */
+  transient?: true;
 }
 
 export interface CloudflareConnectionView {
@@ -385,33 +391,76 @@ export function hasSharedCloudflareStore(paths?: Partial<CloudflareStorePaths>):
 }
 
 /**
- * Reads what Firewall's Cloudflare edge needs of a token, for building token
- * templates and permission tables without importing `addons/firewall`: its
- * saved defaults, and the managed rules some zone still holds that they no
- * longer want. Falls back to `DEFAULT_EDGE_DEFAULTS` when no edge config
- * exists yet so newly created tokens include Zone Settings and Config Rules
- * edits by default.
+ * Reads what Firewall's Cloudflare edge needs of a token, for permission
+ * tables without importing `addons/firewall`: its approved defaults, and the
+ * managed rules some zone still holds that they no longer want. Nothing while
+ * they are not approved, since Firewall then writes nothing.
  */
 export function readFirewallEdgeNeeds(options: { firewallDir?: string; rootUid?: number } = {}): EdgePermissionNeeds {
   const firewallDir = options.firewallDir ?? addonStateDir("firewall");
   const rootUid = options.rootUid ?? ROOT_UID;
-  let defaults = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: [...DEFAULT_EDGE_DEFAULTS.skipFirewallIps] };
+  let defaults: ReturnType<typeof parseEdgeDefaults> | null = null;
   try {
-    const raw = readState<{ defaults?: unknown } | null>(join(firewallDir, "cloudflare-edge.json"), rootUid, () => null);
-    if (raw && typeof raw === "object" && raw.defaults && typeof raw.defaults === "object") {
-      defaults = parseEdgeDefaults(raw.defaults);
+    const raw = readState<{ defaults?: unknown; approved?: unknown; approvedDigest?: unknown } | null>(join(firewallDir, "cloudflare-edge.json"), rootUid, () => null);
+    if (raw && typeof raw === "object" && raw.approved === true) {
+      const saved = parseEdgeDefaults(raw.defaults ?? DEFAULT_EDGE_DEFAULTS);
+      // As Firewall reads it: an approval saved without a digest covers the defaults saved with it.
+      if (!raw.approvedDigest || raw.approvedDigest === edgeDefaultsDigest(saved)) defaults = saved;
     }
-  } catch { /* fall back to recommended defaults */ }
+  } catch { /* nothing is known to be in use */ }
+  if (!defaults) return EMPTY_EDGE_DEFAULTS;
   let tracked: Record<string, string[]> = {};
+  let noted: string[] = [];
   try {
-    const status = readState<{ trackedManagedRules?: unknown } | null>(join(firewallDir, "cloudflare-edge-status.json"), rootUid, () => null);
+    const status = readState<{ trackedManagedRules?: unknown; cleanupKeys?: unknown } | null>(join(firewallDir, "cloudflare-edge-status.json"), rootUid, () => null);
+    if (Array.isArray(status?.cleanupKeys)) noted = status.cleanupKeys.map(String);
     const raw = status?.trackedManagedRules;
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       tracked = Object.fromEntries(Object.entries(raw).map(([zone, keys]) => [zone, Array.isArray(keys) ? keys.map((key) => String(key)) : []]));
     }
   } catch { /* no cleanup known */ }
-  const cleanup = pendingRuleCleanup(defaults, tracked);
+  const cleanup = pendingRuleCleanup(defaults, tracked, noted);
   return cleanup.length ? { ...defaults, cleanup } : defaults;
+}
+
+/** The connection Cloudflare Access is on through or left something behind on that repair still deletes, and the one the panel's tunnel was set up with. */
+function firewallPanelUse(options: { firewallDir?: string; rootUid?: number }): Partial<Record<"panelGate" | "panelTunnel", string>> {
+  const read = <T>(name: string): T | null => {
+    try { return readState<T | null>(join(options.firewallDir ?? addonStateDir("firewall"), name), options.rootUid ?? ROOT_UID, () => null); } catch { return null; }
+  };
+  const gate = read<{ on?: unknown; level?: unknown; leftover?: unknown; connectionId?: unknown }>("panel-gate.json");
+  const tunnel = read<{ connectionId?: unknown }>("panel-tunnel.json");
+  const usesAccess = gate?.leftover === true || (gate?.on === true && gate.level !== "domain");
+  return {
+    ...(usesAccess && typeof gate?.connectionId === "string" ? { panelGate: gate.connectionId } : {}),
+    ...(typeof tunnel?.connectionId === "string" ? { panelTunnel: tunnel.connectionId } : {}),
+  };
+}
+
+/** What Firewall requires of each connection's token. */
+export function firewallPermissionScopes(options: { firewallDir?: string; rootUid?: number } = {}): (connectionId: string) => PermissionScopeOptions {
+  const use = firewallPanelUse(options);
+  return (id) => ({ includeDns: false, includeEdge: true, requirePanelGate: use.panelGate === id, requirePanelTunnel: use.panelTunnel === id });
+}
+
+/** Which of the Connect Cloudflare dialog's boxes start ticked. */
+export interface TokenScopePicks {
+  /** What the page and the other enabled addons use. Cloudflare Access and the tunnel, which reach the whole account, are never among them. */
+  page: TokenScope[];
+  /** What a saved connection serves besides, by id, so replacing its token does not lose it. */
+  connections: Record<string, TokenScope[]>;
+}
+
+const SCOPE_ADDONS: Partial<Record<TokenScope, string>> = { dns: "dns", redirects: "redirects", edge: "firewall" };
+
+export function tokenScopePicks(
+  page: TokenScope,
+  options: { firewallDir?: string; rootUid?: number; enabled?: (addon: string) => boolean } = {},
+): TokenScopePicks {
+  const enabled = options.enabled ?? ((addon: string) => existsSync(addonConfigFile(addon)));
+  const connections: Record<string, TokenScope[]> = {};
+  for (const [scope, id] of Object.entries(firewallPanelUse(options))) (connections[id] ??= []).push(scope as TokenScope);
+  return { page: TOKEN_SCOPES.filter((scope) => scope === page || (SCOPE_ADDONS[scope] !== undefined && enabled(SCOPE_ADDONS[scope]))), connections };
 }
 
 /** Reads only saved Cloudflare connections metadata (never touches secrets.json). */
@@ -509,7 +558,7 @@ export function listCloudflareSecrets(paths?: Partial<CloudflareStorePaths>): Cl
 /** Browser-safe view of saved Cloudflare connections, with permission evaluation for the calling addon. */
 export function cloudflareConnectionViews(
   edge: EdgePermissionNeeds = DEFAULT_EDGE_DEFAULTS,
-  scopeOptions: PermissionScopeOptions = {},
+  scopes: PermissionScopes = {},
   paths?: Partial<CloudflareStorePaths>,
 ): {
   connections: CloudflareConnectionView[];
@@ -527,7 +576,7 @@ export function cloudflareConnectionViews(
       ...report,
       label: connection.label,
       hasToken: Boolean(store.tokens[connection.id]),
-      access: stored?.active ? accessView(stored, edge, scopeOptions) : null,
+      access: stored?.active ? accessView(stored, edge, typeof scopes === "function" ? scopes(connection.id) : scopes) : null,
     };
   });
   const accounts = store.reports.flatMap((connection) => connection.accounts.map((account) => ({
@@ -549,7 +598,7 @@ export async function readTokenAccess(api: CloudflareApi, verified: Verified, re
     if (error instanceof ProviderError && (error.status === 401 || error.status === 403)) {
       return { ...owner, readable: false, reason: `Add ${selfReadPermission(owner.owner)} to this token to see its permissions here` };
     }
-    const transient = error instanceof ProviderError && !(error instanceof UnreadableToken) && (error.status === 0 || error.status === 429 || error.status >= 500);
+    const transient = isTransient(error) && !(error instanceof UnreadableToken);
     return { ...owner, readable: false, reason: `Its permissions could not be read: ${errorMessage(error)}`, ...(transient ? { transient: true as const } : {}) };
   }
 }
@@ -563,6 +612,7 @@ export interface CloudflareDiscoverResult {
   zoneNames: string[];
   token?: TokenAccess;
   error: string | null;
+  transient?: true;
 }
 
 /** Verifies an existing CloudflareApi client, lists its zones/accounts, and optionally reads token policies. */
@@ -596,6 +646,7 @@ export async function discoverCloudflareApi(
     return {
       active: false, status: "error", accounts: [], zones: [], zoneNames: [],
       error: redactSecrets.length ? redact(message, [...redactSecrets]) : message,
+      ...(isTransient(error) ? { transient: true as const } : {}),
     };
   }
 }
@@ -605,7 +656,7 @@ export async function verifyCloudflareToken(
   id: string,
   label: string,
   token: string,
-  options: { fetch?: ApiFetch; backoff?: { until: number }; readTokens?: boolean } = {},
+  options: { fetch?: ApiFetch; backoff?: Backoff; readTokens?: boolean } = {},
 ): Promise<{ report: CloudflareConnectionReport; zones: CfZone[]; backoffUntil: number }> {
   const backoff = options.backoff ?? { until: 0 };
   const api = new CloudflareApi(token, options.fetch, backoff);
@@ -615,9 +666,43 @@ export async function verifyCloudflareToken(
     accounts: discovered.accounts, zones: discovered.zones.length,
     ...(discovered.active ? { zoneNames: discovered.zoneNames } : {}),
     error: discovered.error,
+    ...(discovered.transient ? { transient: true as const } : {}),
     ...(discovered.token ? { token: discovered.token } : {}),
   };
   return { report, zones: discovered.zones, backoffUntil: backoff.until };
+}
+
+/**
+ * A report as it is stored: with what the last read found where this one could
+ * not ask. A token Cloudflare calls inactive, or refuses, keeps nothing.
+ */
+export function withLastRead<T extends Pick<CloudflareConnectionReport, "active" | "zones" | "zoneNames" | "token" | "transient"> & { accounts: unknown[] }>(
+  fresh: T,
+  before: T | undefined,
+): Omit<T, "transient"> {
+  const { token: freshToken, transient, ...rest } = fresh;
+  const stale = transient || (fresh.active && (!freshToken || (!freshToken.readable && freshToken.transient)));
+  const token = stale && before?.token ? before.token : fresh.active ? freshToken : undefined;
+  return {
+    ...rest,
+    ...(transient && before ? { accounts: before.accounts, zones: before.zones, ...(before.zoneNames ? { zoneNames: before.zoneNames } : {}) } : {}),
+    ...(token ? { token } : {}),
+  } as Omit<T, "transient">;
+}
+
+/** Cloudflare's shared wait, for a client whose run does not save it itself: a 429 is stored at once, so the next run of any addon honours it. */
+export function sharedBackoff(paths?: Partial<CloudflareStorePaths>): Backoff {
+  let saved = readCloudflareStatus(paths).backoffUntil;
+  return {
+    until: saved,
+    save: async (until) => {
+      // Requests already on their way each get their own 429.
+      if (until < saved + 1000) return;
+      saved = until;
+      try { await recordCloudflareReports([], until, false, {}, paths); }
+      catch (error) { log.warn(`The wait Cloudflare asked for was not saved: ${errorMessage(error)}`); }
+    },
+  };
 }
 
 /**
@@ -642,11 +727,9 @@ export function recordCloudflareReports(
       const before = store.reports.find((entry) => entry.id === connection.id);
       const next = fresh.find((entry) => entry.id === connection.id);
       if (!next || checked[connection.id] !== store.tokens[connection.id]) return before ? [before] : [];
-      const { token: freshToken, refused: seen, allowed, ...rest } = next;
-      const stale = !freshToken || (!freshToken.readable && freshToken.transient);
-      const token = !next.active ? undefined : stale && before?.token ? before.token : freshToken;
+      const { refused: seen, allowed, ...rest } = withLastRead(next, before);
       const refused = [...new Set([...(before?.refused ?? []).filter((label) => !fullPass || !allowed?.includes(label)), ...seen ?? []])];
-      return [{ ...rest, label: connection.label, ...(token ? { token } : {}), ...(refused.length ? { refused } : {}) }];
+      return [{ ...rest, label: connection.label, ...(refused.length ? { refused } : {}) }];
     });
     writeStatus(resolved, merged, Math.max(store.backoffUntil, backoffUntil));
   });
@@ -746,12 +829,9 @@ export async function checkCloudflareConnections(options: CloudflareStoreOptions
       const { report } = await withinDeadline(
         verifyCloudflareToken(connection.id, connection.label, token, { fetch: options.fetch, backoff, readTokens: true }),
         options.verifyMs ?? VERIFY_MS,
-        () => ({ report: { id: connection.id, label: connection.label, active: false, status: "error", accounts: [], zones: 0, error: "Cloudflare did not answer in time" }, zones: [], backoffUntil: backoff.until }),
+        () => ({ report: { id: connection.id, label: connection.label, active: false, status: "error", accounts: [], zones: 0, error: "Cloudflare did not answer in time", transient: true as const }, zones: [], backoffUntil: backoff.until }),
       );
-      const before = store.reports.find((entry) => entry.id === connection.id);
-      const stale = !report.token || (!report.token.readable && report.token.transient);
-      const tokenAccess = !report.active ? undefined : stale && before?.token ? before.token : report.token;
-      return { ...report, ...(tokenAccess ? { token: tokenAccess } : {}) };
+      return withLastRead(report, store.reports.find((entry) => entry.id === connection.id));
     }));
     writeStatus(resolved, reports, Math.max(store.backoffUntil, backoff.until));
     return reports;
@@ -770,7 +850,7 @@ export function cloudflareTokenHolds(
 ): boolean | null {
   const store = readCloudflareStore(paths);
   const connection = store.reports.find((entry) => entry.id === id);
-  return tokenHoldsPermissions(connection?.active ? connection.token : undefined, zone, [permission]);
+  return tokenHoldsPermissions(connection?.token, zone, [permission]);
 }
 
 // ---------------------------------------------------------------------------

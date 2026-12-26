@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import {
-  applicationOk, dotenvProblem, holdCloneMail, newRunContext, panelUpdateSite, rewriteDotenvContent,
-  chooseDatabase, configuredDatabase, rewriteWpConfig, rollbackRun, runTarCopy, runWpSearchReplace, urlReplacements, vhostTemplateExists, type StagerActionPaths,
+  applicationOk, dotenvProblem, newRunContext, panelUpdateSite, rewriteDotenvContent,
+  chooseDatabase, configuredDatabase, repointClone, rewriteWpConfig, rollbackRun, runTarCopy, runWpSearchReplace, urlReplacements, vhostTemplateExists, type StagerActionPaths,
 } from "../addons/stager/action";
+import { evaluatedDatabase } from "../addons/stager/clone-database";
 import { expandTarget, stagerService } from "../addons/stager/app/service";
 import { handle as stagerHandle } from "../addons/stager/app";
 import { CLIENT_JS } from "../addons/stager/app/views";
@@ -121,11 +122,10 @@ function testPaths(root: string, overrides: Partial<StagerActionPaths> = {}): St
     clpctl: join(root, "missing-clpctl"),
     panelIdentityFile: join(root, "identity"),
     nginxVhostDir: join(root, "vhosts"),
-    instaticDataDir: join(root, "instatic"),
+    instaticDataDir: join(root, "instatic"), mysqlDir: "/nonexistent",
     actionBinary: join(root, "missing-clp-addons"),
     tempDir: root,
     sqlite3: "sqlite3",
-    smtpConfigFile: join(root, "smtp.conf"),
     ...overrides,
   };
 }
@@ -148,6 +148,79 @@ test("manual stager prune keeps its exact JSON stdout reply", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// The rules are in test-copy-mail; this is that the action reaches them.
+describe("a staging copy's mail through the action", () => {
+  const COPY = { id: 2, domain: "stg.example.test", user: "addon-stg", refused: true };
+
+  function box(copies: object[]) {
+    const root = mkdtempSync(join(tmpdir(), "clp-stager-mail-"));
+    const setting = join(root, "setting");
+    writeFileSync(join(root, "postconf"), `#!/bin/sh
+case "$1" in
+  -h) if [ -e '${setting}' ]; then cat '${setting}'; else echo static:anyone; fi ;;
+  -e) printf '%s\\n' "\${2#*=}" > '${setting}' ;;
+  -X) rm -f '${setting}' ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(join(root, "holds.json"), JSON.stringify({ copies }), { mode: 0o600 });
+    mkdirSync(join(root, "vhosts"));
+    const db = new Database(join(root, "panel.db"));
+    db.run("CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, type TEXT, user TEXT)");
+    db.run("CREATE TABLE php_settings (site_id INTEGER, php_version TEXT)");
+    db.run("INSERT INTO site VALUES (1, 'example.test', 'php', 'live'), (2, 'stg.example.test', 'php', 'addon-stg')");
+    db.close();
+    writeJob(join(root, "jobs", "20260910T093000Z-a1b2c3"), {
+      source: "example.test", target: "stg.example.test", state: "done", "result.json": JSON.stringify({ siteUser: "addon-stg" }),
+    });
+    const paths = testPaths(root, {
+      mail: { smtpConfigFile: join(root, "smtp.conf"), holdsFile: join(root, "holds.json"), lockFile: join(root, "mail.lock"), phpRoot: join(root, "php"), rootUid: process.getuid!() },
+    });
+    const run = (...argv: string[]) => {
+      try {
+        return runAction(paths, argv, `${IDENTITY_STUB}\nprocess.env.PATH = ${JSON.stringify(root)} + ":" + process.env.PATH;`);
+      } catch (error) {
+        return String((error as { stdout?: string }).stdout).trim();
+      }
+    };
+    return {
+      root, run, setting: () => existsSync(setting) ? readFileSync(setting, "utf8").trim() : null,
+      holds: () => JSON.parse(readFileSync(join(root, "holds.json"), "utf8")).copies,
+    };
+  }
+
+  test("--hold yes holds it, --hold no lets it send, and a delegated caller may do neither", () => {
+    const b = box([]);
+    try {
+      expect(JSON.parse(b.run("set-mail", "--domain=stg.example.test", "--hold=yes"))).toEqual({ ok: true, data: { copies: [{ domain: "stg.example.test", held: true, by: "stager" }] } });
+      expect(b.setting()).toBe("!addon-stg, static:anyone");
+      for (const argv of [["set-mail", "--domain=stg.example.test", "--hold=no"], ["mail"]]) {
+        expect(JSON.parse(b.run(...argv, "--as-user=someone"))).toEqual({ ok: false, error: `${argv[0]} does not accept --as-user` });
+      }
+      expect(b.setting()).toBe("!addon-stg, static:anyone");
+      expect(JSON.parse(b.run("set-mail", "--domain=stg.example.test", "--hold=no"))).toEqual({ ok: true, data: { copies: [{ domain: "stg.example.test", held: false, by: "stager" }] } });
+      expect(b.setting()).toBeNull();
+    } finally {
+      rmSync(b.root, { recursive: true, force: true });
+    }
+  });
+
+  test("prune puts a refusal back, forgets a deleted copy, and records a clone while SMTP Relay is on", () => {
+    const b = box([COPY, { id: 9, domain: "gone.example.test", user: "addon-gone", refused: true }]);
+    const on = box([]);
+    writeFileSync(join(on.root, "smtp.conf"), "");
+    try {
+      b.run("prune");
+      expect(b.setting()).toBe("!addon-stg, static:anyone");
+      expect(b.holds()).toEqual([COPY]);
+      on.run("prune");
+      expect(on.setting()).toBeNull();
+      expect(on.holds()).toEqual([{ ...COPY, refused: false }]);
+    } finally {
+      for (const { root } of [b, on]) rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 // The bare-label shorthand the original wrapper script accepted. It is
@@ -203,38 +276,6 @@ describe("the target shorthand", () => {
         expect(expand(input, source)).toBe(expandTarget(input, source));
       }
     }
-  });
-});
-
-describe("a clone's mail while SMTP Relay is enabled", () => {
-  test("goes to the Don't send profile", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stager-smtp-"));
-    writeFileSync(join(dir, "smtp.conf"), "");
-    const sent: string[] = [];
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: join(dir, "smtp.conf") }, "stg.example.com", notes, async (input) => { sent.push(input); });
-    expect(sent.map((input) => JSON.parse(input))).toEqual([{ domains: ["stg.example.com"], profileId: "dont-send" }]);
-    expect(notes.join(" ")).toContain("discards stg.example.com's mail");
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  test("is left alone when SMTP Relay is not enabled", async () => {
-    let calls = 0;
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: "/nonexistent/smtp.conf" }, "stg.example.com", notes, async () => { calls++; });
-    expect(calls).toBe(0);
-    expect(notes).toEqual([]);
-  });
-
-  test("becomes a note, not a failed clone, when the assignment fails", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "stager-smtp-"));
-    writeFileSync(join(dir, "smtp.conf"), "");
-    const notes: string[] = [];
-    await holdCloneMail({ smtpConfigFile: join(dir, "smtp.conf") }, "stg.example.com", notes, async () => {
-      throw new Error("no such profile: dont-send");
-    });
-    expect(notes.join(" ")).toContain("could not be put in SMTP Relay's Don't send profile");
-    rmSync(dir, { recursive: true, force: true });
   });
 });
 
@@ -536,7 +577,8 @@ test("a site's database is the one its application uses, and a doubtful one is r
     const base = join(root, "site");
     const folders = [join(base, "public"), base];
     mkdirSync(folders[0]!, { recursive: true });
-    const choose = (databases: string[]) => chooseDatabase("shop.example.test", databases, "shop", folders);
+    let core: string | null = base;
+    const choose = (databases: string[]) => chooseDatabase("shop.example.test", databases, "shop", { "wp-config.php": folders, ".env": folders, core });
     // One database needs no configuration to name it; several do.
     expect(choose([])).toBe("");
     expect(choose(["shop"])).toBe("shop");
@@ -549,6 +591,9 @@ test("a site's database is the one its application uses, and a doubtful one is r
     writeFileSync(join(folders[0]!, "wp-config.php"), "<?php define('DB_NAME', 'old');");
     expect(choose(["old", "shop"])).toBe("old");
     expect(() => choose(["shop"])).toThrow("shop.example.test's wp-config.php uses the database old, which is not one of the site's databases in CloudPanel (shop)");
+    // With no WordPress to read it, it is a leftover.
+    core = null;
+    expect(choose(["old", "shop"])).toBe("shop");
   });
 });
 
@@ -629,6 +674,276 @@ describe("the clone's wp-config.php", () => {
       "stg.example.test", { ...db, pass: "x$&y$1" },
     );
     expect(rewritten).toContain(`'x$&y$1'`);
+  });
+});
+
+describe("a clone is pointed at its own database before anything writes to one", () => {
+  const LIVE = "<?php\ndefine( 'DB_NAME', 'live' );\ndefine( 'DB_USER', 'live' );\ndefine( 'DB_PASSWORD', 'x' );\n";
+  const SETTINGS = "require_once __DIR__ . '/wp-settings.php';\n";
+  // As WordPress finds its configuration, with a wp-settings.php that must never run.
+  const LOAD = `<?php
+define('ABSPATH', __DIR__ . '/');
+if (file_exists(ABSPATH . 'wp-config.php')) require_once ABSPATH . 'wp-config.php';
+elseif (@file_exists(dirname(ABSPATH) . '/wp-config.php') && !@file_exists(dirname(ABSPATH) . '/wp-settings.php')) require_once dirname(ABSPATH) . '/wp-config.php';
+`;
+  const CORE = { "wp-load.php": LOAD, "wp-settings.php": "<?php file_put_contents(__DIR__ . '/loaded', ''); exit;" };
+  // Stand-ins answer as the real ones do: the mark they were given, then JSON.
+  const php = (name: string, user = "stg_u", ownPassword = true) => `for last; do :; done; echo "$last[\\"${name}\\",\\"${user}\\",${ownPassword}]"`;
+  const wp = (name: string) => `echo "$*" >> "$(dirname "$0")/calls"
+case "$*" in *" eval "*) printf '%s["${name}"]\\n' "$(echo "$*" | grep -o '[0-9a-f]\\{24\\}')";; *) echo "Success: Made 1 replacement.";; esac`;
+
+  /** What a clone of `files` came to: its error, its notes, its files and what WP-CLI was asked to do. */
+  const repoint = (given: Record<string, string>, commands: Record<string, string>, srcRoot = "shop.test") => {
+    const files = "wp-config.php" in given && !("wp/wp-load.php" in given) ? { ...CORE, ...given } : given;
+    let outcome = { error: "", notes: [] as string[], left: {} as Record<string, string | null>, replaced: false };
+    withStubs((root) => {
+      const site = join(root, "site");
+      for (const [name, content] of Object.entries(files)) {
+        mkdirSync(join(site, name, ".."), { recursive: true });
+        writeFileSync(join(site, name), content);
+      }
+      const dir = join(root, "job");
+      writeJob(dir, { state: "running" });
+      const ctx = Object.assign(newRunContext("20260910T120000Z-abcdef", dir, testPaths(root)), {
+        source: "shop.test", target: "stg.shop.test", srcRoot, srcDb: "live", stgUser: "stg", phpVersion: "8.3",
+        stgDbName: "stg_db", stgDbUser: "stg_u", stgDbPass: "secret",
+      });
+      let error = "";
+      try { repointClone(ctx, site); } catch (failure) { error = (failure as Error).message; }
+      const calls = join(root, "bin", "calls");
+      outcome = {
+        error, notes: ctx.notes,
+        left: Object.fromEntries(Object.keys(files).map((name) => [name, existsSync(join(site, name)) ? readFileSync(join(site, name), "utf8") : null])),
+        replaced: existsSync(calls) && readFileSync(calls, "utf8").includes("search-replace"),
+      };
+    }, commands);
+    return outcome;
+  };
+
+  test("URLs are rewritten once PHP and WP-CLI both name the clone's database", () => {
+    const done = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db"), wp: wp("stg_db") });
+    expect(done).toMatchObject({ error: "", notes: [], replaced: true });
+    expect(done.left["wp-config.php"]).toContain("'stg_db'");
+  });
+
+  test("a configuration that still leads to the live database fails the clone, whatever its text says", () => {
+    const done = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("live", "live"), wp: wp("stg_db") });
+    expect(done.error).toContain("still uses the database live and the database user live after it was rewritten");
+    expect(done.replaced).toBe(false);
+    expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "live"), wp: wp("stg_db") }).error).toContain("still uses the database user live");
+    expect(repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db", "stg_u", false), wp: wp("stg_db") }).error).toContain("still uses another database password");
+  });
+
+  test("a configuration PHP cannot run fails the clone", () => {
+    const done = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": "echo 'Parse error' >&2; exit 255", wp: wp("stg_db") });
+    expect(done.error).toContain("could not tell which database the clone's wp-config.php uses (it stopped with exit code 255)");
+    expect(done.replaced).toBe(false);
+  });
+
+  test("a WordPress that connects elsewhere fails the clone, and one that does not load keeps its URLs", () => {
+    const elsewhere = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db"), wp: wp("live") });
+    expect(elsewhere.error).toContain("connects to the database live instead of its own");
+    expect(elsewhere.replaced).toBe(false);
+    const broken = repoint({ "wp-config.php": LIVE + SETTINGS }, { "php8.3": php("stg_db"), wp: "echo 'Error: critical' >&2; exit 1" });
+    expect(broken.error).toBe("");
+    expect(broken.notes.join()).toContain("wp-cli could not load the clone (it stopped with exit code 1)");
+  });
+
+  test("every configuration file that names the live database is rewritten, and others are left alone", () => {
+    const env = "DB_DATABASE=live\nDB_USERNAME=live\nDB_PASSWORD=x\n";
+    const both = repoint({ "wp-config.php": LIVE + SETTINGS, ".env": env }, { "php8.3": php("stg_db"), wp: wp("stg_db") });
+    expect(both.left[".env"]).toBe("DB_DATABASE=stg_db\nDB_USERNAME=stg_u\nDB_PASSWORD=secret\n");
+    const other = repoint({ "wp-config.php": LIVE + SETTINGS, ".env": "API_KEY=1\n" }, { "php8.3": php("stg_db"), wp: wp("stg_db") });
+    expect(other).toMatchObject({ error: "", replaced: true, left: { ".env": "API_KEY=1\n" } });
+  });
+
+  test("a second configuration file that cannot be rewritten is told and does not fail the clone", () => {
+    const beside = (env: string) => repoint({ "wp-config.php": LIVE + SETTINGS, ".env": env }, { "php8.3": php("stg_db"), wp: wp("stg_db") });
+    for (const env of ["DB_NAME=live\n", "DB_DATABASE=live\n", "DATABASE_URL=mysql://live:x@localhost/live?charset=utf8\n"]) {
+      const done = beside(env);
+      expect(done).toMatchObject({ error: "", replaced: true, left: { ".env": env } });
+      expect(done.notes.join()).toContain(".env on the clone also names shop.test's database");
+    }
+    expect(beside("APP_NAME=live\nMAIL_FROM=info@live\n").notes).toEqual([]);
+  });
+
+  test("a wp-config.php the first one includes is rewritten and not judged on its own", () => {
+    withStubs((root) => {
+      const site = join(root, "site");
+      mkdirSync(join(site, "public"), { recursive: true });
+      writeFileSync(join(site, "wp-config.php"), LIVE);
+      writeFileSync(join(site, "public", "wp-config.php"), LIVE + SETTINGS);
+      for (const [name, content] of Object.entries(CORE)) writeFileSync(join(site, "public", name), content);
+      const dir = join(root, "job");
+      writeJob(dir, { state: "running" });
+      const ctx = Object.assign(newRunContext("20260910T120000Z-abcdef", dir, testPaths(root)), {
+        source: "shop.test", target: "stg.shop.test", srcRoot: "shop.test/public", srcDb: "live", stgUser: "stg", phpVersion: "8.3",
+        stgDbName: "stg_db", stgDbUser: "stg_u", stgDbPass: "secret",
+      });
+      repointClone(ctx, site);
+      const parent = readFileSync(join(site, "wp-config.php"), "utf8");
+      expect(parent).toContain("'stg_db'");
+      expect(parent).not.toContain("WP_HOME");
+      expect(readFileSync(join(site, "public", "wp-config.php"), "utf8")).toContain("WP_HOME");
+      expect(readFileSync(join(root, "bin", "asked"), "utf8").trim().split("\n")).toEqual([join(site, "public")]);
+    }, { "php8.3": `echo "$6" >> "$(dirname "$0")/asked"; ${php("stg_db")}`, wp: wp("stg_db") });
+  });
+
+  test("a check that fails is not believed, and the job does not repeat what it says", () => {
+    const files = { "wp-config.php": LIVE + SETTINGS };
+    const late = repoint(files, { "php8.3": `${php("stg_db")}; exit 255`, wp: wp("stg_db") });
+    expect(late.error).toContain("could not tell which database");
+    const said = repoint(files, { "php8.3": `echo "PHP Parse error: unexpected identifier \\"hunter2\\" in /home/stg/wp-config.php on line 4" >&2; echo "#0 connect('hunter2')" >&2; exit 255`, wp: wp("stg_db") });
+    expect(said.error).toContain("(PHP stopped with a parse error in wp-config.php on line 4)");
+    expect(said.error).not.toContain("hunter2");
+  });
+
+  test("Laravel's cached configuration, which would override the .env, is removed", () => {
+    const done = repoint({ ".env": "DB_DATABASE=live\nDB_USERNAME=live\nDB_PASSWORD=x\n", "bootstrap/cache/config.php": "<?php return ['database' => 'live'];" }, {});
+    expect(done.error).toBe("");
+    expect(done.left["bootstrap/cache/config.php"]).toBeNull();
+    expect(done.notes.join()).toContain("cached Laravel configuration");
+  });
+
+  test.skipIf(!Bun.which("php"))("a clone whose wp-config.php includes the one above it is judged by what PHP makes of both", () => {
+    const clone = (parent: string) => {
+      let outcome = { error: "", notes: [] as string[], parent: "" };
+      withStubs((root) => {
+        const site = join(root, "site");
+        mkdirSync(join(site, "public"), { recursive: true });
+        writeFileSync(join(site, "wp-config.php"), parent);
+        // Its own credentials only count when the file above sets none.
+        writeFileSync(join(site, "public", "wp-config.php"), `<?php\nrequire_once dirname(__DIR__) . '/wp-config.php';\nif (!defined('DB_NAME')) {\n${LIVE.replace("<?php\n", "")}}\n${SETTINGS}`);
+        for (const [name, content] of Object.entries(CORE)) writeFileSync(join(site, "public", name), content);
+        const dir = join(root, "job");
+        writeJob(dir, { state: "running" });
+        const ctx = Object.assign(newRunContext("20260910T120000Z-abcdef", dir, testPaths(root)), {
+          source: "shop.test", target: "stg.shop.test", srcRoot: "shop.test/public", srcDb: "live", stgUser: "stg", phpVersion: "8.3",
+          stgDbName: "stg_db", stgDbUser: "stg_u", stgDbPass: "secret",
+        });
+        let error = "";
+        try { repointClone(ctx, site); } catch (failure) { error = (failure as Error).message; }
+        outcome = { error, notes: ctx.notes, parent: readFileSync(join(site, "wp-config.php"), "utf8") };
+      }, { "php8.3": `exec php "$@"`, wp: wp("stg_db") });
+      return outcome;
+    };
+    const literal = clone(LIVE);
+    expect(literal).toMatchObject({ error: "", notes: [] });
+    expect(literal.parent).toContain("'stg_db'");
+    // One the rewrite cannot read still leads to the live database, so the clone fails.
+    expect(clone(LIVE.replace("'live'", "'li' . 've' /* 'live' */")).error).toContain("still uses the database live");
+  });
+
+  test.skipIf(!Bun.which("php"))("PHP itself says which database a wp-config.php uses", () => {
+    withStubs((root) => {
+      const web = join(root, "public");
+      mkdirSync(web);
+      for (const [name, content] of Object.entries(CORE)) writeFileSync(join(web, name), content);
+      writeFileSync(join(web, "local.php"), "<?php define('DB_NAME', 'live'); define('DB_USER', 'live');");
+      writeFileSync(join(web, "common.php"), "<?php require_once ABSPATH . 'wp-settings.php';");
+      const file = join(web, "wp-config.php");
+      const ask = (config: string, path = file, password = "secret") => {
+        for (const other of [file, join(root, "wp-config.php")]) rmSync(other, { force: true });
+        writeFileSync(path, config);
+        const check = evaluatedDatabase("stg", "php", web, web, "stg.shop.test", password);
+        // WordPress's own file is back, and never ran.
+        expect(readFileSync(join(web, "wp-settings.php"), "utf8")).toBe(CORE["wp-settings.php"]);
+        expect(existsSync(join(web, "loaded"))).toBe(false);
+        return check;
+      };
+      const uses = (config: string, path = file) => {
+        const check = ask(config, path);
+        return check.ok ? `${check.name}/${check.user}` : `? ${check.reason}`;
+      };
+      const own = "define('DB_NAME', 'stg_db'); define('DB_USER', 'stg_u');\n";
+      const settings = "if (!defined('ABSPATH')) define('ABSPATH', __DIR__ . '/');\nrequire_once ABSPATH . 'wp-settings.php';\n";
+      expect(uses(`<?php\n${own}${settings}`)).toBe("stg_db/stg_u");
+      expect(uses(`<?php\ndeclare(strict_types=1);\n${own}${settings}`)).toBe("stg_db/stg_u");
+      expect(uses(`<?php\n// ${own}DEFINE ('DB_NAME', 'live');\nconst DB_USER = 'live';\n${settings}`)).toBe("live/live");
+      expect(uses(`<?php\nrequire_once __DIR__ . '/local.php';\nif (!defined('DB_NAME')) { ${own} }\n${settings}`)).toBe("live/live");
+      expect(uses(`<?php\nif ($_SERVER['HTTP_HOST'] === 'stg.shop.test') { ${own} } else { require 'local.php'; }\n${settings}`)).toBe("stg_db/stg_u");
+      expect(uses(`<?php\n${own}`)).toBe("? it does not load wp-settings.php");
+      // Its globals are WordPress's own, and so is ABSPATH when it lies above the root directory.
+      expect(uses(`<?php\n$env = 'live';\nfunction pick() { global $env; return $env ?: 'stg_db'; }\ndefine('DB_NAME', pick());\ndefine('DB_USER', $GLOBALS['env']);\n${settings}`)).toBe("live/live");
+      expect(uses(`<?php\nif (is_file(ABSPATH . 'local.php') && is_file($_SERVER['DOCUMENT_ROOT'] . '/local.php')) require ABSPATH . 'local.php';\nelse { ${own} }\n${settings}`, join(root, "wp-config.php"))).toBe("live/live");
+      // However it loads WordPress, itself or through another file.
+      for (const load of [
+        "@require_once ABSPATH . 'wp-settings.php';", "defined('DB_NAME') && require_once(ABSPATH . 'wp-settings.php');",
+        "$ok = is_file(ABSPATH . 'wp-settings.php') ? require_once ABSPATH . 'wp-settings.php' : false;", "$all = [require_once ABSPATH . 'wp-settings.php'];",
+        "$path = ABSPATH . 'wp-settings.php'; require_once $path;", "require_once __DIR__ . '/common.php';",
+      ]) expect(uses(`<?php\n${own}${load}\n`)).toBe("stg_db/stg_u");
+      expect(uses(`<?php\n(@include __DIR__ . '/local.php') && require_once(ABSPATH . 'wp-settings.php');\n`)).toBe("live/live");
+      expect(uses(`<?php\nob_start(function ($out) { return strtoupper(strrev($out)); });\n${own}${settings}`)).toBe("stg_db/stg_u");
+      const full = `<?php\n${own}define('DB_PASSWORD', 'secret');\n${settings}`;
+      expect(ask(full)).toMatchObject({ ok: true, ownPassword: true });
+      expect(ask(full, file, "other")).toMatchObject({ ok: true, ownPassword: false });
+      const said = ask(`<?php\nthrow new Exception("Can't connect to mysql://shop:hunter2@db/shop");\n`);
+      expect(said.ok ? "" : said.reason).toBe("PHP stopped with a fatal error in wp-config.php on line 2");
+      expect(JSON.stringify(said)).not.toContain("hunter2");
+      // A linked wp-load.php runs the WordPress it leads to, so that one gets the stand-in.
+      const shared = join(root, "shared");
+      mkdirSync(shared);
+      for (const [name, content] of Object.entries({ ...CORE, "wp-config.php": full.replace("'stg_db'", "'live'") })) writeFileSync(join(shared, name), content);
+      rmSync(join(web, "wp-load.php"));
+      symlinkSync("../shared/wp-load.php", join(web, "wp-load.php"));
+      expect(ask(full)).toMatchObject({ ok: true, name: "live" });
+      expect(existsSync(join(shared, "loaded"))).toBe(false);
+      expect(readFileSync(join(shared, "wp-settings.php"), "utf8")).toBe(CORE["wp-settings.php"]);
+      rmSync(join(web, "wp-load.php"));
+      writeFileSync(join(web, "wp-load.php"), LOAD);
+      // A read-only directory, as on hardened sites, stays one.
+      chmodSync(web, 0o555);
+      writeFileSync(file, full);
+      expect(evaluatedDatabase("stg", "php", web, web, "stg.shop.test", "secret")).toMatchObject({ ok: true, name: "stg_db" });
+      expect(statSync(web).mode & 0o777).toBe(0o555);
+      chmodSync(web, 0o755);
+    });
+  });
+
+  test("a WordPress below the root directory is the one that is pointed at the clone's database", () => {
+    const index = "<?php\ndefine('WP_USE_THEMES', true);\nrequire __DIR__ . '/wp/wp-blog-header.php';\n";
+    const below = { "index.php": index, "wp/wp-load.php": LOAD, "wp/wp-settings.php": "<?php" };
+    const commands = { "php8.3": `echo "$6 $7" >> "$(dirname "$0")/calls"; ${php("stg_db")}`, wp: wp("stg_db") };
+    const beside = repoint({ ...below, "wp/wp-config.php": LIVE + SETTINGS }, commands);
+    expect(beside).toMatchObject({ error: "", notes: [], replaced: true });
+    expect(beside.left["wp/wp-config.php"]).toContain("'stg_db'");
+    expect(beside.left["wp/wp-config.php"]).toContain("define( 'WP_SITEURL', 'https://stg.shop.test/wp' );");
+    // An unused one above it is rewritten too, but it is not the site's.
+    const both = repoint({ ...below, "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": LIVE }, commands);
+    expect(both.left["wp/wp-config.php"]).toContain("WP_HOME");
+    expect(both.left["wp-config.php"]).toContain("'stg_db'");
+    expect(both.left["wp-config.php"]).not.toContain("WP_HOME");
+    // Nor is a whole WordPress left above it, or one only a comment names.
+    const moved = repoint({ ...CORE, ...below, "index.php": index.replace("require", "$x = '//'; // It's no longer require '/old/wp-blog-header.php';\nrequire"), "old/wp-load.php": LOAD, "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": LIVE + SETTINGS }, commands);
+    expect(moved.left["wp/wp-config.php"]).toContain("WP_HOME");
+    expect(moved.left["wp-config.php"]).not.toContain("WP_HOME");
+    // The addresses another one sets already are the clone's too.
+    const addresses = repoint({ ...below, "wp/wp-config.php": LIVE + SETTINGS, "wp-config.php": `${LIVE}define('WP_SITEURL', 'https://shop.test/wp');\n` }, commands);
+    expect(addresses.left["wp-config.php"]).toEndWith("define( 'WP_SITEURL', 'https://stg.shop.test/wp' );\n");
+    expect(addresses.left["wp-config.php"]).not.toContain("WP_HOME");
+  });
+
+  test("a configuration between the root directory and the site's is found, and Laravel's goes before one in public", () => {
+    const env = "DB_DATABASE=live\nDB_USERNAME=live\nDB_PASSWORD=x\n";
+    const cache = "current/bootstrap/cache/config.php";
+    const deep = repoint({ "current/.env": env, [cache]: "<?php return [];" }, {}, "shop.test/current/public/");
+    expect(deep.error).toBe("");
+    expect(deep.left["current/.env"]).toContain("DB_DATABASE=stg_db");
+    expect(deep.left[cache]).toBeNull();
+    const url = repoint({ "public/.env": env, ".env": "DATABASE_URL=mysql://live:x@127.0.0.1/live\n" }, {}, "shop.test/public");
+    expect(url.error).toContain("database URL");
+  });
+
+  test("a wp-config.php without a WordPress fails the clone, unless a .env is what the site uses", () => {
+    const alone = { "wp-load.php": "", "wp-config.php": LIVE + SETTINGS };
+    withStubs((root) => {
+      expect(evaluatedDatabase("stg", "php", root, root, "stg.shop.test", "secret")).toEqual({ ok: false, reason: "there is no WordPress in its root directory" });
+    });
+    withStubs((root) => {
+      writeFileSync(join(root, "wp-load.php"), LOAD);
+      expect(evaluatedDatabase("stg", "php", root, root, "stg.shop.test", "secret")).toEqual({ ok: false, reason: "its wp-settings.php could not be moved aside" });
+    });
+    expect(repoint({ ...alone, "public/index.php": "", ".env": "DB_DATABASE=live\nDB_USERNAME=live\nDB_PASSWORD=x\n" }, {}, "shop.test/public")).toMatchObject({ error: "", replaced: false });
   });
 });
 

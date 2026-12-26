@@ -46,6 +46,8 @@ function hostExpression(hosts: string[]): string {
 }
 
 export function wantedRedirectRule(redirect: Redirect, hosts: string[]): RuleWrite {
+  // Cloudflare's own switch would replace the target's query with the visitor's.
+  const both = !redirect.keepPath && redirect.keepQuery && redirect.target.includes("?");
   return {
     ref: redirectRef(redirect.source),
     action: "redirect",
@@ -55,8 +57,9 @@ export function wantedRedirectRule(redirect: Redirect, hosts: string[]): RuleWri
     action_parameters: {
       from_value: {
         status_code: redirect.status,
-        target_url: redirect.keepPath ? { expression: `concat("${redirect.target}", http.request.uri.path)` } : { value: redirect.target },
-        preserve_query_string: redirect.keepQuery,
+        target_url: redirect.keepPath ? { expression: `concat("${redirect.target}", http.request.uri.path)` }
+          : both ? { expression: `concat("${redirect.target}&", http.request.uri.query)` } : { value: redirect.target },
+        preserve_query_string: redirect.keepQuery && !both,
       },
     },
   };
@@ -111,26 +114,28 @@ function namesIn(expression: string): Set<string> {
   return new Set([...expression.toLowerCase().matchAll(/"((?:[^"\\]|\\.)*)"/g)].flatMap((match) => match[1]!.match(/[a-z0-9.-]+/g) ?? []));
 }
 
-const STRING = String.raw`(?:r(?<hash>#*)"(?<raw>[\s\S]*?)"\k<hash>|"(?<quoted>(?:[^"\\]|\\.)*)")`;
-const HOST = String.raw`(?:lower\(\s*)?(?:raw\.)?http\.host\)?`;
-const URI = String.raw`(?:lower\(\s*)?(?:raw\.)?http\.request\.full_uri\)?`;
+/** `pattern` with every letter in either case: an `i` flag beside STRING's back-reference puts a 128 KiB case table in the binary. */
+const anyCase = (pattern: string) => pattern.replace(/\\.|[a-z]/g, (part) => part.length > 1 ? part : `[${part}${part.toUpperCase()}]`);
+const STRING = String.raw`(?:[rR](?<hash>#*)"(?<raw>[\s\S]*?)"\k<hash>|"(?<quoted>(?:[^"\\]|\\.)*)")`;
+const HOST = anyCase(String.raw`(?:lower\(\s*)?(?:raw\.)?http\.host\)?`);
+const URI = anyCase(String.raw`(?:lower\(\s*)?(?:raw\.)?http\.request\.full_uri\)?`);
 type HostTest = (host: string) => boolean;
 const PATTERN_TESTS: { pattern: RegExp; test: (value: string, field: string) => HostTest }[] = [
-  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:strict\\s+)?wildcard\\s+${STRING}`, "gi"), test: (value, field) => /full_uri/i.test(field)
+  { pattern: new RegExp(`(${HOST}|${URI})\\s+${anyCase(String.raw`(?:strict\s+)?wildcard`)}\\s+${STRING}`, "g"), test: (value, field) => /full_uri/i.test(field)
     ? (host) => uriWildcardReaches(value, host)
     : (host) => wildcardReaches(value, host, false) },
-  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:matches|~)\\s+${STRING}`, "gi"), test: (value, field) => {
+  { pattern: new RegExp(`(${HOST}|${URI})\\s+(?:${anyCase("matches")}|~)\\s+${STRING}`, "g"), test: (value, field) => {
     if (/full_uri/i.test(field)) return (host) => uriRegexReaches(value, host);
     try {
       const regex = new RegExp(value);
       return (host) => regex.test(host);
     } catch { return () => true; }
   } },
-  { pattern: new RegExp(`(starts_with|ends_with)\\(\\s*${HOST}\\s*,\\s*${STRING}\\s*\\)`, "gi"), test: (value, fn) => {
+  { pattern: new RegExp(`(${anyCase("starts_with|ends_with")})\\(\\s*${HOST}\\s*,\\s*${STRING}\\s*\\)`, "g"), test: (value, fn) => {
     const wanted = value.toLowerCase();
     return fn.toLowerCase() === "starts_with" ? (host) => host.startsWith(wanted) : (host) => host.endsWith(wanted);
   } },
-  { pattern: new RegExp(`(${HOST})\\s+contains\\s+${STRING}`, "gi"), test: (value) => (host) => host.includes(value.toLowerCase()) },
+  { pattern: new RegExp(`(${HOST})\\s+${anyCase("contains")}\\s+${STRING}`, "g"), test: (value) => (host) => host.includes(value.toLowerCase()) },
 ];
 
 /** Whether Cloudflare's `wildcard` operator could match `text`, or with `open` some string starting with `text`; `*` spans any characters. */
@@ -252,15 +257,28 @@ export function redirectAction(rule: Pick<CfRule, "action" | "action_parameters"
   if (!status) return null;
   const keepQuery = from.preserve_query_string === true;
   if (typeof url.value === "string") return { target: url.value, status, keepPath: false, keepQuery };
-  const concat = typeof url.expression === "string" && /^concat\("([^"\\]+)", ?http\.request\.uri\.path\)$/.exec(normalised(url.expression));
+  const expression = typeof url.expression === "string" ? normalised(url.expression) : "";
+  const both = keepQuery ? null : /^concat\("([^"\\]+\?[^"\\]*)&", ?http\.request\.uri\.query\)$/.exec(expression);
+  if (both) return { target: both[1]!, status, keepPath: false, keepQuery: true };
+  const concat = /^concat\("([^"\\]+)", ?http\.request\.uri\.path\)$/.exec(expression);
   return concat ? { target: concat[1]!, status, keepPath: true, keepQuery } : null;
+}
+
+/** Whether a rule leaves the visitor's query to Cloudflare, which puts it in place of the target's own. */
+export function losesTargetQuery(rule: Pick<CfRule, "action" | "action_parameters">): boolean {
+  const action = redirectAction(rule);
+  return !!action && !action.keepPath && action.keepQuery && action.target.includes("?") && preservesQuery(rule);
+}
+
+function preservesQuery(rule: Pick<CfRule, "action_parameters">): boolean {
+  return (rule.action_parameters as { from_value?: { preserve_query_string?: unknown } } | undefined)?.from_value?.preserve_query_string === true;
 }
 
 function sameRule(current: CfRule, wanted: RuleWrite): boolean {
   const action = redirectAction(current);
   const want = redirectAction(wanted)!;
   return current.enabled && normalised(current.expression) === wanted.expression
-    && action !== null && JSON.stringify(action) === JSON.stringify(want);
+    && action !== null && JSON.stringify(action) === JSON.stringify(want) && preservesQuery(current) === preservesQuery(wanted);
 }
 
 export type RedirectRuleState =

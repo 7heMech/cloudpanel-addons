@@ -31,7 +31,7 @@ export function directoryIcon(slug: string, url: unknown): string {
  * the directory's, since commercial plugins use underscores and capitals
  * (`js_composer`), and still a single plain name.
  */
-const UPLOADED_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+export const UPLOADED_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 export interface PluginZip {
   /** The folder the plugin unpacks into. */

@@ -5,6 +5,9 @@ import {
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { ADDONS } from "../addons/catalog";
+import type { ManagerJobView } from "../manager/action";
+import { disableLines } from "../lib/addon-changes";
 
 /**
  * What a toggle is allowed to do.
@@ -30,12 +33,16 @@ interface Run {
   /** What addon hooks ran through the CLI binary. */
   cli: string[];
   warnings: string[];
+  /** Steps printed, each with how much provisioning had run by then. */
+  said: [string, number][];
+  /** The record of a job for several addons. */
+  job?: ManagerJobView;
   error?: string;
 }
 
 const childScript = String.raw`
 import { mock } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const root = process.env.CLP_TEST_ROOT;
 writeFileSync(root + "/clp-addons", "#!/bin/sh\necho \"$*\" >> " + root + "/cli-calls\n", { mode: 0o755 });
@@ -44,6 +51,7 @@ const failing = JSON.parse(process.env.CLP_TEST_FAILING ?? "[]");
 const provision = [];
 const inject = [];
 const warnings = [];
+const said = [];
 const record = (bucket, name) => (...args) => { bucket.push(name); return undefined; };
 
 // Only the paths are redirected. The catalog derives each addon's config file
@@ -75,7 +83,7 @@ mock.module("./lib/log.ts", () => ({
   ...realLog,
   Fatal: TestFatal,
   fatal: (message) => { throw new TestFatal(message); },
-  log: { step: () => {}, ok: () => {}, warn: (message) => { warnings.push(message); }, err: () => {}, plain: () => {} },
+  log: { step: (message) => { said.push([message, provision.length]); }, ok: () => {}, warn: (message) => { warnings.push(message); }, err: () => {}, plain: () => {} },
   requireRoot: () => {},
 }));
 const realCommand = await import("./lib/command.ts");
@@ -85,7 +93,7 @@ mock.module("./lib/command.ts", () => ({
   tryRun: (cmd, args) => {
     calls.push([cmd, args]);
     const line = [cmd, ...args].join(" ");
-    return { ok: !failing.some((needle) => line.includes(needle)), out: "" };
+    return { ok: !failing.some((needle) => line.includes(needle)), out: args[0] === "is-enabled" ? "enabled" : args.includes("NextElapseUSecRealtime") ? "1" : "" };
   },
 }));
 
@@ -94,8 +102,9 @@ mock.module("./lib/command.ts", () => ({
 // root or reaches outside the fixture; each records that it was reached, which
 // is most of what these tests assert.
 const realProvision = await import("./cli/provision.ts");
+const realStartUnits = realProvision.startUnits;
 const { daemonReload } = await import("./lib/systemd.ts");
-mock.module("./lib/systemd.ts", () => ({ unitActive: () => "active", daemonReload }));
+mock.module("./lib/systemd.ts", () => ({ unitActive: () => "active", serviceInstalled: () => false, daemonReload }));
 mock.module("./cli/provision.ts", () => ({
   ...realProvision,
   ensureDirs: record(provision, "ensureDirs"),
@@ -149,12 +158,26 @@ mock.module("./lib/sso-auth.ts", () => ({
   panelUserUid: () => 1000,
 }));
 
+const { ADDONS } = await import("./addons/catalog.ts");
+for (const name of Object.keys(ADDONS)) if (failing.includes("activate:" + name)) ADDONS[name].activate = () => { throw new Error(name + " did not activate"); };
 const cli = await import("./cli/toggle.ts");
 let error;
+let job;
 try {
   for (const step of JSON.parse(process.env.CLP_TEST_STEPS)) {
     if (step.verb === "enable") await cli.applyEnable(step.addon);
-    else if (step.verb === "disable") await cli.applyDisable(step.addon);
+    else if (step.verb === "disable") await cli.applyDisable(step.addon, step.refuse && (() => { throw new Error(step.refuse); }));
+    else if (step.verb === "job") {
+      const { readManagerJob, runManagerJob } = await import("./manager/action.ts");
+      const id = "20261224T090000Z-aaaaaa";
+      const dir = root + "/jobs/" + id;
+      mkdirSync(dir, { recursive: true });
+      const fields = { kind: step.kind, addon: "", state: "queued", addons: JSON.stringify(step.addons.map((name) => ({ name, state: "queued", error: "" }))) };
+      for (const [field, value] of Object.entries(fields)) writeFileSync(dir + "/" + field, value + "\n");
+      await runManagerJob(id, { enable: cli.applyEnable, disable: cli.applyDisable }, root + "/jobs", undefined, root + "/setup-checks.json");
+      ({ job } = readManagerJob(id, root + "/jobs"));
+    }
+    else if (step.verb === "start") realStartUnits({ beforeManagerRestart: () => calls.push(["beforeManagerRestart", []]) });
     else if (step.verb === "uninstall") (await import("./cli/uninstall.ts")).cmdSelfUninstall(["--yes"]);
     // A between-steps nudge, so a test can spoil a unit file the way something
     // outside this binary would and watch the next toggle put it back.
@@ -173,6 +196,8 @@ console.log(JSON.stringify({
   cron: existsSync(root + "/cron.d/instatic-backup"),
   cli: existsSync(root + "/cli-calls") ? readFileSync(root + "/cli-calls", "utf8").trim().split("\n") : [],
   warnings,
+  said,
+  job,
   error,
 }));
 `;
@@ -196,6 +221,7 @@ function fixture(options: { provisioned: boolean; enabled: string[] }): string {
         "clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path", "clp-addons-firewall.path", "clp-addons-firewall.service",
       ],
       smtp: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
+      stager: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
       dns: ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-new-site-rows.path"],
       "wp-tools": ["clp-addons-new-sites.path", "clp-addons-new-sites.service", "clp-addons-certificates.path", "clp-addons-certificates.service"],
     };
@@ -204,14 +230,19 @@ function fixture(options: { provisioned: boolean; enabled: string[] }): string {
   return root;
 }
 
+/** Units enabled at boot, whichever way systemctl was asked. */
+const enabledUnits = (run: Run) => run.systemd.filter((call) => call.startsWith("enable ")).flatMap((call) => call.split(" ").slice(1));
+
 type Step =
-  | { verb: "enable" | "disable"; addon: string }
+  | { verb: "enable" | "disable"; addon: string; refuse?: string }
+  | { verb: "job"; kind: "enable" | "disable"; addons: string[] }
   | { verb: "uninstall" }
+  | { verb: "start" }
   | { verb: "chmod"; addon: string; mode: number };
 
 function toggle(
   steps: Step[],
-  options: { provisioned?: boolean; enabled?: string[]; failing?: string[]; root?: string } = {},
+  options: { provisioned?: boolean; enabled?: string[]; failing?: string[]; root?: string; version?: string } = {},
 ): Run & { root: string } {
   // A caller may hand back a root a previous toggle left, so a test can spoil
   // what that toggle wrote and watch the next one find it.
@@ -225,6 +256,7 @@ function toggle(
       CLP_TEST_ROOT: root,
       CLP_TEST_STEPS: JSON.stringify(steps),
       CLP_TEST_FAILING: JSON.stringify(options.failing ?? []),
+      ...(options.version ? { CLP_ADDONS_VERSION: options.version } : {}),
     },
   });
   if (result.status !== 0) throw new Error(`child failed: ${result.stderr}`);
@@ -233,7 +265,7 @@ function toggle(
 }
 
 test("enabling an addon restarts nothing that was already running", () => {
-  const run = toggle([{ verb: "enable", addon: "stager" }]);
+  const run = toggle([{ verb: "enable", addon: "maintenance" }]);
   expect(run.error).toBeUndefined();
   // The manager unit's text changes with the addon set, so systemd is told.
   expect(run.systemd).toEqual(["daemon-reload"]);
@@ -252,6 +284,59 @@ test("a toggle does not re-run first-install work", () => {
   expect(run.provision).toContain("ensureRequiredUnits");
 });
 
+test("enable says what the addon changes before changing anything, once, and does not wait for an answer", () => {
+  const run = toggle([{ verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "stager" }]);
+  expect(run.error).toBeUndefined();
+  expect(run.said).toEqual(ADDONS.maintenance!.enabling!.map((line) => [line, 0]));
+
+  const docker = toggle([{ verb: "enable", addon: "instatic" }]);
+  expect(docker.said[0]).toEqual([expect.stringContaining("Docker is not installed."), 0]);
+});
+
+test("disable says what stays before taking anything away, and only when there is something to disable", () => {
+  const run = toggle([{ verb: "disable", addon: "dns" }, { verb: "disable", addon: "dns" }], { enabled: ["dns"] });
+  expect(run.error).toBeUndefined();
+  expect(run.said).toEqual(disableLines(ADDONS.dns!).map((line) => [line, 0]));
+});
+
+test("enabling an addon marks its earlier release notes read, and only its own", () => {
+  // Updated from 2.1.3: DNS and Git changed in 2.5.0, and Git is on already.
+  const root = fixture({ provisioned: true, enabled: ["git"] });
+  const manager = join(root, "state", "manager");
+  // Not writable by others, or the lock sets the folder aside.
+  mkdirSync(manager, { recursive: true, mode: 0o755 });
+  writeFileSync(join(manager, "news-since"), "2.1.3\n");
+  const seen = (): string[] => existsSync(join(manager, "news-seen.json")) ? JSON.parse(readFileSync(join(manager, "news-seen.json"), "utf8")) : [];
+  const enable = (addon: string) => toggle([{ verb: "enable", addon }], { root, version: "2.5.0" });
+
+  // Enabling what is on already is a repair, and its notes are news to someone.
+  expect(enable("git").error).toBeUndefined();
+  expect(seen()).toEqual([]);
+
+  // The notes are a courtesy: one that cannot be saved does not fail the enable.
+  mkdirSync(join(manager, "news-seen.json"));
+  const failed = enable("dns");
+  expect(failed.error).toBeUndefined();
+  expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
+  expect(failed.warnings.join("\n")).toContain("dns: could not mark its earlier release notes as read");
+  rmSync(join(manager, "news-seen.json"), { recursive: true });
+
+  expect(toggle([{ verb: "disable", addon: "dns" }, { verb: "enable", addon: "dns" }], { root, version: "2.5.0" }).error).toBeUndefined();
+  expect(seen().length).toBeGreaterThan(0);
+  expect(seen().every((key) => key.startsWith("dns@"))).toBe(true);
+}, 30_000);
+
+test("an addon whose activation fails stays on with its earlier release notes read, which a retry would leave", () => {
+  const root = fixture({ provisioned: true, enabled: [] });
+  const manager = join(root, "state", "manager");
+  mkdirSync(manager, { recursive: true, mode: 0o755 });
+  writeFileSync(join(manager, "news-since"), "2.1.3\n");
+  const run = toggle([{ verb: "enable", addon: "dns" }], { root, version: "2.5.0", failing: ["activate:dns"] });
+  expect(run.error).toBe("dns did not activate");
+  expect(existsSync(join(root, "etc", "dns.conf"))).toBe(true);
+  expect(readFileSync(join(manager, "news-seen.json"), "utf8")).toContain('"dns@');
+});
+
 test("enabling on a box that was never installed runs the full bootstrap", () => {
   const run = toggle([{ verb: "enable", addon: "stager" }], { provisioned: false });
   expect(run.error).toBeUndefined();
@@ -263,7 +348,7 @@ test("enabling on a box that was never installed runs the full bootstrap", () =>
 });
 
 test("re-enabling an addon that is already on changes and reloads nothing", () => {
-  const run = toggle([{ verb: "enable", addon: "stager" }, { verb: "enable", addon: "stager" }]);
+  const run = toggle([{ verb: "enable", addon: "maintenance" }, { verb: "enable", addon: "maintenance" }]);
   expect(run.error).toBeUndefined();
   // One daemon-reload for the first toggle, none for the second: the second
   // wrote the same manager unit text it found.
@@ -273,8 +358,8 @@ test("re-enabling an addon that is already on changes and reloads nothing", () =
 test("Firewall uses the shared new-site watcher, not a timer of its own, and brings the firewall watcher", () => {
   const on = toggle([{ verb: "enable", addon: "firewall" }]);
   expect(on.error).toBeUndefined();
-  expect(on.systemd).toContain("enable clp-addons-new-sites.path");
-  expect(on.systemd).toContain("enable clp-addons-firewall.path");
+  expect(enabledUnits(on)).toContain("clp-addons-new-sites.path");
+  expect(enabledUnits(on)).toContain("clp-addons-firewall.path");
 
   const off = toggle([{ verb: "disable", addon: "firewall" }], { enabled: ["firewall"] });
   expect(off.error).toBeUndefined();
@@ -287,7 +372,7 @@ test("Firewall uses the shared new-site watcher, not a timer of its own, and bri
 test("the shared new-site watcher is started when its units appear and stopped when they go", () => {
   const on = toggle([{ verb: "enable", addon: "smtp" }]);
   expect(on.error).toBeUndefined();
-  expect(on.systemd).toContain("enable clp-addons-new-sites.path");
+  expect(enabledUnits(on)).toContain("clp-addons-new-sites.path");
   expect(on.systemd).toContain("restart clp-addons-new-sites.path");
   // Disable withdrew the saved policy, so enable puts it back.
   expect(on.cli).toEqual(["action smtp reconcile"]);
@@ -314,12 +399,58 @@ test("the shared new-site watcher is started when its units appear and stopped w
   expect(existsSync(join(off.root, "systemd", "clp-addons-new-site-rows.path"))).toBe(false);
 });
 
+test("new watchers are enabled before the one reload, and started after it", () => {
+  const run = toggle([{ verb: "enable", addon: "firewall" }]);
+  expect(run.error).toBeUndefined();
+  expect(run.systemd.slice(0, 4)).toEqual([
+    "enable --no-reload clp-addons-new-sites.path clp-addons-firewall.path",
+    "daemon-reload",
+    "restart clp-addons-new-sites.path",
+    "restart clp-addons-firewall.path",
+  ]);
+  expect(run.systemd.filter((call) => call === "daemon-reload" || /^enable (?!--no-reload)/.test(call))).toEqual(["daemon-reload"]);
+});
+
+test("a watcher whose unit file changed is loaded and started again", () => {
+  const run = toggle([
+    { verb: "enable", addon: "smtp" },
+    { verb: "chmod", addon: "clp-addons-new-sites.path", mode: 0o666 },
+    { verb: "enable", addon: "smtp" },
+  ]);
+  const once = ["enable --no-reload clp-addons-new-sites.path", "daemon-reload", "restart clp-addons-new-sites.path"];
+  expect(run.error).toBeUndefined();
+  expect(run.systemd.filter((call) => call === "daemon-reload" || call.includes("new-sites.path"))).toEqual([...once, ...once]);
+});
+
+test("a watcher that could not be enabled without a reload is enabled the plain way", () => {
+  const run = toggle([{ verb: "enable", addon: "smtp" }], { failing: ["enable --no-reload"] });
+  expect(run.error).toBeUndefined();
+  expect(run.systemd.slice(0, 4)).toEqual([
+    "enable --no-reload clp-addons-new-sites.path", "daemon-reload", "enable clp-addons-new-sites.path", "restart clp-addons-new-sites.path",
+  ]);
+});
+
+test("starting the platform enables every unit in one call, then restarts them with the auth helper first", () => {
+  const run = toggle([{ verb: "start" }], { enabled: ["firewall", "wp-tools"] });
+  expect(run.error).toBeUndefined();
+  const units = [
+    "clp-addons-auth.socket", "clp-addons-auth.service", "clp-addons.service", "clp-addons-reconcile.timer", "clp-addons-anchor.path",
+    "clp-addons-new-sites.path", "clp-addons-certificates.path", "clp-addons-firewall.path",
+  ];
+  const calls = run.calls.map(([cmd, args]) => [cmd === "systemctl" ? "" : cmd, ...args].join(" ").trim());
+  expect(calls.slice(0, 10)).toEqual([
+    `enable ${units.join(" ")}`,
+    ...units.slice(0, 2).map((unit) => `restart ${unit}`), "beforeManagerRestart", ...units.slice(2).map((unit) => `restart ${unit}`),
+  ]);
+  expect(calls.slice(10).some((call) => /^(enable|restart)/.test(call))).toBe(false);
+});
+
 test("WP Tools brings the certificate watcher with it, and takes it away again", () => {
   const on = toggle([{ verb: "enable", addon: "wp-tools" }]);
   expect(on.error).toBeUndefined();
-  expect(on.systemd).toContain("enable clp-addons-certificates.path");
+  expect(enabledUnits(on)).toContain("clp-addons-certificates.path");
   expect(on.systemd).toContain("restart clp-addons-certificates.path");
-  expect(on.systemd).toContain("enable clp-addons-new-sites.path");
+  expect(enabledUnits(on)).toContain("clp-addons-new-sites.path");
   expect(readFileSync(join(on.root, "systemd", "clp-addons-certificates.path"), "utf8")).toContain("PathChanged=/etc/nginx/ssl-certificates");
 
   const off = toggle([{ verb: "disable", addon: "wp-tools" }], { enabled: ["wp-tools"] });
@@ -404,9 +535,9 @@ test("a spoiled unit file is rewritten even though its text still matches", () =
   // has to keep doing it: nothing in clp-addons.service says User=, so systemd
   // runs what it names as root.
   const run = toggle([
-    { verb: "enable", addon: "stager" },
+    { verb: "enable", addon: "maintenance" },
     { verb: "chmod", addon: "clp-addons.service", mode: 0o666 },
-    { verb: "enable", addon: "stager" },
+    { verb: "enable", addon: "maintenance" },
   ]);
   expect(run.error).toBeUndefined();
   // Two reloads: the first toggle wrote the unit, the third put its mode back.
@@ -464,6 +595,25 @@ test("a first enable that fails part-way leaves the addon disabled, whatever its
   expect(block.inject).toContain("maintenance:false");
 });
 
+test("a disable refused under the operation lock changes nothing", () => {
+  const run = toggle([{ verb: "disable", addon: "dns", refuse: "locked since" }], { enabled: ["dns"] });
+  expect(run.error).toBe("locked since");
+  expect(run.systemd).toEqual([]);
+  expect(existsSync(join(run.root, "etc", "dns.conf"))).toBe(true);
+});
+
+test("one job for several undoes only the one that failed, and one whose last step failed stays on", () => {
+  const { job, root, error } = toggle([{ verb: "job", kind: "enable", addons: ["maintenance", "dns", "git"] }], { failing: ["maintenance:true", "activate:dns"] });
+  expect(error).toBeUndefined();
+  expect(job!.state).toBe("partial");
+  expect(job!.addons!.map(({ name, state, enabled, error }) => [name, state, enabled, error])).toEqual([
+    ["maintenance", "failed", false, "global_settings is not writable"], ["dns", "failed", true, "dns did not activate"], ["git", "done", undefined, ""],
+  ]);
+  expect(["maintenance", "dns", "git"].map((name) => existsSync(join(root, "etc", `${name}.conf`)))).toEqual([false, true, true]);
+  // DNS is on, so two of the three are.
+  expect(job!.step).toBe("enabled 2 of 3 addons");
+}, 30_000);
+
 test("a first enable that fails stops the watchers it added", () => {
   const run = toggle([{ verb: "enable", addon: "wp-tools" }], { failing: ["templates"] });
   expect(run.error).toBe("template is not writable");
@@ -487,7 +637,7 @@ test("a disable whose Nginx change cannot be removed still finishes, and says so
 test("DNS can be disabled and re-enabled without SMTP, keeping its state", () => {
   const on = toggle([{ verb: "enable", addon: "dns" }]);
   expect(on.error).toBeUndefined();
-  expect(on.systemd).toContain("enable clp-addons-new-sites.path");
+  expect(enabledUnits(on)).toContain("clp-addons-new-sites.path");
   expect(on.calls.some(([cmd, args]) => cmd === "systemctl" && args.includes("postfix"))).toBe(false);
   const state = join(on.root, "state", "dns");
   mkdirSync(state, { recursive: true });
@@ -499,7 +649,7 @@ test("DNS can be disabled and re-enabled without SMTP, keeping its state", () =>
   expect(existsSync(join(off.root, "systemd", "clp-addons-new-sites.path"))).toBe(false);
   const again = toggle([{ verb: "enable", addon: "dns" }], { root: on.root });
   expect(again.error).toBeUndefined();
-  expect(again.systemd).toContain("enable clp-addons-new-sites.path");
+  expect(enabledUnits(again)).toContain("clp-addons-new-sites.path");
   expect(readFileSync(policy, "utf8")).toBe("kept policy");
 });
 

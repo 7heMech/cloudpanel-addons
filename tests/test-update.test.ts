@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 
 // The mocks below are registered at import time. The full suite uses Bun's
 // per-file isolation so these overrides cannot affect another test file.
@@ -95,6 +95,7 @@ const originalLinkSync = nodeFs.linkSync;
 const originalCopyFileSync = nodeFs.copyFileSync;
 const originalRenameSync = nodeFs.renameSync;
 class TestFatal extends Error {}
+let releasePacked: string | null = null;
 
 mock.module("node:fs", () => ({
   ...nodeFs,
@@ -193,10 +194,11 @@ mock.module("../lib/cloudpanel-version", () => ({
   panelVersion: () => installedPanel,
   readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
 }));
+const { unpackArtifacts } = await import("../cli/release");
 mock.module("../cli/release", () => ({
   resolveRelease: async () => {
     calls.push("resolveRelease");
-    return { tag: resolvedReleaseTag, assets: new Map<string, string>(releaseRange === null ? [] : [["cloudpanel.json", "url"]]) };
+    return { tag: resolvedReleaseTag, assets: new Map<string, string>([...(releaseRange === null ? [] : [["cloudpanel.json", "url"] as const]), ...(releasePacked ? [[`${CLI_ARTIFACT}.gz`, "url"] as const] : [])]) };
   },
   fetchVerified: async (
     _release: unknown,
@@ -207,12 +209,17 @@ mock.module("../cli/release", () => ({
   ) => {
     fetchVerifiedCalls.push({ names, options });
     calls.push(`fetchVerified${names.includes("cloudpanel.json") ? ":cloudpanel.json" : ""}`);
+    if (names[0]?.endsWith(".gz")) {
+      options!.sums!.set(CLI_ARTIFACT, releasePacked!);
+      return names.map((name) => ({ name, bytes: Buffer.from(Bun.gzipSync(Buffer.from("plain binary"))) }));
+    }
     return names.map((name) => ({ name, bytes: Buffer.from(name === "cloudpanel.json" ? releaseRange ?? "" : name, "utf-8") }));
   },
   verifyAttestation: async (_release: unknown, artifacts: { name: string }[]) => {
     calls.push(`verifyAttestation:${artifacts.map((artifact) => artifact.name).join(",")}`);
     calls.push("verifyAttestation");
   },
+  unpackArtifacts,
   loadLocal: (_dir: string, names: string[]) => {
     calls.push("loadLocal");
     return names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") }));
@@ -220,7 +227,7 @@ mock.module("../cli/release", () => ({
 }));
 
 const { daemonReload } = await import("../lib/systemd");
-mock.module("../lib/systemd", () => ({ unitActive: () => managerUnitState, daemonReload }));
+mock.module("../lib/systemd", () => ({ unitActive: () => managerUnitState, serviceInstalled: () => true, daemonReload }));
 const __catalog = await import("../addons/catalog");
 const __enabled = () => hasInstalledAddon;
 // Every addon counts as enabled here, so the Nginx block one keeps in CloudPanel's files is left alone.
@@ -278,7 +285,7 @@ mock.module("../lib/log", () => ({
   ...__realLog,
   Fatal: TestFatal,
   fatal: (message: string): never => { throw new Error(message); },
-  log: { step: () => {}, ok: (msg: string) => { calls.push(`log.ok:${msg}`); }, warn: (msg: string) => { calls.push(`log.warn:${msg}`); }, err: () => {}, plain: () => {} },
+  log: { step: (msg: string) => { calls.push(`log.step:${msg}`); }, ok: (msg: string) => { calls.push(`log.ok:${msg}`); }, warn: (msg: string) => { calls.push(`log.warn:${msg}`); }, err: () => {}, plain: () => {} },
   requireRoot: () => {},
 }));
 const __realCommand = await import("../lib/command");
@@ -336,6 +343,34 @@ test("bootstrap local artifacts are checked without invoking the remote verifier
   expect(calls).not.toContain("verifyAttestation");
   expect(calls).toContain(`writeAtomic:${CLI_BIN}`);
   expect(calls).toContain("startUnits");
+});
+
+test("install.sh says what its first addon changes before anything is installed, and not when it is already on", async () => {
+  const said = __catalog.ADDONS.maintenance!.enabling!.map((line) => `log.step:${line}`);
+  hasInstalledAddon = false;
+  await cmdInstall(["maintenance", "--local=/tmp/bootstrap"]);
+  expect(calls.filter((call) => said.includes(call))).toEqual(said);
+  expect(calls.indexOf(said.at(-1)!)).toBeLessThan(calls.indexOf("loadLocal"));
+
+  resetState();
+  hasInstalledAddon = true;
+  await cmdInstall(["maintenance", "--local=/tmp/bootstrap"]);
+  expect(calls.filter((call) => said.includes(call))).toEqual([]);
+});
+
+test("an addon named to install.sh has its earlier release notes read, unless it was on already", async () => {
+  const notes = spyOn(await import("../cli/toggle"), "readEarlierNotes").mockImplementation(() => {});
+  try {
+    hasInstalledAddon = false;
+    await cmdInstall(["stager", "--local=/tmp/bootstrap"]);
+    expect(notes.mock.calls.map(([spec]) => spec.name)).toEqual(["stager"]);
+    notes.mockClear();
+    hasInstalledAddon = true;
+    await cmdInstall(["stager", "--local=/tmp/bootstrap"]);
+    expect(notes).not.toHaveBeenCalled();
+  } finally {
+    notes.mockRestore();
+  }
 });
 
 test("install.sh with no addons named provisions the platform with none enabled", async () => {
@@ -793,4 +828,22 @@ test("install warns on a CloudPanel outside the release's range but installs", a
   await cmdInstall(["--local=/tmp/clp-addons-artifacts"]);
   expect(calls.some((call) => call.startsWith("log.warn:CloudPanel 2.6.1-1+clp-bookworm is newer than this release was checked against"))).toBe(true);
   expect(calls).toContain("loadLocal");
+});
+
+test("an update takes the packed binary, attests it and installs what it holds", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  releaseRange = '{"min":"2.5.0","max":"2.5.4"}';
+  releasePacked = Bun.CryptoHasher.hash("sha256", "plain binary", "hex");
+  try {
+    await cmdUpdate([]);
+    expect(fetchVerifiedCalls.at(-1)!.names).toEqual([`${CLI_ARTIFACT}.gz`]);
+    expect(calls).toContain(`verifyAttestation:cloudpanel.json,${CLI_ARTIFACT}.gz`);
+    expect(calls).toContain(handoffCall("v1.3.0"));
+    calls.length = 0;
+    releasePacked = "0".repeat(64);
+    await expect(cmdUpdate([])).rejects.toThrow();
+    expect(calls.some((call) => call.startsWith("link:"))).toBe(false);
+  } finally {
+    releasePacked = null;
+  }
 });

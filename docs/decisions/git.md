@@ -64,11 +64,14 @@ look like the ed25519 public key it claims to be.
 
 Remotes are HTTPS and SSH only. A `file://`, `ext::` or bare local path would
 make a deployment read whatever the site user can reach on the host, and plain
-HTTP would carry the fetch in the clear. Userinfo in an HTTPS URL is refused
-too: a token pasted into the form would be stored in this addon's record and
-printed back into the page, and the site's own deploy key is what a private
-repository is for. The stored record is validated again when the job runs, so a
-record written by an older release cannot reach a command line unchecked.
+HTTP would carry the fetch in the clear. Userinfo in an HTTPS URL and a
+password in an SSH one are refused too: a token pasted into the form would be
+stored in this addon's record and printed back into the page, and the site's
+own deploy key is what a private repository is for. The stored record is
+validated again when the job runs, so a record written by an older release
+cannot reach a command line unchecked. An SSH password saved before that is
+dropped wherever the record or a deployment's log is read, so it is never shown
+and the site still deploys.
 
 Host keys are accepted on first use (`StrictHostKeyChecking=accept-new`) and
 `BatchMode` and `GIT_TERMINAL_PROMPT=0` are set, because nobody is at a
@@ -101,7 +104,9 @@ The site-scoped page is a tab in CloudPanel's own site page, mounted through
 `lib/shadow-embed.ts` beside Maintenance and Staging. A connected site leads
 with one status card: the checked-out commit, the last deployment's state badge
 with when and how it started ("4 minutes ago · push"), its error and output,
-and Deploy now. A checkout is reported separately from job success because a
+and Deploy now. Job records expire after 14 days, so a checkout without one says
+that no deployment ran in that time. A site never deployed has one line saying
+what is left to do, beside Deploy now. A checkout is reported separately from job success because a
 failed post-deploy command can leave the new files in place. Deploy is disabled
 while a job is queued or running; a deployment started there is watched in the
 same card, with failed output expanded.
@@ -122,14 +127,20 @@ GitHub summary for other remotes) and an Other providers & CI summary with the
 generic POST. A site nobody has connected yet shows only the connection form.
 
 `/addons/git/` is the fleet view: each configured site's branch, checkout and
-latest deployment. A line above the table names the sites that need attention,
-and why, only when some do: a site absent from CloudPanel or with unreadable
-settings, a failed deployment, an SSH remote with no deploy key, or a last
-delivery the token let in that deployed nothing for a reason other than another
-branch. The fleet reply carries no webhook tokens and no keys; it reads a key
+latest deployment. The Last deployment cell says when and why a site needs
+attention: it is absent from CloudPanel or its settings are unreadable, its
+deployment failed, its SSH remote has no deploy key, or the last delivery the
+token let in deployed nothing for a reason other than another branch. Once the
+list has its search, a line above the table names those sites too, as they may
+be off screen. A checkout whose job record has expired reads None in the last
+14 days, not Not deployed. A phone's card is one line each for the site with its
+type in the corner, its repository and branch, the deployment and the checkout;
+the names of the columns stay for screen readers. The fleet reply carries no webhook tokens and no keys; it reads a key
 only for an SSH remote, to say whether one exists. Rows are selected by click
 or checkbox for Deploy selected, which skips active jobs and unavailable sites,
 so a site's name is plain text and its Manage button opens the site's page;
+running deployments are followed by one request for all of them every four
+seconds (`/api/jobs`), and the view is fetched again only when some have ended;
 from six sites a search and filters (needs attention, deploying, site type) sit
 above the table, whose headings sort. Connect a site links to CloudPanel's site list, where each site's Git tab
 starts setup.
@@ -216,6 +227,11 @@ repository sent and the `X-GitHub-Event` header, and reads nothing out of the
 body. Which ref was pushed is decided by the action, where the token has just
 been checked, so what is acted on is what was authenticated -- and the
 unauthenticated half parses no attacker-supplied JSON at all.
+
+The answers that show the URL (the site page, its view and the replies to
+changes) are sent with `UNCOMPRESSED` from `lib/app-http.ts`. They also show
+commit subjects, authors and deployment output, which anyone who can push
+chooses, and a compressed length would let them guess the token.
 
 There is no `X-Hub-Signature-256` check. A signature keyed with the URL's own
 token is computable by anyone who can call the URL, so it proved nothing the

@@ -8,9 +8,9 @@ role.
 ## Set up
 
 1. Enable **Redirects** in Addons.
-2. Optionally **Connect Cloudflare**, with a token that has **DNS: Edit** and
-   **Single Redirect: Edit** on the zones. The connection is shared with DNS and
-   Firewall.
+2. Optionally **Connect Cloudflare**. Redirects needs **DNS: Edit** and
+   **Single Redirect: Edit** on the zones. DNS and Firewall share the connection,
+   so the token also asks for what those use where they are enabled.
 3. **Add redirect**: the domain, the address to send it to, the status, and
    whether to keep the path and the query string. A zone's apex also covers its
    `www`.

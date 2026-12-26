@@ -1,38 +1,18 @@
 @import "../lib/assets/job.css";
 
-.addon-list { padding: 0; }
-.addon-list > h2 { margin: 0; padding: 18px 24px; border-bottom: 1px solid var(--border); font-size: 16px; }
-.addon-list > h2 .hint { margin-left: 4px; font-weight: 400; }
-.addon-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px;
-  padding: 16px 24px; border-top: 1px solid var(--row-border); }
-.addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
-.addon-row:target { background: rgb(38 125 221 / 7%); scroll-margin-top: 20px; }
+.card.empty a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
 .addon-find { margin: 0 0 20px; }
-.addon-find input { max-width: 320px; }
-.addon-about h3 { margin: 0; font-size: 15px; font-weight: 600; }
-.addon-about h3 a { color: inherit; text-decoration: none; }
-.addon-about h3 a:hover { color: var(--link); }
-.addon-about h3 .badge { margin-left: 6px; vertical-align: 1px; }
-.addon-about p { margin: 3px 0 0; color: var(--muted); font-size: 14px; }
-.addon-changed { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
-.addon-changed li + li { margin-top: 2px; }
-.addon-actions { display: flex; gap: 8px; }
-.addon-actions .addon-locked { opacity: 0.65; cursor: not-allowed; }
-.addon-actions .addon-locked:hover { background: var(--button-bg); }
-html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
-.addon-row .manager-job-status { grid-column: 1 / -1; margin-top: 8px; }
+.addon-find > input { max-width: 320px; }
 @media (max-width: 575px) {
-  .addon-find input { max-width: none; }
-  .addon-list > h2, .addon-row { padding-left: 16px; padding-right: 16px; }
-  .addon-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .addon-find > input { max-width: none; }
 }
 .manager-job-status { width: 100%; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+.manager-job-status:only-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .manager-job-status .job-summary { justify-content: space-between; }
 .manager-job-status .step { margin: 6px 0 0; overflow-wrap: anywhere; }
 .job-log-details { margin-top: 10px; }
 .job-log-details summary { color: var(--muted); font-size: 14px; cursor: pointer; }
 .job-log-details pre { max-height: 240px; margin: 10px 0 0; }
-.update-page { max-width: 800px; margin: 0 auto; }
 .update-versions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; margin: 0 0 25px; }
 .update-versions dt { color: var(--muted); font-size: 14px; margin-bottom: 8px; }
 .update-versions dd { margin: 0; font-family: var(--mono); font-size: 22px; overflow-wrap: anywhere; }
@@ -41,6 +21,16 @@ html.dark .addon-actions .addon-locked { opacity: 1; color: var(--muted); }
 @media (max-width: 480px) {
   .update-versions { grid-template-columns: minmax(0, 1fr); }
 }
+.release-changes .card-header a { color: var(--muted); font-size: 14px; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
+.release-changes-list { margin: -12px 0; padding: 0; list-style: none; }
+.release-changes-list > li + li { border-top: 1px solid var(--row-border); }
+.release-changes-list > li { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0 24px; padding: 12px 0; line-height: 22px; }
+.release-changes-list h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: inherit; }
+.release-changes-list .badge { margin-left: 8px; }
+.release-changes-list p { margin: 0; color: var(--muted); font-size: 14px; }
+@media (max-width: 700px) { .release-changes-list > li { grid-template-columns: minmax(0, 1fr); } }
+#job-failure p { margin: 0 0 8px; }
+#job-failure a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .panel-holds { color: var(--text); border-color: var(--warn); }
 .panel-holds h2 { margin: 0 0 6px; font-size: 15px; color: var(--warn); }
 .panel-holds p { margin: 0 0 10px; color: var(--muted); }

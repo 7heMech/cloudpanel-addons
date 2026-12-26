@@ -39,7 +39,7 @@ import { present } from "../../lib/trusted-file";
 import { validateJob } from "../../lib/validate";
 import { GIT_VERBS } from "./verbs";
 
-const JOB_RETENTION_DAYS = 14;
+export const JOB_RETENTION_DAYS = 14;
 
 /** Bounds on the stored configuration; every one of these reaches a command line. */
 export const MAX_REMOTE_LENGTH = 512;
@@ -288,7 +288,7 @@ function parseAction(argv: string[], paths: GitActionPaths, options: GitActionOp
  * HTTPS and SSH only: a `file://`, `ext::` or bare local path remote would make
  * a site's deployment read whatever the site user can reach on this host, and
  * plain HTTP would carry the fetch in the clear. Userinfo is refused in an
- * HTTPS URL too -- a token pasted into the form would be stored in this addon's
+ * HTTPS URL too, and a password in an SSH one -- a token pasted into the form would be stored in this addon's
  * config file and printed back into the page; the site's own deploy key is what
  * a private repository is meant to use.
  */
@@ -311,6 +311,9 @@ export function validateRemote(value: unknown): string {
     if (scheme === "https" && authority.includes("@")) {
       failAction("a username or token in the URL is not accepted; use an SSH remote with this site's deploy key");
     }
+    if (withoutPassword(remote) !== remote) {
+      failAction("a password or token in the URL is not accepted; this site's deploy key is what signs in");
+    }
     if (!/^[A-Za-z0-9._-]+(:[0-9]{1,5})?$/.test(host)) failAction("the repository URL has no usable hostname");
     return remote;
   }
@@ -320,6 +323,24 @@ export function validateRemote(value: unknown): string {
     failAction("that is not a repository URL this addon recognises; use https://host/owner/repo.git or git@host:owner/repo.git");
   }
   return remote;
+}
+
+/**
+ * Drops the password of every SSH URL in a text, `%3A` before it included, as
+ * git decodes that. SSH never uses one, so one saved or logged before they were
+ * refused leaves nothing broken by going wherever it is read.
+ */
+function withoutPassword(text: string): string {
+  return text.replace(/(ssh:\/\/)([^\s/@]*)@/gi, (_, scheme: string, login: string) => {
+    const user = login.split(/:|%3a/i, 1)[0];
+    return user ? `${scheme}${user}@` : scheme;
+  });
+}
+
+/** A job as it leaves root: logs written before passwords were refused name the URL too. */
+function emitCleanJob(paths: GitActionPaths, data: unknown): void {
+  const reply = data as { log?: unknown };
+  emitOk(paths, typeof reply.log === "string" ? { ...reply, log: withoutPassword(reply.log) } : data);
 }
 
 export function validateBranch(value: unknown): string {
@@ -398,7 +419,7 @@ function readConfig(paths: GitActionPaths, domain: string): GitSiteConfig | null
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
   const record = parsed as Record<string, unknown>;
-  const remote = stringField(record, "remote");
+  const remote = withoutPassword(stringField(record, "remote"));
   const branch = stringField(record, "branch");
   if (!remote || !branch) return null;
   return {
@@ -554,11 +575,14 @@ async function streamAsSiteUser(
   const pump = async (stream: ReadableStream<Uint8Array> | null): Promise<void> => {
     if (!stream) return;
     const reader = stream.getReader();
+    // One per stream, as a character can be split between two reads.
+    const decoder = new TextDecoder();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      diagnostic(Buffer.from(value).toString("utf8"));
+      diagnostic(decoder.decode(value, { stream: true }));
     }
+    diagnostic(decoder.decode());
   };
   const [, , exitCode] = await Promise.all([
     pump(child.stdout as ReadableStream<Uint8Array> | null),
@@ -1280,9 +1304,9 @@ async function dispatch(
     case "hook": await cmdHook(paths, action.domain, options, lockSite, releaseLock); return;
     case "deploy": cmdDeploy(paths, action.domain, releaseLock); return;
     case "run": await cmdRun(paths, action.job, options, releaseLock); return;
-    case "job": emitJob(paths.jobsDir, action.job, jobJson, (data) => emitOk(paths, data)); return;
+    case "job": emitJob(paths.jobsDir, action.job, jobJson, (data) => emitCleanJob(paths, data)); return;
     case "jobs": cmdJobs(paths); return;
-    case "watch-job": await watchJob(paths.jobsDir, action.job, jobJson, (data) => emitOk(paths, data)); return;
+    case "watch-job": await watchJob(paths.jobsDir, action.job, jobJson, (data) => emitCleanJob(paths, data)); return;
     case "prune": await cmdPrune(paths); return;
   }
 }

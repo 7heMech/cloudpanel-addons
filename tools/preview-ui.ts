@@ -1,9 +1,9 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { accessPage, accessPreviewPage, indexPage, setupPage, updatePage } from "../manager/views";
+import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
-import type { AccessAdminView } from "../manager/action";
-import { STAGER_SITE_TYPES } from "../lib/delegated-addons";
+import type { AccessAdminView, AddonProgress, ManagerJobView } from "../manager/action";
+import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
 import { allOffAccessPolicy, defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -12,8 +12,9 @@ import MAINTENANCE_VIEWS_CSS from "../addons/maintenance/app/views.css" with { t
 import STAGER_VIEWS_CSS from "../addons/stager/app/views.css" with { type: "text" };
 import type { SiteDnsDetail } from "../addons/dns/action";
 import {
-  dashboardView as firewallDashboardView, layout as firewallLayout, panelGateCard as firewallPanelGateCard,
+  dashboardView as firewallDashboardView, layout as firewallLayout, panelGateCard as firewallPanelGateCard, providerReply,
 } from "../addons/firewall/app/views";
+import type { CloudPendingView } from "../addons/firewall/cloud-firewall";
 import type { HetznerView } from "../addons/firewall/hetzner";
 import type { NetcupView } from "../addons/firewall/netcup";
 import { accessReview, domainReview, openReview, type PanelFollowers, type PanelGateView, type PanelHere } from "../addons/firewall/panel-gate";
@@ -45,18 +46,22 @@ import type { SmtpState } from "../addons/smtp/action";
 import { dashboardView as dnsDashboardView, layout as dnsLayout } from "../addons/dns/app/views";
 import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
+import { dmarcSection } from "../addons/dns/dmarc";
 import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
+import type { SiteFit as DnsSiteFit } from "../addons/dns/takeover";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
 import { dashboardView as redirectsDashboardView, layout as redirectsLayout } from "../addons/redirects/app/views";
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
 import { appliedChangeCount, type RedirectPlan } from "../addons/redirects/engine";
 import { createSiteRedirectSnippet } from "../addons/redirects/inject/create-site";
-import { tokenTemplate as dnsTokenTemplate, tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
+import { tokenScopePicks } from "../lib/cloudflare/store";
+import { tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
-import { headerTarget, siteLayoutTarget } from "../lib/panel-nav";
-import { sitesBlock } from "../addons/panel-tweaks/inject/targets";
+import { headerTarget, panelUpdateParts, siteLayoutTarget } from "../lib/panel-nav";
+import PANEL_LAYOUT_STYLE from "../addons/panel-tweaks/inject/layout.css" with { type: "text" };
+import { currentPageStyle, panelMobileSnippet, sitesBlock } from "../addons/panel-tweaks/inject/targets";
 import { previewPage as panelTweaksPreviewPage } from "../addons/panel-tweaks/app/preview";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MENU_ONLY_CLASS } from "../lib/row-actions";
@@ -85,15 +90,17 @@ import { DEFAULT_BRANDING } from "../addons/panel-tweaks/branding";
 import type { PanelPhpStatus } from "../addons/system-tweaks/panel-php";
 import ACE_MODE_HTML_PATH from "../addons/maintenance/app/ace-mode-html.js" with { type: "file" };
 import type { InstanceView, InstaticJobView } from "../addons/instatic/app/service";
-import type { JobView, SiteSummary } from "../addons/stager/app/service";
+import type { JobResult, JobView, SiteSummary } from "../addons/stager/app/service";
 import type { AvailableTags } from "../addons/instatic/app/tags";
-import { setupPanelHtml, setupShows } from "../manager/setup-view";
+import { setupPanelHtml } from "../manager/setup-view";
 import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
-import { applyRequestOrigin, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
+import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
+import { applyRequestOrigin, asksUsageSharing, CORE_SETUP, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
-import { ADDONS } from "../addons/catalog";
+import { ADDONS, addonList } from "../addons/catalog";
+import { accessInUse, requestUser } from "../lib/request-user";
 import { esc, staticAssetResponse, withCsrfCookie, SECURITY_HEADERS } from "../lib/app-http";
 import { handle as terminalHandle } from "../addons/terminal/app/index";
 import { PAGE_CSP as WP_TOOLS_PAGE_CSP } from "../addons/wp-tools/app/index";
@@ -149,7 +156,7 @@ const htmlReply = (body: string, csrf = false): Response => {
   return new Response(body, { headers: csrf ? withCsrfCookie(headers, "preview-token") : headers });
 };
 const themedPage = async (page: Response, url: URL): Promise<Response> =>
-  new Response(previewTheme(await page.text(), url), { headers: page.headers });
+  new Response(previewTheme(await page.text(), url), { status: page.status, headers: page.headers });
 const previewSiteContext = (
   domain: string, user: string, type: string, url: URL, isAdmin: boolean, addonSlugs: string[],
 ): SiteContext => ({
@@ -168,7 +175,57 @@ const cfPreviewZone = (name: string, status = "active", provider: "cloudflare" |
   provider,
 });
 
-/** Connections and a mixed fleet. ?setup shows first visit, ?ask before Automatic, ?provider=powerdns|mixed switches DNS providers, ?mailcow=unlinked|removed previews Mailcow states. */
+/** Connections and a mixed fleet. ?setup shows first visit, ?ask before Automatic, ?provider=powerdns|mixed switches DNS providers, ?mailcow=unlinked|removed previews Mailcow states, ?fresh a provider just connected (&sites=60 for a long list). */
+/** Sites as DNS finds them on connecting a provider: some match a profile, some come near one, some are served elsewhere. */
+function dnsPreviewFound(size: number): { domain: string; type: string; match?: [string, string | null]; dmarc?: string; fit?: DnsSiteFit }[] {
+  const create = (type: string, name: string, detail: string) => ({ action: "create" as const, subject: `${type} ${name}`, detail });
+  const near = (http: string, mail: string | null, title: string, changes: DnsSiteFit["changes"]): DnsSiteFit => ({ state: "near", read: true, http, mail, title, changes, note: "" });
+  const none = (note: string, read = true): DnsSiteFit => ({ state: "none", read, http: null, mail: null, title: "", changes: [], note });
+  const wildcard = (domain: string) => near("web", "google", "Web, but no wildcard record", [create("A", `*.${domain}`, "203.0.113.10 · proxied"), create("AAAA", `*.${domain}`, "2001:db8::10 · proxied")]);
+  const dmarc = (domain: string) => near("web", "google", "Google Workspace, but no DMARC record", [create("TXT", `_dmarc.${domain}`, "v=DMARC1; p=none")]);
+  const base: ReturnType<typeof dnsPreviewFound> = [
+    { domain: "alder-bakery.example", type: "wordpress", match: ["web", "google"], dmarc: "p=none" },
+    { domain: "shop.alder-bakery.example", type: "php", match: ["web", null], dmarc: "p=none, from alder-bakery.example" },
+    { domain: "brightwater-yoga.example", type: "wordpress", fit: dmarc("brightwater-yoga.example") },
+    { domain: "cedar-law.example", type: "wordpress", match: ["web", "google"], dmarc: "p=reject, the domain's own" },
+    { domain: "dunmore-cycling.example", type: "static", match: ["web", null], dmarc: "None" },
+    { domain: "elmtree-school.example", type: "wordpress", fit: near("web", "google", "Google Workspace, but different MX records", [
+      { action: "update", subject: "MX elmtree-school.example", detail: "smtp.google.com · priority 1", before: "aspmx.l.google.com · priority 1" },
+      ...["alt1", "alt2"].map((host) => ({ action: "delete" as const, subject: "MX elmtree-school.example", detail: `${host}.aspmx.l.google.com · priority 5` })),
+    ]) },
+    { domain: "fernhill-clinic.example", type: "php", fit: near("web", "google", "Web, but no IPv6 address", ["", "*."].map((at) => create("AAAA", `${at}fernhill-clinic.example`, "2001:db8::10 · proxied"))) },
+    { domain: "glasshouse-studio.example", type: "wordpress", fit: wildcard("glasshouse-studio.example") },
+    { domain: "harbour-choir.example", type: "wordpress", fit: none("Points to 198.51.100.24") },
+    { domain: "kestrel-maps.example", type: "nodejs", fit: none("Not in Cloudflare", false) },
+    { domain: "larkfield-farm.example", type: "wordpress", match: ["web", "google"], dmarc: "Hosted at larkfield-farm.dmarc-host.example" },
+    { domain: "millpond-cafe.example", type: "static", fit: wildcard("millpond-cafe.example") },
+  ];
+  const names = "northgate-chess oakdale-vets pinecrest-tennis quarry-climbing rosewood-hotel saltmarsh-tours thornbury-books umber-ceramics valley-plumbing willow-nursery yarrow-herbs zephyr-sails".split(" ");
+  for (let n = 0; base.length < size; n++) {
+    const domain = `${names[n % names.length]}${n < names.length ? "" : `-${Math.floor(n / names.length) + 1}`}.example`;
+    base.push({ domain, type: n % 5 === 3 ? "php" : "wordpress", ...n % 6 === 2 ? { fit: dmarc(domain) } : n % 6 === 4 ? { fit: wildcard(domain) } : { match: ["web", n % 3 ? "google" : null], dmarc: "p=none" } });
+  }
+  return base;
+}
+
+function dnsPreviewFresh(base: DnsState, url: URL): DnsState {
+  const mode = base.automatic ? "enforce" as const : "report" as const;
+  const sites = dnsPreviewFound(Number(url.searchParams.get("sites") ?? 12)).map(({ domain, type, match, dmarc, fit }): DnsState["sites"][number] => ({
+    domain, type, httpRole: match ? "site" : "dns-only", httpProfileId: match?.[0] ?? null, mailProfileId: match?.[1] ?? null, ssl: null, ...fit && { fit },
+    plan: match ? {
+      domain, httpProfileId: match[0], mailProfileId: match[1], mode, zone: cfPreviewZone(domain.split(".").slice(-2).join(".")), changes: [], problems: [], zoneChoices: [], certificateNames: [domain], dmarc,
+    } : null,
+  })).sort((a, b) => a.domain.localeCompare(b.domain));
+  const profiles = base.profiles.filter((profile) => !profile.mailcow).map((profile) => ({
+    ...profile, sites: sites.filter((site) => (profile.role === "http" ? site.httpProfileId : site.mailProfileId) === profile.id).length,
+  }));
+  return {
+    ...base, sites, profiles, connections: base.connections.slice(0, 1), accounts: base.accounts.slice(0, 1), orphans: [], log: [], panelHost: null, customDomain: null, defaultHttpProfileId: null,
+    mailcow: { ...base.mailcow, url: "", host: "", dkimSource: "", sharedMailbox: "", hasKey: false, linked: false },
+    taken: { at: previewAt(2), sites: sites.filter((site) => site.httpProfileId).length },
+  };
+}
+
 function dnsPreviewState(url: URL): DnsState {
   const setup = url.searchParams.has("setup");
   const automatic = !setup && !url.searchParams.has("ask");
@@ -181,6 +238,9 @@ function dnsPreviewState(url: URL): DnsState {
   const mixedProviders = !setup && providerMode === "mixed";
   const mode = automatic ? "enforce" as const : "report" as const;
   const [web, google, dmarc] = dnsSeededPolicy().profiles;
+  google!.records.push({ ...dmarc!.records[0]!, content: "v=DMARC1; p=none; sp=reject; rua=mailto:dmarc@example.com,mailto:agency@example.net" });
+  dmarc!.records[0]!.content = "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com";
+  dmarc!.replaceDmarc = true;
   const baseProfiles = mailcowUnlinked ? [web!, google!, dmarc!] : [web!, dnsMailcowProfile(), google!, dmarc!];
   const zone = (name: string, status = "active", provider: "cloudflare" | "powerdns" = powerdnsOnly ? "powerdns" : "cloudflare") =>
     cfPreviewZone(name, status, provider);
@@ -244,6 +304,8 @@ function dnsPreviewState(url: URL): DnsState {
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
       { action: "create", subject: "AAAA shop.example.com", detail: "2001:db8::10 · proxied" },
       { action: "delete", subject: "CNAME shop.example.com", detail: "shops.myshopify.com · DNS only" },
+      { action: "update", subject: "TXT _dmarc.shop.example.com", detail: "v=DMARC1; p=quarantine; rua=mailto:dmarc@example.com", before: "v=DMARC1; p=reject",
+        warning: "Weaker DMARC: reject to quarantine" },
     ] })),
     dnsSite("new-client.example.org", "wordpress", "web", null, plan("new-client.example.org", { zone: zone("example.org", "pending", altProvider) }), {
       ssl: mixedProviders ? null : "Waiting for DNS: Zone example.org is pending; set its nameservers at the registrar",
@@ -282,6 +344,7 @@ function dnsPreviewState(url: URL): DnsState {
   ];
   const profiles = baseProfiles.map((profile) => ({
     ...profile,
+    dmarc: profile.role === "mail" ? dmarcSection(profile.records) : null,
     sites: sites.filter((site) => (profile.role === "http" ? site.httpProfileId : site.mailProfileId) === profile.id).length,
   }));
   const affectedSites = mailcowRemoved ? sites.filter((site) => site.mailProfileId === "mailcow").map((site) => site.domain) : [];
@@ -311,7 +374,7 @@ function dnsPreviewState(url: URL): DnsState {
   const accounts = connections.flatMap((conn) =>
     conn.id === "cf-3" ? [] : conn.accounts.map((acc) => ({ connectionId: conn.id, accountId: acc.id, label: `${acc.name} (${conn.label})` })),
   );
-  return {
+  const state: DnsState = {
     automatic, createIn: null, profiles, defaultHttpProfileId: setup ? null : "web", defaultMailProfileId: null,
     sites, connections, accounts,
     zones: setup ? [] : powerdnsOnly ? ["example-brand.net", "example.com", "example.org"] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
@@ -322,10 +385,11 @@ function dnsPreviewState(url: URL): DnsState {
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    token: dnsTokenTemplate(PREVIEW_EDGE_DEFAULTS, { dns: true }),
-    tokens: cloudflareTokenTemplates(PREVIEW_EDGE_DEFAULTS),
-    firewallEnabled: true, redirectsEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
+    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),
+    firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
+    taken: null,
   };
+  return url.searchParams.has("fresh") ? dnsPreviewFresh(state, url) : state;
 }
 
 /** ?panelhost=new|waiting|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
@@ -385,10 +449,12 @@ const REDIRECTS_PREVIEW_FOUND: RedirectsFound = {
 };
 
 function dnsPreviewReview(state: DnsState): DnsReview {
-  const sites = state.sites.filter((site) => site.plan).map((site) => ({ ...site.plan!, problems: [], zoneChoices: [] }));
+  const plans = state.sites.filter((site) => site.plan).map((site) => ({ ...site.plan!, problems: [], zoneChoices: [] }));
+  const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
+  const sites = [...warned, ...plans.filter((plan) => !warned.includes(plan))];
   return {
     token: "preview", title: "Turn on Automatic",
-    text: "8 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone.",
+    text: "9 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone. DMARC gets weaker or leaves its host on 1 site, listed first.",
     sites, blocked: false, confirmLabel: "Apply and turn on Automatic", danger: true,
   };
 }
@@ -396,7 +462,7 @@ function dnsPreviewReview(state: DnsState): DnsReview {
 /**
  * Redirects preview state. ?setup shows the focused first-run card, ?ask shows
  * Ask-first mode before Automatic, ?local omits Cloudflare connections, ?many
- * passes the phone list cut.
+ * makes the list long.
  */
 function redirectsPreviewState(url: URL): RedirectsState {
   const setup = url.searchParams.has("setup");
@@ -486,7 +552,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
     automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(DEFAULT_EDGE_DEFAULTS), serverIps: PREVIEW_SERVER_IPS, dnsEnabled: true, firewallEnabled: true, log,
+    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("redirects", { enabled: () => false }), serverIps: PREVIEW_SERVER_IPS, log,
   };
 }
 
@@ -588,7 +654,8 @@ function gitPreviewLog(site: GitSiteStatus): string {
 /**
  * Connected sites and first-time setup. ?first-deploy, ?no-delivery,
  * ?other-provider, ?unavailable, ?no-key, ?no-hook and ?state= cover the
- * expandable controls, and ?many adds sites until the fleet search shows.
+ * expandable controls, ?expired drops www's job record as age does, and ?many
+ * adds sites until the fleet search shows.
  */
 const gitChanges = new Map<string, GitSiteStatus>();
 
@@ -622,7 +689,7 @@ function gitPreviewSites(url: URL): GitSiteStatus[] {
       },
       publicKey: url.searchParams.has("no-key") ? "" :
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewKeyForTheUiOnlyNotARealKey00 clp-addons deploy key for www.example.com",
-      commit: firstDeploy ? null : commit, lastJob: firstDeploy ? null : job,
+      commit: firstDeploy ? null : commit, lastJob: firstDeploy || url.searchParams.has("expired") ? null : job,
     },
     {
       // A site the Git tab has never been used on: what an operator meets first.
@@ -692,7 +759,7 @@ function maintenancePreviewFleet(url: URL): MaintenanceFleet {
     domain: site.domain, type: site.siteType, user: site.siteUser,
     enabled: maintenanceChanges.enabled.get(site.domain) ?? (index === 0 || site.domain === "new.example.com"),
     customTemplate: index === 1, bypasses: index === 0 ? ["203.0.113.8"] : index === 3 ? ["198.51.100.4", "198.51.100.5"] : [],
-    uncovered: site.domain === "new.example.com" || (index === 0 && url.searchParams.has("uncovered")) ? "Nginx has no vhost for it yet" : null,
+    uncovered: (site.domain === "new.example.com" && !url.searchParams.has("covered")) || (index === 0 && url.searchParams.has("uncovered")) ? "Nginx has no vhost for it yet" : null,
     ...(index === 2 ? { error: "status unavailable" } : {}),
   }));
   return {
@@ -749,9 +816,35 @@ const job: JobView = {
   createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:02Z", finishedAt: "2026-09-10T09:32:10Z",
   result: {
     siteType: "php", siteUser: "staging", phpVersion: "8.2", vhostTemplate: "WordPress",
-    vhostCarried: true, vhostCarriedBy: "template", instatic: null,
+    vhostCarried: true, instatic: null,
     database: { source: "example", name: "staging", user: "staging", password: "preview-only-password" },
     notes: ["The source site's files and database were copied successfully."],
+  },
+};
+const stagerInstaticJob: JobView = {
+  ...job, source: "pages.example.com", target: "stg.pages.example.com",
+  result: {
+    siteType: "reverse-proxy", siteUser: "stg-pages", phpVersion: "", vhostTemplate: "Generic",
+    vhostCarried: true, database: null,
+    instatic: { port: 39001, tag: "0.0.18", email: "admin@stg.pages.example.com", password: "preview-only-password" },
+    notes: [
+      "Publish stg.pages.example.com once in its own admin before using it. Until then /_instatic/assets/* answers 404.",
+      "Compare its pages with pages.example.com's. The import reported 14 table(s), 212 row(s) and 38 media file(s), but an account without the content.manage capability exports only its own rows, with no error.",
+      "Enter integration secrets such as API keys and TOTP seeds again. They were not copied.",
+      "Install pages.example.com's plugins again. They were not copied.",
+      "Absolute links typed into a page still name pages.example.com.",
+    ],
+  },
+};
+const stagerPromoteJob: JobView = {
+  ...job, kind: "promote", source: "stg.example.com", target: "www.example.com",
+  result: {
+    siteType: "php", siteUser: "example", preserved: ["wp-config.php", "wp-content/uploads"],
+    previousRoot: "/home/example/htdocs/.clp-stager-prev-www.example.com-20260911T164000Z-a1b2c3",
+    databaseBackup: "/var/lib/clp-addons/stager/jobs/20260911T164000Z-a1b2c3/live-db.sql.gz", contentBackup: null,
+    notes: [
+      "The live database was not changed, so content edited in stg.example.com's database is not on www.example.com.",
+    ],
   },
 };
 const logs = "[09:30:02] Preparing staging site\n[09:30:16] Copying files\n[09:31:48] Importing database\n[09:32:10] Clone completed";
@@ -768,6 +861,14 @@ const instaticCreationJob: InstaticJobView = {
   startedAt: "2026-09-10T09:30:01Z",
   finishedAt: "2026-09-10T09:31:15Z",
 };
+/** Snapshots and deletions started in the preview, each done four seconds later. */
+const instaticArchiveJobs: InstaticJobView[] = [];
+const instaticFailedSnapshot: InstaticJobView = {
+  ...instaticCreationJob, kind: "snapshot", id: "preview-snapshot-failed", domain: "preview.example.com", state: "failed", step: "", error: "snapshot failed for preview.example.com",
+};
+const instaticArchiveLog = "[instatic] copying and compressing the site's data";
+const instaticArchivePath = (kind: "snapshot" | "delete", domain: string) =>
+  `/var/${kind === "delete" ? `backups/clp-addons/instatic/${domain}-deleted` : `lib/clp-addons/instatic/${domain}/snapshots/snapshot`}-20260910093000.tar.gz`;
 const instaticLogs = "[instatic] creating CloudPanel reverse-proxy site for blog.example.com\n[instatic] preparing instance storage\n[instatic] pulling ghcr.io/corebunch/instatic:0.0.19\n[instatic] starting instatic-blog.example.com on 127.0.0.1:39003\n[instatic] waiting for health check\n[instatic] requesting a Let's Encrypt certificate for blog.example.com\n[instatic] instance created successfully";
 const cloudflareSites = [
   { domain: "www.example.com", enabled: true },
@@ -782,9 +883,11 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
  * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules|drift: the Hetzner card's states; connected with the
  * sites switch on by default. `alone` has no other firewall, so 8443 stays open through the addon's own while the
  * Panel access is Open, and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules
- * out of date; `drift` has 8443 not yet following the gate.
+ * out of date; `drift` has 8443 not yet following the gate. `pending`, here and for netcup, draws the card
+ * first and then reads it, as the real page does.
  */
-function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView {
+function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView | CloudPendingView {
+  if (mode === "pending") return { state: "pending", web: true };
   if (mode === "absent") return { state: "absent" };
   if (mode === "disconnected") return { state: "disconnected", serverId: 166224552, serverName: "cp-fra-1" };
   if (mode === "error") return { state: "error", connected: true, error: "Hetzner could not be read: Hetzner: unable to authenticate (unauthorized)" };
@@ -813,8 +916,9 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
  * ?netcup=disconnected|error|unmatched|off|on|blocked|ssh: the netcup card's states, which take the Hetzner
  * card's place while Hetzner is absent; no card by default. `on` has the sites switch on.
  */
-function netcupPreviewState(mode: string | null, gateOn: boolean): NetcupView {
+function netcupPreviewState(mode: string | null, gateOn: boolean): NetcupView | CloudPendingView {
   if (!mode) return { state: "absent" };
+  if (mode === "pending") return { state: "pending", web: true };
   if (mode === "disconnected") return { state: "disconnected", address: "203.0.113.24" };
   if (mode === "error") return { state: "error", connected: true, error: "netcup no longer accepts the saved sign-in; connect again." };
   if (mode === "unmatched") {
@@ -894,7 +998,7 @@ function tunnelPreview(url: URL, locked = false): PanelTunnelView | undefined {
   if ("plan" in here && here.plan.route === "tunnel") return undefined;
   if (url.searchParams.get("cf") === "none") return { state: "off", hostname, problems: ["Needs a Cloudflare connection."], connect: true };
   return {
-    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens", proxied: "plan" in here && here.plan.route === "proxied",
     problems: mode === "needs" ? ["The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare."] : [],
   };
 }
@@ -958,20 +1062,21 @@ async function panelAccessPreviewApi(req: Request, path: string): Promise<Respon
   return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers) });
 }
 
-/** ?edge=unapproved|migration|error: Firewall's Cloudflare edge defaults states. */
+/** ?edge=unapproved|migration|stale|waiting|reading|error: Firewall's Cloudflare edge defaults states. */
 function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView | { error: string } {
   const mode = url.searchParams.get("edge");
   if (mode === "error") return { error: "Cloudflare edge defaults could not be read: file is malformed" };
   if (!connected) {
     return {
       connected: false, defaults: PREVIEW_EDGE_DEFAULTS, approved: false, approvedAt: null,
-      needsApproval: false, migrationNote: null, checkedAt: null, zones: [], log: [],
+      needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, zones: [], unread: 0, log: [],
     };
   }
   const unapproved = mode === "unapproved" || mode === "migration";
   const migrationNote = mode === "migration"
     ? "Legacy DNS profiles disagreed on SSL/TLS mode (Full vs Full (strict)), so SSL/TLS was left unchanged. Review and approve your Cloudflare edge defaults here."
     : null;
+  const stale = mode === "stale" ? "Agency: Cloudflare: the request timed out" : null;
   const edgeZone = (
     digit: string, zoneName: string, connectionId: string, connectionLabel: string, accountName: string,
     extra: Partial<EdgePageView["zones"][number]> = {},
@@ -992,6 +1097,8 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
     needsApproval: unapproved,
     migrationNote,
     checkedAt: previewAt(4),
+    waitUntil: mode === "waiting" ? Date.now() + 4 * 60_000 : 0,
+    unread: mode === "reading" ? 245 : 0,
     zones: unapproved ? [
       edgeZone("1", "example.com", "cf-1", "Agency", "Example Agency", {
         current: { ssl: "Full", alwaysHttps: "Off", acmeRule: false },
@@ -1011,14 +1118,14 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
           action: "update", subject: "WAF skip rule", detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
           before: "Skip for 198.51.100.4, 203.0.113.7", destructive: true, reason: "Removes 198.51.100.4 from the WAF skip rule",
         }],
-        status: "needs_review", managedRules: ["skip"],
+        status: "needs_review", managedRules: ["skip"], error: stale,
       }),
       edgeZone("3", "legacy.example.net", "cf-2", "Church", "Church account", {
         current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: false },
         conflicts: ["Conflicting Cloudflare rule (“Custom ACME override”) overlaps with Full SSL for Let's Encrypt; resolve it in Cloudflare first."],
-        status: "conflict", managedRules: [],
+        status: "conflict", managedRules: [], error: stale && stale.replace("Agency", "Church"),
       }),
-      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending" }),
+      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending", ...(stale ? { status: "error" as const, error: stale } : {}) }),
     ],
     log: unapproved ? [] : [
       { at: previewAt(12), cause: "New zone", zone: "fresh-client.example", action: "update", subject: "SSL/TLS mode", detail: "Full (strict)", before: "Full" },
@@ -1028,14 +1135,13 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
   };
 }
 
-/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|error, ?nodns, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
+/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|stale|waiting|reading|error, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
 function firewallPreviewState(url: URL) {
   const all = url.searchParams.get("sites");
   const sites = [...cloudflareSites, ...(url.searchParams.has("many") ? cloudflareMoreSites : [])].map((site) => all === "all"
     ? { ...site, enabled: true }
     : all === "none" ? { ...site, enabled: false } : site);
   const noCf = url.searchParams.get("cf") === "none";
-  const dnsEnabled = !url.searchParams.has("nodns");
   const previewEdge = { ...DEFAULT_EDGE_DEFAULTS, skipFirewallIps: ["203.0.113.7"] };
   const gateOn = ["on", "drift", "domain", "domain-drift"].includes(url.searchParams.get("gate") ?? "");
   return {
@@ -1057,18 +1163,18 @@ function firewallPreviewState(url: URL) {
           id: "cf-1", label: "Agency", active: true, status: "active",
           accounts: [{ id: "a".repeat(32), name: "Example Agency" }, { id: "b".repeat(32), name: "Clients" }],
           zones: 4, error: null, hasToken: true,
-          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.agency }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
+          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.agency }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: ["on", "drift"].includes(url.searchParams.get("gate") ?? "") }),
         },
         {
           id: "cf-2", label: "Church", active: true, status: "active",
           accounts: [{ id: "c".repeat(32), name: "Church account" }],
           zones: 1, error: null, hasToken: true,
-          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true, requirePanelGate: true }),
+          access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true }),
         },
       ],
-      templates: cloudflareTokenTemplates(previewEdge),
+      templates: cloudflareTokenTemplates(),
+      tokenScopes: tokenScopePicks("edge", { enabled: () => false }),
       serverIps: ["203.0.113.10", "2001:db8::10"],
-      dnsEnabled,
     },
   };
 }
@@ -1184,7 +1290,8 @@ function previewTheme(html: string, url: URL): string {
  * blocked addresses, and ?nodomain no custom domain. ?db=open|unknown|local|pending
  * picks where MySQL listens (firewalled by default), ?dbremote shows a client
  * connected from elsewhere and ?dbroot root's default password. ?locked shows
- * root's lock, and ?locked=damaged a lock file that cannot be trusted.
+ * root's lock, and ?locked=damaged a lock file that cannot be trusted. ?drift
+ * and ?drift=off show a server that disagrees with its switches.
  */
 function databasePreviewState(url: URL): Exclude<SystemTweaksState["database"], { error: string }> {
   const db = url.searchParams.get("db");
@@ -1221,8 +1328,36 @@ function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimits
   };
 }
 
+/** ?drift is a server that disagrees with its switches or cannot be read, and =off the same with them off. */
+function systemTweaksPreviewDrift(state: SystemTweaksState, enabled: boolean): SystemTweaksState {
+  const wrong = { enabled, active: false, leftover: true as const };
+  return {
+    ...state,
+    updates: { ...state.updates, installed: true, enabled: false, managed: true, overriddenBy: "99local" },
+    panelPhp: { ...panelPhpPreviewStatus(new URL("http://preview/?off")), wanted: "8.4", failure: { php: "8.4", release: "8.4.25-1", at: new Date(Date.now() - 7_200_000).toISOString(), error: "the login page answered 502; the previous configuration was put back" } },
+    uploadProgress: { guard: enabled, fpms: state.uploadProgress.fpms.map((row, index) => index ? { ...row, poolsOn: [], setBy: "clp-addons" } : { ...row, setBy: "default", enabled: true }) },
+    realIp: { blockForged: enabled, trustsAnyAddress: true, problem: "refusing /etc/nginx/nginx.conf: it is writable by others" },
+    phpMyAdmin: { ...wrong, problem: "" },
+    panelCert: { ...panelCertPreviewStatus("shared"), replace: enabled },
+    vhostGuard: { ...state.vhostGuard, ...wrong, stored: { error: "the panel database is not readable" } },
+    phpPools: { ...wrong, problem: "" },
+    fileManagerGuard: { ...wrong, ...(enabled && { outdated: true as const }) },
+    clpctlGuard: { enabled, active: false, applicable: true, wrapper: "ours", reason: "the saved copy of CloudPanel's original wrapper is missing or unrecognised" },
+    telemetry: { enabled, agent: true, blocked: false, problem: "systemd-run failed" },
+    motd: { enabled, script: false, banner: false },
+    loginJails: { ...(state.loginJails as Exclude<SystemTweaksState["loginJails"], { error: string }>), panel: enabled, ssh: enabled, jailsUnknown: "fail2ban did not say which jails it runs: Failed to access socket path" },
+    backupCompression: { ...state.backupCompression, enabled, supported: false, active: false, problem: "CloudPanel's code for running tar has changed; compression is paused" },
+  };
+}
+
 function systemTweaksPreviewState(url: URL): SystemTweaksState {
   if (systemTweaksPreview) return systemTweaksPreview;
+  const drift = url.searchParams.get("drift");
+  if (drift !== null) {
+    const plain = new URL(url);
+    plain.searchParams.delete("drift");
+    return systemTweaksPreviewDrift(systemTweaksPreviewState(plain), drift !== "off");
+  }
   const mode = url.searchParams.get("updates") ?? "outside";
   const scheduleParam = url.searchParams.get("schedule");
   const schedule: UpdateSchedule = validUpdateSchedule(scheduleParam) ? scheduleParam : "hourly";
@@ -1288,10 +1423,10 @@ function systemTweaksPreviewState(url: URL): SystemTweaksState {
     phpPools: { enabled: url.searchParams.get("pools") !== "off", active: url.searchParams.get("pools") !== "off", problem: "" },
     fileManagerGuard: { enabled: url.searchParams.get("fm") !== "off", active: url.searchParams.get("fm") !== "off" },
     clpctlGuard: url.searchParams.get("clpctl") === "off"
-      ? { enabled: false, active: false, applicable: true, wrapper: "known-original", version: "2.5.4-3" }
+      ? { enabled: false, active: false, applicable: true, wrapper: "known-original" }
       : url.searchParams.get("clpctl") === "paused"
-        ? { enabled: true, active: false, applicable: false, wrapper: "unknown", version: "2.6.0-1", reason: "/usr/bin/clpctlWrapper is not a CloudPanel wrapper this version was built against, so it is left in place" }
-        : { enabled: true, active: true, applicable: true, wrapper: "ours", version: "2.5.4-3" },
+        ? { enabled: true, active: false, applicable: false, wrapper: "unknown", reason: "/usr/bin/clpctlWrapper is not a CloudPanel wrapper this version was built against, so it is left in place" }
+        : { enabled: true, active: true, applicable: true, wrapper: "ours" },
     telemetry: { enabled: url.searchParams.get("telemetry") !== "off", agent: true, blocked: url.searchParams.get("telemetry") !== "off", problem: "" },
     motd: { enabled: url.searchParams.get("motd") !== "off", script: url.searchParams.get("motd") !== "off", banner: url.searchParams.get("motd") === "off" },
     uploadProgress: {
@@ -1318,6 +1453,71 @@ function panelCertPreviewStatus(kind: string | null): SystemTweaksState["panelCe
     expires: "2029-01-12T11:13:22.000Z", fingerprint: "B3:8F:1F:49:FF:E3:47:F6:85:15:A5:BF:F8:89:A6:B6:B5:C8:34:4A:1C:89:4D:E6:1F:03:8A:C6:A5:7D:99:5D",
     ...(kind === "domain" ? { customDomain: "panel.example.com" } : {}),
   };
+}
+
+/** `?fail=instatic` turns it down, as an addon whose service did not start is. */
+let previewAddonFails: string | null = null;
+
+function switchPreviewJob(kind: string, states: [name: string, state: AddonProgress["state"], error?: string][], over: Partial<ManagerJobView> = {}): ManagerJobView {
+  const addons = states.map(([name, state, error = ""]) => ({ name, state, title: ADDONS[name]!.title, error }));
+  return {
+    id: "20261021T120000Z-" + (++previewJobNumber).toString(16).padStart(6, "0"), kind, addon: addons.length === 1 ? addons[0]!.name : "",
+    state: "running", step: "", error: addons.map((item) => item.error).filter(Boolean).join(" "), createdAt: "", startedAt: "", finishedAt: "", addons, ...over,
+  };
+}
+
+/** One addon after another, slowly enough to watch. */
+function switchPreviewStream(job: ManagerJobView): Response {
+  const addons = job.addons!;
+  let timer: ReturnType<typeof setTimeout>;
+  const stream = new ReadableStream({
+    start(controller) {
+      const lines: string[] = [];
+      const send = () => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ job, log: lines.join("\n") })}\n\n`));
+      const step = () => {
+        const now = addons.find((item) => item.state === "running");
+        if (now) {
+          const fails = now.name === previewAddonFails;
+          now.state = fails ? "failed" : "done";
+          if (fails) now.error = "Docker did not start: docker.service failed with exit code 1.";
+          else previewEnabled = [...(previewEnabled ?? []).filter((name) => name !== now.name), ...(job.kind === "enable" ? [now.name] : [])];
+          lines.push(`${now.name} ${fails ? "failed" : `${job.kind}d`}`);
+        }
+        const next = addons.find((item) => item.state === "queued");
+        if (next) next.state = "running";
+        else {
+          const failed = addons.filter((item) => item.state === "failed");
+          job.state = !failed.length ? "done" : failed.length < addons.length ? "partial" : "failed";
+          job.error = failed.map((item) => item.error).join(" ");
+        }
+        send();
+        if (next) timer = setTimeout(step, 700);
+        else controller.close();
+      };
+      send();
+      if (job.state === "running") timer = setTimeout(step, 700);
+      else controller.close();
+    },
+    cancel() { clearTimeout(timer); },
+  });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/** `?state=` on the Addons page: a job that stands still for a picture. */
+function addonsPagePreviewJob(state: string | null): ManagerJobView | null {
+  const at = { id: STILL_JOB, createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z" };
+  const reason = "docker is not active; install and start it before enabling stager";
+  switch (state) {
+    case "queued":
+    case "running": return switchPreviewJob("enable", [["stager", state]], { ...at, state, step: "enabling stager" });
+    case "failed": return switchPreviewJob("enable", [["stager", state, reason]], { ...at, state, step: "enabling stager",
+      warnings: ["PHP upload-progress guard not reconciled, repair will retry: php8.3-fpm did not reload"] });
+    case "several": return switchPreviewJob("enable", [["redirects", "done"], ["smtp", "running"], ["wp-tools", "queued"]], at);
+    case "partial": return switchPreviewJob("enable", [["redirects", "done"], ["stager", "failed", reason]], { ...at, state });
+    case "warned": return switchPreviewJob("disable", [["firewall", "done"]], { ...at, state: "done", finishedAt: "2026-09-10T09:30:09Z",
+      warnings: ["The Cloudflare Tunnel for panel.example.com keeps running as clp-addons-panel-tunnel.service; to remove it, enable Firewall and remove it under Panel access."] });
+    default: return null;
+  }
 }
 
 function previewLock(url: URL): LockState {
@@ -1347,8 +1547,8 @@ function systemTweaksPreviewMutation(path: string, source: URL, body: Record<str
     state.backupCompression = { ...state.backupCompression, enabled: body.enabled === true, active: body.enabled === true, level: body.level, threads: body.threads };
   } else if (path.endsWith("/clpctl-guard")) {
     state.clpctlGuard = body.enabled === true
-      ? { enabled: true, active: true, applicable: true, wrapper: "ours", version: "2.5.4-3" }
-      : { enabled: false, active: false, applicable: true, wrapper: "known-original", version: "2.5.4-3" };
+      ? { enabled: true, active: true, applicable: true, wrapper: "ours" }
+      : { enabled: false, active: false, applicable: true, wrapper: "known-original" };
   } else if (path.endsWith("/telemetry")) {
     state.telemetry = { enabled: body.enabled === true, agent: true, blocked: body.enabled === true, problem: "" };
   } else if (path.endsWith("/motd")) {
@@ -1425,15 +1625,21 @@ function panelPhpPreviewStatus(url: URL): PanelPhpStatus {
  * the widest the page gets: `?off` is the state an operator lands on after
  * enabling the addon, `?unmeasured` is the gap before the first sweep,
  * `?measuring` draws a measurement part-way through, and `?nocards` keeps the
- * table on a narrow screen. `?custom-logos` shows uploaded header logos and
+ * table on a narrow screen, `?nomenu` the row's links, and `?notable` leaves the Sites table enhancement off. `?custom-logos` shows uploaded header logos and
  * their Reset buttons beside empty mobile/login slots. Two of the sites are
  * Redirects' stand-ins; `?site-manager` is the reply a non-administrator gets.
  */
 function panelTweaksPreviewState(url: URL): PanelTweaksState {
+  const state = panelTweaksPreviewBase(url);
+  return { ...state, sites: panelTweaksFleet(url, state.sites) };
+}
+
+function panelTweaksPreviewBase(url: URL): PanelTweaksState {
   const on = !url.searchParams.has("off");
   const measured = on && !url.searchParams.has("unmeasured");
   const at = "2026-09-17T08:45:00Z";
   if (url.searchParams.has("measuring") && !panelTweaksMeasurement) panelTweaksPreviewMeasure(Date.now() - 12_000);
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19).replace("T", " ");
   const ptSite = (
     domain: string, user: string, type: string, application: string, runtime: string, createdAt: string,
     cloudflareOnly: boolean, varnish: boolean,
@@ -1448,25 +1654,44 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
   return {
     measuring: panelTweaksMeasurement ? panelTweaksPreviewTick(panelTweaksMeasurement) : null,
     tweaks: {
-      deviceTheme: on, sitesTable: on, sitesMobile: on && !url.searchParams.has("nocards"),
-      actionMenu: on, panelMobile: on, diskUsage: on, autoSsl: on, branding: on,
+      deviceTheme: on, sitesTable: on && !url.searchParams.has("notable"), sitesMobile: on && !url.searchParams.has("nocards"),
+      actionMenu: on && !url.searchParams.has("nomenu"), panelMobile: on, currentPage: on, diskUsage: on, autoSsl: on, branding: on,
     },
     diskMeasuredAt: measured ? at : "",
     sites: url.searchParams.has("empty") ? [] : [
-      ptSite("www.example.com", "example", "php", "WordPress", "PHP 8.2", "2024-03-02 09:30:00", true, false, { type: "2", expiresAt: "2026-11-30 10:00:00" }, [4_812_003_328, 412_003_328]),
-      ptSite("shop.example.com", "shop", "php", "WordPress", "PHP 8.3", "2025-11-19 14:05:00", true, true, { type: "2", expiresAt: "2026-09-24 10:00:00" }, [19_327_352_832, 2_147_483_648]),
+      ptSite("www.example.com", "example", "php", "WordPress", "PHP 8.2", "2024-03-02 09:30:00", true, false, { type: "2", expiresAt: inDays(73) }, [4_812_003_328, 412_003_328]),
+      ptSite("shop.example.com", "shop", "php", "WordPress", "PHP 8.3", "2025-11-19 14:05:00", true, true, { type: "2", expiresAt: inDays(6) }, [19_327_352_832, 2_147_483_648]),
       ptSite("static.example.com", "static", "static", "Static", "", "2026-01-08 08:15:00", false, false, null, [24_117_248, 0]),
-      ptSite("app.example.com", "app", "nodejs", "Nodejs", "Node.js 20", "2026-06-21 17:40:00", false, false, { type: "1", expiresAt: "2027-09-05 10:00:00" }, null),
-      ptSite("portal.staging.example-group.com", "portal", "reverse-proxy", "ReverseProxy", "", "2026-04-17 09:10:00", true, false, { type: "2", expiresAt: "2026-11-05 10:00:00" }, [2_097_152, 0]),
-      ptSite("staging.newsletter.example-church-of-the-hills.com", "news", "php", "WordPress", "PHP 8.2", "2026-08-03 12:00:00", false, false, { type: "2", expiresAt: "2026-10-30 10:00:00" }, [41_943_040, 8_388_608]),
-      ptSite("edge.example.com", "edge", "reverse-proxy", "ReverseProxy", "", "2026-02-11 10:20:00", true, false, { type: "3", expiresAt: "2041-02-07 10:00:00", issuer: "CF Origin" }, [8_388_608, 0]),
-      ptSite("mail.example.com", "mail", "php", "WordPress", "PHP 8.3", "2026-05-05 16:45:00", false, false, { type: "3", expiresAt: "2027-04-30 10:00:00", issuer: "ZeroSSL" }, [268_435_456, 33_554_432]),
-      ptSite("cdn.example.com", "cdn", "reverse-proxy", "ReverseProxy", "", "2026-09-01 11:00:00", false, true, { type: "2", expiresAt: "2026-12-20 10:00:00" }, [1_048_576, 0]),
-      ptSite("old-name.example.org", "old-name-example-org-3f9a1c2e", "static", "Static", "", "2026-07-14 09:00:00", false, false, { type: "2", expiresAt: "2027-01-12 10:00:00" }, [4096, 0], true),
-      ptSite("promo.example.net", "promo-example-net-b71d04aa", "static", "Static", "", "2026-08-02 15:30:00", false, false, { type: "1", expiresAt: "2036-08-02 15:30:00" }, [4096, 0], true),
+      ptSite("app.example.com", "app", "nodejs", "Nodejs", "Node.js 20", "2026-06-21 17:40:00", false, false, { type: "1", expiresAt: inDays(250) }, null),
+      ptSite("portal.staging.example-group.com", "portal", "reverse-proxy", "ReverseProxy", "", "2026-04-17 09:10:00", true, false, { type: "2", expiresAt: inDays(48) }, [2_097_152, 0]),
+      ptSite("staging.newsletter.example-church-of-the-hills.com", "news", "php", "WordPress", "PHP 8.2", "2026-08-03 12:00:00", false, false, { type: "2", expiresAt: inDays(42) }, [41_943_040, 8_388_608]),
+      ptSite("edge.example.com", "edge", "reverse-proxy", "ReverseProxy", "", "2026-02-11 10:20:00", true, false, { type: "3", expiresAt: inDays(5150), issuer: "CF Origin" }, [8_388_608, 0]),
+      ptSite("mail.example.com", "mail", "php", "WordPress", "PHP 8.3", "2026-05-05 16:45:00", false, false, { type: "3", expiresAt: inDays(186), issuer: "ZeroSSL" }, [268_435_456, 33_554_432]),
+      ptSite("cdn.example.com", "cdn", "reverse-proxy", "ReverseProxy", "", "2026-09-01 11:00:00", false, true, { type: "2", expiresAt: inDays(57) }, [1_048_576, 0]),
+      ptSite("old-name.example.org", "old-name-example-org-3f9a1c2e", "static", "Static", "", "2026-07-14 09:00:00", false, false, { type: "2", expiresAt: inDays(80) }, [4096, 0], true),
+      ptSite("promo.example.net", "promo-example-net-b71d04aa", "static", "Static", "", "2026-08-02 15:30:00", false, false, { type: "1", expiresAt: inDays(3500) }, [4096, 0], true),
     ],
     redirectsUrl: url.searchParams.has("site-manager") ? null : "/addons/redirects/",
   };
+}
+
+/** ?fleet=60 fills the list up to that many sites, a few of them with something to look at. */
+function panelTweaksFleet(url: URL, sites: PanelTweaksState["sites"]): PanelTweaksState["sites"] {
+  const wanted = Math.min(Number(url.searchParams.get("fleet")) || 0, 300);
+  const names = ["bakery", "clinic", "studio", "garage", "florist", "academy", "travel", "notary"];
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19).replace("T", " ");
+  const extra: PanelTweaksState["sites"] = [];
+  for (let i = 0; sites.length + extra.length < wanted; i++) {
+    const php = i % 5 !== 3;
+    extra.push({
+      domain: `${names[i % names.length]}-${Math.floor(i / names.length) + 1}.example.net`, user: `${names[i % names.length]}${i}`,
+      type: php ? "php" : "nodejs", application: php ? "WordPress" : "Nodejs", runtime: php ? "PHP 8.3" : "Node.js 22",
+      createdAt: "2026-05-05 16:45:00", cloudflareOnly: i % 4 === 0, varnish: i % 6 === 0,
+      certificate: i % 23 === 7 ? { type: "1", expiresAt: inDays(300) } : { type: "2", expiresAt: inDays(i === 11 ? -3 : 20 + (i * 7) % 68) },
+      disk: { bytes: 90_000_000 * (i + 1), databaseBytes: 4_000_000, measuredAt: "2026-09-17T08:45:00Z" },
+    });
+  }
+  return [...sites, ...extra];
 }
 
 // A stand-in for a CloudPanel site page, so the block the manager injects into
@@ -1551,19 +1776,22 @@ ${tabs}
  * adds to. The stand-ins load the panel's real stylesheets, which this preview
  * borrows from the public demo, so the injected blocks sit among the panel's
  * own rules. Open them on http://localhost:4100 rather than 127.0.0.1: browsers
- * refuse WebAuthn on an IP address, and the blocks say so.
+ * refuse WebAuthn on an IP address, and the blocks say so. ?here has the keys
+ * added on the address the page is open on, ?moved only jane's.
  */
 function securityKeysPreviewUsers(url: URL): UserKeysView[] {
   if (url.searchParams.has("empty")) return [];
-  const origin = "https://panel.example.com:8443";
+  const origin = url.searchParams.has("here") ? url.origin : "https://panel.example.com:8443";
+  const janes = url.searchParams.has("moved") ? url.origin : origin;
+  const second = url.searchParams.has("mixed") ? url.origin : origin;
   return [
     { user: "admin", active: true, role: "ROLE_ADMIN", keys: [
       { id: "a1", name: "YubiKey 5C", origin, synced: false, createdAt: "2026-09-02T08:14:00.000Z", lastUsedAt: "2026-10-22T07:51:00.000Z" },
-      { id: "a2", name: "Bitwarden", origin, synced: true, createdAt: "2026-09-10T16:40:00.000Z", lastUsedAt: null },
+      { id: "a2", name: "Bitwarden", origin: second, synced: true, createdAt: "2026-09-10T16:40:00.000Z", lastUsedAt: null },
       { id: "a3", name: "The thing is, kids will never know how notorious this man was. H", origin, synced: false, createdAt: "2026-10-24T09:00:00.000Z", lastUsedAt: "2026-10-24T10:00:00.000Z" },
     ] },
     { user: "jane", active: true, role: "ROLE_SITE_MANAGER", keys: [
-      { id: "j1", name: "MacBook Touch ID", origin, synced: true, createdAt: "2026-10-01T11:02:00.000Z", lastUsedAt: "2026-10-21T18:30:00.000Z" },
+      { id: "j1", name: "MacBook Touch ID", origin: janes, synced: true, createdAt: "2026-10-01T11:02:00.000Z", lastUsedAt: "2026-10-21T18:30:00.000Z" },
     ] },
     { user: "former-contractor", active: false, role: null, keys: [
       { id: "f1", name: "Security key", origin, synced: false, createdAt: "2026-06-12T09:00:00.000Z", lastUsedAt: "2026-07-01T10:12:00.000Z" },
@@ -1716,27 +1944,39 @@ function panelSecurityStub(dark: boolean): string {
 </div></div></main>`, dark);
 }
 
+/** CloudPanel's own footer, which Bootstrap pins over the bottom of every page. */
+const PANEL_FOOTER = `<style>.footer.fixed-bottom { position: fixed; right: 0; bottom: 0; left: 0; z-index: 1030; }</style>
+<footer class="footer fixed-bottom"><div class="container"><ul>
+  <li class="locale-selector"><form><select class="form-select form-select-sm"><option>English</option></select></form></li>
+  <li><a href="#">Blog</a></li> <li><a href="#">Docs</a></li> <li><a href="#">Issues</a></li> <li><a href="#">Contact</a></li> <li>© 2026 <a href="#">CloudPanel</a></li>
+</ul></div></footer>`;
+
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start(true);</script>\n</body>`);
+  return html.replace("</body>", `${PANEL_FOOTER}<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
  * CloudPanel's own header with the Addons link and its badge, on a page that
  * loads the panel's stylesheets. ?action=mixed makes the badge amber,
- * ?setup=done&share=on clears it, ?setup=done&unread leaves the dot for
+ * ?setup=done&share=on clears it, ?guides=secure leaves the dot for a started guide, ?setup=done&unread leaves the dot for
  * release notices, and ?update adds the update notice.
  */
 function withPanelHeader(html: string): string {
   const target = headerTarget();
-  return html.replace(/<body[^>]*>/, (body) => `${body}
+  return html.replace("</body>", `${PANEL_FOOTER}\n</body>`).replace(/<body[^>]*>/, (body) => `${body}
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
-    <div class="nav-link-container"><a href="/dashboard">Dashboard</a><a href="/sites">Sites</a>${unwrapTwig(target.snippet("/addons/"))}</div>
+    <div class="nav-link-container"><a href="/dashboard">Dashboard</a> <a href="/sites">Sites</a> ${unwrapTwig(target.snippet("/addons/"))}</div>
     <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
   </div>
 </header>`);
+}
+
+/** Panel Tweaks' mark on the header link of the page being read; none on an account page. */
+function withCurrentPage(html: string, href = ""): string {
+  return html.replace("<header", `${currentPageStyle(href)}\n<header`);
 }
 
 /** Admin → Settings, down to the Custom Domain card a Setup link points at. */
@@ -1777,7 +2017,7 @@ function twigForSite(block: string, domain: string): string {
 const STAGER_SITES_STYLE = STAGER_TARGETS.find((target) => target.slug === "site-list-style")!;
 
 function unwrapTwig(block: string): string {
-  return block.replace("{% if is_granted('ROLE_ADMIN') %}", "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
+  return block.replace(/\{% if is_granted\([^%]*%\}/, "").replace("{% endif %}", "").replace("{{ app.user.userName|e('html_attr') }}", SETUP_PREVIEW_USER);
 }
 
 /**
@@ -1808,14 +2048,17 @@ function wpToolsPreviewSites(url: URL): WpSiteView[] {
     }
     : null;
   return [
-    { domain: "www.example.com", user: "example", helper: true, varnishCache: false, varnishPlugin: null },
-    { domain: "shop.example.com", user: "shop", helper: true, varnishCache: true, varnishPlugin: { status: "active", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
-    { domain: "blog.example.com", user: "blog", helper: false, varnishCache: true, varnishPlugin: plugin },
-    { domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", helper: false, varnishCache: true, varnishPlugin: { status: "inactive", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
+    { domain: "www.example.com", user: "example", varnishCache: false, varnishPlugin: null },
+    { domain: "shop.example.com", user: "shop", varnishCache: true, varnishPlugin: { status: "active", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
+    { domain: "blog.example.com", user: "blog", varnishCache: true, varnishPlugin: plugin },
+    { domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", varnishCache: true, varnishPlugin: { status: "inactive", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
   ];
 }
 
-function panelSitesStub(state: PanelTweaksState, dark: boolean): string {
+/**
+ * ?panel draws the page in CloudPanel's own stylesheets, header and footer.
+ */
+function panelSitesStub(state: PanelTweaksState, dark: boolean, url: URL): string {
   const rows = state.sites.map((site) => `                  <tr>
                     <td><a href="/site/${site.domain}/settings">${site.domain}</a></td>
                     <td>${site.user}</td>
@@ -1824,6 +2067,7 @@ function panelSitesStub(state: PanelTweaksState, dark: boolean): string {
                       ? `<a href="#" class="clp-wp-tools" data-clp-domain="${site.domain}">WP Login</a>`
                       : ""}${(STAGER_SITE_TYPES as readonly string[]).includes(site.type) ? `<a class="${MENU_ONLY_CLASS}" href="/addons/stager/new?source=${site.domain}">Clone</a>` : ""}</td>
                   </tr>`).join("\n");
+  if (url.searchParams.has("panel")) return panelSitesPage(rows, injectedSitesBlocks(state), dark);
   return `<!doctype html>
 <html lang="en"${dark ? ' class="dark"' : ""}>
 <head>
@@ -1874,6 +2118,43 @@ ${rows}
 </main>
 </body>
 </html>`;
+}
+
+/** Frontend/Site/index.html.twig in CloudPanel's layout, with its Twig evaluated. */
+function panelSitesPage(rows: string, blocks: string, dark: boolean): string {
+  const icon = (box: string, path: string) => `<svg aria-hidden="true" width="20" height="20" viewBox="${box}"><path fill="currentColor" d="${path}"/></svg>`;
+  const page = panelPageStub("Sites", "", ["frontend/sites.css"], `<main id="main-container" class="main-container"><div class="container-fluid container-limited-width">
+<div class="container-fluid container-limited-width"><div class="sites-container">
+  <div class="page-header">
+    <div class="page-title"><h1>Sites</h1></div>
+    <div class="page-actions"><a class="btn btn-blue btn-lg text-uppercase" href="/site/new/wordpress">+ Add Site</a></div>
+  </div>
+  <div class="page-content"><div class="sites-page-container">
+${blocks}
+    <div class="card card-table"><div class="card-body card-body-no-padding">
+      <table class="table table-sites">
+        <thead><tr><th>Domain</th><th>Site User</th><th>App</th><th class="text-end">Action</th></tr></thead>
+        <tbody>
+${rows}
+        </tbody>
+      </table>
+    </div></div>
+  </div></div>
+</div></div>
+</div></main>
+<footer class="footer fixed-bottom"><div class="container"><ul>
+  <li class="locale-selector"><form><select class="form-select form-select-sm" aria-label="Language"><option>English</option></select></form></li>
+  <li><a href="#">Blog</a></li> <li><a href="#">Docs</a></li> <li><a href="#">Issues</a></li> <li><a href="#">Contact</a></li>
+  <li>© 2026 <a href="#">CloudPanel</a></li>
+</ul></div></footer>`, dark);
+  return withCurrentPage(withPanelHeader(page), "/sites")
+    .replace("</head>", `<style>${PANEL_LAYOUT_STYLE}</style>${panelMobileSnippet(true)}\n</head>`)
+    .replace("/assets/images/logo.svg", dark ? "/assets/images/logo-dark.svg" : "/assets/images/logo.svg")
+    .replace(/<ul class="list-unstyled">.*?<\/ul>/, `<ul>
+      <li class="theme-switcher"><a href="#" aria-label="Theme" onclick="document.documentElement.classList.toggle('dark');return false">${icon("0 0 384 512", "M223.5 32C100 32 0 132.3 0 256S100 480 223.5 480c60.6 0 115.5-24.2 155.8-63.4c5-4.9 6.3-12.5 3.1-18.7s-10.1-9.7-17-8.5c-9.8 1.7-19.8 2.6-30.1 2.6c-96.9 0-175.5-78.8-175.5-176c0-65.8 36-123.1 89.3-153.3c6.1-3.5 9.2-10.5 7.7-17.3s-7.3-11.9-14.3-12.5c-6.3-.5-12.6-.8-19-.8z")}</a></li>
+      <li class="admin-area"><a href="/admin/settings" title="Admin Area">${icon("0 0 16 16", "M8 8a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-6 6c0-3 2.5-5 6-5s6 2 6 5Z")}Admin Area</a></li>
+      <li class="user-avatar"><a class="dropdown-toggle" href="#" role="button" aria-label="Account"><img alt="" width="35" height="35" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 35 35'%3E%3Ccircle cx='17.5' cy='17.5' r='17.5' fill='%239bacb6'/%3E%3C/svg%3E"></a></li>
+    </ul>`);
 }
 
 const terminalPreviewSites = [
@@ -1963,6 +2244,7 @@ function terminalPreview(req: Request, url: URL): Response | null {
 
 // The WordPress Tools API, acting on the sites the page was last drawn with.
 // ?mainwp=states turns automation on, ?mainwp=cleanup shows a pending cleanup,
+// ?mainwp=connected has nothing left to connect,
 // ?mainwp=none has no Dashboard chosen yet, ?mainwp=remote a Dashboard on another server.
 function mainwpPreview(url: URL): MainwpView {
   const checkedAt = "2026-10-16T09:00:00Z";
@@ -1972,6 +2254,16 @@ function mainwpPreview(url: URL): MainwpView {
   });
   if (url.searchParams.get("mainwp") === "none") {
     return { enabled: false, dashboard: "", remote: false, cleanup: false, owned: 0, connections: 0, sites: {} };
+  }
+  if (url.searchParams.get("mainwp") === "connected") {
+    const connected = ["shop.example.com", "blog.example.com", "staging.newsletter.example-church-of-the-hills.com", "new.example.com", "waiting.example.com", "removed.example.com", "retry.example.com"];
+    return {
+      enabled: true, dashboard: "mainwp.example.com", remote: false, cleanup: false, owned: connected.length, connections: connected.length,
+      sites: Object.fromEntries([
+        ...connected.map((name) => [name, entry("connected", true)]),
+        ["www.example.com", entry("connected")], ["network.example.com", entry("unsupported")],
+      ]),
+    };
   }
   if (url.searchParams.get("mainwp") === "remote") {
     return {
@@ -2054,6 +2346,7 @@ let wpServerDefaults: DefaultPlugin[] = [
   { slug: "wordpress-seo", name: "Yoast SEO", activate: true, icon: `${PS}/wordpress-seo/assets/icon-128x128.gif?rev=3419908` },
   { slug: "wp-mail-smtp", name: "WP Mail SMTP", activate: true, icon: `${PS}/wp-mail-smtp/assets/icon-128x128.png?rev=1755440` },
   { slug: "contact-form-7", name: "Contact Form 7", activate: false },
+  { slug: "acme-payments", name: "Acme Payments 2.4.1", activate: true, zip: "ac3e".repeat(8) },
 ];
 let wpAccountDefault: DefaultPlugin[] | null = null;
 /**
@@ -2234,6 +2527,8 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
         ...(Array.isArray(body.uploads) ? body.uploads as { id: string; activate: boolean }[] : []).map((upload) => ({
           source: "upload" as const, slug: `uploaded-${upload.id.slice(0, 4)}`, activate: upload.activate, name: "Acme Payments 2.4.1", upload: upload.id,
         })),
+        ...(Array.isArray(body.defaults) ? body.defaults as { id: string; activate: boolean }[] : []).flatMap(({ id, activate }) =>
+          wpServerDefaults.filter((plugin) => plugin.zip === id).map(({ slug, name }) => ({ source: "upload" as const, slug, name, activate, upload: id }))),
       ];
       if (domain === "shop.example.com") return Response.json({ ok: false, error: "CloudPanel already has a site called shop.example.com; plugins are chosen here only for a new one" }, { status: 400 });
       const twoFactorUser = (body.twoFactor as { user?: unknown } | undefined)?.user;
@@ -2309,11 +2604,6 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
         }
       }));
     }
-    case "remove": {
-      const removed = wpToolsPreview.sites.filter((entry) => entry.helper);
-      removed.forEach((entry) => { entry.helper = false; });
-      return ok({ removed: removed.length, failed: [] });
-    }
   }
   return Response.json({ ok: false, error: "the preview cannot sign in to WordPress" }, { status: 400 });
 }
@@ -2327,8 +2617,9 @@ const finishedPreviewJobs = new Set<string>();
 let previewEnabled: string[] | null = null;
 let phpChanges: ResourceLimitsState | null = null;
 const previewDeployments = new Map<string, GitSiteStatus>();
-let previewManagerJob: import("../manager/action").ManagerJobView | null = null;
+let previewManagerJob: ManagerJobView | null = null;
 let previewJobNumber = 0;
+const STILL_JOB = "20260910T093000Z-abc123";
 
 /**
  * ?offline is a box that cannot reach ghcr.io; the fleet shows a creation in
@@ -2380,6 +2671,7 @@ function accessPreviewData(url: URL): AccessAdminView {
   };
 }
 
+/** ?unconfigured, ?pending, ?ssl-retry, ?ask, ?problem; ?access=read for a read-only viewer. */
 function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
   if (url.searchParams.has("unconfigured")) {
     return {
@@ -2406,13 +2698,15 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
   }
   const pending = url.searchParams.has("pending");
   const retry = url.searchParams.has("ssl-retry");
+  const ask = url.searchParams.has("ask");
+  const problems = url.searchParams.has("problem") ? [`${domain} is delegated to other nameservers; manage its records there`] : [];
   return {
     domain,
     siteType: "php",
     httpRole: "Web",
     mailRole: "Google Workspace",
     managed: true,
-    automatic: true,
+    automatic: !ask,
     connected: true,
     zone: {
       name: "example.com",
@@ -2420,28 +2714,30 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       nameServers: ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
       provider: "Cloudflare",
     },
-    status: pending
-      ? { label: "Pending nameservers", tone: "warn", hint: "Set the zone nameservers at your registrar before SSL can be issued." }
-      : { label: "In sync", tone: "ok", hint: "Records match the assigned HTTP and Mail roles." },
-    ready: !pending,
+    status: problems.length ? { label: "Needs attention", tone: "bad", hint: problems[0]! }
+      : pending ? { label: "Zone pending", tone: "warn", hint: "Set these nameservers at the registrar." }
+        : ask ? { label: "1 change pending", tone: "warn", hint: "DNS is set to Ask first." }
+          : { label: "In sync", tone: "ok", hint: "example.com" },
+    ready: !pending && !problems.length,
     readyReason: pending ? "Zone example.com is pending; set its nameservers at the registrar" : "DNS is in place",
     wildcard: null,
     wildcardBlocked: null,
     records: [
       { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
-      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, status: "ok" },
+      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, ...ask ? { status: "differs" as const, current: "mail.example.net · priority 10 · TTL 300" } : { status: "ok" as const } },
+      ...url.searchParams.has("extra") ? [{ type: "A", name: `old.${domain}`, content: "198.51.100.7", ttl: 300, proxied: false, priority: null, status: "extra" as const }] : [],
     ],
     verificationTxt: [
       { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },
       { id: "t2", name: `_verify.${domain}`, content: "stripe-verification=example-preview-5678", ttl: 300 },
     ],
     ssl: pending
-      ? { installed: false, state: "Self-signed (waiting for DNS)", canRetry: false, certificateNames: [domain] }
+      ? { installed: false, state: "Waiting for DNS: Zone example.com is pending; set its nameservers at the registrar", canRetry: false, certificateNames: [domain] }
       : retry
-        ? { installed: false, state: "Self-signed", canRetry: true, certificateNames: [domain] }
-        : { installed: true, state: "Let's Encrypt active", canRetry: false, certificateNames: [domain] },
-    problems: [],
+        ? { installed: false, state: "Using self-signed placeholder certificate", canRetry: true, certificateNames: [domain] }
+        : { installed: true, state: "Let's Encrypt or custom certificate installed", canRetry: false, certificateNames: [domain] },
+    problems,
     checkedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
     liveRead: true,
   };
@@ -2459,12 +2755,19 @@ function instaticDashboard(url?: URL): string {
       { ...instaticCreationJob, kind: "update" as const, id: "preview-update-docs", domain: "docs.example.com", tag: "0.0.19", fromTag: "0.0.18", state: "running" as const, step: "waiting for health check" },
       { ...instaticCreationJob, kind: "update" as const, id: "preview-update-failed", domain: "preview.example.com", tag: "0.0.19", fromTag: "0.0.18", state: "failed" as const, step: "", error: "health check failed for preview.example.com at 0.0.19; previous instance preserved" },
     ] : [],
+    // ?archives: a snapshot being taken, one that failed, and a deletion.
+    ...url?.searchParams.has("archives") ? [
+      { ...instaticCreationJob, kind: "snapshot" as const, id: "preview-snapshot", domain: "docs.example.com", state: "running" as const, step: "copying and compressing the site's data" },
+      instaticFailedSnapshot,
+      { ...instaticCreationJob, kind: "delete" as const, id: "preview-delete", domain: "old.example.com", state: "running" as const, step: "archiving instance data before deletion" },
+    ] : [],
+    ...instaticArchiveJobs,
   ];
   return dashboardView(
     [...instances, { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
     available,
     jobs,
-    readOnly ? { canWrite: false, canCreate: false, admin: false } : {},
+    readOnly ? { canWrite: false, canCreate: false } : {},
   );
 }
 
@@ -2497,7 +2800,7 @@ async function repaintPreviewMutation(req: Request, url: URL): Promise<Response 
     ?? instaticPreviewMutation(path, body)
     ?? phpPreviewMutation(path, source, body)
     ?? systemTweaksPreviewMutation(path, source, body)
-    ?? managerPreviewMutation(path, source);
+    ?? managerPreviewMutation(path, source, body);
 }
 
 function gitPreviewMutation(req: Request, path: string, source: URL, body: Record<string, any>): Response | null {
@@ -2540,14 +2843,23 @@ function gitPreviewMutation(req: Request, path: string, source: URL, body: Recor
 }
 
 function instaticPreviewMutation(path: string, body: Record<string, any>): Response | null {
-  const instanceRoute = path.match(/^\/addons\/instatic\/api\/instances\/([^/]+)\/(start|stop|restart|recreate|update|delete)$/);
+  const instanceRoute = path.match(/^\/addons\/instatic\/api\/instances\/([^/]+)\/(start|stop|restart|recreate|update|delete|snapshot)$/);
   if (instanceRoute) {
     const domain = decodeURIComponent(instanceRoute[1]!);
     const instance = instances.find((instance) => instance.domain === domain);
     if (!instance) return Response.json({ ok: false, error: "No preview instance" }, { status: 404 });
     const verb = instanceRoute[2];
-    if (verb === "delete") instances.splice(instances.indexOf(instance), 1);
-    else if (verb === "update") instance.tag = body.tag;
+    if (verb === "delete" || verb === "snapshot") {
+      const job: InstaticJobView = { ...instaticCreationJob, kind: verb, id: `preview-archive-${instaticArchiveJobs.length}`, domain, tag: instance.tag,
+        state: "running", step: "copying and compressing the site's data", createdAt: new Date().toISOString() };
+      instaticArchiveJobs.push(job);
+      setTimeout(() => {
+        Object.assign(job, { state: "done", step: "", archive: instaticArchivePath(verb, domain) });
+        if (verb === "delete") instances.splice(instances.indexOf(instance), 1);
+      }, 4000);
+      return Response.json({ ok: true, data: { job: job.id, domain }, html: instaticDashboard() });
+    }
+    if (verb === "update") instance.tag = body.tag;
     else instance.state = verb === "stop" ? "exited" : "running";
     return Response.json({ ok: true, data: { domain }, html: instaticDashboard() });
   }
@@ -2581,51 +2893,35 @@ function phpPreviewMutation(path: string, source: URL, body: Record<string, any>
   return null;
 }
 
-const setupPreviewSteps = (["domain", "secure", "sites"] as const).flatMap((level, index) => ([
-  [
-    ["dns-connection", "Connect DNS", "dns", "done", "Cloudflare: Agency", "Automates DNS records, panel hostname DNS, and Cloudflare proxy protection for CloudPanel and its sites.", undefined],
-    ["panel-hostname", "Panel hostname", "dns", "todo", "Enter k7m2p9x4.example.com under Admin → Settings → Custom Domain in CloudPanel", "Gives CloudPanel a trusted HTTPS hostname so passkeys and Cloudflare proxying work without port 8443.", undefined],
-    ["panel-gate", "Panel access", "firewall", "blocked", "Needs Panel hostname first", "Lets CloudPanel's sign-in answer only at its domain, optionally behind a Cloudflare Access email sign-in, and closes direct port 8443.", ["panel-hostname"]],
-    ["passkeys", "Passkeys for administrators", "security-keys", "blocked", "Needs Panel hostname first", "Adds hardware security keys and passkeys for administrator sign-in.", ["panel-hostname"]],
-  ],
-  [
-    ["panel-cert", "Port 8443 certificate", "system-tweaks", "done", "The panel serves a certificate made for this server", "Replaces the shared self-signed certificate on port 8443 with a fresh key unique to this server.", undefined],
-    ["login-jails", "Block failed logins", "system-tweaks", "todo", "fail2ban is not installed", "Bans addresses that repeatedly fail SSH or CloudPanel logins.", undefined],
-    ["real-ip", "Forged visitor IPs", "system-tweaks", "done", "X-Real-IP is trusted only from the proxies that set it", "Prevents visitors from spoofing X-Real-IP headers in Nginx logs and rate limits.", undefined],
-    ["phpmyadmin", "Lock down phpMyAdmin", "system-tweaks", "done", "phpMyAdmin answers signed-in panel users only", "Blocks direct phpMyAdmin requests unless the browser holds an active CloudPanel login.", undefined],
-    ["updates", "Automatic updates", "system-tweaks", "todo", "Updates are installed by hand", "Installs OS security patches automatically on a schedule.", undefined],
-    ["hetzner-firewall", "Hetzner Cloud Firewall", "firewall", "todo", "No Hetzner token is saved", "Drops unwanted traffic at Hetzner's network edge before it reaches this server.", undefined],
-  ],
-  [
-    ["remote-backups", "Remote backups", null, "todo", "Sites are backed up on this server only", "Stores scheduled site backups off this server so a disk or host failure does not lose data.", undefined],
-    ["dns-automatic", "Automatic DNS records", "dns", "todo", "DNS asks before it changes records", "Creates and updates Cloudflare records automatically whenever a site is added or changed.", ["dns-connection"]],
-    ["auto-ssl", "SSL after site creation", "panel-tweaks", "todo", "New sites start on a self-signed certificate", "Requests a Let's Encrypt certificate immediately when you create a new site.", undefined],
-    ["php-limits", "PHP limits for new sites", "resource-limits", "done", "New sites join Standard", "Assigns a default PHP memory and worker category to every new site.", undefined],
-    ["smtp-relay", "Outgoing mail relay", "smtp", "done", "Relay: Example Mail", "Sends site mail through an authenticated relay instead of the server's raw IP.", undefined],
-    ["smtp-new-sites", "Mail for new sites", "smtp", "todo", "New sites get no outgoing mail relay automatically", "Grants new sites access to your default SMTP relay without manual setup.", ["smtp-relay"]],
-  ],
-] as const)[index]!.map(([id, title, addon, state, reason, why, requires]): SetupItem => ({
-  id, level, title,
-  href: id === "panel-hostname" ? "/addons/dns/#dns-panel-host"
-    : id === "dns-connection" ? "/addons/dns/#dns-connection"
-    : id === "dns-automatic" ? "/addons/dns/#dns-mode"
-    : id === "passkeys" ? "/security"
-    : addon ? `/addons/${addon}/` : "/admin/remote-backup",
-  why,
-  ...(requires ? { requires: [...requires] } : {}),
-  state: state as SetupItem["state"], reason,
-  ...(state === "blocked" ? { blockedBy: [{ id: "panel-hostname", title: "Panel hostname" }] } : {}),
-  addon: addon ? { name: addon, title: ADDONS[addon]!.title, enabled: addon !== "security-keys" } : null,
-})));
+/** What the checks find on the preview's server, in the addons' own steps; one left out here is not listed, as on another host. */
+const SETUP_PREVIEW_FOUND: Record<string, { state: "todo" | "done"; reason: string }> = {
+  "remote-backups": { state: "todo", reason: "Sites are backed up on this server only" },
+  "dns-connection": { state: "done", reason: "Cloudflare: Agency" },
+  "panel-hostname": { state: "todo", reason: "Enter k7m2p9x4.example.com under Admin → Settings → Custom Domain in CloudPanel" },
+  "dns-automatic": { state: "todo", reason: "DNS asks before it changes records" },
+  "netcup-firewall": { state: "todo", reason: "Sites also answer visitors who go around Cloudflare" },
+  "cloudflare-edge": { state: "todo", reason: "Review and approve Cloudflare edge defaults once so new zones inherit them automatically" },
+  "panel-gate": { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" },
+  passkeys: { state: "todo", reason: "No administrator has a security key yet" },
+  "auto-ssl": { state: "todo", reason: "New sites start on a self-signed certificate" },
+  "php-limits": { state: "done", reason: "New sites join Standard" },
+  "smtp-relay": { state: "done", reason: "Relay: Example Mail" },
+  "smtp-new-sites": { state: "todo", reason: "New sites join no profile" },
+  "panel-cert": { state: "done", reason: "The panel serves a certificate made for this server" },
+  "login-jails": { state: "todo", reason: "fail2ban is not installed" },
+  "real-ip": { state: "done", reason: "Visitor IP headers are trusted only from local and private proxies" },
+  phpmyadmin: { state: "done", reason: "phpMyAdmin restrictions are active" },
+  updates: { state: "todo", reason: "Updates are installed by hand" },
+};
+const setupPreviewSteps = [
+  ...CORE_SETUP.map((step) => ({ step, addon: null })),
+  ...Object.values(ADDONS).flatMap((spec) => (spec.setup ?? []).map((step) => ({ step, addon: { name: spec.name, title: spec.title, enabled: true } }))),
+].flatMap(({ step: { id, title, href, why, requires }, addon }): SetupItem[] => SETUP_PREVIEW_FOUND[id]
+  ? [{ id, title, href, ...(why ? { why } : {}), ...(requires ? { requires } : {}), addon, ...SETUP_PREVIEW_FOUND[id] }] : []);
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
-    id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
-    reason: "Until then it cannot confirm switching a protection off or raising delegated access. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust admin. If you did not, remove it in Account → Security.",
-    href: "/security", label: "Open Account → Security",
-  },
-  {
-    id: "step-up-1", addon: null, title: "2FA changed for alex",
-    reason: "The new 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-20 02:40 UTC. If alex added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove the account or its 2FA.",
+    id: "step-up", addon: null, title: "New admin alex",
+    reason: "Its 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-28 03:15 UTC. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove it.",
     href: "/admin/users", label: "Open Users",
   },
   {
@@ -2638,13 +2934,18 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
     reason: "Agency's token lacks API Tokens: Read, which this release uses to check what the token may do", href: "/addons/dns/#dns-connection",
   },
 ];
+const SETUP_PREVIEW_2FA: ActionItem = {
+  id: "step-up-2fa", addon: null, title: "Set up 2FA", quiet: true,
+  reason: "Your 2FA code or a passkey confirms switching a protection off or raising delegated access, and your account has neither. 2FA you add counts after 24 hours.",
+  href: "/security", label: "Open Account → Security",
+};
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
-  "hetzner-firewall": "Only Cloudflare reaches the sites", "panel-gate": "Port 8443 is gated to Cloudflare",
+  "netcup-firewall": "Only Cloudflare reaches the sites", "panel-gate": "CloudPanel answers only through panel.example.com", "cloudflare-edge": "Full (strict), Always Use HTTPS",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",
-  "smtp-new-sites": "New sites join Example Mail",
+  "smtp-new-sites": "New sites send through Example Mail",
 };
 const DEFAULT_PREVIEW_ENABLED = "system-tweaks,firewall,dns,resource-limits,stager,maintenance,git,instatic";
 function initialPreviewEnabled(params: URLSearchParams): string[] {
@@ -2652,28 +2953,32 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
   return (params.get("enabled") ?? DEFAULT_PREVIEW_ENABLED).split(",").filter(Boolean);
 }
 
-const SETUP_PREVIEW_RELEASE = "2.2.0";
+const SETUP_PREVIEW_RELEASE = "2.5.0";
 const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
+  /** Null until a button changes them, which `?guides=` sets for the page. */
+  guides: Set<string> | null;
   skipped: Set<string>;
-  hidden: boolean | null;
+  marked: Set<string>;
   usageSharing: { answered: boolean; enabled: boolean } | null;
   usageSharingParam: string | null;
   /** `?firstrun` shows the release's pop-up until it is answered. */
   firstRunDone: boolean;
   firstRunAgain: boolean;
-} = { skipped: new Set<string>(["updates"]), hidden: null, usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
+} = { guides: null, skipped: new Set<string>(["updates"]), marked: new Set<string>(), usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
 
 /**
+ * Setup opens with no guide started; ?guides=secure,mail starts those.
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
- * ?setup=done shows a server with nothing left to suggest, ?setup=fallback one
+ * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
- * suggestion done, ?action=hidden with Setup hidden. ?share=ask|on|off picks the
+ * checked step done, ?action=2fa only the suggestion to set up 2FA. ?share=ask|on|off picks the
  * usage-sharing state (unanswered by default on fresh/default, answered on done).
- * ?firstrun opens the pop-up of a fresh install on any page, usage sharing
- * alone; ?firstrun=update the one after an update, which asks about usage
- * sharing first unless ?share=on|off or it was answered. A link out of Setup,
+ * ?firstrun opens the pop-up of a fresh install on any addon page: usage
+ * sharing, then the guides; ?firstrun=update the one after an update, which asks
+ * about usage sharing first unless ?share=on|off or it was answered. ?fail
+ * refuses its answer. A link out of Setup,
  * or ?clp-setup=<step> by hand, opens the bar back to it.
  */
 function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupView {
@@ -2703,7 +3008,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     ...shareState,
     lastSentAt: shareState.enabled ? "2026-11-28T00:07:12.000Z" : null,
     payload: {
-      version: "2.2.0",
+      version: "2.5.0",
       channel: "stable" as const,
       arch: "x64",
       usage: {
@@ -2715,47 +3020,42 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     },
   };
   const enabledSet = new Set(enabledAddons);
-  const freshBlocked: Record<string, { id: string; title: string }> = {
-    "panel-gate": { id: "panel-hostname", title: "Panel hostname" },
-    passkeys: { id: "panel-hostname", title: "Panel hostname" },
-    "dns-automatic": { id: "dns-connection", title: "Connect DNS" },
-    "smtp-new-sites": { id: "smtp-relay", title: "Outgoing mail relay" },
-  };
   const freshReasons: Record<string, string> = {
-    "dns-connection": "No Cloudflare connection is saved",
-    "panel-hostname": "Point a hostname at this server's IP, then enter it under Admin → Settings → Custom Domain",
-    "panel-cert": "CloudPanel uses the stock certificate",
-    "real-ip": "X-Real-IP is trusted from any address",
-    phpmyadmin: "phpMyAdmin answers unauthenticated requests",
-    "php-limits": "New sites use CloudPanel defaults",
-    "smtp-relay": "No mail relay is configured",
+    "dns-connection": "No DNS connection yet",
+    "panel-hostname": "Point a hostname at this server in DNS, then set Custom Domain in CloudPanel",
+    "panel-cert": "The panel serves CloudPanel's default certificate",
+    "real-ip": "Untrusted visitor IP headers are accepted",
+    phpmyadmin: "phpMyAdmin restrictions are off",
+    "php-limits": "New sites keep CloudPanel's PHP limits",
+    "smtp-relay": "Sites send mail straight from this server",
   };
-  const steps = setupPreviewSteps.map((step): SetupItem => {
+  const found = setupPreviewSteps.map((step): SetupItem => {
     const addon = step.addon ? { ...step.addon, enabled: enabledSet.has(step.addon.name) } : null;
     let mapped: SetupItem = { ...step, addon };
     if (fresh) {
-      const req = freshBlocked[step.id];
-      mapped = req
-        ? { ...mapped, state: "blocked", blockedBy: [req], reason: `Needs ${req.title} first` }
-        : { ...mapped, state: "todo", blockedBy: undefined, reason: freshReasons[step.id] ?? step.reason, ...(step.id === "panel-hostname" ? { href: "/admin/settings" } : {}) };
+      mapped = { ...mapped, state: "todo", reason: freshReasons[step.id] ?? step.reason, ...(step.id === "panel-hostname" ? { href: "/admin/settings" } : {}) };
     } else if (scenario === "fallback" && step.id === "dns-connection") {
       mapped = { ...mapped, state: "todo", reason: "Agency's token lacks API Tokens: Read, which DNS now needs to show the token's permissions" };
     } else if (scenario === "done" || scenario === "fallback") {
-      mapped = { ...mapped, state: "done", blockedBy: undefined, reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
+      mapped = { ...mapped, state: "done", reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
     }
+    if (fresh && (step.id === "netcup-firewall" || step.id === "cloudflare-edge")) mapped = { ...mapped, state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
     if (addon && !addon.enabled && mapped.state === "todo") mapped = { ...mapped, reason: `${addon.title} is off` };
-    if ((mapped.state === "todo" || mapped.state === "blocked") && setupPreviewPrefs.skipped.has(mapped.id)) {
-      mapped = { ...mapped, state: "skipped" };
-    }
     return mapped;
+  });
+  const steps = found.map((step): SetupItem => {
+    const blockedBy = found.filter((other) => step.state !== "done" && step.requires?.includes(other.id) && other.state !== "done").map(({ id, title }) => ({ id, title }));
+    if ((step.state === "todo" || blockedBy.length) && setupPreviewPrefs.skipped.has(step.id)) return { ...step, state: "skipped" };
+    return blockedBy.length ? { ...step, state: "blocked", blockedBy, reason: `Needs ${blockedBy.map(({ title }) => title).join(" and ")} first` } : step;
   });
   const base: SetupView = {
     off: scenario === "off",
-    hidden: setupPreviewPrefs.hidden ?? (action === "hidden"),
-    actions: action ? SETUP_PREVIEW_ACTIONS : [],
+    actions: action === "2fa" ? [SETUP_PREVIEW_2FA] : action ? SETUP_PREVIEW_ACTIONS : [],
     steps: scenario === "off" ? [] : steps,
     enabledAddons,
+    guides: [...setupPreviewPrefs.guides ?? (page.get("guides") ?? "").split(",").filter(Boolean)].sort(),
     skippedIds: [...setupPreviewPrefs.skipped].sort(),
+    markedIds: [...setupPreviewPrefs.marked].sort(),
     ...(scenario === "off" ? {} : { usageSharing }),
     news: { since: page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE, seen: [] },
     context: {
@@ -2784,7 +3084,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname === "/addons/api/usage-sharing" && req.method === "POST") {
     const body = await req.json().catch(() => null) as Record<string, unknown> | null;
     if (typeof body?.enabled !== "boolean") return Response.json({ ok: false, error: "expected enabled" }, { status: 400 });
-    const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
+    const page = guidePageParams(req);
     setupPreviewPrefs.usageSharingParam = page.get("share");
     if (!(body.first === true && setupPreviewPrefs.usageSharing)) setupPreviewPrefs.usageSharing = { answered: true, enabled: body.enabled };
     const view = setupPreviewView(page);
@@ -2794,7 +3094,9 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     const page = guidePageParams(req);
     const view = setupPreviewView(page, false);
     const bar = view.off ? "" : url.searchParams.get("bar") ?? "";
-    const popup = (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off && !view.hidden ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
+    // Usage sharing is asked on addon pages only, as the manager's route does.
+    const asks = url.searchParams.get("addons") === "1" || !asksUsageSharing(view);
+    const popup = asks && (page.has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone && !view.off ? firstRunHtml(view, SETUP_PREVIEW_RELEASE) : "";
     const badge = viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER);
     if (!popup && !bar) return Response.json({ ok: true, badge });
     return Response.json({ ok: true, badge, ...SETUP_GUIDE, popup, bar: bar ? returnBarHtml(view, bar) : "" });
@@ -2802,42 +3104,56 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
   if (url.pathname !== "/addons/api/setup") return null;
   if (req.method === "POST") {
     const body = await req.json().catch(() => ({})) as Record<string, unknown>;
+    const page = guidePageParams(req);
+    if (page.has("fail")) return Response.json({ ok: false, error: "the gateway did not answer" }, { status: 502 });
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
-    if (typeof body.hidden === "boolean") setupPreviewPrefs.hidden = body.hidden;
+    if (typeof body.mark === "string") setupPreviewPrefs.marked.add(body.mark);
+    if (typeof body.unmark === "string") setupPreviewPrefs.marked.delete(body.unmark);
+    const before = setupPreviewView(page);
+    const started = [body.start].flat().flatMap((id) => typeof id === "string" ? setupGuide(id) ?? [] : []);
+    const guides = setupPreviewPrefs.guides = new Set(before.guides);
+    for (const guide of started) {
+      const items = guideItems(before, guide);
+      if (!hasOpenStep(items)) for (const { id } of items) { setupPreviewPrefs.skipped.delete(id); setupPreviewPrefs.marked.delete(id); }
+      guides.add(guide.id);
+    }
+    if (typeof body.stop === "string") guides.delete(body.stop);
+    for (const id of finishedGuides(before)) if (!started.some((guide) => guide.id === id)) guides.delete(id);
+    if (typeof body.share === "boolean") {
+      setupPreviewPrefs.usageSharingParam = page.get("share");
+      setupPreviewPrefs.usageSharing ??= { answered: true, enabled: body.share };
+    }
     if (typeof body.firstRun === "string") {
       setupPreviewPrefs.firstRunDone = body.firstRun !== "reset";
       setupPreviewPrefs.firstRunAgain = body.firstRun === "reset";
     }
   }
-  const page = new URL(req.headers.get("referer") ?? url.href).searchParams;
-  const headerOnly = req.method === "GET" && url.searchParams.get("header") === "1";
-  const view = setupPreviewView(page, !headerOnly);
+  const view = setupPreviewView(guidePageParams(req));
   return Response.json({
     ok: true,
     data: {
-      show: setupShows(view),
-      attention: view.actions.length > 0,
       badge: viewerBadge(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
-      ...(headerOnly ? { firstRun: (guidePageParams(req).has("firstrun") || setupPreviewPrefs.firstRunAgain) && !setupPreviewPrefs.firstRunDone } : { html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER) }),
+      html: setupPanelHtml(view, SETUP_PREVIEW_RELEASE, SETUP_PREVIEW_USER),
+      sharing: view.usageSharing?.enabled,
     },
   });
 }
 
-function managerPreviewMutation(path: string, source: URL): Response | null {
+function managerPreviewMutation(path: string, source: URL, body: Record<string, any>): Response | null {
+  if (path === "/addons/api/addons/news-seen") return Response.json({ ok: true, data: [] });
+  const route = path.match(/^\/addons\/api\/addons(?:\/([^/]+))?\/(enable|disable)$/);
+  if (route) {
+    const names = addonList(route[1] ? [route[1]] : body.addons);
+    if (!names) return Response.json({ ok: false, error: "expected addons: known names, each once" }, { status: 400 });
+    previewEnabled ??= initialPreviewEnabled(source.searchParams);
+    previewManagerJob = switchPreviewJob(route[2]!, names.map((name, index) => [name, index ? "queued" : "running"]));
+    return Response.json({ ok: true, data: { jobId: previewManagerJob.id, job: previewManagerJob } });
+  }
   if (path === "/addons/api/update") {
     previewManagerJob = {
       id: "20261021T120000Z-" + (++previewJobNumber).toString(16).padStart(6, "0"), addon: "",
       kind: "update", state: "running", step: "Downloading", error: "Preview download failed", createdAt: "", startedAt: "", finishedAt: "",
-    };
-    return Response.json({ ok: true, data: { jobId: previewManagerJob.id } });
-  }
-  const managerRoute = path.match(/^\/addons\/api\/addons\/([^/]+)\/(enable|disable)$/);
-  if (managerRoute) {
-    previewEnabled ??= initialPreviewEnabled(source.searchParams);
-    previewManagerJob = {
-      id: "20261021T120000Z-" + (++previewJobNumber).toString(16).padStart(6, "0"), addon: managerRoute[1]!,
-      kind: managerRoute[2]!, state: "running", step: "Updating addon", error: "", createdAt: "", startedAt: "", finishedAt: "",
     };
     return Response.json({ ok: true, data: { jobId: previewManagerJob.id } });
   }
@@ -2858,6 +3174,25 @@ function finishedPreviewStream(job: { state: string; id: string }, log: string, 
       }, 500);
     },
     cancel() { clearTimeout(timer); },
+  });
+  return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+}
+
+/** The job as it is now, and again once its own timer has finished it. */
+function instaticArchiveStream(job: InstaticJobView): Response {
+  let timer: ReturnType<typeof setInterval>;
+  const stream = new ReadableStream({
+    start(controller) {
+      const send = () => {
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ job, log: instaticArchiveLog })}\n\n`));
+        if (job.state === "running") return;
+        clearInterval(timer);
+        controller.close();
+      };
+      timer = setInterval(send, 500);
+      send();
+    },
+    cancel() { clearInterval(timer); },
   });
   return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
 }
@@ -2944,7 +3279,9 @@ const server = Bun.serve({
   hostname: "127.0.0.1",
   port: Number(process.env.PORT || 4100),
   async fetch(req, server) {
+    requestUser.enterWith(SETUP_PREVIEW_USER);
     const url = new URL(req.url);
+    accessInUse.enterWith(() => (previewEnabled ?? initialPreviewEnabled(url.searchParams)).some(isDelegatableAddon));
     const path = url.pathname;
     if (req.method === "GET" && (req.headers.get("accept") ?? "").includes("text/html")) lastPageParams = url.searchParams;
     const terminalReply = terminalPreview(req, url);
@@ -2954,6 +3291,8 @@ const server = Bun.serve({
       const page = new URL(req.headers.get("referer") ?? req.url);
       return Response.json({ ok: true, html: firewallPanelGateCard({ ...panelGatePreviewState(null, page.searchParams.get("cf") === "none"), here: panelHerePreview(page), tunnel: tunnelPreview(page) } as PanelGateView) });
     }
+    if (path === "/addons/firewall/api/hetzner") return Response.json({ ok: true, ...providerReply("hetzner", hetznerPreviewState("rules", false) as HetznerView) });
+    if (path === "/addons/firewall/api/netcup") return Response.json({ ok: true, ...providerReply("netcup", netcupPreviewState("on", false) as NetcupView) });
     if (path === "/addons/firewall/api/edge/review-zone" && req.method === "POST") {
       return Response.json({
         ok: true,
@@ -3009,9 +3348,9 @@ const server = Bun.serve({
     if (path.startsWith("/addons/terminal/sites/") || path === "/addons/terminal/root" || path.startsWith("/addons/terminal/assets/")) {
       return terminalHandle(req, path.slice("/addons/terminal".length));
     }
-    if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"))));
+    if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"), url)));
     if (path === "/addons/api/update") {
-      return Response.json({ ok: true, data: refererUrl(req, url).searchParams.has("update") ? { current: "0.9.3", latest: "0.9.4", hasUpdate: true } : null });
+      return Response.json({ ok: true, data: refererUrl(req, url).searchParams.has("update") ? { current: "0.9.3", latest: "0.9.4", hasUpdate: true, panel: panelUpdateParts() } : null });
     }
     if (path === "/admin/settings") return htmlReply(withPanelGuide(panelSettingsStub(url.searchParams.has("dark"))));
     if (path === "/site/new/wordpress" || path === "/site/new/wordpress/installed") {
@@ -3019,11 +3358,11 @@ const server = Bun.serve({
       const page = path.endsWith("/installed")
         ? panelNewSiteDoneStub(url.searchParams.get("site_new_word_press[domainName]") ?? url.searchParams.get("domain") ?? "", dark)
         : panelNewSiteStub(url, dark);
-      return htmlReply(page, true);
+      return htmlReply(withCurrentPage(withPanelHeader(page), "/sites"), true);
     }
     if (path === "/login" || path === "/security") {
       const dark = url.searchParams.has("dark");
-      return htmlReply(path === "/login" ? panelLoginStub(dark) : withPanelHeader(panelSecurityStub(dark)));
+      return htmlReply(path === "/login" ? panelLoginStub(dark) : withCurrentPage(withPanelHeader(panelSecurityStub(dark))));
     }
     if (path === "/addons/security-keys/api/keys") {
       const ref = refererUrl(req, url);
@@ -3047,13 +3386,12 @@ const server = Bun.serve({
     }
     const fragment = previewFragmentResponse(path, url);
     if (fragment) return fragment;
+    if (path.startsWith("/addons/api/jobs/") && path.includes(STILL_JOB)) {
+      return new Response(new ReadableStream(), { headers: { "Content-Type": "text/event-stream" } });
+    }
     if (path.startsWith("/addons/api/jobs/") && previewManagerJob) {
-      const mgrJob = previewManagerJob;
-      return finishedPreviewStream(mgrJob, "Addon updated", () => {
-        if (mgrJob.kind === "update") return;
-        previewEnabled = previewEnabled!.filter((addon) => addon !== mgrJob.addon);
-        if (mgrJob.kind === "enable") previewEnabled.push(mgrJob.addon);
-      }, mgrJob.kind === "update" ? "failed" : "done");
+      return previewManagerJob.kind === "update"
+        ? finishedPreviewStream(previewManagerJob, "Addon updated", () => {}, "failed") : switchPreviewStream(previewManagerJob);
     }
     if (path === "/addons/git/api/view") {
       const sourceUrl = refererUrl(req, url);
@@ -3067,10 +3405,21 @@ const server = Bun.serve({
         html: viewSite ? gitSiteView(viewSite, gitPreviewLog(viewSite), { canWrite }) : gitFleetView(all.filter((s) => s.configured)),
       });
     }
+    if (path === "/addons/git/api/jobs") {
+      for (const { lastJob } of previewDeployments.values()) {
+        if (lastJob!.finishedAt) continue;
+        lastJob!.state = "done";
+        lastJob!.finishedAt = new Date().toISOString();
+      }
+      return Response.json({ ok: true, jobs: gitPreviewSites(refererUrl(req, url)).flatMap(({ lastJob }) => lastJob ?? []) });
+    }
     if (path.startsWith("/addons/git/api/jobs/")) {
       const deployment = Array.from(previewDeployments.entries()).find(([id]) => path.includes(id))?.[1];
       if (deployment?.lastJob) {
-        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => { deployment.lastJob!.finishedAt = new Date().toISOString(); });
+        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => {
+          deployment.lastJob!.finishedAt = new Date().toISOString();
+          deployment.commit ??= gitPreviewSites(new URL("http://preview/"))[0]!.commit;
+        });
       }
       const gitSite = gitPreviewSites(refererUrl(req, url)).find((s) => s.lastJob && path.includes(s.lastJob.id));
       if (!gitSite?.lastJob) return Response.json({ ok: false, error: "No preview job" }, { status: 404 });
@@ -3103,19 +3452,25 @@ const server = Bun.serve({
     let html: string;
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
+      // ?changes: a release whose addons have notes, so the page lists what changed.
+      const [current, latest] = url.searchParams.has("changes") ? ["2.5.0", "2.5.1"] : ["0.9.3", "0.9.4"];
       return themedPage(updatePage(url.searchParams.has("offline") ? null : {
-        current: "0.9.3", latest: url.searchParams.has("current") ? "0.9.3" : "0.9.4", hasUpdate: !url.searchParams.has("current"),
+        current, latest: url.searchParams.has("current") ? current : latest, hasUpdate: !url.searchParams.has("current"),
         ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),
-      }, "0.9.3", {
+      }, current, {
         csrf: "preview-csrf-token",
         job: previewManagerJob?.kind === "update" ? previewManagerJob : jobState ? {
-          id: "20260910T093000Z-abc123", kind: "update", addon: "", state: jobState,
+          id: STILL_JOB, kind: "update", addon: "", state: jobState,
           step: "Downloading release", error: jobState === "failed" ? "Could not download the release. Try again later." : "",
           createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
         } : null,
       }), url);
     }
-    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER }), url);
+    if (path === "/addons/setup" || path === "/addons/setup/") return themedPage(setupPage(setupPreviewView(url.searchParams), notice, { csrf: "preview-csrf-token", version: SETUP_PREVIEW_RELEASE, user: SETUP_PREVIEW_USER, job: previewManagerJob }), url);
+    // ?disabled on an addon's page goes where it does while it is off; any other unknown address is not found.
+    const addonName = path.split("/")[2] ?? "";
+    if (url.searchParams.has("disabled") && Object.hasOwn(ADDONS, addonName)) return new Response(null, { status: 303, headers: { Location: `/addons/#addon-${addonName}` } });
+    if (path === "/addons/missing") return themedPage(notFoundPage(notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access" || path === "/addons/access/") return themedPage(accessPage(accessPreviewData(url), notice, { csrf: "preview-csrf-token" }), url);
     if (path === "/addons/access/preview") {
       const data = accessPreviewData(url);
@@ -3158,15 +3513,21 @@ const server = Bun.serve({
     if (path === "/addons/") {
       const enabledSet = new Set(previewEnabled ?? initialPreviewEnabled(url.searchParams));
       const catalogNames = Object.keys(ADDONS);
-      const previewJob = state && ["running", "queued", "failed"].includes(state) ? {
-        id: "20260910T093000Z-abc123", kind: "enable", addon: "stager", state,
-        step: "enabling stager", error: state === "failed" ? "docker is not active; install and start it before enabling stager" : "",
-        createdAt: "2026-09-10T09:30:00Z", startedAt: "2026-09-10T09:30:01Z", finishedAt: "",
-      } : null;
+      previewAddonFails = url.searchParams.get("fail");
+      const stillJob = addonsPagePreviewJob(state);
+      for (const item of stillJob?.addons ?? []) {
+        if (item.state !== "done") continue;
+        if (stillJob!.kind === "enable") enabledSet.add(item.name);
+        else enabledSet.delete(item.name);
+      }
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
-        available: catalogNames.filter((name) => !enabledSet.has(name)), job: previewJob, csrf: "preview-csrf-token",
-        version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
+        available: catalogNames.filter((name) => !enabledSet.has(name)), job: stillJob ?? previewManagerJob, csrf: "preview-csrf-token",
+        // ?news=2.5.0 has new addons too.
+        version: url.searchParams.has("news") ? url.searchParams.get("news") || "2.1.0-rc.4" : "2.0.0",
+        since: url.searchParams.get("news") ? "2.1.3" : url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
+        unitInstalled: () => url.searchParams.has("docker"),
+        setupOff: () => url.searchParams.get("setup") === "off",
         holds: url.searchParams.has("holds") ? [
           { file: "Frontend/Site/index.html.twig", addons: ["Stager", "WordPress Tools"], reason: "anchor-missing", package: "CloudPanel", recorded: "2.5.4-3+clp-bookworm", installed: "2.5.5-1+clp-bookworm" },
           { file: "/etc/nginx/global_settings", addons: ["Maintenance Mode"], reason: "edited", package: "nginx-common", recorded: "1.26.3-3", installed: "1.26.3-3" },
@@ -3177,8 +3538,8 @@ const server = Bun.serve({
       const body = previewTheme(await page.text(), url);
       if (!openDialog) return new Response(body, { headers: page.headers });
       return htmlReply(body.replace("</body>",
-        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" data-title="${esc(ADDONS[openDialog]!.title)}" hidden></div>`
-          + `<script>addEventListener('DOMContentLoaded',function(){var el=document.getElementById('clp-preview-confirm');if(el)disableAddon(el.dataset.addon,el.dataset.title)})</script></body>`));
+        `<div id="clp-preview-confirm" data-addon="${esc(openDialog)}" hidden></div>`
+          + `<script>addEventListener('DOMContentLoaded',function(){var box=document.querySelector('.addon-pick[value="'+document.getElementById('clp-preview-confirm').dataset.addon+'"]');if(!box)return;if(box.hidden)disableMode(true);box.checked=true;box.form.requestSubmit()})</script></body>`));
     }
     if (path === "/addons/maintenance/" || path === "/addons/maintenance") {
       const fleet = maintenancePreviewFleet(url);
@@ -3191,7 +3552,7 @@ const server = Bun.serve({
         { notice, site: site ? previewSiteContext(site.domain, site.user, site.type, url, isAdmin, ["dns", "maintenance"]) : undefined, admin: isAdmin },
       );
     } else if (path === "/addons/panel-tweaks/preview") {
-      return htmlReply(panelTweaksPreviewPage(panelTweaksPreviewState(url)));
+      return htmlReply(panelTweaksPreviewPage(panelTweaksPreviewState(refererUrl(req, url))));
     } else if (path === "/addons/panel-tweaks/" || path === "/addons/panel-tweaks") {
       html = panelTweaksLayout("Panel Tweaks", panelTweaksDashboardView(panelTweaksPreviewState(url), {
         ...DEFAULT_BRANDING, customCss: true, css: ".header { border-bottom: 2px solid #267ddd; }",
@@ -3219,7 +3580,7 @@ const server = Bun.serve({
       };
       if (!empty) {
         for (const domain of ["mainwp.example.com", "new.example.com", "waiting.example.com", "removed.example.com", "network.example.com", "retry.example.com"]) {
-          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, helper: false, varnishCache: false, varnishPlugin: null });
+          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, varnishCache: false, varnishPlugin: null });
         }
       }
       wpCronPreview = wpCronPreviewState(url, wpToolsPreview.sites.map((entry) => entry.domain));
@@ -3256,6 +3617,8 @@ const server = Bun.serve({
           pending: "dnsShowSite('new-client.example.org')", choose: "dnsShowSite('a-rather-long-customer-hostname.staging.example.net')",
           connection: "dnsEditConnection('', 'cloudflare')", powerdns: "dnsEditConnection('', 'powerdns')",
           mailcow: "dnsEditMailcow()", server: "dnsEditServer()",
+          picked: "for(const row of siteRows().slice(0,3))row.querySelector('.site-checkbox').checked=true;paintFleetSelection()",
+          decide: "document.querySelector('.dns-group').open=true",
         };
         const opener = dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "";
         html = onDomReady(dnsLayout("DNS", dnsDashboardView(dnsState), { notice, admin: true }), opener);
@@ -3297,6 +3660,18 @@ const server = Bun.serve({
       return Response.json({ ok: true, data: { logs: "Instatic listening on 127.0.0.1:39000\nReady to accept requests" } });
     } else if (path === "/addons/instatic/api/jobs/preview-instatic-job/events" || (path === "/addons/instatic/api/jobs/preview-instatic-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
       return previewJobEventStream(req, server, instaticCreationJob, instaticLogs, () => finishedPreviewJobs.add(instaticCreationJob.id));
+    } else if (path === "/addons/instatic/api/dashboard") {
+      return Response.json({ ok: true, html: instaticDashboard(refererUrl(req, url)) });
+    } else if (/^\/addons\/instatic\/(api\/)?jobs\/preview-(archive-\d+|snapshot-failed)(\/events)?$/.test(path)) {
+      const archiveJob = [...instaticArchiveJobs, instaticFailedSnapshot].find((job) => path.split("/").includes(job.id));
+      if (!archiveJob) return Response.json({ ok: false, error: "No preview job" }, { status: 404 });
+      if (path.endsWith("/events")) return instaticArchiveStream(archiveJob);
+      if (path.startsWith("/addons/instatic/api/")) return Response.json({ ok: true, data: { job: archiveJob, log: instaticArchiveLog } });
+      html = instaticLayout(`${archiveJob.kind === "delete" ? "Deleting" : "Snapshot of"} ${archiveJob.domain}`, instaticJobView(archiveJob, instaticArchiveLog), { notice, admin: isAdmin });
+    } else if (/^\/addons\/instatic\/jobs\/preview-(snapshot|delete)$/.test(path)) {
+      const kind = path.endsWith("delete") ? "delete" as const : "snapshot" as const;
+      const archiveJob: InstaticJobView = { ...instaticCreationJob, kind, domain: "docs.example.com", archive: instaticArchivePath(kind, "docs.example.com") };
+      html = instaticLayout(`${kind === "delete" ? "Deleting" : "Snapshot of"} docs.example.com`, instaticJobView(archiveJob, instaticArchiveLog), { notice, admin: isAdmin });
     } else if (path === "/addons/instatic/api/jobs/preview-instatic-job") {
       return Response.json({ ok: true, data: { job: instaticCreationJob, log: instaticLogs } });
     } else if (path === "/addons/git/" || path === "/addons/git") {
@@ -3321,7 +3696,10 @@ const server = Bun.serve({
             { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
             { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },
             { ...job, id: "preview-job-4", kind: "promote", source: "stg.example.com", target: "www.example.com", createdAt: "2026-09-11T16:40:00Z" },
-          ], age), { notice, admin: true });
+          ], age, [], "", empty ? [] : url.searchParams.has("mail-error") ? null : [
+            { domain: "qa.shop.example.com", held: false, by: "stager" },
+            { domain: "stg.example.com", held: true, by: url.searchParams.has("smtp") ? "smtp" : "stager" },
+          ]), { notice, admin: true });
     } else if (path === "/addons/stager/new") {
       const source = sites.find((s) => s.domain === url.searchParams.get("source")) ?? null;
       const picker = url.searchParams.has("many")
@@ -3331,9 +3709,14 @@ const server = Bun.serve({
       html = stagerLayout("New staging site", newCloneView(source, empty ? [] : picker), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/promote") {
       if (!url.searchParams.has("job")) return Response.redirect(new URL("/addons/stager/", url).href, 302);
-      html = stagerLayout("Promote to live", promoteView(currentJob), { notice, admin: isAdmin });
+      // ?instatic draws an Instatic site's promote, which replaces content instead of files, and ?no-database a PHP site without one.
+      html = stagerLayout("Promote to live", promoteView(url.searchParams.has("instatic")
+        ? { ...currentJob, source: "pages.example.com", target: "stg.pages.example.com", result: { ...job.result as JobResult, siteType: "reverse-proxy", database: null } }
+        : url.searchParams.has("no-database") ? { ...currentJob, result: { ...job.result as JobResult, database: null } } : currentJob), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/jobs/preview-job") {
-      html = stagerLayout("Staging site details", jobView(currentJob, logs), { notice, admin: isAdmin });
+      // ?instatic and ?promoted draw a finished Instatic clone and a finished promote.
+      const shown = url.searchParams.has("instatic") ? stagerInstaticJob : url.searchParams.has("promoted") ? stagerPromoteJob : currentJob;
+      html = stagerLayout("Staging site details", jobView(shown, logs), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/api/jobs/preview-job/events" || (path === "/addons/stager/api/jobs/preview-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
       return previewJobEventStream(req, server, { ...currentJob, state: "running", result: null }, logs, () => finishedPreviewJobs.add(job.id));
     } else if (path === "/addons/stager/api/jobs/preview-job") {

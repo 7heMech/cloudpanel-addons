@@ -27,9 +27,9 @@ withdrawal than not having it on the box.
 
 The page uses the shared `.section-shell` to split Sites, Whole panel, and
 Theme & Branding. Sites opens first with its switches and the live preview of
-the Sites page directly under them. Whole panel holds the two switches that
-change the whole panel -- its mobile layout and the device theme on first visit
--- and Theme & Branding holds its master switch above the logos, CSS, and footer
+the Sites page directly under them. Whole panel holds the three switches that
+change the whole panel -- its mobile layout, the current page in the header and
+the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
 editors.
 Measured sizes is nested under the Sites table enhancement
 because the size column is its only visible result. A short branch and smaller
@@ -107,14 +107,36 @@ makes that row able to wrap at all is `headerWrapStyle` in `lib/panel-nav.ts`,
 shared with the manager, which asks for the same rules while its update notice
 is in the row; the addon asks for them whenever its switch is on. They carry a
 `body` in front to keep the narrow-screen overrides strong. While an update is
-present, the manager's later block explicitly repeats the navigation's
+present, the styles the manager sends with it explicitly repeat the navigation's
 second-row placement and full-width flex basis so its shared flex shorthand
 cannot collapse that row; the update controls then occupy the third row.
+
+The frontend header also marks the current page, under a switch of its own that
+does not need the mobile layout: CloudPanel draws every link alike, all grey or,
+in the dark theme, all white. Twig reads the route, so there is no script and
+the first paint is right. A site's own pages and the new-site forms count as
+Sites; an account page marks neither. The Admin Area's header has no such links.
+
+Both headers also carry `layout.css`, under no switch, as the addon pages have
+the same rules: `scrollbar-gutter: stable` keeps the scrollbar's room on a page
+that does not scroll, so the header and the content stay put from page to page.
+Bootstrap pads the page for a scrollbar its dialog hides, which the kept room
+makes wrong, so that padding is off. Scrollbars are thin, with a thumb of at
+least 3:1 on every background in either theme; forced colours leave them to the
+browser. A site's pages lose the second container's 12px on each side, so their
+content is as wide as Dashboard's. The Admin Area's column beside its sidebar
+and the 800px of the new-site forms stay CloudPanel's own.
+
+From 961px the header is CloudPanel's 75px, border included, on its pages and
+ours. From 761 to 1199px the tools drop their labels, so the links stay on the logo's
+row with the root terminal shown too. The Admin Area's server details are
+longer, and take a row of their own from 960px down.
 
 Below 760px those rules give the panel's header the shape the addon's own pages
 already use: the logo and the tools in one 64px row of equal cells, the
 navigation on the row beneath. The panel's 75px row and its 25px cell padding
-are drawn for a desktop and only crowd a phone, and an operator moving between
+are drawn for a desktop and only crowd a phone, the logo shrinks before the
+tools leave its row, and an operator moving between
 CloudPanel's pages and an addon's should not see the header change height. The
 same switch fixes the Dashboard, whose charts are drawn at a fixed 545px and
 whose information boxes at a fixed 240px -- both wider than the phone they are
@@ -139,8 +161,7 @@ navigation and tabs hide their native scrollbar tracks while keeping scrolling,
 as the frontend navigation does. The content loses its desktop
 side margins, card headings wrap, and tables scroll inside their existing body
 wrapper. Below 576px the form columns take the whole row, including the narrow
-columns used for firewall rules, except a form's Back and submit row. Long site labels wrap beside their checkboxes,
-and the logo can shrink beside the header tools on the smallest phones. Events
+columns used for firewall rules, except a form's Back and submit row. Long site labels wrap beside their checkboxes. Events
 gives its date-range input a full row and stacks the two calendars in a popup
 bounded by that row and 65% of the viewport height, with an inner scroller and
 sticky Apply and Cancel controls. These rules only ship in the Admin header, so
@@ -346,8 +367,12 @@ Cloudflare's origin CA, which is called `CF Origin` because a browser reaching
 the origin directly rejects it exactly as it rejects the self-signed
 placeholder. A certificate that cannot be parsed keeps the panel's own name.
 
-Every SSL badge, `None` included, links to the site's SSL/TLS tab at
+Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
+
+Every value has the same 23px box and only its edge and colour change: grey for a
+valid certificate, amber for one that has expired or has under 14 days left,
+dashed for a self-signed one or none.
 
 Every value the script writes goes in as text or as an element it built. None of
 it is markup, because all of it came out of somebody's database.
@@ -410,8 +435,8 @@ later page or put a count out of step with the server.
 Every column is built for every row and hidden by a rule rather than left out,
 so the picker beside the search turns one back on without asking the box
 anything or building the table again. The choice is kept in `localStorage`, and
-a narrow screen keeps a different one from a wide one: a phone has room for two
-values beside each other and a desktop for eight, and a desktop dropping the
+a narrow screen keeps a different one from a wide one: two or three
+columns fit a phone's one line and eight a desktop's, and a desktop dropping the
 runtime column is not a phone's decision. Only the keys somebody moved are
 stored, so a column a later release adds arrives at its own default rather than
 switched off by an old answer.
@@ -434,53 +459,38 @@ class. Until the script can name the cells, the panel's own two columns are
 hidden by their position, which is the only thing known about them that early;
 the sheet is written again, without those rules, as soon as they are named.
 
-A card on a phone gives the hostname the full card width and puts the details in
-a separate two-column grid. Both column starts are always derived from the
-card's inner width. SSL and Disk therefore stay at the same x and y positions
-when Application is shown or hidden, and content wrapping in one field does not move
-the field beside it.
+On a phone the panel's own cells become the row: the hostname, and under it one
+line of values without headings. Every row is the same grid of narrow units and
+every column has a fixed span and order in it, so the same columns stand at the
+same place in every site however long a value is. Three columns take one line,
+five take two and all eight take three. The user, the date and the two switches
+say nothing alone, so they carry a word: `User shop`, `Created 8/3/2026`,
+`Varnish on`. A switch that is off is as quiet as the rest and one that is on is
+not. The second line is reserved, so the default columns arrive without moving
+the list.
 
-Application first tries the unused right side of a one-line hostname. The script reads
-the natural widths of the hostname and badge and chooses that placement only
-when both fit in full; it does not assign a width to either. A wrapped hostname
-keeps its whole line. If it wraps to exactly two lines and the full badge fits
-beside the second line, the fallback is lifted by one hostname line-height to
-use that space at any phone width, with a small downward optical offset.
-Otherwise it is centred vertically between
-the hostname and the right-hand value. If only one detail is visible, the badge
-uses the same position over the otherwise empty second grid cell. Its place
-remains in a label row whose fixed height replaces the old bottom margin, so the
-larger badge and either visual offset leave the detail values fixed.
-A type too long for that spare space ends in an ellipsis and exposes its full
-value in the title. Resizing, changing column choices, and replacing the native
-type with the application name rerun only this placement choice.
+A tap anywhere on a row opens the site. The certificate's own link stays for a
+keyboard, and is repeated as SSL/TLS among the row's actions, on a phone only.
+The menu button is as tall as the row and its dots end 24px from the edge, where
+the hostname starts on the other side. They are drawn, because a font's own
+dots carry a margin of their own. With the menu off, the panel's action links
+follow the values, each 40px high.
 
-Application and SSL badges use the same exact 17px line-height and 23px outer height.
-On SSL badges the mobile edge is an inset stroke rather than a fractional
-rounded border, keeping all four sides the same visual weight without changing
-the badge's footprint. The normal SSL badge remains one text label, including
-the middle-dot separator between issuer and expiry. A certificate that runs for
-years rather than months counts down in years, because a four-digit day count
-reads as noise. A card's badge is half the
-card wide, which the full issuer and expiry overrun at every phone size, so the
-card carries a short name and a bare countdown such as `Let's Enc · 46d`; a
-type with no short name keeps the countdown alone. The full text stays
-available to screen readers and the certificate date stays in the title.
-Untimed, missing, and self-signed certificates keep their normal labels and can
-wrap if an unknown name is unusually long.
+The search keeps the toolbar's one line. The filter, the sort, the columns, the
+download and Redirects are the desktop's own controls inside a panel behind one
+button, which carries a dot while a filter is set. On a wide screen that panel
+has no box, so the controls are in the toolbar. The sort is a list only the phone
+shows, because it has no headings to tap; it runs the headings' own sort.
 
-The mobile type and details are copies inside the hostname cell; the original
-cells stay in place for the desktop table. Both copies share their column keys
-and CSS displays only the version for the current layout. Native details are
-copied when the table is labelled, then refreshed when the extra data arrives.
-Only display data is copied: the hostname link and action controls stay live.
-Hostname sorting uses the stored domain rather than the cell's combined text.
+An SSL badge on a phone carries a short name and a bare countdown, such as
+`Let's Enc · 46d`, since the full issuer and expiry would overrun it; a type with
+no short name keeps the countdown alone. The full text stays available to screen
+readers and the date stays in the title. A certificate that runs for years
+rather than months counts down in years, because a four-digit day count reads as
+noise.
 
-The row menu's button uses the empty far-right end of the values and is outside
-the details grid, so it does not change either column start. The known right-side
-values are short; the layout checks also cover every optional column and long
-type names so the button, badge, and values do not overlap. With the menu off,
-the panel's action links follow the details.
+The count beside the heading is raised by half the difference between its
+capitals and the title's, so it sits on the title's middle line in any font.
 
 ## The switches are shown against the page they change
 
@@ -492,6 +502,11 @@ asked what a phone would see while a desktop is reading the page, which is what
 the Phone button does. And the look being previewed is the panel's, so the frame
 loads `/assets/css/style.css` from the CloudPanel it is installed beside instead
 of a copy kept here that would drift with the next panel release.
+
+The card is narrower than the window, below the 1100px where the table becomes
+cards, so a frame of its width would show a desktop the phone layout. This
+screen therefore lays the frame out at the window's width, up to 1240px, and
+scales it down to fit.
 
 The two things that costs are named on the route that serves the frame: it
 allows this origin to frame it, and to load styles from it. The page holding it
@@ -505,8 +520,8 @@ in place. A mutation observer follows the surrounding page's theme class, so a
 theme change reaches the frame without reloading either document.
 
 The wrapper keeps CloudPanel's horizontal page padding on a desktop. On phones
-the outer preview card has no layout box: its heading, description and
-borderless frame share the page gutters. The width controls disappear, and the
+the outer preview card has no layout box: its heading and borderless frame
+share the page gutters. The width controls disappear, and the
 frame fills the available width. The embedded page drops its own horizontal
 padding so the gutter is applied once. The Phone button on a desktop marks the
 narrow frame as a simulation and keeps a small inner gutter around the panel
@@ -516,10 +531,12 @@ page.
 
 A site's size is `du` over its home directory, plus its databases' directories
 under the MySQL data directory, which root can read without asking CloudPanel
-for the master password. The sweep runs from the addon's `repair` hook, so
+for the master password. The addon's `repair` hook starts the sweep, so
 it uses the existing fifteen-minute repair rather than a timer of its own. The
-hook reads the cached measurement time and only walks the disk when roughly six
-hours have passed; the timer therefore checks cheaply between sweeps. Enabling
+hook only reads the cached measurement time and, when roughly six hours have
+passed, queues `scan` with `queueAddonPass`: walking every site takes minutes,
+and repair holds the operation lock that toggles and template changes wait for.
+`scan` checks the switch and the time again under its own lock. Enabling
 the switch starts the first measurement immediately, and the operator can
 request another at any time. The latest measurement and that action stay
 visible beneath the switch title; only the longer explanation is in the

@@ -26,6 +26,7 @@ if (card) {
     syncedPasskeys = data.syncedPasskeys;
     card.querySelector(".clp-sk-unsupported").hidden = usable || !data.canAdd;
     card.querySelector(".clp-sk-off").hidden = data.canAdd;
+    card.querySelector(".clp-sk-removable").hidden = !data.keys.length;
     card.querySelector(".clp-sk-hardware").hidden = !usable || !data.canAdd || data.syncedPasskeys;
     form.hidden = !usable || !data.canAdd;
   };
@@ -35,12 +36,24 @@ if (card) {
     var keys = data.keys;
     list.textContent = "";
     if (!keys.length) {
+      if (!data.canAdd) return;
       var none = document.createElement("p");
       none.className = "clp-sk-none";
       none.textContent = "No security keys yet.";
       list.appendChild(none);
       return;
     }
+    var hosts = keys.map(function (key) { return new URL(key.origin).host; });
+    // One line for all of them when none works here and they share an address.
+    var shared = hosts[0] !== location.host && hosts.every(function (host) { return host === hosts[0]; });
+    var elsewhere = function (tag, text) {
+      var note = document.createElement(tag);
+      note.className = "clp-sk-elsewhere";
+      note.textContent = text;
+      return note;
+    };
+    if (shared) list.appendChild(elsewhere("p", (keys.length === 1 ? "This key works" : "These keys work") + " only on " + hosts[0] +
+      (usable && data.canAdd ? ". To sign in with a key on this address, add it here again." : ".")));
     var items = document.createElement("ul");
     items.className = "clp-sk-keys";
     keys.forEach(function (key) {
@@ -57,6 +70,8 @@ if (card) {
         (key.lastUsedAt ? "\nLast used " + new Date(key.lastUsedAt).toLocaleString() : "");
       about.appendChild(name);
       about.appendChild(meta);
+      var host = new URL(key.origin).host;
+      if (!shared && host !== location.host) about.appendChild(elsewhere("span", "Works only on " + host + "."));
       if (key.synced && !syncedPasskeys) {
         var refused = document.createElement("span");
         refused.className = "clp-sk-refused";

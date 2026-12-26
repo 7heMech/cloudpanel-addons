@@ -181,7 +181,7 @@ describe("profiles", () => {
 
 describe("the Cloudflare token template", () => {
   test("is a user token for any account and every zone, with DNS permissions when DNS scope is chosen", () => {
-    const template = tokenTemplate(undefined, { dns: true });
+    const template = tokenTemplate({ dns: true });
     const url = new URL(template.url);
     expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
     expect(url.searchParams.get("accountId")).toBe("*");
@@ -194,7 +194,7 @@ describe("the Cloudflare token template", () => {
     expect(template.permissions).not.toContain("Zone Settings: Edit");
     expect(template.permissions).not.toContain("Config Rules: Edit");
 
-    const redirectsTemplate = tokenTemplate(undefined, { dns: false, redirects: true });
+    const redirectsTemplate = tokenTemplate({ redirects: true });
     const redirectsUrl = new URL(redirectsTemplate.url);
     expect(JSON.parse(redirectsUrl.searchParams.get("permissionGroupKeys")!)).toEqual([
       { key: "zone", type: "read" }, { key: "dns", type: "edit" },
@@ -204,9 +204,8 @@ describe("the Cloudflare token template", () => {
     expect(redirectsTemplate.permissions).toContain("DNS: Edit");
   });
 
-  test("asks for Zone Settings, Config Rules, and WAF only when Cloudflare edge scope uses them", () => {
-    const withSkip = { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: ["203.0.113.7"] };
-    const template = tokenTemplate(withSkip, { dns: true, edge: true });
+  test("asks for Zone Settings, Config Rules, and WAF only with the Cloudflare edge scope", () => {
+    const template = tokenTemplate({ dns: true, edge: true });
     const keys = JSON.parse(new URL(template.url).searchParams.get("permissionGroupKeys")!);
     expect(keys).toContainEqual({ key: "zone", type: "edit" });
     expect(keys).toContainEqual({ key: "zone_settings", type: "edit" });
@@ -387,5 +386,72 @@ describe("wildcard coverage (RFC 4592)", () => {
     expect(diff.ops.map((op) => `${op.action} ${op.record.type} ${op.record.content}`)).toEqual([
       "delete A 198.51.100.66",
     ]);
+  });
+
+  describe("DMARC", () => {
+    const at = "_dmarc.example.com";
+    const row = (content: string, extra: Partial<Profile["records"][number]> = {}) =>
+      profile([{ type: "TXT", name: "_dmarc.{domain}", content, ...extra }], { mailcow: false });
+    const plan = (wanted: Profile, live: CfRecord[], domain = "example.com") => diffRecords(renderProfile(wanted, vars(domain)), live);
+
+    test("adds a missing record, beside any other TXT at the name", () => {
+      const live = [published("TXT", at, "some-verification=1"), published("TXT", "example.com", "v=spf1 -all")];
+      expect(plan(row("v=DMARC1; p=none"), live).ops.map((op) => `${op.action} ${op.record.type} ${op.record.name} ${op.record.content}`))
+        .toEqual([`create TXT ${at} v=DMARC1; p=none`]);
+    });
+
+    test.each([
+      ["a stricter policy with reports", [published("TXT", at, "v=DMARC1; p=reject; sp=quarantine; rua=mailto:reports@example.com")]],
+      ["a weaker policy than the row's", [published("TXT", at, "v=DMARC1; p=none; rua=mailto:reports@example.com")]],
+      ["spaces around the version's =", [published("TXT", at, "v = DMARC1; p=reject")]],
+      ["another TTL and letter case", [published("TXT", at, "V=dmarc1;p=quarantine", { ttl: 3600 })]],
+      ["a CNAME to a hosted service", [published("CNAME", at, "example.com.dmarc-host.example")]],
+      ["NS records to a hosted service", [published("NS", at, "ns1.dmarc-host.example")]],
+      ["two records at one name", [published("TXT", at, "v=DMARC1; p=reject"), published("TXT", at, "v=DMARC1; p=none; pct=50")]],
+    ])("keeps %s without counting it as a difference", (_, live) => {
+      for (const wanted of [row("v=DMARC1; p=quarantine"), profile([{ type: "CNAME", name: "_dmarc.{domain}", content: "other-host.example" }], { mailcow: false })]) {
+        const diff = plan(wanted, live);
+        expect(diff.ops).toEqual([]);
+        expect(diff.problems).toEqual([]);
+        expect(diff.kept).toEqual(live);
+        expect(diff.matched).toEqual([]);
+        // The name stays the profile's to rely on, so no orphan removal takes it.
+        expect(diff.names).toContain(at);
+      }
+    });
+
+    test("a record exactly as the row has it matches, and one beside it is kept", () => {
+      const same = published("TXT", at, "v=DMARC1; p=none");
+      const other = published("TXT", at, "v=DMARC1; p=reject");
+      expect(plan(row("v=DMARC1; p=none"), [same, other])).toMatchObject({ ops: [], matched: [same], kept: [other] });
+    });
+
+    test("a subdomain site leaves its zone's record alone and keeps its own", () => {
+      const zone = published("TXT", at, "v=DMARC1; p=reject");
+      const apexOnly = profile(PRESETS.find((preset) => preset.id === "dmarc")!.records);
+      expect(plan(apexOnly, [zone], "shop.example.com").ops).toEqual([]);
+      const own = plan(row("v=DMARC1; p=none"), [zone], "shop.example.com");
+      expect(own.ops.map((op) => `${op.action} ${op.record.name}`)).toEqual(["create _dmarc.shop.example.com"]);
+      expect(plan(row("v=DMARC1; p=none"), [zone, published("TXT", "_dmarc.shop.example.com", "v=DMARC1; p=reject")], "shop.example.com").ops).toEqual([]);
+      const shared = profile([{ type: "TXT", name: "_dmarc.{zone}", content: "v=DMARC1; p=none" }], { mailcow: false });
+      expect(plan(shared, [zone], "shop.example.com").ops).toEqual([]);
+    });
+
+    test("another row at the name of a hosted CNAME is a problem, never a reason to delete it", () => {
+      const hosted = published("CNAME", at, "example.com.dmarc-host.example");
+      const verify = { type: "TXT" as const, name: "_dmarc.{domain}", content: "verify=1" };
+      for (const records of [[verify], [...row("v=DMARC1; p=none").records, verify], [verify, ...row("v=DMARC1; p=none").records]]) {
+        const diff = plan(profile(records, { mailcow: false }), [hosted]);
+        expect(diff.problems).toEqual([`${at} has a CNAME to a hosted DMARC service, which cannot share its name with other records`]);
+        expect(diff.ops.filter((op) => op.action !== "create")).toEqual([]);
+      }
+    });
+
+    test("the rest of the profile is still held to its rows", () => {
+      const both = composeProfiles(null, { ...mailcowSeededProfile(), records: [...mailcowSeededProfile().records, ...row("v=DMARC1; p=none").records] })!;
+      const diff = plan(both, [published("CNAME", at, "example.com.dmarc-host.example"), published("MX", "example.com", "old.example.net", { priority: 10 })]);
+      expect(diff.ops.some((op) => op.action === "update" && op.record.type === "MX")).toBe(true);
+      expect(diff.ops.some((op) => op.record.name === at)).toBe(false);
+    });
   });
 });

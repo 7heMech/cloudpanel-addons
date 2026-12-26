@@ -3,7 +3,8 @@ import { fetchSiteContext, type SiteContext } from "../../../lib/site-context";
 import { readPanelSnapshot, type PanelSnapshot } from "../../../lib/snapshot-reader";
 import { createAddonAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
-export { type ActionResult };
+import type { CopyMailView } from "../mail";
+export { type ActionResult, type CopyMailView };
 
 // Passwords go on stdin: argv is world-readable through /proc.
 export const callAction = createAddonAction("stager", {
@@ -50,13 +51,6 @@ export interface JobResult {
   phpVersion: string;
   vhostTemplate: string;
   vhostCarried: boolean;
-  /**
-   * `template` is CloudPanel's own vhost-template route, available only for
-   * PHP; `rendered` is the panel-record write plus a rendered file, the only
-   * route for every other type; `stock` means it was not carried and the notes
-   * say why.
-   */
-  vhostCarriedBy: "template" | "rendered" | "stock" | string;
   database: { source: string; name: string; user: string; password: string } | null;
   /** The clone's own Instatic instance, when the source was one. */
   instatic: { port: number; tag: string; email: string; password: string } | null;
@@ -108,6 +102,17 @@ export function promoteBlocked(job: JobView): string {
 }
 
 export const stagerService = {
+  /** Null when it cannot be read, which the page says beside its list of clones. */
+  async copyMail(): Promise<CopyMailView[] | null> {
+    const res = await callAction<{ copies: CopyMailView[] }>("mail", []);
+    if (!res.ok) console.error("[stager] could not read the copies' mail:", res.error);
+    return res.ok ? res.data?.copies ?? [] : null;
+  },
+
+  async setCopyMail(domain: string, held: boolean): Promise<ActionResult<{ copies: CopyMailView[] }>> {
+    return callAction<{ copies: CopyMailView[] }>("set-mail", ["--domain", domain, "--hold", held ? "yes" : "no"]);
+  },
+
   async listSites(): Promise<SiteSummary[]> {
     const res = await callAction<{ sites: SiteSummary[] }>("sites", []);
     if (!res.ok) {

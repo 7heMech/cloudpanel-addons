@@ -187,9 +187,9 @@ extracting it, fetches directory plugins only from WordPress.org's API and
 download host, refuses a site that already exists, and hands each zip to the
 site's user on stdin. Uploads reach root through the gateway in parts under its
 input limit and are kept root-only until a job installs or discards them. Only
-administrators upload. Site managers choose directory plugins only, and only
-while an administrator's switch allows it, which root reads along with the
-account's role and status in CloudPanel's database. The normal WordPress plugin remains installed when
+administrators upload. Site managers choose only directory plugins and zips an
+administrator put among the server's default plugins, and only while an
+administrator's switch allows it, which root reads along with the account's role and status in CloudPanel's database. The normal WordPress plugin remains installed when
 automation stops. See [WordPress Tools](wp-tools.md).
 
 Panel Tweaks' size measurement is the same kind of job: the page can start the
@@ -221,8 +221,8 @@ under the settings lock, so a request admitted before `lock-settings` took that
 lock cannot switch off what it just switched on. A `"newer"` verb, the panel's
 PHP, reaches the action, which alone knows the version the panel runs and
 accepts only a newer installed one. The manager refuses to disable a locked
-addon, when the job is asked for and again when it starts, so one queued before
-a lock does not run; it lets a locked addon be enabled, since enabling only
+addon, alone or among several, when the job is asked for and again when its turn
+comes, so one queued before a lock does not run; it lets a locked addon be enabled, since enabling only
 adds protection. System Tweaks declares its Hardening and Failed logins switches and the panel's
 PHP; updates, backups, unblocking and the SSH login message stay with
 administrators. Firewall declares its Cloudflare visitor IPs switch under root's
@@ -329,7 +329,8 @@ client chooses a credential id, so a key pair registered under the id of one
 removed is a new passkey; Security Keys also refuses any id it has removed. A factor or an
 administrator first seen less than 24 hours ago does not count: long enough
 for the owner to see Setup's notice and act, short enough not to hold up a real
-new administrator for long. Install, update, repair, Setup and every step-up
+new administrator for long. CloudPanel's Account → Security page tells an
+administrator without 2FA about the wait, in one line under its button. Install, update, repair, Setup and every step-up
 check look, so a change is seen within fifteen minutes; a late first sighting
 only makes the wait longer. A `user.id` that changed, a demotion, a
 deactivation and a removed factor are forgotten, so they count as new if they
@@ -355,14 +356,11 @@ administrator's factors, with when each was first seen and each passkey's name
 and registration time, so root sees what `trust` would approve, and a passkey
 as not counting while Security Keys is off; `trust` lists what it trusted.
 
-An administrator with no TOTP and no passkey that counts is refused, with the
-command that makes the same change from a root shell. Setup's Action needed
-asks that administrator to set up 2FA, or to enable Security Keys or set up a
-2FA code when its only factor is a passkey while that addon is off, and tells every administrator of an
-administrator or 2FA first seen in the last day, so the real owner notices one
-they did not add. The administrator it is about reads when their new 2FA
-counts and that Account → Security removes it; the others are pointed at
-Admin Area → Users.
+An administrator with no TOTP and no passkey that counts is refused, with the command that makes the
+same change from a root shell. Setup's Action needed asks that administrator to set up 2FA, or to
+enable Security Keys or set up a 2FA code when its only factor is a passkey while that addon is off,
+and tells the others of an administrator first seen in the last day. New 2FA raises no notice: it
+confirms nothing for a day, and the refusal says so.
 
 ## CloudPanel authentication
 
@@ -408,8 +406,8 @@ CloudPanel's own Sites page and site pages, which a non-administrator sees too.
 `GET /wp-tools/api/new-site-status` are the plugin picker on CloudPanel's New
 WordPress Site form and the page it lands on, which site managers use as well.
 The handler turns away anyone but an administrator or a site manager; root
-holds a site manager to the administrator's switch, to WordPress.org plugins,
-to a domain CloudPanel does not have yet, to a site CloudPanel's event log
+holds a site manager to the administrator's switch, to WordPress.org plugins
+and the server's default ones, to a domain CloudPanel does not have yet, to a site CloudPanel's event log
 says that account created, and to the status of the job they recorded
 themselves. `GET` and `POST /wp-tools/api/my-new-site-defaults` read and save
 the caller's own default plugins for that form; they are `own-account`, so the
@@ -606,7 +604,8 @@ Resources and the operator; the project does not set the advisory's incomplete
 
 Addon metadata and job records are root-owned. Local snapshots, deletion
 archives, recovery archives, and job results containing generated credentials
-are mode `0600` below non-public directories. Instatic credentials used by a
+are mode `0600` below non-public directories; the snapshot of an Instatic
+update is a directory, mode `0700`. Instatic credentials used by a
 Stager clone travel to the action over stdin and are removed from the job after
 source authentication.
 

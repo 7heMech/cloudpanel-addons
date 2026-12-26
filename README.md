@@ -14,6 +14,13 @@ Log in to your server as **root** and run:
 curl -fsSL https://clp.7he.dev/install.sh | bash
 ```
 
+That enables no addons. To install with just the ones you want, name them,
+separated by commas. For Stager alone:
+
+```bash
+curl -fsSL https://clp.7he.dev/install.sh | bash -s -- --addons=stager
+```
+
 To inspect the script first, download it with
 `curl -fsSLO https://clp.7he.dev/install.sh`, review it, and run
 `bash install.sh` as root.
@@ -24,9 +31,9 @@ Requires a CloudPanel host that is either x86-64 with AVX2 (Intel 2013+, AMD
 On Arm, Instatic CMS runs version 1.0.0 or later.
 
 When it finishes, open the new **Addons** tab in CloudPanel and enable the
-addons you want. System Tweaks is recommended. **Setup** on the addon pages
-suggests what to set up next, checked against the server; skip any step you
-don't want. Installing enables no addons and leaves site vhosts, MySQL and
+addons you want. System Tweaks is recommended. **Setup** on the Addons page has
+step-by-step guides, such as securing the server; it reminds you of a guide only
+once you start it. Installing enables no addons and leaves site vhosts, MySQL and
 firewall rules untouched. It turns off PHP session upload progress on every
 PHP-FPM version, sites included, with a graceful reload. See the [FAQ](#faq)
 below.
@@ -52,8 +59,9 @@ below.
 | Terminal | A shell as a site's own user, in its own window, for administrators, and a root shell for the ones root allows. |
 | Security Keys | Sign in with a passkey or a hardware key such as a YubiKey instead of a password and two-factor code, for the roles an administrator allows. Needs the panel on a hostname with a valid certificate. |
 
-Only CloudPanel administrators see the Addons tab. Site managers can also use
-Git Deploy and create and manage Instatic sites. Other panel users get Panel
+Only CloudPanel administrators see the Addons tab. Under **Addons → Access** they
+choose which addons site managers and users get for their own sites; site
+managers start with Git Deploy and Instatic CMS. Every panel user gets Panel
 Tweaks' site search, columns and CSV download and WordPress sign-in from the
 Sites page and site pages, for their own sites. Panel users add their own
 security keys under Account → Security, in the roles an administrator allows.
@@ -72,6 +80,8 @@ security keys under Account → Security, in the roles an administrator allows.
 | `clp-addons maintenance <domain> [on\|off\|status]` | Control or inspect maintenance mode for a site. |
 | `clp-addons terminal root allow <user>` | Let one administrator with 2FA open a root terminal from the panel; `deny` takes it back, and allowing again clears a verification lockout. |
 | `clp-addons lock <addon>` | Let the panel switch an addon's protections on but never off (new installs lock System Tweaks); `unlock` reverses it. |
+| `clp-addons step-up trust <user>` | Let an administrator's new 2FA confirm switching protections off now, not after 24 hours. |
+| `clp-addons firewall panel-gate off` | Set Panel access back to Open when you are locked out of the panel. |
 
 Addon names are `dns`, `redirects`, `firewall`, `instatic`, `stager`, `maintenance`,
 `resource-limits`, `git`, `panel-tweaks`, `system-tweaks`, `wp-tools`, `smtp`, `terminal`
@@ -132,10 +142,10 @@ before enabling it.
 ### What does it send?
 
 Once a day, its version, release channel and architecture to `clp.7he.dev` to
-check for updates. If you opt in on the Setup page, also a random ID, the
-enabled addons, the CloudPanel version and how often each addon action ran,
-which decides which addons get maintained. No domains, site names or user
-names, and nothing is shared with third parties. See
+check for updates. If you opt in, also a random ID, the enabled addons, the
+CloudPanel version and how often each addon action ran, which decides which
+addons get maintained. No domains, site names or user names, and nothing is
+shared with third parties. See
 [What does it send?](SECURITY.md#what-does-it-send-and-to-whom)
 
 ### Can I uninstall, and what happens when CloudPanel updates?

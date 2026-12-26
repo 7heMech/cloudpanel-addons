@@ -11,9 +11,10 @@ the domain at the top signs in; Ctrl-click it to open the site instead. Panel
 users get both for their own sites. To keep the domain opening the site, turn
 off **Sign in from the domain** under **CloudPanel's pages**; a WP Login link then sits
 beside it.
-To clean up helpers, choose **Remove** in the **Sign-in helper on N sites** line
-under the table. The next sign-in installs the helper again. In WordPress the
-helper, and the MainWP guard below, are one must-use plugin, **Hosting Tools**
+
+Signing in adds a small helper to the site, which later sign-ins reuse.
+Disabling WordPress Tools takes it out of every site. In WordPress the helper,
+and the MainWP guard below, are one must-use plugin, **Hosting Tools**
 (`hosting-tools.php`).
 
 ## Plugins for a new site
@@ -27,22 +28,26 @@ WordPress.org.
 
 The row is for administrators. To offer it to site managers too, turn on **Site
 managers choose plugins for new sites** under **CloudPanel's pages**. They get
-WordPress.org plugins only, with no **Upload .zip**, and see only how their own
-choices went. Panel users never get it.
+WordPress.org plugins and the server's default plugins, with no **Upload .zip**,
+and see only how their own choices went. Panel users never get it.
 
 The row starts with default plugins. Set the server's in **Default plugins** on
-the **New sites** tab of WordPress Tools: search WordPress.org to add one, turn
-off **Activate** to install it inactive, or remove it with **×**. To start your
-own forms differently, change the row and choose **Save as my default**; **Reset
-to server default** goes back to the server's. Defaults are WordPress.org
-plugins only, and each site can still add or remove plugins. While automation
-installs CLP Varnish Cache or MainWP Child, neither can be a default. A site
-created without the form, such as with `clpctl`, gets no default plugins.
+the **New sites** tab of WordPress Tools: search WordPress.org or choose **Upload
+.zip** to add one, turn off **Activate** to install it inactive, or remove it
+with **×**. An uploaded default stays at the version you uploaded; upload a newer
+zip of the same plugin to replace it.
+
+To start your own forms differently, change the row and choose **Save as my
+default**; **Reset to server default** goes back to the server's. A zip uploaded
+on the form is for that site alone. Each site can still add or remove plugins.
+While automation installs CLP Varnish Cache or MainWP Child, neither can be a
+default. A site created without the form, such as with `clpctl`, gets no default
+plugins.
 
 WordPress.org plugins are installed first, then uploads, as the site's own user
 once CloudPanel has set up WordPress. The page the new site lands on says how
-each went; **Plugins on new sites** on the WordPress Tools page lists the recent
-ones, failures included. A plugin WordPress already ships, such as Akismet, is
+each went; **Plugins on new sites** on the **New sites** tab lists the recent
+ones, failures included, once there are any. A plugin WordPress already ships, such as Akismet, is
 left in place and activated if asked. One failing does not stop the rest;
 install it in WordPress instead.
 
@@ -122,7 +127,10 @@ activates and connects MainWP Child on each WordPress site as its first
 administrator. No user is created and no password is changed. A Child connected
 to another Dashboard is moved to this one, and one deactivated, disconnected or
 deleted is put back; a site the Dashboard already lists keeps its record, groups
-and notes. The Hosting Tools must-use plugin hides MainWP Child from
+and notes. A site whose MainWP Child was updated or deleted is noticed on the
+next pass, and so is one removed in the Dashboard, though with many sites and a
+slow Dashboard that can take a few passes. Anything else, such as a Child
+deactivated with WP-CLI, is noticed within 6 hours. The Hosting Tools must-use plugin hides MainWP Child from
 the site's Plugins list and stops its administrators deactivating or
 disconnecting it. A site the Dashboard cannot reach over HTTPS with a valid
 certificate shows **Waiting for HTTPS** and is tried again on the next pass. A
@@ -135,7 +143,7 @@ on, connects them at once.
 
 With automation off, a site is connected only when you choose it: **Connect** on
 its row, or tick several and choose **Connect selected to MainWP**, or **Connect
-all unconnected**. These also move a Child from another Dashboard. Sites already
+all unconnected**; both show while a site is left to connect. These also move a Child from another Dashboard. Sites already
 connected are left as they are. **Retry** repeats a failed connection. The
 Dashboard's own site and multisite networks are left alone.
 

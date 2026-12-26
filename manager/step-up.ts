@@ -13,7 +13,7 @@ import type { ActionNeeded } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLock, withFileLockSync } from "../lib/file-lock";
-import { DEFAULT_STEP_UP_WORDING, type StepUpWording } from "../lib/root-locks";
+import { DEFAULT_STEP_UP_WORDING, namedAddons, type StepUpWording } from "../lib/root-locks";
 import { SESSION_SIGNED_IN_ENV } from "../lib/gateway-protocol";
 import { openPanelDatabase, panelTime } from "../lib/panel-db";
 import { compareSemver } from "../lib/semver";
@@ -294,6 +294,9 @@ function standing(ledger: Ledger, user: string, paths: StepUpPaths, now: number)
 /** The factors that count now: the digest of the code's secret and each passkey's pin. */
 const countingFactors = (found: Standing) => [...found.totp === "trusted" ? [found.record!.totp!.digest] : [], ...found.keys];
 
+/** Nothing else tells an administrator about 2FA they did not add. */
+const NOT_YOURS = "If that was not you, remove it in Account → Security. If it was";
+
 /** Why this account cannot confirm a step-up now, or null when it can. `rootCommand` does the change from a shell. */
 function problemOf(
   user: string,
@@ -314,10 +317,10 @@ function problemOf(
     return `${wording.subject} needs 2FA, and ${fix}, or run as root: ${rootCommand ?? "the same change from a shell"}`;
   }
   if (found.totp === "trusted" || found.keys.length) return null;
-  const why = now - found.record.since < NEW_FACTOR_MS
-    ? `${user} became an administrator less than 24 hours ago`
-    : `${user}'s 2FA changed less than 24 hours ago`;
-  return `${why}, so it cannot confirm ${wording.action} until ${time(found.until)}. If that was you, root can run: clp-addons step-up trust ${user}`;
+  const [why, theirs] = now - found.record.since < NEW_FACTOR_MS
+    ? [`${user} became an administrator less than 24 hours ago`, "If that was you"]
+    : [`${user}'s 2FA changed less than 24 hours ago`, NOT_YOURS];
+  return `${why}, so it cannot confirm ${wording.action} until ${time(found.until)}. ${theirs}, root can run: clp-addons step-up trust ${user}`;
 }
 
 /** Why nothing counts, what root runs to fix it, and the change from a shell when there is one. */
@@ -423,7 +426,7 @@ export function stepUpAuth(verb: "options" | "verify", user: string, session: St
       keys: () => found.keys, what: "step-up verification",
       acceptSecret: (secret) => {
         if (found.totp !== "trusted" || totpDigest(secret) !== found.record!.totp?.digest) {
-          failAction(`${user}'s 2FA changed less than 24 hours ago, so it cannot confirm this yet. If that was you, root can run: clp-addons step-up trust ${user}`);
+          failAction(`${user}'s 2FA changed less than 24 hours ago, so it cannot confirm this yet. ${NOT_YOURS}, root can run: clp-addons step-up trust ${user}`);
         }
       },
     }, now);
@@ -445,27 +448,21 @@ function shellWord(word: string): string {
 /** The command that makes the same change from a root shell, which no lock or step-up holds. */
 export function rootCommandFor(addon: string, verb: string, args: readonly string[], input: string | undefined): string {
   if (addon === "manager" && verb === "disable") {
-    const at = args.findIndex((arg) => arg === "--addon" || arg.startsWith("--addon="));
-    const name = at < 0 ? "" : args[at]!.startsWith("--addon=") ? args[at]!.slice("--addon=".length) : args[at + 1] ?? "";
-    return `clp-addons disable ${shellWord(name)}`;
+    return ["clp-addons", "disable", ...namedAddons(args).filter((name) => name !== "--addon").map(shellWord)].join(" ");
   }
   const command = ["clp-addons", "action", addon, verb, ...args].map(shellWord).join(" ");
   return input === undefined ? command : `printf '%s' ${shellWord(input)} | ${command}`;
 }
 
-/** A Setup notice about one administrator's account, which that administrator reads in their own words. */
-export interface StepUpNotice extends ActionNeeded {
-  account?: string;
-  /** The same notice as the account's own administrator reads it. */
-  own?: ActionNeeded;
-}
+/** A Setup notice about one administrator's account, which that administrator does not get. */
+export interface StepUpNotice extends ActionNeeded { account?: string }
 
 const WHAT_2FA_CONFIRMS = "switching a protection off or raising delegated access";
 
 /**
- * Setup's notice to every administrator while an account or its 2FA is under
- * a day old, so the owner sees a change they did not make, or while nothing
- * counts until root acts.
+ * Setup's notices: of an administrator under a day old, to the others, so they
+ * see one they did not add, and to all while nothing counts until root acts.
+ * New 2FA raises none: it confirms nothing for a day, and the refusal says so.
  */
 export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpNotice[] {
   let ledger: Ledger;
@@ -479,40 +476,13 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
     return [{ title: "Turning protections off is blocked", reason: `${error.message}, so the panel cannot confirm ${WHAT_2FA_CONFIRMS}. ${fix}.` }];
   }
   const recent = (since: number) => since > 0 && now - since < NEW_FACTOR_MS;
-  const users = { href: "/admin/users", label: "Open Users" };
-  const security = { href: "/security", label: "Open Account → Security" };
-  return Object.entries(ledger).flatMap(([user, seen]): StepUpNotice[] => {
-    if (recent(seen.since)) {
-      const from = time(seen.since + NEW_FACTOR_MS);
-      return [{
-        account: user,
-        title: `New admin ${user}`,
-        reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
-        ...users,
-        own: {
-          title: `Your 2FA counts from ${from}`,
-          reason: `Your account became an administrator less than a day ago, so until then your 2FA cannot confirm ${WHAT_2FA_CONFIRMS}. Root can check your 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}.`,
-        },
-      }];
-    }
-    const changed = [seen.totp?.since ?? 0, ...Object.values(seen.keys)].filter(recent);
-    if (!changed.length) return [];
-    const at = Math.max(...changed);
-    const from = time(at + NEW_FACTOR_MS);
-    const keysOn = existsSync(paths.factors.securityKeys);
-    const older = (seen.totp !== null && !recent(seen.totp.since)) || (keysOn && Object.values(seen.keys).some((since) => !recent(since)));
-    return [{
-      account: user,
-      title: `2FA changed for ${user}`,
-      reason: `The new 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If ${user} added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove the account or its 2FA.`,
-      ...users,
-      own: {
-        title: `Your new 2FA counts from ${from}`,
-        reason: `Until then it cannot confirm ${WHAT_2FA_CONFIRMS}${older ? "; your older 2FA still can" : ""}. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}. If you did not, remove it in Account → Security.`,
-        ...security,
-      },
-    }];
-  });
+  return Object.entries(ledger).filter(([, seen]) => recent(seen.since)).map(([user, seen]): StepUpNotice => ({
+    account: user,
+    title: `New admin ${user}`,
+    reason: `Its 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${time(seen.since + NEW_FACTOR_MS)}. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove it.`,
+    href: "/admin/users",
+    label: "Open Users",
+  }));
 }
 
 /** Setup's notice to an administrator with no 2FA that counts: none at all, or only passkeys while Security Keys is off. */

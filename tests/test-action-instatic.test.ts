@@ -197,8 +197,8 @@ describe("version awareness", () => {
 
   test("an out-of-date instance is badged, counted and offered Update", () => {
     const html = dashboardView([instance("0.0.17")], live("0.0.18"));
-    expect(html).toInclude("0.0.18 available");
-    expect(html).toInclude("1 update available (latest 0.0.18)");
+    expect(html).toInclude('update available: </span><span class="badge tone-warn">0.0.18</span>');
+    expect(html).toInclude("1 update available");
     expect(html).toInclude("askUpdate(");
   });
 
@@ -208,12 +208,22 @@ describe("version awareness", () => {
     expect(html).not.toInclude("askUpdate(");
   });
 
+  test("a site off the mail network says on its row what gives it mail", () => {
+    const site = { ...instance("0.0.17"), mail: false };
+    expect(dashboardView([site], live("0.0.18"))).toInclude("Can't send mail until updated or recreated");
+    expect(dashboardView([site], live("0.0.17"))).toInclude("Can't send mail until recreated");
+    expect(dashboardView([{ ...site, mail: true }], live("0.0.18"))).not.toInclude("Can't send mail");
+    expect(dashboardView([{ ...site, panelSite: false }], live("0.0.18"))).not.toInclude("Can't send mail");
+    // Without an answer from Docker nothing is known about its mail.
+    expect(dashboardView([{ ...site, state: "absent" }], live("0.0.18"))).not.toInclude("Can't send mail");
+  });
+
   // The offline list is one hardcoded version. Badging against it would invent
   // updates that do not exist, and claim an instance is behind a version that
   // may long since have been superseded.
   test("the offline fallback never claims an update", () => {
     const html = dashboardView([instance("0.0.17")], { tags: ["0.0.18"], source: "fallback", latest: null });
-    expect(html).not.toInclude("0.0.18 available");
+    expect(html).not.toInclude("update available: ");
     expect(html).toInclude("Can't reach ghcr.io");
     expect(html).toInclude('<button class="btn" disabled title="Can\'t reach ghcr.io">Update</button>');
     expect(html).not.toInclude("(latest)");
@@ -245,6 +255,28 @@ describe("version awareness", () => {
     ]);
     const html = dashboardView([instance("0.0.18")], live("0.0.18"), [job("new.example.com", "running")]);
     expect(html.indexOf("new.example.com")).toBeLessThan(html.indexOf("demo.example.com"));
+    // Only the site that is up says Running.
+    expect(html).toInclude(">Creating<");
+    expect(html.match(/>Running</g)?.length).toBe(1);
+    expect(dashboardView([], live("0.0.18"), [job("broken.example.com", "failed")])).toInclude(">Creation failed<");
+  });
+
+  test("puts the step or reason and its log on the badge's line, in short words", () => {
+    const job = (domain: string, over: Partial<InstaticJobView>): InstaticJobView => ({
+      id: `job-${domain}`, domain, port: 39_010, tag: "0.0.19", tls: true, state: "running",
+      step: "", createdAt: "2026-07-24T10:00:00Z", ...over,
+    });
+    const html = dashboardView([instance("0.0.18")], live("0.0.18"), [
+      job("new.example.com", { step: "pulling ghcr.io/corebunch/instatic:0.0.19" }),
+      job("next.example.com", { step: "starting instatic-next.example.com on 127.0.0.1:39011" }),
+      job("broken.example.com", { state: "failed", error: "health check failed for broken.example.com" }),
+      job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
+      job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
+    ]);
+    expect(html).toMatch(/>Creating<\/span> <a class="state-log" href="[^"]+job-new\.example\.com" title="Open the log">downloading 0\.0\.19<\/a>/);
+    expect(html).toInclude(">starting the site<");
+    expect(html).toMatch(/>Creation failed<\/span> <a class="state-log" [^>]+>health check failed<\/a>/);
+    expect(html).toMatch(/<a class="state-log tone-bad" [^>]+jobs\/s" [^>]+>Snapshot failed<\/a> <a [^>]+jobs\/u" [^>]+>Update to 0\.0\.19 failed</);
   });
 });
 
@@ -291,6 +323,18 @@ test("archiving an instance is not a rolling window", () => {
     for (let i = 1; i <= 7; i++) writeFileSync(`${rolling}/pre-update-0.0.${i}-2020010${i}.tar.gz`, "x");
     pruneSnapshots(rolling);
     expect(readdirSync(rolling)).toHaveLength(5);
+    // An update keeps its snapshot as a directory, which counts like any other.
+    const newest = `${rolling}/pre-update-0.0.8-20200108`;
+    mkdirSync(`${newest}/uploads`, { recursive: true });
+    for (let i = 1; i <= 3; i++) {
+      const old = `${rolling}/pre-migration-0.0.${i}-2019010${i}`;
+      mkdirSync(`${old}/uploads`, { recursive: true });
+      utimesSync(old, new Date(0), new Date(0));
+    }
+    pruneSnapshots(rolling);
+    expect(readdirSync(rolling)).toHaveLength(5);
+    expect(readdirSync(rolling)).toContain("pre-update-0.0.8-20200108");
+    expect(readdirSync(rolling).filter((name) => name.startsWith("pre-migration"))).toEqual([]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

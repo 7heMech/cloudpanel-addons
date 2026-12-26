@@ -5,29 +5,30 @@
 
 import { errorMessage } from "../../../lib/errors";
 import {
-  actionReply, authContext, decodedDomain, guardMutation, jsonResponse, readBody, readMutation, validateDomain,
+  actionReply, authContext, decodedDomain, guardMutation, jsonResponse, readBody, readMutation, UNCOMPRESSED, validateDomain,
   type RequestAuth,
 } from "../../../lib/app-http";
 import { jobApiRoute } from "../../../lib/job-stream";
-import { createSitePages } from "../../../lib/site-pages";
+import { createSitePages, type SitePage } from "../../../lib/site-pages";
 import { fleetView, fragment, layout, siteView } from "./views";
 import { gitService, type GitSettings } from "./service";
 
-async function sitePage(
-  domain: string,
-  canWrite: boolean,
-): Promise<{ title: string; content: string; context: Awaited<ReturnType<typeof gitService.site>>["context"] }> {
+/** The page shows the webhook URL beside commit messages and deployment output, which whoever can push chooses. */
+async function sitePage(domain: string, canWrite: boolean): Promise<SitePage> {
   const page = await gitService.site(domain);
   const record = page.site.lastJob ? await gitService.getJob(page.site.lastJob.id) : null;
   const log = record?.ok && record.data ? record.data.log : "";
-  return { title: `Git: ${domain}`, content: siteView(page.site, log, { canWrite }), context: page.context };
+  return {
+    title: `Git: ${domain}`, content: siteView(page.site, log, { canWrite }), context: page.context,
+    ...(canWrite && page.site.config?.webhook ? { headers: UNCOMPRESSED } : {}),
+  };
 }
 
 /** The change has landed even when its view cannot be drawn; the page then asks for the view again. */
 async function change(domain: string, result: { ok: boolean }, canWrite: boolean): Promise<Response> {
   if (!result.ok) return jsonResponse(result, 400);
-  const html = await sitePage(domain, canWrite).then((page) => page.content, () => undefined);
-  return jsonResponse(html === undefined ? result : { ...result, html });
+  const page = await sitePage(domain, canWrite).catch(() => null);
+  return jsonResponse(page ? { ...result, html: page.content } : result, { headers: UNCOMPRESSED });
 }
 
 function settingsFrom(body: Record<string, unknown>): GitSettings | string {
@@ -85,8 +86,9 @@ export async function handle(
     const domain = selected === null ? null : validateDomain(selected);
     if (selected !== null && !domain) return jsonResponse({ ok: false, error: "that is not a valid hostname" }, 400);
     try {
-      const html = domain ? (await sitePage(domain, canWrite)).content : fleetView(await gitService.listSites());
-      return jsonResponse({ ok: true, html });
+      if (!domain) return jsonResponse({ ok: true, html: fleetView(await gitService.listSites()) });
+      const page = await sitePage(domain, canWrite);
+      return jsonResponse({ ok: true, html: page.content }, { headers: page.headers });
     } catch (error) {
       const message = errorMessage(error);
       return jsonResponse({ ok: false, error: message }, /not one of yours|access denied/i.test(message) ? 403 : 500);
@@ -98,6 +100,17 @@ export async function handle(
   if (method === "GET" && path === "/api/sites") {
     try {
       return jsonResponse({ ok: true, domains: await gitService.configuredDomains() });
+    } catch (error) {
+      return jsonResponse({ ok: false, error: errorMessage(error) }, 500);
+    }
+  }
+
+  // What the fleet view asks while deployments run.
+  if (method === "GET" && path === "/api/jobs") {
+    if (!admin) return jsonResponse({ ok: false, error: "administrator role required" }, 403);
+    try {
+      const jobs = await gitService.listJobs();
+      return jsonResponse({ ok: true, jobs: jobs.map(({ id, domain, state, step, error }) => ({ id, domain, state, step, error })) });
     } catch (error) {
       return jsonResponse({ ok: false, error: errorMessage(error) }, 500);
     }

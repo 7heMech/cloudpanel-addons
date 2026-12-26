@@ -18,21 +18,20 @@
  * clpctl behaves exactly as before.
  *
  * The mitigation is pinned: it installs only over a wrapper whose bytes it was
- * built against and a CloudPanel version it knows. Anything else is left in
- * place and surfaced, so a wrapper CloudPanel has changed is never replaced
+ * built against. Anything else is left in place and surfaced, so a wrapper CloudPanel has changed is never replaced
  * with one that might break clpctl. The saved original restores it byte for byte.
  */
 import { addonStateDir, ROOT_UID } from "../../lib/paths";
 import { sha256 } from "../../lib/baseline";
 import { readFileSync, rmSync } from "node:fs";
 import { errorMessage } from "../../lib/errors";
-import { runCommand, type CommandResult } from "../../lib/command";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { regularText, trustedText } from "../../lib/trusted-file";
+import { present, regularText, trustedText } from "../../lib/trusted-file";
 import WRAPPER_SCRIPT from "./clpctl-wrapper.sh" with { type: "text" };
-import { CLPCTL_GUARD_GATEWAY_TIMEOUT_MS, COMMAND_MS } from "./limits";
+import { CLPCTL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
-import { badge, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow, unknown, type Status } from "./app/rows";
+import { commandHtml } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
 const DEFAULT_CLPCTL_GUARD_PATHS = {
@@ -43,32 +42,25 @@ const DEFAULT_CLPCTL_GUARD_PATHS = {
 };
 
 /**
- * SHA-256 of each CloudPanel wrapper this mitigation was built against, with
- * the CloudPanel package version it shipped with. The wrapper bytes are what
- * govern clpctl's contract, so they decide whether a replacement is safe; the
- * versions are recorded so a newer CloudPanel is caught even when its wrapper
- * is unchanged. Extend both after confirming a new release on a staging box.
+ * SHA-256 of each CloudPanel wrapper this mitigation was built against. Its
+ * bytes decide, not CloudPanel's version: ours hands site users' commands on to
+ * it and lets through less than it does, so a newer clpctl behind the same
+ * wrapper is no reason to leave the way to root open.
  */
 export const KNOWN_ORIGINAL_SHA256 = new Set([
-  // cloudpanel 2.5.4-3 (CloudPanel CLI 6.0.8), /usr/bin/clpctlWrapper, 750 bytes.
+  // CloudPanel 2.5.4 on every distro (CloudPanel CLI 6.0.8), 750 bytes.
   "ade4459016c372d2ec40d4fa78af62ce661a0b6e1847320663b92fdffcf90551",
 ]);
 
-/** CloudPanel package versions (dpkg, without the distro suffix) this was built against. */
-const KNOWN_VERSIONS = new Set(["2.5.4-3"]);
-
 export interface ClpctlGuardOptions {
   paths?: Partial<typeof DEFAULT_CLPCTL_GUARD_PATHS>;
-  run?: (command: string, args: string[]) => CommandResult;
-  /** The CloudPanel package version, injected in tests; detected from dpkg otherwise. */
-  version?: string | null;
   /** Extra hardened-wrapper hashes to treat as ours, for tests; unused in production. */
   shippedSha256?: Iterable<string>;
 }
 
 type WrapperKind =
   | "ours" // our hardened wrapper, over a saved known original
-  | "known-original" // CloudPanel's own wrapper, a version we know
+  | "known-original" // CloudPanel's own wrapper, one we know
   | "unknown" // some other wrapper: do not touch it
   | "missing"; // no wrapper file at all
 
@@ -79,16 +71,14 @@ export interface ClpctlGuardStatus {
   /** It is safe to install over what is there now. */
   applicable: boolean;
   wrapper: WrapperKind;
-  /** The detected CloudPanel package version, or null when dpkg does not know it. */
-  version: string | null;
   /** Why it is not active or not applicable, for the page and repair. */
   reason?: string;
+  /** Our wrapper is not there, but the original it saved still is. */
+  leftover?: true;
 }
 
 interface Context {
   paths: typeof DEFAULT_CLPCTL_GUARD_PATHS;
-  run: (command: string, args: string[]) => CommandResult;
-  version: string | null;
   /** Every hardened-wrapper hash this build counts as ours. */
   ours: Set<string>;
 }
@@ -96,19 +86,8 @@ interface Context {
 function contextOf(options: ClpctlGuardOptions): Context {
   return {
     paths: { ...DEFAULT_CLPCTL_GUARD_PATHS, ...options.paths },
-    run: options.run ?? ((command, args) => runCommand(command, args, COMMAND_MS)),
-    version: options.version !== undefined ? options.version : detectVersion(options),
     ours: new Set([...SHIPPED_WRAPPER_SHA256, ...(options.shippedSha256 ?? [])]),
   };
-}
-
-function detectVersion(options: ClpctlGuardOptions): string | null {
-  const run = options.run ?? ((command: string, args: string[]) => runCommand(command, args, COMMAND_MS));
-  const result = run("dpkg-query", ["-W", "-f=${Version}", "cloudpanel"]);
-  if (!result.ok) return null;
-  // Drop the distribution suffix, e.g. "2.5.4-3+clp-bookworm" -> "2.5.4-3".
-  const version = result.stdout.trim().split("+")[0];
-  return version || null;
 }
 
 const OUR_SHA256 = sha256(WRAPPER_SCRIPT);
@@ -148,17 +127,14 @@ function classify(ctx: Context): WrapperKind {
   return "unknown";
 }
 
-function versionKnown(ctx: Context): boolean {
-  return ctx.version !== null && KNOWN_VERSIONS.has(ctx.version);
-}
-
 export function clpctlGuardStatus(enabled: boolean, options: ClpctlGuardOptions = {}): ClpctlGuardStatus {
   const ctx = contextOf(options);
   const wrapper = classify(ctx);
   const active = wrapper === "ours" && savedOriginalGood(ctx);
-  const applicable = wrapper === "ours" || (wrapper === "known-original" && versionKnown(ctx));
-  const status: ClpctlGuardStatus = { enabled, active, applicable, wrapper, version: ctx.version };
+  const applicable = wrapper === "ours" || wrapper === "known-original";
+  const status: ClpctlGuardStatus = { enabled, active, applicable, wrapper };
   if (!active) status.reason = pausedReason(ctx, wrapper);
+  if (wrapper !== "ours" && present(ctx.paths.backup)) status.leftover = true;
   return status;
 }
 
@@ -168,10 +144,7 @@ function pausedReason(ctx: Context, wrapper: WrapperKind): string {
   if (wrapper === "unknown") {
     return `${ctx.paths.wrapper} is not a CloudPanel wrapper this version was built against, so it is left in place`;
   }
-  if (versionKnown(ctx)) return "CloudPanel's original wrapper is in place";
-  return ctx.version === null
-    ? "CloudPanel's version could not be read, so the wrapper is left in place"
-    : `CloudPanel ${ctx.version} is newer than this mitigation was built against, so the wrapper is left in place`;
+  return "CloudPanel's original wrapper is in place";
 }
 
 interface ClpctlGuardResult {
@@ -182,9 +155,8 @@ interface ClpctlGuardResult {
 }
 
 /**
- * Anything but our own wrapper or a known original on a known CloudPanel
- * version is left untouched and reported, never thrown, so repair can call it
- * every cycle.
+ * Anything but our own wrapper or a known original is left untouched and
+ * reported, never thrown, so repair can call it every cycle.
  */
 export function applyClpctlGuard(options: ClpctlGuardOptions = {}): ClpctlGuardResult {
   const ctx = contextOf(options);
@@ -202,7 +174,7 @@ export function applyClpctlGuard(options: ClpctlGuardOptions = {}): ClpctlGuardR
     return { changed: false, active: true };
   }
 
-  if (wrapper !== "known-original" || !versionKnown(ctx)) {
+  if (wrapper !== "known-original") {
     return { changed: false, active: false, reason: pausedReason(ctx, wrapper) };
   }
 
@@ -245,17 +217,21 @@ export { OUR_SHA256 };
 
 type ClpctlGuardState = ClpctlGuardStatus | { error: string };
 
-function clpctlGuardLine(state: ClpctlGuardState): string {
-  if ("error" in state) return `${badge("Unknown", "warn")} <span>${esc(state.error)}</span>`;
-  const where = state.version ? ` (CloudPanel ${esc(state.version)})` : "";
-  if (state.active) return `${badge("On", "ok")} <span>The hardened clpctl wrapper is active${where}.</span>`;
-  if (state.enabled && state.wrapper === "ours") {
-    return `${badge("Action needed", "bad")} <span>${esc(state.reason ?? "the saved original is missing")}, so clpctl cannot run. Restore CloudPanel's original wrapper, then run clp-addons repair.</span>`;
+function clpctlGuardLine(state: ClpctlGuardState): Status {
+  if ("error" in state) return unknown(state.error);
+  if (state.active) return mismatchLine(state.enabled, true);
+  const why = state.reason ?? "";
+  if (state.wrapper === "ours") {
+    return { text: `${badge("Action needed", "bad")} <span>clpctl may not run. Restore CloudPanel's original wrapper${state.enabled ? `, then run ${commandHtml("clp-addons repair")} as root` : ""}.</span>`, why };
   }
   if (state.enabled) {
-    return `${badge("Paused", "warn")} <span>${esc(state.reason ?? "the wrapper was left in place")}. CloudPanel's own wrapper is untouched.</span>`;
+    if (state.wrapper === "known-original") return mismatchLine(true, false);
+    return { text: `${badge("Paused", "warn")} <span>${state.wrapper === "missing" ? "CloudPanel's clpctl wrapper is missing."
+      : "clp-addons does not know this version of clpctl, so it is left alone. A newer clp-addons may support it."}</span>`, why };
   }
-  return `${badge("Off", "plain")} <span>Hardened clpctl restrictions are off${where}.</span>`;
+  if (state.leftover && state.wrapper !== "unknown") return mismatchLine(false, false, true);
+  if (state.leftover) return { text: `${badge("Not removed", "warn")} <span>clpctl was changed since this was on, so it is left alone.</span>`, why };
+  return state.applicable ? "" : { text: "Switching this on has no effect with the clpctl on this server.", why };
 }
 
 type Options = { clpctlGuard?: ClpctlGuardOptions };
@@ -270,9 +246,9 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
     timeout: CLPCTL_GUARD_GATEWAY_TIMEOUT_MS,
     set({ options, settings, save }, on) {
       if (on) {
-        // On whether or not the wrapper can be swapped now: a CloudPanel version
-        // this release does not know leaves it paused, and repair applies it once
-        // a newer clp-addons knows the version. The page shows which.
+        // On whether or not the wrapper can be swapped now: one this release does
+        // not know leaves it paused, and repair applies it once a newer clp-addons
+        // knows it. The page shows which.
         save({ blockClpctlInjection: true });
         applyClpctlGuard(options.clpctlGuard);
       } else {
@@ -290,8 +266,8 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
   },
   repair: {
     // Re-applies the hardened wrapper after a CloudPanel update reinstalls the
-    // original. A version this release does not know leaves the wrapper in
-    // place, reported, not as a failure.
+    // original. One this release does not know is left in place, reported, not as
+    // a failure.
     wrapper: {
       label: "clpctl wrapper guard",
       locked: true,
@@ -320,10 +296,7 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
   row: ({ clpctlGuard }, locked) => switchRow("set-clpctl-guard", {
     key: "blockClpctlInjection",
     title: "Restrict clpctl for site users",
-    description: [
-      "Restricts clpctl calls from site users to prevent privilege escalation and cross-site access.",
-      "Site users can still export databases, reset home permissions and purge Varnish, but must import databases with their own database user.",
-    ],
+    description: "Stops site users from reaching other sites or root through clpctl. They can no longer import databases with it and need their own database user for that.",
     checked: "error" in clpctlGuard ? true : clpctlGuard.enabled,
     extra: statusLine(clpctlGuardLine(clpctlGuard)),
   }, locked),

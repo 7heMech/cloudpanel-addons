@@ -7,7 +7,10 @@ dns:check                          admin
 dns:choose-zone                    admin
 dns:confirm                        admin
 dns:delete-profile                 admin
+dns:dismiss-takeover               admin
 dns:forget-records                 admin
+dns:keep-published                 admin
+dns:leave-unmanaged                admin
 dns:list                           admin
 dns:panel-host-helper              admin
 dns:provision                      panel-user
@@ -28,16 +31,19 @@ dns:site-status                    panel-user
 dns:site-sync                      delegated-write
 dns:site-txt-add                   delegated-write
 dns:site-txt-delete                delegated-write
+dns:undo-takeover                  admin
 dns:zone-account                   admin
 firewall:edge-check                admin
 firewall:edge-confirm              admin step-up lower
 firewall:edge-review-zone          admin
 firewall:edge-save                 admin step-up lower
 firewall:edge-zone-choice          admin
+firewall:hetzner                   admin
 firewall:hetzner-connect           admin
 firewall:hetzner-disconnect        admin
 firewall:hetzner-switch            admin step-up enabled-no
 firewall:list                      admin
+firewall:netcup                    admin
 firewall:netcup-connect            admin
 firewall:netcup-disconnect         admin
 firewall:netcup-poll               admin
@@ -166,8 +172,10 @@ stager:clone                       delegated-write
 stager:describe                    delegated-read
 stager:job                         delegated-read
 stager:jobs                        delegated-read
+stager:mail                        admin
 stager:promote                     delegated-write
 stager:prune                       admin
+stager:set-mail                    admin
 stager:sites                       delegated-read
 stager:watch-job                   delegated-read stream
 system-tweaks:install-fail2ban     admin
@@ -205,7 +213,6 @@ wp-tools:new-site-settings         admin
 wp-tools:new-site-status           site-manager
 wp-tools:plugin-discard            admin
 wp-tools:plugin-upload             admin
-wp-tools:remove                    admin
 wp-tools:save-my-new-site-defaults own-account
 wp-tools:sign-in                   panel-user
 wp-tools:site-kind                 panel-user

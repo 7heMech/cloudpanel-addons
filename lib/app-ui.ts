@@ -3,10 +3,10 @@ import { compareNatural } from "./compare";
 import { panelLogos, type PanelLogos } from "./panel-logos";
 import { shadowStyle, type EmbedFragment } from "./shadow-embed";
 import { SITE_CONTEXT_STYLE, siteInfoHtml, siteTabs, type SiteContext } from "./site-context";
-import { UPDATE_STYLE, type UpdateNotice, updateNoticeHtml } from "./update-ui";
+import { UPDATE_PATH, UPDATE_STYLE, type UpdateNotice, updateNoticeHtml } from "./update-ui";
 import { mountPath } from "./mount";
 import { rootShellLink, rootShellScript } from "./root-shell";
-import { requestUser } from "./request-user";
+import { accessInUse, requestUser } from "./request-user";
 
 /**
  * Gravatar's own default, the image the panel itself shows for an account with
@@ -46,11 +46,11 @@ export function sinceText(iso: string): string {
 }
 
 export function jobStateClass(state: string): string {
-  return ["queued", "running", "done", "failed"].includes(state) ? `state-${state}` : "state-failed";
+  return ["queued", "running", "done", "failed", "partial"].includes(state) ? `state-${state}` : "state-failed";
 }
 
 export function jobStateLabel(state: string): string {
-  return ({ queued: "Queued", running: "Running", done: "Done", failed: "Failed" } as Record<string, string>)[state] ?? state;
+  return ({ queued: "Queued", running: "Running", done: "Done", failed: "Failed", partial: "Partly done" } as Record<string, string>)[state] ?? state;
 }
 
 export function plural(count: number, word: string, many = `${word}s`): string {
@@ -64,6 +64,14 @@ export function checkedAgo(iso: string | null, now: number): string {
   if (minutes < 60) return `Checked ${plural(minutes, "minute")} ago`;
   const hours = Math.round(minutes / 60);
   return hours < 48 ? `Checked ${plural(hours, "hour")} ago` : `Checked ${new Date(iso).toISOString().slice(0, 10)}`;
+}
+
+/** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
+export function titleTipHtml(id: string, title: string, tip = ""): string {
+  if (!tip) return title;
+  // Kept on the title's last word, so it never starts a line of its own.
+  const cut = title.lastIndexOf(" ") + 1;
+  return `${title.slice(0, cut)}<span class="tip">${title.slice(cut)}<button type="button" aria-label="About ${title}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span></span>`;
 }
 
 export function formFieldHtml(id: string, label: string, control: string, hint = "", full = false): string {
@@ -109,7 +117,7 @@ export function changeLogCardHtml(
 
 export function whenText(iso: string): string {
   const at = Date.parse(iso);
-  return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "—";
+  return Number.isFinite(at) ? `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
 }
 
 /** Below this many sites the whole table fits on a screen, so it needs no search. */
@@ -182,6 +190,25 @@ export function phoneMoreHtml(id: string, label: string): string {
 
 import FLEET_ROW_SELECTION_JS from "./assets/fleet-row-selection.client.js" with { type: "text" };
 export { FLEET_ROW_SELECTION_JS };
+import ROW_PICKING_JS from "./assets/row-picking.client.js" with { type: "text" };
+/** Goes on the page beside `FLEET_ROW_SELECTION_JS`, with `row-picking.css` in place of `fleet-row-selection.css`. */
+export { ROW_PICKING_JS };
+
+/** The head of a table whose rows are picked with a click. What acts on them takes the place of `idle` while any are. */
+export function pickHeadHtml(options: { title: string; count: number; idle?: string; actions: string }): string {
+  return `<div class="pick-head" data-picking><h2>${esc(options.title)} <span class="hint">${options.count}</span></h2>
+      <span class="visually-hidden" role="status"></span>
+      <div class="pick-idle">${options.idle ?? ""}</div>
+      <div class="pick-basket" hidden><span class="pick-count" aria-hidden="true"></span>
+        <button class="btn pick-quiet" type="button" data-pick-all onclick="selectAllSites(true)">Select all</button>
+        <button class="btn pick-quiet" type="button" onclick="clearPicked()">Clear</button>
+        <span class="pick-actions">${options.actions}</span></div></div>`;
+}
+
+/** The checkbox behind a picked row, in its first cell. The row takes `onclick="toggleSiteSelection(event, this)"`. */
+export function pickBoxHtml(domain: string): string {
+  return `<input class="site-checkbox visually-hidden" type="checkbox" autocomplete="off" onchange="paintFleetSelection()" aria-label="Select ${esc(domain)}">`;
+}
 
 // Measured against CloudPanel 2.5.1's public demo: dashboard, sites, settings,
 // certificates, logs and new-site forms. Keep these rules independent of the
@@ -210,8 +237,7 @@ export { JOB_WATCH_JS };
 import JOB_PROGRESS_JS from "./assets/job-progress.client.js" with { type: "text" };
 export { JOB_PROGRESS_JS };
 
-import SETUP_STYLE from "./assets/setup.css" with { type: "text" };
-import SETUP_JS from "./assets/setup.client.js" with { type: "text" };
+import ADDONS_BADGE_STYLE from "./assets/addons-badge.css" with { type: "text" };
 import SETUP_GUIDE_LOADER from "./assets/setup-guide-loader.client.js" with { type: "text" };
 import SETUP_GUIDE_STYLE from "./assets/setup-guide.css" with { type: "text" };
 import SETUP_GUIDE_JS from "./assets/setup-guide.client.js" with { type: "text" };
@@ -249,18 +275,7 @@ const STEP_UP_HTML = `<dialog class="factor-dialog" id="clp-step-up" aria-labell
 </dialog>`;
 
 export const SETUP_PATH = "/addons/setup";
-
-/** Whether the header shows the Setup link, and with Action needed; only the Setup page knows it before the page loads. */
-export interface SetupNavState { show: boolean; attention: boolean }
-
-function setupLinkHtml(kind: "chip" | "nav", active: boolean, state?: SetupNavState, user?: string): string {
-  const userAttr = kind === "chip" && user ? ` data-user="${esc(user)}"` : "";
-  const attrs = `${active ? ' aria-current="page"' : ""}${userAttr}${(state ? state.show : active) ? "" : " hidden"}`;
-  const flags = `${active ? " is-active" : ""}${state?.attention ? " clp-setup-attention" : ""}`;
-  const cls = kind === "chip" ? `clp-addon-tool${flags}` : `clp-addon-primary-link clp-setup-nav${flags}`;
-  const id = kind === "chip" ? "clp-setup-chip" : "clp-setup-nav";
-  return `<a class="${cls}" id="${id}" href="${SETUP_PATH}"${attrs}>Setup<span class="clp-setup-dot" aria-hidden="true"></span><span class="clp-setup-badge" aria-hidden="true">!</span><span class="visually-hidden clp-setup-badge-text">: action needed</span></a>`;
-}
+const ACCESS_PATH = "/addons/access";
 
 export type BadgeTone = "ok" | "warn" | "bad" | "info" | "plain";
 
@@ -366,10 +381,11 @@ interface Chrome extends AddonChrome {
   updateNotice?: UpdateNotice | null;
   /** False for pages reached by a site manager. */
   admin?: boolean;
-  /** Highlights the Setup header link instead of Addons on /addons/setup. */
-  activeNav?: "addons" | "setup";
-  setupNav?: SetupNavState;
-  /** Signed-in administrator, so the client drops another one's cached Setup link; the request's own when left out. */
+  /** Which of our own pages this is, for the header's menu; an addon's belong to Addons. Setup deals with the release's pop-up itself and draws the badge from its own answer. */
+  tab?: "access" | "setup" | "updates";
+  /** What the manager knows of the badge without asking root, for a browser tab that knows nothing yet. */
+  badge?: { actions: number; steps: number; news: boolean; user: string } | null;
+  /** Signed-in administrator, so the client draws no other one's badge; the request's own when left out. */
   user?: string;
   site?: SiteContext & { activeSlug: string };
 }
@@ -405,14 +421,14 @@ const BASE_SHADOW_STYLE = shadowStyle(BASE_STYLE);
 /** The Setup guide's shadow root, fetched by its loader only when it has something to show. */
 export const SETUP_GUIDE = { css: `${BASE_SHADOW_STYLE}${shadowStyle(SETUP_GUIDE_STYLE)}`, script: SETUP_GUIDE_JS };
 const NON_ADMIN_LAYOUT_CSS = `${BASE_STYLE}${SITE_CONTEXT_STYLE}${UPDATE_STYLE}`;
-const ADMIN_LAYOUT_CSS = `${NON_ADMIN_LAYOUT_CSS}${SETUP_STYLE}${SECOND_FACTOR_STYLE}`;
+const ADMIN_LAYOUT_CSS = `${NON_ADMIN_LAYOUT_CSS}${ADDONS_BADGE_STYLE}${SECOND_FACTOR_STYLE}`;
 const TERMINAL_MOUNT = mountPath("terminal");
-const ADMIN_ROOT_SHELL_NAV = rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-primary-link clp-root-shell-nav" data-clp-root-shell hidden', "Root");
+const ADMIN_ROOT_SHELL_NAV = rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-primary-link clp-root-shell-nav" data-clp-root-shell hidden', '<span class="clp-root-shell-word">Root</span>');
 const ADMIN_HEADER_EXTRA_TOOLS = `<a class="clp-addon-tool" id="clp-admin-area" href="${PANEL_ADMIN_URL}" title="Admin Area">
         <svg viewBox="0 0 640 512" aria-hidden="true"><path fill="currentColor" d="M315.3 255.5c6.8-19 16.4-36.5 28.4-52.2-7.4 3-15.4 4.7-23.8 4.7-35.3 0-64-28.7-64-64s28.7-64 64-64 64 28.7 64 64c0 8.4-1.7 16.4-4.7 23.8 15.7-12 33.2-21.7 52.2-28.4C429 79.7 380.3 32 320 32c-61.9 0-112 50.1-112 112 0 60.3 47.7 109 107.3 111.5zM96 224c44.2 0 80-35.8 80-80s-35.8-80-80-80-80 35.8-80 80 35.8 80 80 80zm0-112c17.6 0 32 14.4 32 32s-14.4 32-32 32-32-14.4-32-32 14.4-32 32-32zm244.3 320H176v-44.8c0-36.4 29.2-66.2 65.4-67.2 20.6 8.6 41.9 13.6 63.4 15.2-.7-9.3-2-24 2.3-48.6-16.8-1.5-33.1-4.9-48-11.2-5.1-2.1-10.4-3.4-15.9-3.4-63.6 0-115.2 51.6-115.2 115.2V432c0 26.5 21.5 48 48 48h214c-19.4-12.9-36.2-29.2-49.7-48zM154.8 270.3c-13.4-9-29.5-14.3-46.8-14.3H84c-46.3 0-84 37.7-84 84 0 13.2 10.8 24 24 24s24-10.8 24-24c0-19.8 16.2-36 36-36h24c4.4 0 8.5 1.1 12.3 2.5 9.3-14 21.1-26.1 34.5-36.2zm455.7 71c2.6-14.1 2.6-28.5 0-42.6l25.8-14.9c3-1.7 4.3-5.2 3.3-8.5-6.7-21.6-18.2-41.2-33.2-57.4-2.3-2.5-6-3.1-9-1.4l-25.8 14.9c-10.9-9.3-23.4-16.5-36.9-21.3v-29.8c0-3.4-2.4-6.4-5.7-7.1-22.3-5-45-4.8-66.2 0-3.3.7-5.7 3.7-5.7 7.1v29.8c-13.5 4.8-26 12-36.9 21.3l-25.8-14.9c-2.9-1.7-6.7-1.1-9 1.4-15 16.2-26.5 35.8-33.2 57.4-1 3.3.4 6.8 3.3 8.5l25.8 14.9c-2.6 14.1-2.6 28.5 0 42.6l-25.8 14.9c-3 1.7-4.3 5.2-3.3 8.5 6.7 21.6 18.2 41.1 33.2 57.4 2.3 2.5 6 3.1 9 1.4l25.8-14.9c10.9 9.3 23.4 16.5 36.9 21.3v29.8c0 3.4 2.4 6.4 5.7 7.1 22.3 5 45 4.8 66.2 0 3.3-.7 5.7-3.7 5.7-7.1v-29.8c13.5-4.8 26-12 36.9-21.3l25.8 14.9c2.9 1.7 6.7 1.1 9-1.4 15-16.2 26.5-35.8 33.2-57.4 1-3.3-.4-6.8-3.3-8.5l-25.8-14.9zM496 368.5c-26.8 0-48.5-21.8-48.5-48.5s21.8-48.5 48.5-48.5 48.5 21.8 48.5 48.5-21.7 48.5-48.5 48.5z"></path></svg><span class="clp-addon-tool-label"> Admin Area</span>
       </a>
       ${rootShellLink(TERMINAL_MOUNT, 'class="clp-addon-tool" id="clp-root-shell" data-clp-root-shell hidden', '<span class="clp-addon-tool-label">Root terminal</span>')}`;
-const ADMIN_BASE_SCRIPT = `${BASE_CLIENT_JS}${rootShellScript(TERMINAL_MOUNT)}${SETUP_GUIDE_LOADER}${SETUP_JS}${SECOND_FACTOR_JS}${STEP_UP_SOURCE}`;
+const ADMIN_BASE_SCRIPT = `${BASE_CLIENT_JS}${rootShellScript(TERMINAL_MOUNT)}${SECOND_FACTOR_JS}${STEP_UP_SOURCE}`;
 
 /**
  * For mounting into CloudPanel's own site page, which already draws the
@@ -484,17 +500,42 @@ export function faviconHtml(logos: PanelLogos | null): string {
   return `<link rel="icon" type="${type}" href="${esc(logos.favicon)}">\n`;
 }
 
+const PAGE_NAMES = { access: "Access", setup: "Setup", updates: "Updates" } as const;
+
+/**
+ * The header's Addons link on our own pages: a menu of the four, named after
+ * the one that is open. Access is there while it has something to govern,
+ * hidden otherwise, so a page can show it once an addon was switched.
+ */
+function addonsMenuHtml({ base, tab }: Chrome, viewer: string | undefined): string {
+  const link = (key: Chrome["tab"], label: string, href: string, attributes = "") =>
+    `<a href="${href}"${attributes}${base === "/addons" && tab === key ? ' aria-current="page"' : ""}>${label}</a>`;
+  const access = tab === "access" || accessInUse.getStore()?.() === true;
+  const name = tab ? PAGE_NAMES[tab] : "Addons";
+  const label = tab ? `${name}, Addons menu` : "Addons menu";
+  return `<div class="addons-menu">
+        <button class="clp-addon-primary-link clp-addon-nav is-active" id="clp-addons-button" type="button" aria-expanded="false" aria-controls="clp-addons-menu" aria-label="${label}" data-name="${label}"${viewer ? ` data-user="${esc(viewer)}"` : ""}>${name}</button>
+        <div class="clp-addon-menu" id="clp-addons-menu" hidden>${
+    link(undefined, "Addons", "/addons/")}${
+    link("access", PAGE_NAMES.access, ACCESS_PATH, ` id="clp-access-tab"${access ? "" : " hidden"}`)}${
+    link("setup", PAGE_NAMES.setup, SETUP_PATH, ' id="clp-setup-tab"')}${
+    link("updates", PAGE_NAMES.updates, UPDATE_PATH)}</div>
+      </div>`;
+}
+
 export function renderLayout(title: string, content: string, chrome: Chrome): string {
   const isAdmin = chrome.admin !== false;
-  const isSetupRoute = chrome.activeNav === "setup";
-  const isAddonsRoute = !isSetupRoute && (chrome.base === "/addons" || chrome.base.startsWith("/addons/"));
+  const viewer = chrome.user ?? requestUser.getStore();
+  const isAddonsRoute = chrome.base === "/addons" || chrome.base.startsWith("/addons/");
   const hasSite = Boolean(chrome.site);
   // A site-scoped page belongs to the site, so it highlights Sites; it is not
   // somewhere else in the panel just because an addon renders it.
   const addonsActive = isAddonsRoute && !hasSite;
   const primaryNav = `      <a class="clp-addon-primary-link" href="/dashboard">Dashboard</a>
       <a class="clp-addon-primary-link${hasSite ? " is-active" : ""}" href="/"${hasSite ? ' aria-current="page"' : ""}>Sites</a>${isAdmin
-        ? `\n      <a class="clp-addon-primary-link${addonsActive ? " is-active" : ""}" href="/addons/"${addonsActive ? ' aria-current="page"' : ""} title="All addons">Addons</a>`
+        ? `\n      ${addonsActive ? addonsMenuHtml(chrome, viewer)
+          : `<a class="clp-addon-primary-link clp-addon-nav" href="/addons/"${viewer ? ` data-user="${esc(viewer)}"` : ""} title="Addons">Addons</a>`}
+      <script>${SETUP_GUIDE_LOADER}${chrome.badge ? `clpGuide.badge(${JSON.stringify(chrome.badge).replaceAll("<", "\\u003c")});` : ""}${chrome.tab === "setup" ? "" : "clpGuide.start();"}</script>`
         : ""}`;
   const siteHeader = chrome.site
     ? `      ${siteInfoHtml(chrome.site)}
@@ -522,21 +563,20 @@ ${logosHtml(logos)}
     </a>
     <nav class="clp-addon-primary-nav" aria-label="CloudPanel navigation">
 ${primaryNav}
-      ${isAdmin ? setupLinkHtml("nav", isSetupRoute, chrome.setupNav) + ADMIN_ROOT_SHELL_NAV : ""}
+      ${isAdmin ? ADMIN_ROOT_SHELL_NAV : ""}
     </nav>
     ${chrome.updateNotice ? updateNoticeHtml(chrome.updateNotice.latest, undefined, chrome.updateNotice.urgent === true) : ""}
     <div class="clp-addon-header-tools">
-      ${isAdmin ? setupLinkHtml("chip", isSetupRoute, chrome.setupNav, chrome.user ?? requestUser.getStore()) : ""}
       <button class="clp-addon-tool" id="theme-switch" type="button" onclick="toggleTheme()" aria-label="Switch to dark mode" aria-pressed="false">
         ${THEME_SWITCH_ICONS}
       </button>
       ${isAdmin ? ADMIN_HEADER_EXTRA_TOOLS : ""}
       <div class="clp-addon-account">
-        <button class="clp-addon-tool" id="clp-account-button" type="button" onclick="toggleAccountMenu()"
+        <button class="clp-addon-tool" id="clp-account-button" type="button"
           aria-haspopup="true" aria-expanded="false" aria-label="Account">
           <img class="clp-addon-avatar" src="${DEFAULT_AVATAR}" alt="" width="35" height="35">
         </button>
-        <div class="clp-addon-account-menu" id="clp-account-menu" hidden>
+        <div class="clp-addon-menu" id="clp-account-menu" hidden>
           <a href="${PANEL_SETTINGS_URL}">Settings</a>
           <a href="${PANEL_LOGOUT_URL}">Logout</a>
         </div>

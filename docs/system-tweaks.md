@@ -84,7 +84,8 @@ The page makes one change at a time: while one runs, its row shows **Working**
 and the other settings are disabled until it finishes.
 
 **Last run** shows the last result from
-`/var/log/unattended-upgrades/unattended-upgrades.log`. Expand **Failure details**
+`/var/log/unattended-upgrades/unattended-upgrades.log`, with the packages under
+**What was installed**. Expand **Failure details**
 for the complete error, including the package URL if recorded. HTTP 404 means
 the repository did not provide the requested package; it is not a successful
 update. **Reboot** appears when an update such as a kernel needs a restart. With
@@ -99,10 +100,10 @@ already had. If a later apt file sets another time, the page says so under the
 control. Changes affect future update runs and do not reschedule or cancel an
 already queued shutdown.
 
-If updates were already on before System Tweaks, the page says **Configured
-outside System Tweaks** and names your file. If that setup leaves out
-CloudPanel's PHP, the page suggests switching on **Install updates
-automatically**, which adds it. Switching off removes only
+If updates were already on before System Tweaks, the page says they are set up
+outside System Tweaks and names your file under **Set up in**. If that setup
+leaves out CloudPanel's PHP, switch on **Install updates automatically** to add
+it. Switching off removes only
 `/etc/apt/apt.conf.d/52clp-addons-unattended-upgrades` and System Tweaks'
 systemd timer overrides (`apt-daily.timer.d/52clp-addons.conf` and
 `apt-daily-upgrade.timer.d/52clp-addons.conf`), so your own setup and the
@@ -123,11 +124,11 @@ unattended-upgrade --dry-run -d
 ## Remote backup compression
 
 **Compress remote backups with Zstandard** is off by default. CloudPanel
-2.5.4-3 creates uncompressed `backup.tar` files for Remote Backups. Switching
+creates uncompressed `backup.tar` files for Remote Backups. Switching
 this on makes the next remote backup create and upload `backup.tar.zst`.
 It applies to scheduled backups and **Create Backup** in CloudPanel.
 
-Compression level defaults to **3**, with **1 worker thread**. Levels 1 to 19
+Compression level defaults to **3**, with **1 worker thread**. Levels 1 to 12
 and 1 to 8 workers are available. Higher levels trade CPU time and memory for
 potentially smaller archives; more workers use more CPU and memory. The space
 saved depends on the contents, and already compressed media and database dumps
@@ -136,8 +137,8 @@ remain CloudPanel's. Database dumps keep their `.sql.gz` format, and existing
 backups are untouched.
 
 The server needs the `zstd` package. If the page reports it missing, install it
-as root with `apt-get install zstd`. An unsupported CloudPanel version or edited
-backup implementation is reported on the page and is not replaced. Repair
+as root with `apt-get install zstd`. CloudPanel backup code that was edited, or
+changed by an update, is reported on the page and is not replaced. Repair
 re-applies the setting after a supported CloudPanel package restores its own
 code. If the package or compressor becomes unsupported while the recognized
 tweak is still installed, repair restores the stock command and reports the
@@ -163,9 +164,10 @@ already stored remotely.
 ## PHP upload-progress mitigation
 
 Every installation turns off `session.upload_progress.enabled` on each PHP-FPM,
-CloudPanel's own included, with `99-clp-addons-upload-progress.ini`. Open the
-summary under the switch to see each FPM's effective value and which file set
-it. Switching the mitigation
+CloudPanel's own included, with `99-clp-addons-upload-progress.ini`. Open
+**PHP versions** under the switch to see each FPM's effective value and which
+file set it. The page shows **Check** when a PHP setting or a pool turns it on
+again. Switching the mitigation
 off removes only that file. It comes back if System Tweaks is disabled.
 
 ## Panel PHP
@@ -210,8 +212,10 @@ permissions and refuses files writable outside root and the panel's group.
 
 **Use a unique panel certificate** is on by default. It replaces CloudPanel's
 default port 8443 certificate with one generated on this server for its hostname
-and IP addresses. Your browser warns about the new certificate once. Compare the
-SHA-256 fingerprint shown in the row with your browser, then accept it.
+and IP addresses. The server signs it itself, so your browser warns the first
+time. Compare the SHA-256 fingerprint under **Certificate details** with the one
+in the warning, then accept it. After that there is nothing to do until the
+certificate is replaced, in the last 30 days before it expires.
 
 Any certificate you installed yourself stays untouched. A CloudPanel custom
 domain, set under **Admin → Settings**, keeps its own Let's Encrypt certificate
@@ -270,7 +274,9 @@ off removes all validation checks under this switch.
 
 With this setting on, Varnish backends load from root-owned files under
 `/etc/nginx/clp-addons-varnish/<domain>.conf`, refreshed on each Nginx reload.
-Invalid Varnish settings are skipped until fixed.
+Invalid Varnish settings are skipped until fixed. A Varnish server must be an IP
+address or `localhost`: a site that names another host is served without Varnish
+until you enter its IP address, and the page lists it.
 
 Each site's Nginx logs move to `/var/log/clp-addons-nginx/<user>/`, with a link
 at `~/logs/nginx`, so CloudPanel's **Logs** tab, SSH access, and logrotate keep
@@ -372,14 +378,20 @@ fail2ban-client unban 203.0.113.7
 
 The setting never changes sshd. The page warns when sshd accepts passwords,
 including through keyboard-interactive login, or root can log in. To stop that,
-first check that your key logs in, then put the lines the page lists in
-`/etc/ssh/sshd_config.d/10-keys-only.conf` and run `systemctl reload ssh`:
+first check that your key logs in, then run the command the page shows. It adds
+the lines that apply to `/etc/ssh/sshd_config.d/10-keys-only.conf` and reloads
+sshd:
 
 ```
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin prohibit-password
 ```
+
+sshd keeps the first value it reads, so a line in an earlier file, or higher up
+in that one, still wins. Before you close the session, reload the page: the
+warning is gone once the new values win. If it stays, find the other line
+with `grep -rniE 'PasswordAuth|KbdInteractive|PermitRootLogin' /etc/ssh/sshd_config*`.
 
 ## clpctl restrictions
 
@@ -398,13 +410,12 @@ For site users:
 Panel operations and root commands such as `clpctl db:import`, `site:add`, and
 `db:add` are unaffected, including Stager and operator commands.
 
-This setting is version-pinned: it installs only over a CloudPanel version it
-was built against, saving the original wrapper first. If CloudPanel ships a
-version or wrapper it does not recognize, the page shows **Paused** and leaves
-CloudPanel's own wrapper in place so `clpctl` keeps working; update `clp-addons`
-to support the new version. Once active, it stays on across a CloudPanel version
-bump unless an update restores CloudPanel's wrapper, in which case `clp-addons
-repair` reapplies it for known versions or leaves the original in place. Turning
+It installs only over a CloudPanel wrapper it was built against, whatever the
+CloudPanel version, saving the original first. If CloudPanel ships a wrapper it
+does not recognize, the page shows **Paused** and leaves that wrapper in place so
+`clpctl` keeps working; update `clp-addons` to support the new one. When a
+CloudPanel update restores a wrapper it knows, `clp-addons repair` reapplies it.
+Turning
 this off restores CloudPanel's original wrapper. If the saved original is lost
 while the hardened wrapper is installed, the page reports it and `clpctl` stops
 until you restore CloudPanel's original wrapper and run `clp-addons repair`.
@@ -447,10 +458,11 @@ does the same while System Tweaks is off.
 ## MySQL access
 
 **MySQL on this server only** is off by default; **Lock settings** turns it on.
-Under **Hardening**, it shows where MySQL listens,
-whether the firewall rules loaded now let anyone reach it (**Firewalled**,
-**Open** or **Unknown**), any client connected from another address, and whether
-its `root` account still logs in with a default or empty password.
+Under **Hardening**, it says whether the firewall already keeps other machines
+out (nothing needs doing) or lets them reach MySQL (**Open**), and names any
+client connected from another address. **Where MySQL listens** has the addresses
+and ports. The page also warns when the `root` account still logs in with a
+default or empty password.
 
 Switch on **MySQL on this server only** to restrict MySQL or MariaDB to local
 connections. It writes `zz-clp-addons-loopback.cnf` into

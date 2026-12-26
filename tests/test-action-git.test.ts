@@ -165,6 +165,11 @@ test("the remote, branch, directory and command validators refuse what they shou
   expect(refused(() => validateRemote("http://github.com/owner/repo.git"))).toBeTruthy();
   expect(refused(() => validateRemote("https://user:token@github.com/owner/repo.git")))
     .toContain("deploy key");
+  expect(refused(() => validateRemote("ssh://git:token@github.com/owner/repo.git")))
+    .toContain("deploy key");
+  expect(refused(() => validateRemote("ssh://git%3Atoken@github.com/owner/repo.git")))
+    .toContain("deploy key");
+  expect(refused(() => validateRemote("ssh://@github.com/owner/repo.git"))).toBeTruthy();
   expect(refused(() => validateRemote("--upload-pack=touch /tmp/x"))).toBeTruthy();
   expect(refused(() => validateRemote("https://github.com/owner/../../etc"))).toBeTruthy();
 
@@ -202,6 +207,28 @@ test("configure stores one site's settings and status reads them back", async ()
     expect(listed.data.sites.map((site: { domain: string }) => site.domain)).toEqual([DOMAIN]);
     // What the panel's own site list asks, which is the names and nothing else.
     expect((await action(fx, ["domains"])).data).toEqual({ domains: [DOMAIN] });
+
+    // A password saved in an SSH URL before that was refused is never shown again, and the site still deploys.
+    const file = join(fx.root, "state", "sites", `${DOMAIN}.json`);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), remote: "ssh://git:token@github.com:22/owner/repo.git" }), { mode: 0o600 });
+    const cleaned = await action(fx, ["status", `--domain=${DOMAIN}`]);
+    expect(cleaned.data.site.config.remote).toBe("ssh://git@github.com:22/owner/repo.git");
+    expect(validateRemote(cleaned.data.site.config.remote)).toBe(cleaned.data.site.config.remote);
+    expect(JSON.stringify((await action(fx, ["sites"])).data)).not.toContain("token@");
+    // Nor in the log of a deployment from back then.
+    const logged = queueJob(fx, "20260918T110000Z-cccccc");
+    writeFileSync(join(logged, "log"), "deploying ssh://git:token@github.com/o/r.git (main)\nssh://git%3atoken@h/x ssh://:token@h/y ssh://git@h/z\n");
+    writeFileSync(join(logged, "state"), "done");
+    for (const verb of ["job", "watch-job"]) {
+      expect((await action(fx, [verb, "--job=20260918T110000Z-cccccc"])).data.log)
+        .toBe("deploying ssh://git@github.com/o/r.git (main)\nssh://git@h/x ssh://h/y ssh://git@h/z");
+    }
+
+    // Quick on a line made to be slow to read.
+    writeFileSync(join(logged, "log"), `ssh://${"%3a".repeat(80_000)}\n`);
+    const started = performance.now();
+    expect((await action(fx, ["job", "--job=20260918T110000Z-cccccc"])).ok).toBe(true);
+    expect(performance.now() - started).toBeLessThan(3000);
 
     const forgotten = await action(fx, ["forget", `--domain=${DOMAIN}`]);
     expect(forgotten.ok).toBe(true);
@@ -512,6 +539,19 @@ test("a failing post-deploy command fails the job with the files already deploye
     expect(field(dir, "state")).toBe("failed");
     expect(field(dir, "error")).toContain("post-deploy command failed");
     expect(existsSync(join(fx.siteDir, "index.php"))).toBe(true);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("a character split between two writes reaches the log whole", async () => {
+  const fx = fixture();
+  try {
+    await action(fx, ["configure", `--domain=${DOMAIN}`],
+      JSON.stringify({ remote: fx.bare, branch: "main", directory: "", postDeploy: "printf 'built \\342\\234'; sleep 0.3; printf '\\223 ok\\n'" }));
+    const dir = queueJob(fx, "20260918T160000Z-ffffff");
+    expect(await runGitAction(["run", "--job=20260918T160000Z-ffffff"], { ...fx.options, emitReply: false })).toBe(0);
+    expect(readFileSync(join(dir, "log"), "utf8")).toContain("built \u2713 ok\n");
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

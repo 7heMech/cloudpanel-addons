@@ -1,61 +1,55 @@
 // The Addons page: the card list, the update page, and the job card a
 // mutation leaves behind.
-import { ADDONS, addonHandler, addonNews } from "../addons/catalog";
+import { ADDONS, addedInThisMinor, addonHandler, addonNews, releaseChanges, releaseLine } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
-import { JOB_WATCH_JS, SETUP_PATH, renderLayout, type SetupNavState } from "../lib/app-ui";
+import { JOB_WATCH_JS, SETUP_PATH, jobStateLabel, plural, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
 import { type LockState, isLockable, lockedAddons } from "../lib/root-locks";
 import type { AddonNews } from "../lib/addon-definition";
 import { UPDATE_PATH, type UpdateNotice, changelogUrl } from "../lib/update-ui";
+import { serviceInstalled } from "../lib/systemd";
+import { disableLines, enableNotice } from "../lib/addon-changes";
 import type { CliUpdateInfo } from "../lib/update-check";
 import type { AccessAdminView, ManagerJobView } from "./action";
-import type { SetupView } from "./setup";
-import { setupPanelHtml, setupShows } from "./setup-view";
+import { setupOff, type SetupView, type ViewerBadge } from "./setup";
+import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
+import { type AddonFacts, addonGroupsHtml, liveSwitch, switchOutcomeHtml, titleList } from "./addon-groups";
+import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
 import MANAGER_INDEX_CSS from "./views.css" with { type: "text" };
+import ADDON_GROUPS_CSS from "./addon-groups.css" with { type: "text" };
 import SETUP_PAGE_CSS from "./setup-page.css" with { type: "text" };
 import ACCESS_PAGE_CSS from "./access-page.css" with { type: "text" };
 
 import MANAGER_INDEX_JS from "./views.client.js" with { type: "text" };
+import ADDON_GROUPS_JS from "./addon-groups.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "./setup-page.client.js" with { type: "text" };
 import ACCESS_PAGE_JS from "./access-page.client.js" with { type: "text" };
 
-function addonRow(name: string, enabled: boolean, live: ManagerJobView | null, notice: AddonNews | null, locks: (addon: string) => LockState): string {
+function addonFacts(name: string, enabled: boolean, notice: AddonNews | null, locks: (addon: string) => LockState, installed: (unit: string) => boolean): AddonFacts | null {
   const spec = ADDONS[name];
-  if (!spec) return "";
+  if (!spec) return null;
   const title = spec.title ?? spec.name;
-  const href = addonHandler(spec.name) !== undefined ? `${mountPath(spec.name)}/` : null;
-  const addonJob = live && live.addon === spec.name ? live : null;
-  const heading = enabled && href ? `<a href="${esc(href)}">${esc(title)}</a>` : esc(title);
   const lock = locks(spec.name);
   // A lock refuses only disabling: enabling a locked addon adds its protection.
   // Focusable rather than disabled, so a keyboard or a tap can show how to unlock it.
   const unlock = lock === "damaged"
     ? "Root's lock file cannot be read or trusted; root runs clp-addons lock on the server."
     : `Root runs clp-addons unlock ${spec.name} on the server to unlock.`;
-  const toggle = !enabled
-    ? `<button class="btn" type="button" onclick="enableAddon('${escJs(spec.name)}', this)" aria-label="Enable ${esc(title)}">Enable</button>`
-    : lock !== "unlocked"
-      ? `<button class="btn addon-locked" type="button" aria-disabled="true" title="${esc(unlock)}" data-unlock="${esc(unlock)}" onclick="notify(this.dataset.unlock, 'warn')" aria-label="${esc(title)} is locked by root">Locked</button>`
-      : `<button class="btn" type="button" onclick="disableAddon('${escJs(spec.name)}', '${escJs(title)}', this)" aria-label="Disable ${esc(title)}">Disable</button>`;
-  const actions = enabled && href
-    ? `<a class="btn btn-primary" href="${esc(href)}" aria-label="Open ${esc(title)}">Open</a>
-      ${toggle}`
-    : toggle;
-  // Opening the addon from this row reads its notice for every administrator.
-  return `<article class="addon-row" id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}">
-  <div class="addon-about">
-    <h3>${heading}${!enabled && spec.recommended ? ' <span class="badge tone-info">Recommended</span>' : ""}${notice?.kind === "new" ? ' <span class="badge state-queued addon-news">New</span>'
-      : notice?.kind === "changed" ? ' <span class="badge addon-news">Changed</span>' : ""}</h3>
-    ${spec.description ? `<p>${esc(spec.description)}</p>` : ""}${notice?.notes.length
-      ? `<ul class="addon-changed">${notice.notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : ""}
-  </div>
-  <div class="addon-actions">${actions}</div>
-  ${addonJob ? managerJobStatus(addonJob) : ""}
-</article>`;
+  return {
+    name: spec.name, title, description: spec.description ?? "", enabled, recommended: spec.recommended === true,
+    href: enabled && addonHandler(spec.name) !== undefined ? `${mountPath(spec.name)}/` : null,
+    locked: lock !== "unlocked",
+    unlock,
+    notice,
+    // Reading its notice here reads it for every administrator.
+    itemAttrs: ` id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}"`,
+    enabling: enabled ? null : enableNotice(spec, { lock, installed }),
+    disabling: disableLines(spec),
+  };
 }
 
 function liveManagerJob(job: ManagerJobView | null): ManagerJobView | null {
@@ -72,7 +66,7 @@ function managerJobStatus(job: ManagerJobView): string {
   return `<div class="manager-job-status" data-manager-job-status aria-live="polite">
   <div class="job-summary">
     <strong id="job-title">${esc(describeJob(job))}</strong>
-    <span class="badge state-${esc(job.state)}" id="job-state">${esc(job.state)}</span>
+    <span class="badge state-${esc(job.state)}" id="job-state">${esc(jobStateLabel(job.state))}</span>
   </div>
   <p class="step" id="job-step">${esc(job.step)}</p>
   ${JOB_LOG_DETAILS}
@@ -96,18 +90,26 @@ function managerJobBlock(job: ManagerJobView | null, homeCard: string | null): s
 }
 
 function managerJobKey(job: ManagerJobView): string {
-  return job.kind === "update" ? "update" : job.addon;
+  return job.kind === "update" ? "update" : job.addon || "addons";
 }
 
-function managerJobFailure(job: ManagerJobView | null): string {
-  const failure = job && job.state === "failed" ? job : null;
-  const failureBlock = failure
-    ? `<div class="alert" id="job-failure" data-job="${esc(failure.id)}">
-  <strong>${esc(describeJob(failure))} failed.</strong> ${esc(failure.error || "No reason was recorded.")}
-  <button class="btn" type="button" onclick="dismissFailure('${escJs(failure.id)}')">Dismiss</button>
-</div>`
-    : "";
-  return failureBlock;
+/** `on`: the addons that are on, where the page knows; `page`: where they are listed, when not here. */
+function managerJobOutcome(job: ManagerJobView | null, on: ReadonlySet<string> | null, page = ""): string {
+  if (!job || liveManagerJob(job)) return "";
+  const failed = job.state !== "done";
+  // The job's output leaves the page once the job ends, so its warnings are shown here.
+  const warnings = job.warnings ?? [];
+  if (!failed && !warnings.length) return "";
+  const names = titleList(job.addons?.map((addon) => addon.title) ?? []);
+  const heading = failed && job.addons?.length ? switchOutcomeHtml(job, describeJob(job), on, page) : failed
+    ? `<p><strong>${esc(describeJob(job))} failed.</strong> ${esc(job.error || "No reason was recorded.")}</p>`
+    : `<p><strong>${job.kind === "disable" ? "Disabled" : "Enabled"} ${esc(names)}, but check this:</strong></p>`;
+  if (!heading && !warnings.length) return "";
+  return `<div class="${failed ? "alert" : "notice"}" id="job-failure" data-job="${esc(job.id)}">
+  ${heading}
+  ${warnings.length ? `<ul>${warnings.map((warning) => `<li>${esc(warning)}</li>`).join("")}</ul>` : ""}
+  <button class="btn" type="button" onclick="dismissFailure('${escJs(job.id)}')">Dismiss</button>
+</div>`;
 }
 
 type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: string };
@@ -119,9 +121,8 @@ type ManagerPageOptions = { job?: ManagerJobView | null; csrf?: string; user?: s
  */
 function panelHoldsNotice(holds: PanelHold[]): string {
   if (!holds.length) return "";
-  const command = (text: string) => esc(text).replace(/clp-addons (?:repair --rebaseline|repair|update)|dpkg --configure -a|(?:dpkg -l|apt-get install --reinstall) [a-z0-9][a-z0-9.+-]*[a-z0-9+]/g, "<code>$&</code>");
   const items = holds.map((hold) => `<li><strong>${esc(hold.addons.join(", "))}</strong>
-    <span>${esc(holdSummary(hold))} ${command(holdAdvice(hold))}</span></li>`).join("");
+    <span>${esc(holdSummary(hold))} ${commandsHtml(holdAdvice(hold))}</span></li>`).join("");
   return `<section class="notice panel-holds" aria-label="Paused until checked">
   <h2>Paused until checked</h2>
   <p>These files changed in a way the addons cannot prove their additions still fit, so they are left as they are. Everything else keeps working.</p>
@@ -148,60 +149,73 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
   const since = options.since ?? "0.0.0";
   const seen = options.seen ?? [];
   const locks = options.locks ?? lockSnapshot();
-  const live = liveManagerJob(options.job ?? null);
-  let unread = false;
-  const rows = (names: string[], on: boolean) => names.map((name) => {
-    const notice = addonNews(name, version, since, seen);
-    if (notice) unread = true;
-    return addonRow(name, on, live, notice, locks);
-  }).join("");
-  const list = (title: string, names: string[], on: boolean) =>
-    `<section class="card addon-list"><h2>${title} <span class="hint">${names.length}</span></h2>${rows(names, on)}</section>`;
-
-  const liveKey = live ? managerJobKey(live) : null;
-  const claimed = liveKey && (enabled.includes(liveKey) || available.includes(liveKey)) ? liveKey : null;
+  const unitInstalled = options.unitInstalled ?? serviceInstalled;
+  const job = options.job ?? null;
+  const facts = (names: string[], on: boolean) => names.map((name) => {
+    const found = addonNews(name, version, since, seen);
+    // What changed in an addon that is off concerns nobody; that it exists may, until the next minor release.
+    const notice = on ? found : found?.kind === "new" && addedInThisMinor(name, version) ? { ...found, notes: [] } : null;
+    return addonFacts(name, on, notice, locks, unitInstalled);
+  }).filter((addon) => addon !== null);
+  const on = facts(enabled, true);
+  const off = facts(available, false);
+  const empty = `<div class="card empty">${available.length
+    ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
+    : "No addons are currently available."}</div>`;
+  const groups = addonGroupsHtml([...on, ...off], job, empty);
   const search = enabled.length + available.length > 0
-    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>`
+    ? '<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>'
     : "";
-  const enabledHtml = enabled.length
-    ? list("Enabled", enabled, true)
-    : `<div class="card empty">${esc(available.length
-      ? "No addons are enabled. Enable one below to add it to CloudPanel."
-      : "No addons are currently available.")}</div>`;
-  const availableHtml = available.length ? list("Available", available, false) : "";
-  const readAll = unread ? `<button class="btn" type="button" onclick="readAllNews(this)">Mark all read</button>` : "";
-  const content = `<div class="page-heading"><h1>Addons</h1><div class="page-actions">${readAll}<a class="btn" id="clp-addons-setup-btn" href="${SETUP_PATH}" hidden>Setup</a><a class="btn" href="/addons/access">Access</a><a class="btn" href="${UPDATE_PATH}">Updates</a></div></div>` +
-    managerJobFailure(options.job ?? null) +
+  const content = '<h1 class="visually-hidden">Addons</h1>' +
+    managerJobOutcome(job, new Set(enabled)) +
     panelHoldsNotice(options.holds ?? []) +
-    managerJobBlock(options.job ?? null, claimed) +
+    (liveSwitch(job) ? "" : managerJobBlock(job, null)) +
     search +
-    enabledHtml +
-    availableHtml +
+    groups +
     (search ? '<div class="card empty" id="addon-none" hidden>No addon matches.</div>' : "");
 
-  return managerPage("CloudPanel Addons", content, update, options);
+  return managerPage("CloudPanel Addons", content, update, {
+    ...options, extraCss: ADDON_GROUPS_CSS, extraScript: ADDON_GROUPS_JS, onJobUpdate: "paintAddonJob",
+  });
+}
+
+/** What the installed release changed, read or not, so a note read once can be found again. */
+function releaseChangesCard(version: string, linked: boolean): string {
+  const changes = releaseChanges(version);
+  if (!changes) return "";
+  const rows = changes.addons.map(({ name, isNew, notes }) => {
+    const { title, description } = ADDONS[name]!;
+    return `<li id="release-changes-${esc(name)}"><h3>${esc(title)}${isNew ? '<span class="badge tone-info">New</span>' : ""}</h3>
+      <div>${(notes.length ? notes : [description ?? ""]).map((note) => `<p>${esc(note)}</p>`).join("")}</div></li>`;
+  }).join("");
+  return `<section class="card release-changes" id="release-changes">
+    <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2>${linked
+      // With no update waiting, the page's own Changelog button leads there.
+      ? `<a href="${esc(changelogUrl(releaseLine(version) === changes.release ? version : changes.release))}" target="_blank" rel="noopener noreferrer">Release notes</a>` : ""}</div>
+    <ul class="release-changes-list">${rows}</ul>
+  </section>`;
 }
 
 /** A GET only shows the release; installation still requires a guarded POST. */
 export function updatePage(
   info: CliUpdateInfo | null,
   currentVersion = CLI_VERSION,
-  options: ManagerPageOptions = {},
+  options: ManagerPageOptions & { enabled?: string[] } = {},
 ): Response {
   const update = info?.hasUpdate ? info : null;
   const urgent = update?.urgent === true;
   const live = liveManagerJob(options.job ?? null);
   const status = update ? (urgent ? "Urgent update" : "Update available") : info ? "Up to date" : currentVersion === DEV_VERSION ? "Development build" : "Unable to check";
   const content = `<div class="update-page">
-  <div class="page-heading"><h1>Update CloudPanel Addons</h1><a class="btn" href="/addons/">Back to Addons</a></div>
-  ${managerJobFailure(options.job ?? null)}
+  <h1 class="visually-hidden">Update CloudPanel Addons</h1>
+  ${managerJobOutcome(options.job ?? null, options.enabled ? new Set(options.enabled) : null, "/addons/")}
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card" data-manager-job-card="update">
     <div class="card-header"><h2>CloudPanel Addons</h2><span class="badge ${update ? (urgent ? "tone-warn" : "state-queued") : info ? "state-done" : "state-unknown"}">${status}</span></div>
@@ -218,8 +232,16 @@ export function updatePage(
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
     ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
+  ${releaseChangesCard(info?.current ?? currentVersion, update !== null)}
 </div>`;
-  return managerPage("Update CloudPanel Addons", content, update, options);
+  // No update notice in the header: its Update button leads here.
+  return managerPage("Update CloudPanel Addons", content, null, { ...options, tab: "updates" });
+}
+
+export function notFoundPage(update?: UpdateNotice | null, options: ManagerPageOptions = {}): Response {
+  const content = `<div class="page-heading"><h1>Page not found</h1></div>
+  <div class="card empty">Nothing is at this address. The page may have moved or been removed.</div>`;
+  return managerPage("Page not found · CloudPanel Addons", content, update, { ...options, status: 404 });
 }
 
 export function setupPage(
@@ -227,11 +249,11 @@ export function setupPage(
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { version?: string; user?: string } = {},
 ): Response {
-  const content = `<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
+  // Above what Setup redraws, so it stays until the job ends.
+  const content = `${managerJobBlock(options.job ?? null, null)}<div id="setup-page-root">${setupPanelHtml(view, options.version, options.user)}</div>`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
-    activeNav: "setup",
-    setupNav: { show: setupShows(view), attention: view.actions.length > 0 },
+    tab: "setup",
     extraCss: SETUP_PAGE_CSS,
     extraScript: SETUP_PAGE_JS,
   });
@@ -242,10 +264,10 @@ export function setupErrorPage(
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
-  const content = `<div class="page-heading"><div><h1>Setup</h1></div></div>${errorBlock(error)}`;
+  const content = `<h1 class="visually-hidden">Setup</h1>${errorBlock(error)}`;
   return managerPage("Setup · CloudPanel Addons", content, update, {
     ...options,
-    activeNav: "setup",
+    tab: "setup",
     status: options.status ?? 502,
   });
 }
@@ -258,6 +280,7 @@ export function accessPage(
   const content = `<div id="access-page-root"${view.damaged ? ' data-access-damaged="1"' : ""}>${accessContent(view)}</div>`;
   return managerPage("Delegated access · CloudPanel Addons", content, update, {
     ...options,
+    tab: "access",
     extraCss: ACCESS_PAGE_CSS,
     extraScript: ACCESS_PAGE_JS,
   });
@@ -268,9 +291,10 @@ export function accessErrorPage(
   update?: UpdateNotice | null,
   options: ManagerPageOptions & { status?: number } = {},
 ): Response {
-  const content = `<div class="page-heading"><div><h1>Delegated access</h1></div><a class="btn" href="/addons/">Back to Addons</a></div>${errorBlock(error)}`;
+  const content = `<h1 class="visually-hidden">Delegated access</h1>${errorBlock(error)}`;
   return managerPage("Delegated access · CloudPanel Addons", content, update, {
     ...options,
+    tab: "access",
     extraCss: ACCESS_PAGE_CSS,
     status: options.status ?? 502,
   });
@@ -289,6 +313,7 @@ export function accessPreviewPage(
 ): Response {
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
+    tab: "access",
     css: MANAGER_INDEX_CSS + ACCESS_PAGE_CSS + addonCss,
     script: "",
     user: options.user,
@@ -300,19 +325,19 @@ function managerPage(
   title: string,
   content: string,
   update: UpdateNotice | null | undefined,
-  options: ManagerPageOptions & { activeNav?: "addons" | "setup"; setupNav?: SetupNavState; extraCss?: string; extraScript?: string; status?: number },
+  options: ManagerPageOptions & { tab?: "access" | "setup" | "updates"; badge?: ViewerBadge | null; extraCss?: string; extraScript?: string; onJobUpdate?: string; status?: number },
 ): Response {
   const job = options.job;
   const live = liveManagerJob(job ?? null);
   return htmlResponse(renderLayout(title, content, {
     base: "/addons",
-    activeNav: options.activeNav,
-    setupNav: options.setupNav,
+    tab: options.tab,
+    badge: options.badge,
     user: options.user,
     css: MANAGER_INDEX_CSS + (options.extraCss ?? ""),
     script: MANAGER_INDEX_JS + JOB_WATCH_JS + (options.extraScript ?? "") + (live ? `
 const managerJobTarget = CLP_ROOT.querySelector('[data-manager-job-status]');
-watchJob('${escJs(live.id)}', managerJobTarget ? managerJobTarget.closest('[data-manager-job-card]') : null, managerJobFinished);
+watchJob('${escJs(live.id)}', managerJobTarget ? managerJobTarget.closest('[data-manager-job-card]') : null, managerJobFinished${options.onJobUpdate ? `, ${options.onJobUpdate}` : ""});
 ` : ""),
     updateNotice: update,
   }), { csrf: options.csrf, ...(options.status ? { status: options.status } : {}) });
@@ -321,5 +346,5 @@ watchJob('${escJs(live.id)}', managerJobTarget ? managerJobTarget.closest('[data
 function describeJob(job: ManagerJobView): string {
   if (job.kind === "update") return "Updating clp-addons";
   const verb = job.kind === "disable" ? "Disabling" : "Enabling";
-  return `${verb} ${job.addon || "an addon"}`;
+  return `${verb} ${job.addon || plural(job.addons?.length ?? 0, "addon")}`;
 }
