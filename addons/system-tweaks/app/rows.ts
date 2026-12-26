@@ -30,7 +30,8 @@ export function frozen(verb: SystemTweaksVerb, locked: boolean): boolean {
 }
 
 /** A row's status when what it says needs a reason: a plain sentence, and the server's own words behind an expander. */
-export interface Explained { text: string; why: string }
+/** `row` tells apart two rows that can have the same reason. */
+export interface Explained { text: string; why: string; row?: string }
 export type Status = string | Explained;
 
 /** What only matters to someone who looks into it, closed under its row; `html` is block content. A repaint keeps it open by its id. */
@@ -41,12 +42,12 @@ export function fold(id: string, summary: string, html: string): string {
 
 /** The status line under a row's description; nothing when there is nothing to add to the switch. */
 export function statusLine(status: Status): string {
-  if (typeof status !== "string") return `${statusLine(status.text)}${reasonFold(status.why)}`;
+  if (typeof status !== "string") return `${statusLine(status.text)}${reasonFold(status.why, status.row)}`;
   return status ? `<p class="st-status">${status}</p>` : "";
 }
 
-export function reasonFold(why: string): string {
-  return why ? fold(`why-${why.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 120)}`, "Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
+export function reasonFold(why: string, row = ""): string {
+  return why ? fold(`why-${`${row} ${why}`.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 120)}`, "Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
 }
 
 export function unknown(why: string, text = "Could not check whether this is in place."): Explained {

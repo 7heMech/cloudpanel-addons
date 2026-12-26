@@ -2555,6 +2555,9 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
   expect(domain({ name: "cp.example.com", logged: false, supported: false })).toContain("more than one server block");
   // Which jails run is unknown, so nothing says this one does not.
   expect(dashboardView({ ...base, loginJails: { ...jails, running: [], jailsUnknown: "no answer", customDomain: { name: "cp.example.com", logged: true, supported: true } } })).not.toContain("are not counted yet");
+  // The same reason under both rows, each with an expander of its own.
+  const both = dashboardView({ ...base, loginJails: { ...jails, running: [], jailsUnknown: "no answer" } }).match(/id="st-why-[^"]*"/g);
+  expect([both?.length, new Set(both).size]).toEqual([2, 2]);
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: false } })).toContain(`Not running</span> <span>${RUN_REPAIR}`);
   expect(dashboardView({ ...base, loginJails: { ...jails, problem: "refusing /x: it is a symlink" } })).toContain("refusing /x: it is a symlink");
 });

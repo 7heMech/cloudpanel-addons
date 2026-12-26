@@ -269,7 +269,7 @@ const NEVER_BLOCKED = fold("never-blocked", "Who is never blocked", `
             <p class="hint">This server, private networks and Cloudflare. If the panel is behind Cloudflare, every login comes from Cloudflare's addresses, so set up rate limiting in Cloudflare instead.</p>`);
 
 function jailLine(jails: LoginJailsReady, jail: string, on: boolean): Status {
-  if (jails.jailsUnknown) return unknown(jails.jailsUnknown);
+  if (jails.jailsUnknown) return { ...unknown(jails.jailsUnknown), row: jail };
   if (jail === PANEL_JAIL && jails.problem) return unknown(jails.problem);
   if (!on && jail === PANEL_JAIL) return mismatchLine(false, jails.running.some((name) => name === PANEL_JAIL || name === DOMAIN_JAIL), jails.leftover?.panel);
   if (!on) {
