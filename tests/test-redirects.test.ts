@@ -2047,3 +2047,13 @@ describe("UI layout and setup actions", () => {
     expect(await lacking()).toEqual(["Agency"]);
   });
 });
+
+test("a row names the status code and what is dropped only where they differ from the default", async () => {
+  const state = await setup().act("list");
+  const row = (extra: { status?: 302; keepPath?: boolean; keepQuery?: boolean }) => dashboardContent({ ...state, redirects: [{
+    source: "old.example", target: "https://example.com/new", status: 301, keepPath: true, keepQuery: true, mode: "local", standIn: true, plan: null, ...extra,
+  }] });
+  expect(row({})).toContain('redir-target-plain"><span class="redir-target" title="https://example.com/new">example.com/new</span></td>');
+  expect(row({ status: 302, keepPath: false })).toContain('<span class="hint">302, drops path</span>');
+  expect(row({ keepPath: false, keepQuery: false })).toContain('<span class="hint">drops path and query</span>');
+});

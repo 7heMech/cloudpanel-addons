@@ -14,7 +14,7 @@ import {
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
-  dropExpiredPromoteRoots, leaveCachedConfig, liveOwnedRoots, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
+  dropExpiredPromoteRoots, leaveCachedConfig, liveOwnedRoots, noteDatabase, newPromoteContext, parsePromoteCredentials, recoverInterruptedPromotions, rollbackPromote, switchOver,
   writeAsSiteUser, type StagerActionPaths,
 } from "../addons/stager/action";
 import { handle } from "../addons/stager/app/index";
@@ -1046,6 +1046,18 @@ test("only a path this addon put there is ever removed", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("notes what became of the live database, listed in CloudPanel or not", () => {
+  const notes = (siteType: string, dbBackup: string) => {
+    const ctx = { siteType, dbBackup, source: "stg.example.test", target: "live.example.test", notes: [] as string[] };
+    noteDatabase(ctx as unknown as Parameters<typeof noteDatabase>[0]);
+    return ctx.notes.join();
+  };
+  expect(notes("php", "/dump.sql.gz")).toContain("The live database was not changed");
+  expect(notes("php", "")).toContain("none was dumped");
+  expect(notes("php", "")).not.toContain("not changed");
+  expect(notes("static", "")).toBe("");
 });
 
 function mockClone(overrides: Partial<JobView> = {}): JobView {

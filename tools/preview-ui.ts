@@ -58,7 +58,7 @@ import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
 import { headerTarget, panelUpdateParts, siteLayoutTarget } from "../lib/panel-nav";
-import { sitesBlock } from "../addons/panel-tweaks/inject/targets";
+import { currentPageStyle, sitesBlock } from "../addons/panel-tweaks/inject/targets";
 import { previewPage as panelTweaksPreviewPage } from "../addons/panel-tweaks/app/preview";
 import { STAGER_TARGETS } from "../addons/stager/inject/targets";
 import { MENU_ONLY_CLASS } from "../lib/row-actions";
@@ -591,7 +591,8 @@ function gitPreviewLog(site: GitSiteStatus): string {
 /**
  * Connected sites and first-time setup. ?first-deploy, ?no-delivery,
  * ?other-provider, ?unavailable, ?no-key, ?no-hook and ?state= cover the
- * expandable controls, and ?many adds sites until the fleet search shows.
+ * expandable controls, ?expired drops www's job record as age does, and ?many
+ * adds sites until the fleet search shows.
  */
 const gitChanges = new Map<string, GitSiteStatus>();
 
@@ -625,7 +626,7 @@ function gitPreviewSites(url: URL): GitSiteStatus[] {
       },
       publicKey: url.searchParams.has("no-key") ? "" :
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPreviewKeyForTheUiOnlyNotARealKey00 clp-addons deploy key for www.example.com",
-      commit: firstDeploy ? null : commit, lastJob: firstDeploy ? null : job,
+      commit: firstDeploy ? null : commit, lastJob: firstDeploy || url.searchParams.has("expired") ? null : job,
     },
     {
       // A site the Git tab has never been used on: what an operator meets first.
@@ -755,6 +756,32 @@ const job: JobView = {
     vhostCarried: true, vhostCarriedBy: "template", instatic: null,
     database: { source: "example", name: "staging", user: "staging", password: "preview-only-password" },
     notes: ["The source site's files and database were copied successfully."],
+  },
+};
+const stagerInstaticJob: JobView = {
+  ...job, source: "pages.example.com", target: "stg.pages.example.com",
+  result: {
+    siteType: "reverse-proxy", siteUser: "stg-pages", phpVersion: "", vhostTemplate: "Generic",
+    vhostCarried: true, vhostCarriedBy: "rendered", database: null,
+    instatic: { port: 39001, tag: "0.0.18", email: "admin@stg.pages.example.com", password: "preview-only-password" },
+    notes: [
+      "Publish stg.pages.example.com once in its own admin before using it. Until then /_instatic/assets/* answers 404.",
+      "Compare its pages with pages.example.com's. The import reported 14 table(s), 212 row(s) and 38 media file(s), but an account without the content.manage capability exports only its own rows, with no error.",
+      "Enter integration secrets such as API keys and TOTP seeds again. They were not copied.",
+      "Install pages.example.com's plugins again. They were not copied.",
+      "Absolute links typed into a page still name pages.example.com.",
+    ],
+  },
+};
+const stagerPromoteJob: JobView = {
+  ...job, kind: "promote", source: "stg.example.com", target: "www.example.com",
+  result: {
+    siteType: "php", siteUser: "example", preserved: ["wp-config.php", "wp-content/uploads"],
+    previousRoot: "/home/example/htdocs/.clp-stager-prev-www.example.com-20260911T164000Z-a1b2c3",
+    databaseBackup: "/var/lib/clp-addons/stager/jobs/20260911T164000Z-a1b2c3/live-db.sql.gz", contentBackup: null,
+    notes: [
+      "The live database was not changed, so content edited in stg.example.com's database is not on www.example.com.",
+    ],
   },
 };
 const logs = "[09:30:02] Preparing staging site\n[09:30:16] Copying files\n[09:31:48] Importing database\n[09:32:10] Clone completed";
@@ -1465,7 +1492,7 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
     measuring: panelTweaksMeasurement ? panelTweaksPreviewTick(panelTweaksMeasurement) : null,
     tweaks: {
       deviceTheme: on, sitesTable: on, sitesMobile: on && !url.searchParams.has("nocards"),
-      actionMenu: on, panelMobile: on, diskUsage: on, autoSsl: on, branding: on,
+      actionMenu: on, panelMobile: on, currentPage: on, diskUsage: on, autoSsl: on, branding: on,
     },
     diskMeasuredAt: measured ? at : "",
     sites: url.searchParams.has("empty") ? [] : [
@@ -1567,11 +1594,13 @@ ${tabs}
  * adds to. The stand-ins load the panel's real stylesheets, which this preview
  * borrows from the public demo, so the injected blocks sit among the panel's
  * own rules. Open them on http://localhost:4100 rather than 127.0.0.1: browsers
- * refuse WebAuthn on an IP address, and the blocks say so.
+ * refuse WebAuthn on an IP address, and the blocks say so. ?here has the keys
+ * added on the address the page is open on, ?moved only jane's.
  */
 function securityKeysPreviewUsers(url: URL): UserKeysView[] {
   if (url.searchParams.has("empty")) return [];
-  const origin = "https://panel.example.com:8443";
+  const origin = url.searchParams.has("here") ? url.origin : "https://panel.example.com:8443";
+  const janes = url.searchParams.has("moved") ? url.origin : origin;
   return [
     { user: "admin", active: true, role: "ROLE_ADMIN", keys: [
       { id: "a1", name: "YubiKey 5C", origin, synced: false, createdAt: "2026-09-02T08:14:00.000Z", lastUsedAt: "2026-10-22T07:51:00.000Z" },
@@ -1579,7 +1608,7 @@ function securityKeysPreviewUsers(url: URL): UserKeysView[] {
       { id: "a3", name: "The thing is, kids will never know how notorious this man was. H", origin, synced: false, createdAt: "2026-10-24T09:00:00.000Z", lastUsedAt: "2026-10-24T10:00:00.000Z" },
     ] },
     { user: "jane", active: true, role: "ROLE_SITE_MANAGER", keys: [
-      { id: "j1", name: "MacBook Touch ID", origin, synced: true, createdAt: "2026-10-01T11:02:00.000Z", lastUsedAt: "2026-10-21T18:30:00.000Z" },
+      { id: "j1", name: "MacBook Touch ID", origin: janes, synced: true, createdAt: "2026-10-01T11:02:00.000Z", lastUsedAt: "2026-10-21T18:30:00.000Z" },
     ] },
     { user: "former-contractor", active: false, role: null, keys: [
       { id: "f1", name: "Security key", origin, synced: false, createdAt: "2026-06-12T09:00:00.000Z", lastUsedAt: "2026-07-01T10:12:00.000Z" },
@@ -1753,6 +1782,11 @@ function withPanelHeader(html: string): string {
     <div class="navbar-right"><ul class="list-unstyled"><li class="theme-switcher"><a href="#" onclick="document.documentElement.classList.toggle('dark');return false">Theme</a></li><li class="admin-area"><a href="/admin/settings">Admin Area</a></li></ul></div>
   </div>
 </header>`);
+}
+
+/** Panel Tweaks' mark on the header link of the page being read; none on an account page. */
+function withCurrentPage(html: string, href = ""): string {
+  return html.replace("<header", `${currentPageStyle(href)}\n<header`);
 }
 
 /** Admin → Settings, down to the Custom Domain card a Setup link points at. */
@@ -1979,6 +2013,7 @@ function terminalPreview(req: Request, url: URL): Response | null {
 
 // The WordPress Tools API, acting on the sites the page was last drawn with.
 // ?mainwp=states turns automation on, ?mainwp=cleanup shows a pending cleanup,
+// ?mainwp=connected has nothing left to connect,
 // ?mainwp=none has no Dashboard chosen yet, ?mainwp=remote a Dashboard on another server.
 function mainwpPreview(url: URL): MainwpView {
   const checkedAt = "2026-10-16T09:00:00Z";
@@ -1988,6 +2023,16 @@ function mainwpPreview(url: URL): MainwpView {
   });
   if (url.searchParams.get("mainwp") === "none") {
     return { enabled: false, dashboard: "", remote: false, cleanup: false, owned: 0, connections: 0, sites: {} };
+  }
+  if (url.searchParams.get("mainwp") === "connected") {
+    const connected = ["shop.example.com", "blog.example.com", "staging.newsletter.example-church-of-the-hills.com", "new.example.com", "waiting.example.com", "removed.example.com", "retry.example.com"];
+    return {
+      enabled: true, dashboard: "mainwp.example.com", remote: false, cleanup: false, owned: connected.length, connections: connected.length,
+      sites: Object.fromEntries([
+        ...connected.map((name) => [name, entry("connected", true)]),
+        ["www.example.com", entry("connected")], ["network.example.com", entry("unsupported")],
+      ]),
+    };
   }
   if (url.searchParams.get("mainwp") === "remote") {
     return {
@@ -2399,6 +2444,7 @@ function accessPreviewData(url: URL): AccessAdminView {
   };
 }
 
+/** ?unconfigured, ?pending, ?ssl-retry, ?ask, ?problem; ?access=read for a read-only viewer. */
 function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
   if (url.searchParams.has("unconfigured")) {
     return {
@@ -2425,13 +2471,15 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
   }
   const pending = url.searchParams.has("pending");
   const retry = url.searchParams.has("ssl-retry");
+  const ask = url.searchParams.has("ask");
+  const problems = url.searchParams.has("problem") ? [`${domain} is delegated to other nameservers; manage its records there`] : [];
   return {
     domain,
     siteType: "php",
     httpRole: "Web",
     mailRole: "Google Workspace",
     managed: true,
-    automatic: true,
+    automatic: !ask,
     connected: true,
     zone: {
       name: "example.com",
@@ -2439,28 +2487,29 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       nameServers: ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"],
       provider: "Cloudflare",
     },
-    status: pending
-      ? { label: "Pending nameservers", tone: "warn", hint: "Set the zone nameservers at your registrar before SSL can be issued." }
-      : { label: "In sync", tone: "ok", hint: "Records match the assigned HTTP and Mail roles." },
-    ready: !pending,
+    status: problems.length ? { label: "Needs attention", tone: "bad", hint: problems[0]! }
+      : pending ? { label: "Zone pending", tone: "warn", hint: "Set these nameservers at the registrar." }
+        : ask ? { label: "1 change pending", tone: "warn", hint: "DNS is set to Ask first." }
+          : { label: "In sync", tone: "ok", hint: "example.com" },
+    ready: !pending && !problems.length,
     readyReason: pending ? "Zone example.com is pending; set its nameservers at the registrar" : "DNS is in place",
     wildcard: null,
     wildcardBlocked: null,
     records: [
       { type: "A", name: domain, content: "203.0.113.10", ttl: 1, proxied: true, priority: null, status: "ok" },
       { type: "AAAA", name: domain, content: "2001:db8::10", ttl: 1, proxied: true, priority: null, status: "ok" },
-      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, status: "ok" },
+      { type: "MX", name: domain, content: "smtp.google.com", ttl: 300, priority: 1, ...ask ? { status: "differs" as const, current: "mail.example.net · priority 10 · TTL 300" } : { status: "ok" as const } },
     ],
     verificationTxt: [
       { id: "t1", name: domain, content: "google-site-verification=example-preview-token-1234", ttl: 300 },
       { id: "t2", name: `_verify.${domain}`, content: "stripe-verification=example-preview-5678", ttl: 300 },
     ],
     ssl: pending
-      ? { installed: false, state: "Self-signed (waiting for DNS)", canRetry: false, certificateNames: [domain] }
+      ? { installed: false, state: "Waiting for DNS: Zone example.com is pending; set its nameservers at the registrar", canRetry: false, certificateNames: [domain] }
       : retry
-        ? { installed: false, state: "Self-signed", canRetry: true, certificateNames: [domain] }
-        : { installed: true, state: "Let's Encrypt active", canRetry: false, certificateNames: [domain] },
-    problems: [],
+        ? { installed: false, state: "Using self-signed placeholder certificate", canRetry: true, certificateNames: [domain] }
+        : { installed: true, state: "Let's Encrypt or custom certificate installed", canRetry: false, certificateNames: [domain] },
+    problems,
     checkedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
     liveRead: true,
   };
@@ -3086,11 +3135,11 @@ const server = Bun.serve({
       const page = path.endsWith("/installed")
         ? panelNewSiteDoneStub(url.searchParams.get("site_new_word_press[domainName]") ?? url.searchParams.get("domain") ?? "", dark)
         : panelNewSiteStub(url, dark);
-      return htmlReply(page, true);
+      return htmlReply(withCurrentPage(withPanelHeader(page), "/sites"), true);
     }
     if (path === "/login" || path === "/security") {
       const dark = url.searchParams.has("dark");
-      return htmlReply(path === "/login" ? panelLoginStub(dark) : withPanelHeader(panelSecurityStub(dark)));
+      return htmlReply(path === "/login" ? panelLoginStub(dark) : withCurrentPage(withPanelHeader(panelSecurityStub(dark))));
     }
     if (path === "/addons/security-keys/api/keys") {
       const ref = refererUrl(req, url);
@@ -3145,7 +3194,10 @@ const server = Bun.serve({
     if (path.startsWith("/addons/git/api/jobs/")) {
       const deployment = Array.from(previewDeployments.entries()).find(([id]) => path.includes(id))?.[1];
       if (deployment?.lastJob) {
-        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => { deployment.lastJob!.finishedAt = new Date().toISOString(); });
+        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => {
+          deployment.lastJob!.finishedAt = new Date().toISOString();
+          deployment.commit ??= gitPreviewSites(new URL("http://preview/"))[0]!.commit;
+        });
       }
       const gitSite = gitPreviewSites(refererUrl(req, url)).find((s) => s.lastJob && path.includes(s.lastJob.id));
       if (!gitSite?.lastJob) return Response.json({ ok: false, error: "No preview job" }, { status: 404 });
@@ -3439,7 +3491,9 @@ const server = Bun.serve({
         ? { ...currentJob, source: "pages.example.com", target: "stg.pages.example.com", result: { ...job.result as JobResult, siteType: "reverse-proxy", database: null } }
         : url.searchParams.has("no-database") ? { ...currentJob, result: { ...job.result as JobResult, database: null } } : currentJob), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/jobs/preview-job") {
-      html = stagerLayout("Staging site details", jobView(currentJob, logs), { notice, admin: isAdmin });
+      // ?instatic and ?promoted draw a finished Instatic clone and a finished promote.
+      const shown = url.searchParams.has("instatic") ? stagerInstaticJob : url.searchParams.has("promoted") ? stagerPromoteJob : currentJob;
+      html = stagerLayout("Staging site details", jobView(shown, logs), { notice, admin: isAdmin });
     } else if (path === "/addons/stager/api/jobs/preview-job/events" || (path === "/addons/stager/api/jobs/preview-job" && req.headers.get("accept")?.includes("text/event-stream"))) {
       return previewJobEventStream(req, server, { ...currentJob, state: "running", result: null }, logs, () => finishedPreviewJobs.add(job.id));
     } else if (path === "/addons/stager/api/jobs/preview-job") {

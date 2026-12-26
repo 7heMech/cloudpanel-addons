@@ -101,7 +101,9 @@ The site-scoped page is a tab in CloudPanel's own site page, mounted through
 `lib/shadow-embed.ts` beside Maintenance and Staging. A connected site leads
 with one status card: the checked-out commit, the last deployment's state badge
 with when and how it started ("4 minutes ago · push"), its error and output,
-and Deploy now. A checkout is reported separately from job success because a
+and Deploy now. Job records expire after 14 days, so a checkout without one says
+that no deployment ran in that time. A site never deployed has one line saying
+what is left to do, beside Deploy now. A checkout is reported separately from job success because a
 failed post-deploy command can leave the new files in place. Deploy is disabled
 while a job is queued or running; a deployment started there is watched in the
 same card, with failed output expanded.
@@ -122,11 +124,15 @@ GitHub summary for other remotes) and an Other providers & CI summary with the
 generic POST. A site nobody has connected yet shows only the connection form.
 
 `/addons/git/` is the fleet view: each configured site's branch, checkout and
-latest deployment. A line above the table names the sites that need attention,
-and why, only when some do: a site absent from CloudPanel or with unreadable
-settings, a failed deployment, an SSH remote with no deploy key, or a last
-delivery the token let in that deployed nothing for a reason other than another
-branch. The fleet reply carries no webhook tokens and no keys; it reads a key
+latest deployment. The Last deployment cell says when and why a site needs
+attention: it is absent from CloudPanel or its settings are unreadable, its
+deployment failed, its SSH remote has no deploy key, or the last delivery the
+token let in deployed nothing for a reason other than another branch. Once the
+list has its search, a line above the table names those sites too, as they may
+be off screen. A checkout whose job record has expired reads None in the last
+14 days, not Not deployed. A phone's card is one line each for the site with its
+type in the corner, its repository and branch, the deployment and the checkout;
+the names of the columns stay for screen readers. The fleet reply carries no webhook tokens and no keys; it reads a key
 only for an SSH remote, to say whether one exists. Rows are selected by click
 or checkbox for Deploy selected, which skips active jobs and unavailable sites,
 so a site's name is plain text and its Manage button opens the site's page;
