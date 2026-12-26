@@ -30,7 +30,7 @@ import { present, regularText, trustedText } from "../../lib/trusted-file";
 import WRAPPER_SCRIPT from "./clpctl-wrapper.sh" with { type: "text" };
 import { CLPCTL_GUARD_GATEWAY_TIMEOUT_MS } from "./limits";
 import { tweak } from "./tweak";
-import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow, unknown, type Status } from "./app/rows";
 import { commandHtml } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 
@@ -217,16 +217,21 @@ export { OUR_SHA256 };
 
 type ClpctlGuardState = ClpctlGuardStatus | { error: string };
 
-function clpctlGuardLine(state: ClpctlGuardState): string {
-  if ("error" in state) return `${badge("Unknown", "warn")} <span>${esc(state.error)}</span>`;
+function clpctlGuardLine(state: ClpctlGuardState): Status {
+  if ("error" in state) return unknown(state.error);
   if (state.active) return mismatchLine(state.enabled, true);
+  const why = state.reason ?? "";
   if (state.wrapper === "ours") {
-    return `${badge("Action needed", "bad")} <span>clpctl may not run: ${esc(state.reason ?? "the saved original is missing")}. Restore CloudPanel's original wrapper${state.enabled ? `, then run ${commandHtml("clp-addons repair")} as root` : ""}.</span>`;
+    return { text: `${badge("Action needed", "bad")} <span>clpctl may not run. Restore CloudPanel's original wrapper${state.enabled ? `, then run ${commandHtml("clp-addons repair")} as root` : ""}.</span>`, why };
   }
   if (state.enabled) {
-    return `${badge("Paused", "warn")} <span>${esc(state.reason ?? "the wrapper was left in place")}. CloudPanel's own wrapper is untouched.</span>`;
+    if (state.wrapper === "known-original") return mismatchLine(true, false);
+    return { text: `${badge("Paused", "warn")} <span>${state.wrapper === "missing" ? "CloudPanel's clpctl wrapper is missing."
+      : "clp-addons does not know this version of clpctl, so it is left alone. A newer clp-addons may support it."}</span>`, why };
   }
-  return mismatchLine(false, false, state.leftover) || (state.applicable ? "" : `${esc(state.reason ?? "")}.`);
+  if (state.leftover && state.wrapper !== "unknown") return mismatchLine(false, false, true);
+  if (state.leftover) return { text: `${badge("Not removed", "warn")} <span>clpctl was changed since this was on, so it is left alone.</span>`, why };
+  return state.applicable ? "" : { text: "Switching this on has no effect with the clpctl on this server.", why };
 }
 
 type Options = { clpctlGuard?: ClpctlGuardOptions };
@@ -291,10 +296,7 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
   row: ({ clpctlGuard }, locked) => switchRow("set-clpctl-guard", {
     key: "blockClpctlInjection",
     title: "Restrict clpctl for site users",
-    description: [
-      "Restricts clpctl calls from site users to prevent privilege escalation and cross-site access.",
-      "Site users can still export databases, reset home permissions and purge Varnish, but must import databases with their own database user.",
-    ],
+    description: "Stops site users from reaching other sites or root through clpctl. They can no longer import databases with it and need their own database user for that.",
     checked: "error" in clpctlGuard ? true : clpctlGuard.enabled,
     extra: statusLine(clpctlGuardLine(clpctlGuard)),
   }, locked),

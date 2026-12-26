@@ -55,3 +55,10 @@
 #clp-content select:disabled { opacity: .6; cursor: progress; }
 .st-locked { flex-shrink: 0; }
 .st-lock-note { margin: 0 0 22px; padding-bottom: 18px; border-bottom: 1px solid var(--row-border); font-size: 14px; }
+.st-fold .st-kv { grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; padding-top: 0; border-top: 0; font-size: 13px; }
+.st-fold > .hint:last-child { margin-bottom: 0; }
+.st-fold > .copy-block { margin: 0; }
+@media (max-width: 760px) {
+  .st-fold .st-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .st-fold .st-kv dt:not(:first-child) { margin-top: 8px; }
+}

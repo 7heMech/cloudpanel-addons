@@ -712,9 +712,17 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
     backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database,
   } satisfies SystemTweaksState;
   const open = dashboardView(state);
-  expect(open).toContain("The firewall rules loaded now let anyone reach it");
+  expect(open).toContain("This server's firewall lets anyone reach MySQL. Switch this on unless an app on another machine needs it.");
+  expect(open).toContain("<summary>Where MySQL listens</summary>");
+  expect(dashboardView({ ...state, database: { ...database, firewall: { state: "on", openTo: [] } } })).toContain("The firewall already keeps other machines out, so nothing needs doing.");
+  const some = dashboardView({ ...state, database: { ...database, firewall: { state: "on", openTo: ["203.0.113.0/24"] } } });
+  expect(some).toContain("The firewall lets some addresses reach MySQL. Switch this on if none of them needs it.");
+  expect(some).toContain("This server's firewall allows 203.0.113.0/24.");
+  const missing = dashboardView({ ...state, database: { ...database, loopback: true } });
+  expect(missing).toContain("This server's firewall lets anyone reach MySQL.</span>");
+  expect(missing).toContain("clp-addons repair");
   expect(dashboardView({ ...state, database: { ...database, firewall: { state: "unknown", openTo: [], reason: "the loaded rule \"INPUT -j NFQUEUE\" goes to NFQUEUE" } } }))
-    .toContain("Whether the loaded firewall rules block it is unclear: the loaded rule &quot;INPUT -j NFQUEUE&quot; goes to NFQUEUE.");
+    .toContain("the loaded rule &quot;INPUT -j NFQUEUE&quot; goes to NFQUEUE");
   expect(open).toContain("<strong>Connected now from 203.0.113.24</strong>");
   expect(open).toContain("logs in with a default password from other hosts");
   expect(open).toContain('href="/admin/database-servers"');
@@ -726,16 +734,17 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
   const local = dashboardView({ ...state, database: { ...database, exposed: [], loopback: true, fileInPlace: true, remoteClients: [] } });
   expect(local).not.toContain("accepts connections only from this server");
   expect(dashboardView({ ...state, database: { ...database, exposed: [], loopback: false, fileInPlace: false, remoteClients: [] } }))
-    .toContain("MySQL already accepts connections only from this server.");
-  for (const [loopback, says] of [[true, "Repair cannot put the saved restriction in place: /etc/x"], [false, "and repair leaves it: /etc/x"]] as const) {
+    .toContain("MySQL already accepts connections only from this server, so nothing needs doing.");
+  for (const [loopback, says] of [[true, "clp-addons cannot save this setting for MySQL here."], [false, "clp-addons cannot remove its MySQL setting by itself."]] as const) {
     const html = dashboardView({ ...state, database: { ...database, exposed: [], loopback, leftover: true, refused: "/etc/x is not ours.", remoteClients: [] } });
     expect(html.split('id="tweak-databaseLoopback"')[1]!.split('class="tweak-row"')[0]).toContain(says);
+    expect(html).toContain("/etc/x is not ours.");
     expect(html.split('id="tweak-databaseLoopback"')[1]!.split('class="tweak-row"')[0]).not.toContain("clp-addons repair");
   }
   const socketPending = dashboardView({ ...state, database: { ...database, loopback: true, fileInPlace: true, socketUnit: "mariadb.socket", defaultPassword: [] } });
   expect(socketPending).toContain("mariadb.socket");
   expect(socketPending).not.toContain("systemctl restart mysql");
   const unread = dashboardView({ ...state, database: { ...database, running: false, exposed: [], listenersUnknown: "ss failed: ss: command not found" } });
-  expect(unread).toContain("Where MySQL listens could not be read: ss failed: ss: command not found.");
+  expect(unread).toContain("Could not check who can reach MySQL.");
   expect(unread).not.toContain("127.0.0.1 only");
 });

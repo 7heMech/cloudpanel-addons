@@ -81,7 +81,9 @@ function storedOrError(options?: VhostValuesOptions): StoredVhostValue[] | { err
 function vhostGuardLine(state: VhostGuardState): string {
   if (state.enabled && state.outdated) return OUTDATED_GUARD;
   // Repair alone does not change these; the line below says what to do.
-  if (state.enabled && !state.active && (state.homeLogs.length || "error" in state.stored)) return `${badge("Not applied", "warn")} <span>See below.</span>`;
+  if (state.enabled && !state.active && (state.homeLogs.length || "error" in state.stored)) return `${badge("Not applied", "warn")} <span>This is not fully in place; see below.</span>`;
+  // Switching it on again to remove it needs the same database.
+  if (!state.enabled && state.leftover && "error" in state.stored) return `${badge("Not removed", "warn")} <span>Part of this is still on the server; see below.</span>`;
   return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
@@ -96,7 +98,7 @@ const sitesKeep = (count: number) => count === 1 ? "1 site still keeps" : `${cou
 
 /** Site settings saved before the guard, or by a site's own user, that it would refuse now. */
 function storedValuesWarning(stored: VhostGuardState["stored"]): string {
-  if ("error" in stored) return `<p class="st-status hint">Stored site settings could not be checked: ${esc(stored.error)}</p>`;
+  if ("error" in stored) return statusLine({ text: "Could not check the site settings already saved.", why: stored.error });
   if (!stored.length) return "";
   return taskNotice({
     title: "Some saved site settings would be refused now",
@@ -206,10 +208,7 @@ export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options
   row: ({ vhostGuard }, locked) => switchRow("set-vhost-guard", {
     key: "blockVhostInjection",
     title: "Block Nginx config injection",
-    description: [
-      "Validates site Nginx, Varnish, log, and database settings to prevent unauthorized config or cross-site changes.",
-      "Limits the Vhost editor and PageSpeed settings to administrators and moves site Nginx logs to a root-owned directory.",
-    ],
+    description: "Refuses site settings that would change Nginx or reach another site. Only administrators can change a site's Vhost and PageSpeed settings.",
     checked: vhostGuard.enabled,
     extra: `${statusLine(vhostGuardLine(vhostGuard))}${storedValuesWarning(vhostGuard.stored)}${homeLogsWarning(vhostGuard.homeLogs)}${ownLogrotateWarning(vhostGuard.ownLogrotate)}`,
   }, locked),

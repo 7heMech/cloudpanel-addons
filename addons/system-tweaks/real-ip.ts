@@ -17,7 +17,7 @@ import { CLOUDFLARE_IPS_PATH, ROOT_UID, nginxLayout } from "../../lib/paths";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { COMMAND_MS, REAL_IP_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
+import { mismatchLine, statusLine, switchRow, unknown, type Status } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 export const REAL_IP_MARKER = "#clp-addons:untrusted ";
@@ -159,11 +159,11 @@ export function releaseRealIp(options: RealIpOptions = {}): boolean {
 
 type RealIpState = RealIpStatus & { blockForged: boolean };
 
-function realIpLine(state: RealIpState): string {
-  if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
+function realIpLine(state: RealIpState): Status {
+  if (state.problem) return unknown(state.problem);
   if (state.blockForged) return mismatchLine(true, !state.trustsAnyAddress && !state.stale);
   if (state.leftover) return mismatchLine(false, !state.trustsAnyAddress, true);
-  return state.trustsAnyAddress ? "" : "Nginx does not trust every address to set the visitor IP, even with this off.";
+  return state.trustsAnyAddress ? "" : "Nginx already refuses forged visitor IPs without this, so nothing needs doing.";
 }
 
 /** Stop nginx.conf trusting X-Real-IP from every address. */
@@ -188,10 +188,7 @@ export const REAL_IP_TWEAK = tweak<{ blockForgedRealIp: boolean }, { realIp?: Re
   row: ({ realIp }, locked) => switchRow("set-real-ip", {
     key: "blockForgedRealIp",
     title: "Block forged visitor IPs",
-    description: [
-      "Protects PHP, logs, basic auth, and Cloudflare-only access against forged visitor IP headers.",
-      "Keeps local proxies, private networks, and Cloudflare for the panel trusted. Switch this off only behind another public proxy.",
-    ],
+    description: "Stops visitors from faking their IP address. Behind a public proxy other than Cloudflare, sites lose their visitors' IPs, so leave it off there.",
     checked: realIp.blockForged,
     extra: statusLine(realIpLine(realIp)),
   }, locked),

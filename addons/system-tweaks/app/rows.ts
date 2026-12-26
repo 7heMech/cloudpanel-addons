@@ -1,7 +1,7 @@
 // The pieces a tweak's row on the page is made of; each tweak module renders its own row with them.
 import { esc } from "../../../lib/app-http";
 import { badgeHtml, settingRowHtml, type SettingRow } from "../../../lib/app-ui";
-import { RUN_REPAIR } from "../../../lib/notices";
+import { commandsHtml, RUN_REPAIR } from "../../../lib/notices";
 import { declaresLock } from "../../../lib/root-locks";
 import type { SystemTweaksVerb } from "../tweak";
 
@@ -24,16 +24,35 @@ export function frozen(verb: SystemTweaksVerb, locked: boolean): boolean {
   return locked && declaresLock("system-tweaks", verb);
 }
 
+/** A row's status when what it says needs a reason: a plain sentence, and the server's own words behind an expander. */
+export interface Explained { text: string; why: string }
+export type Status = string | Explained;
+
+/** What only matters to someone who looks into it, closed under its row; `html` is block content. */
+export function fold(summary: string, html: string): string {
+  return `
+          <details class="st-fold"><summary>${summary}</summary>${html}</details>`;
+}
+
 /** The status line under a row's description; nothing when there is nothing to add to the switch. */
-export function statusLine(html: string): string {
-  return html ? `<p class="st-status">${html}</p>` : "";
+export function statusLine(status: Status): string {
+  if (typeof status !== "string") return `${statusLine(status.text)}${reasonFold(status.why)}`;
+  return status ? `<p class="st-status">${status}</p>` : "";
+}
+
+export function reasonFold(why: string): string {
+  return why ? fold("Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
+}
+
+export function unknown(why: string, text = "Could not check whether this is in place."): Explained {
+  return { text: `${badge("Unknown", "warn")} <span>${text}</span>`, why };
 }
 
 /** The status of a protection the switch says all about: empty unless the server disagrees with it. */
 export function mismatchLine(enabled: boolean, active: boolean, leftover = false): string {
   if (enabled) return active ? "" : `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  if (active) return `${badge("Still on", "warn")} <span>The server still has this in place.</span>`;
-  return leftover ? `${badge("Not removed", "warn")} <span>Part of this is still on the server.</span>` : "";
+  if (!active && !leftover) return "";
+  return `${badge(active ? "Still on" : "Not removed", "warn")} <span>To remove it from the server, switch it on and off again.</span>`;
 }
 
 export function listing(items: string[]): string {

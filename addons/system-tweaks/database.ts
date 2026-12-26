@@ -19,7 +19,7 @@ import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { waitHealthy } from "./wait-healthy";
 import { COMMAND_MS, DATABASE_GATEWAY_TIMEOUT_MS, DATABASE_SERVICE_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, listing, lockableRow, settingRow, statusLine } from "./app/rows";
+import { badge, fold, listing, lockableRow, settingRow, statusLine, unknown, type Status } from "./app/rows";
 import { commandHtml, RUN_REPAIR, taskNotice } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 import {
@@ -655,39 +655,50 @@ function databaseOrError(loopback: boolean, options?: DatabaseOptions): Database
   catch (error) { return { error: errorMessage(error) }; }
 }
 
-function databaseLine(state: DatabaseStatus & { loopback: boolean }): string {
-  if (state.listenersUnknown) return `${badge("Unknown", "warn")} <span>Where MySQL listens could not be read: ${esc(state.listenersUnknown)}.</span>`;
-  const files = state.loopback
-    ? (state.fileInPlace ? "" : state.refused ? ` Repair cannot put the saved restriction in place: ${esc(state.refused)}`
-      : ` The saved restriction is missing or changed. ${RUN_REPAIR}`)
-    : state.fileInPlace ? ` The setting this wrote is still there and applies each time MySQL starts. ${RUN_REPAIR}`
-      : state.leftover ? ` Part of what this wrote is still there${state.refused ? `, and repair leaves it: ${esc(state.refused)}` : `. ${RUN_REPAIR}`}` : "";
-  const unsettled = files ? `${badge(state.loopback ? "Not applied" : "Not removed", "warn")} ` : "";
-  if (!state.running) return `${unsettled}<span>MySQL is not listening on TCP here.${files}</span>`;
-  if (!state.exposed.length) {
-    if (files) return `${unsettled}<span>MySQL accepts connections only from this server now.${files}</span>`;
-    return state.loopback ? "" : "MySQL already accepts connections only from this server.";
+const OPEN = "This server's firewall lets anyone reach MySQL.";
+
+/** Who the loaded firewall rules let in, or "" when that is no one. */
+function databaseExposure({ firewall }: DatabaseStatus, advise: boolean): Status {
+  if (firewall.state === "off") return `${badge("Open", "bad")} <span>${OPEN}${advise ? " Switch this on unless an app on another machine needs it." : ""}</span>`;
+  if (firewall.state === "unknown") {
+    return unknown(firewall.reason ?? "the firewall rules could not be read",
+      `Could not tell whether the firewall keeps other machines out of MySQL.${advise ? " Switch this on to be sure." : ""}`);
   }
-  const where = `Listens on ${listing(state.exposed)}.`;
+  return firewall.openTo.length ? `${badge("Open", "warn")} <span>The firewall lets some addresses reach MySQL.${advise ? " Switch this on if none of them needs it." : ""}</span>` : "";
+}
+
+/** What of the saved choice is not in place, and what to do about it. */
+function databaseFiles(state: DatabaseStatus & { loopback: boolean }): Status {
+  if (state.loopback ? state.fileInPlace : !state.fileInPlace && !state.leftover) return "";
+  const label = badge(state.loopback ? "Not applied" : "Not removed", "warn");
+  if (!state.refused) return `${label} <span>${RUN_REPAIR}</span>`;
+  return { text: `${label} <span>${state.loopback ? "clp-addons cannot save this setting for MySQL here." : "clp-addons cannot remove its MySQL setting by itself."}</span>`, why: state.refused };
+}
+
+function databaseStatusHtml(state: DatabaseStatus & { loopback: boolean }): string {
+  if (state.listenersUnknown) return statusLine(unknown(state.listenersUnknown, "Could not check who can reach MySQL."));
+  const files = databaseFiles(state);
+  if (!state.running) return `${statusLine(files)}${files ? "" : statusLine("MySQL takes no network connections here, so nothing needs doing.")}`;
+  if (!state.exposed.length) return statusLine(files || (state.loopback ? "" : "MySQL already accepts connections only from this server, so nothing needs doing."));
   if (state.loopback && state.fileInPlace) {
-    if (state.socketUnit) return `${badge("Not applied", "warn")} <span>${where} The saved restriction applies when MySQL and ${esc(state.socketUnit)} are stopped and started together.</span>`;
-    return `${badge("Not applied", "warn")} <span>${where} It moves to 127.0.0.1 at MySQL's next restart: ${commandHtml("systemctl restart mysql")}.</span>`;
+    const restart = state.socketUnit ? `systemctl stop mysql ${state.socketUnit}; systemctl start ${state.socketUnit} mysql` : "systemctl restart mysql";
+    return statusLine(`${badge("Not applied", "warn")} <span>This takes effect at MySQL's next restart, which disconnects sites briefly: ${commandHtml(restart)}</span>`);
   }
-  if (state.firewall.state === "off") {
-    return `${badge("Open", "bad")} <span>${where} The firewall rules loaded now let anyone reach it, unless a firewall outside this server blocks it.${files}</span>`;
-  }
-  if (state.firewall.state === "unknown") {
-    return `${badge("Unknown", "warn")} <span>${where} Whether the loaded firewall rules block it is unclear: ${esc(state.firewall.reason ?? "they could not be read")}.${files}</span>`;
-  }
-  if (state.firewall.openTo.length) {
-    return `${badge("Open", "warn")} <span>${where} The loaded firewall rules allow ${listing(state.firewall.openTo)}.${files}</span>`;
-  }
-  return `${badge("Firewalled", "warn")} <span>${where} The loaded firewall rules drop it, so the firewall is all that keeps it private.${files}</span>`;
+  if (files) return `${statusLine(files)}${statusLine(databaseExposure(state, false))}`;
+  return statusLine(databaseExposure(state, !state.loopback) || "The firewall already keeps other machines out, so nothing needs doing.");
+}
+
+function databaseDetails(state: DatabaseStatus): string {
+  if (!state.exposed.length) return "";
+  const { firewall } = state;
+  return fold("Where MySQL listens", `<p class="hint">On ${listing(state.exposed)}, which other machines can reach unless a firewall stops them. ${
+    firewall.state === "on" ? firewall.openTo.length ? `This server's firewall allows ${listing(firewall.openTo)}.` : "This server's firewall drops them."
+      : firewall.state === "off" ? "This server's firewall does not; one outside it, such as your provider's, still may." : ""}</p>`);
 }
 
 function defaultPasswordNote(state: DatabaseStatus): string {
   const found = state.defaultPassword;
-  if ("error" in found) return `<p class="st-status hint">Root's password could not be checked: ${esc(found.error)}</p>`;
+  if ("error" in found) return statusLine({ text: "Could not check whether MySQL's root account has a default password.", why: found.error });
   if (!state.running || !found.length) return "";
   const what = found.map((hit) => `${hit.password === "root" ? "a default password" : "no password"} from ${hit.from === "loopback" ? "this server" : "other hosts"}`);
   return taskNotice({
@@ -698,10 +709,7 @@ function defaultPasswordNote(state: DatabaseStatus): string {
 }
 
 function databaseRow(state: DatabaseState, locked: boolean): string {
-  const description = [
-    "Sites and the panel keep working; apps on other machines lose access to MySQL or MariaDB and need an SSH tunnel.",
-    "Switching this restarts MySQL, briefly disconnecting sites.",
-  ];
+  const description = "Apps on other machines can no longer connect to MySQL without an SSH tunnel. Switching this restarts MySQL, which disconnects sites briefly.";
   if ("error" in state) {
     return settingRow({ key: "databaseLoopback", title: "MySQL on this server only", description, control: "",
       extra: `<div class="alert st-alert" role="alert">${esc(state.error)}</div>` });
@@ -719,7 +727,7 @@ function databaseRow(state: DatabaseState, locked: boolean): string {
     checked: state.loopback,
     disabled: !state.running && !state.loopback,
     onchange: "setDatabaseLoopback(this)",
-    extra: `${statusLine(databaseLine(state))}${remote}${defaultPasswordNote(state)}`,
+    extra: `${databaseStatusHtml(state)}${databaseDetails(state)}${remote}${defaultPasswordNote(state)}`,
   }, locked);
 }
 

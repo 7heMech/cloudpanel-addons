@@ -11,6 +11,7 @@ import { writeFileAtomic } from "../../lib/atomic-write";
 import { present } from "../../lib/trusted-file";
 import { applyThenSave, tweak } from "./tweak";
 import { mismatchLine, statusLine, switchRow } from "./app/rows";
+import { commandHtml } from "../../lib/notices";
 
 const DEFAULT_MOTD_PATHS = {
   banner: `${UPDATE_MOTD_DIR}/10-cloudpanel`,
@@ -141,7 +142,7 @@ function motdLine(state: MotdState): string {
   if (state.enabled) return mismatchLine(true, state.script && !state.banner);
   if (state.script || state.leftover) return mismatchLine(false, state.script, state.leftover);
   if (state.banner) return "";
-  return "SSH logins show no message: CloudPanel's banner is turned off. <code>chmod 775 /etc/update-motd.d/10-cloudpanel</code> turns it back on.";
+  return `SSH logins show no message, because CloudPanel's banner is off too. To bring it back, run ${commandHtml("chmod 775 /etc/update-motd.d/10-cloudpanel")} as root.`;
 }
 
 /** Show the server's state at SSH login in place of CloudPanel's banner. */
@@ -172,10 +173,7 @@ export const MOTD_TWEAK = tweak<{ serverInfoMotd: boolean }, { motd?: MotdOption
   row: ({ motd }, locked) => switchRow("set-motd", {
     key: "serverInfoMotd",
     title: "Server info at SSH login",
-    description: [
-      "Replaces CloudPanel's welcome banner with uptime, load, memory, disk, IP addresses, pending updates and whether a reboot is needed. Site users see it too.",
-      "CloudPanel's banner looks up the server's address online at every login, which holds the login up when that lookup is slow. Off puts the banner back.",
-    ],
+    description: "Shows load, memory, disk use, pending updates and a needed reboot in place of CloudPanel's banner. Site users see it too.",
     checked: motd.enabled,
     extra: statusLine(motdLine(motd)),
   }, locked),

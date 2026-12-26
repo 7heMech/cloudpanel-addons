@@ -22,7 +22,7 @@ import { present, trustedText } from "../../lib/trusted-file";
 import { waitHealthy } from "./wait-healthy";
 import { newerPhp } from "./php-version";
 import { tweak } from "./tweak";
-import { frozen, settingRow } from "./app/rows";
+import { frozen, reasonFold, settingRow } from "./app/rows";
 import { esc } from "../../lib/app-http";
 import { commandsHtml, taskNotice } from "../../lib/notices";
 import { sinceText } from "../../lib/app-ui";
@@ -593,7 +593,7 @@ export function panelPhpLine(status: PanelPhpStatus): string {
   const chosen = status.choices.find((choice) => choice.version === selected);
   if (chosen?.available && !onEolPhp(status)) lines.push(`PHP ${chosen.version} has an update waiting; run apt upgrade.`);
   if (status.failure && status.failure.php === status.wanted) {
-    lines.push(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}: ${status.failure.error}`);
+    lines.push(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}.`);
   }
   return lines.join(" ");
 }
@@ -612,7 +612,7 @@ function phpChoices(status: PanelPhpStatus, locked: boolean): { choices: PanelPh
 }
 
 export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked = false): string {
-  const description = "Runs CloudPanel, phpMyAdmin and the File Manager. A change is undone if the panel stops answering.";
+  const description = "The PHP that CloudPanel, phpMyAdmin and File Manager run on. A change that stops the panel is undone.";
   if ("error" in status) {
     return settingRow({ key: "panelPhp", title: "Panel PHP", description, control: "",
       extra: `<div class="alert st-alert" role="alert">${esc(status.error)}</div>` });
@@ -636,7 +636,8 @@ export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked =
     : "";
   return settingRow({
     key: "panelPhp", title: "Panel PHP", description, control: select,
-    extra: `<p class="st-status hint" id="panel-php-status">${commandsHtml(panelPhpLine(status))}</p>${eol}`,
+    extra: `<p class="st-status hint" id="panel-php-status">${commandsHtml(panelPhpLine(status))}</p>${
+      status.failure && status.failure.php === status.wanted ? reasonFold(status.failure.error) : ""}${eol}`,
   });
 }
 

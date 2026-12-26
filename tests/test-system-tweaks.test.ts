@@ -684,7 +684,8 @@ test("a box whose operator already turned updates on reads as configured outside
   expect(state.updates.managed).toBe(false);
   expect(state.updates.outsideSource).toBe("20auto-upgrades");
   expect(state.settings.enabled).toBe(false);
-  expect(dashboardView(state)).toContain("Configured outside System Tweaks in 20auto-upgrades");
+  expect(rowOf(dashboardView(state), "enabled")).toContain("Updates already install by themselves, set up outside System Tweaks.");
+  expect(dashboardView(state)).toContain("<dt>Set up in</dt><dd>20auto-upgrades</dd>");
 });
 
 test("root's lock keeps the protections that are on, on, and leaves the rest of the page as it was", async () => {
@@ -1536,14 +1537,16 @@ test("the page shows the vhost guard as on, waiting for repair, or off", () => {
   expect(row(true, true)).not.toContain("st-status");
   expect(row(false, false)).not.toContain("st-status");
   expect(row(true, false)).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
-  expect(row(false, true)).toContain("Still on</span> <span>The server still has this in place.");
+  expect(row(false, true)).toContain("Still on</span> <span>To remove it from the server, switch it on and off again.");
   const flagged = html({ enabled: true, active: true, stored: [{ domain: "shop.example.com", field: "Root Directory" }] });
   expect(flagged).toContain("<li>shop.example.com: Root Directory</li>");
   expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
-    .toContain('Not applied</span> <span>See below.</span>');
+    .toContain('Not applied</span> <span>This is not fully in place; see below.</span>');
   expect(html({ enabled: true, active: false, stored: [], homeLogs: ["shop.example.com"] }))
     .toContain("<pre>chown root:root /etc/nginx/sites-enabled/shop.example.com.conf\nchmod 644 /etc/nginx/sites-enabled/shop.example.com.conf\nclp-addons repair</pre>");
-  expect(html({ enabled: true, active: true, stored: { error: "panel database is not readable" } })).toContain("Stored site settings could not be checked: panel database is not readable");
+  const unread = html({ enabled: true, active: true, stored: { error: "panel database is not readable" } });
+  expect(unread).toContain("Could not check the site settings already saved.");
+  expect(unread).toContain("<summary>Reason</summary><p class=\"hint\">panel database is not readable</p>");
 });
 
 
@@ -1655,9 +1658,9 @@ test("the page shows telemetry as blocked, waiting for repair, sending, or witho
   expect(rowOf(html({ enabled: true, agent: true, blocked: true, problem: "" }), "blockTelemetry")).not.toContain("st-status");
   expect(rowOf(html({ enabled: true, agent: true, blocked: false, problem: "" }), "blockTelemetry")).toContain("Not applied");
   const sending = rowOf(html({ enabled: false, agent: true, blocked: false, problem: "" }), "blockTelemetry");
-  expect(sending).toContain("every panel user&#x27;s name and email once a day");
+  expect(sending).toContain("every panel user&#x27;s name and email");
   expect(sending).not.toContain("st-status");
-  expect(html({ enabled: true, agent: false, blocked: false, problem: "" })).toContain("clp-agent is not installed here");
+  expect(html({ enabled: true, agent: false, blocked: false, problem: "" })).toContain("is not installed here, so nothing needs doing.");
 });
 
 test("server info replaces CloudPanel's login banner by default, survives its upgrades, and goes with the addon", async () => {
@@ -1733,7 +1736,7 @@ test("the page shows forged IPs as blocked, or as trusted and needing repair", a
   expect(rowOf(dashboardView(blocked), "blockForgedRealIp")).not.toContain("st-status");
   const off = (trustsAnyAddress: boolean) => rowOf(dashboardView({ ...blocked, realIp: { blockForged: false, trustsAnyAddress, problem: "" } }), "blockForgedRealIp");
   expect(off(true)).not.toContain("st-status");
-  expect(off(false)).toContain("Nginx does not trust every address to set the visitor IP, even with this off.");
+  expect(off(false)).toContain("Nginx already refuses forged visitor IPs without this");
 });
 
 // --- upload progress ----------------------------------------------------------
@@ -1926,7 +1929,7 @@ test("patched PHP still reports On when operator ini or pool explicitly enables 
   const state = await act(b, ["set-upload-guard"], { enabled: false });
   const html = dashboardView(state);
   expect(html).toContain(
-    `<tr><td><span class="st-name">PHP 8.3</span><span class="hint st-detail">${Bun.escapeHTML("PHP's default. On in pool legacy.")}</span></td>\n            <td class="st-state"><span class="badge tone-warn">Partly</span></td></tr>`,
+    `<tr><td><span class="st-name">PHP 8.3</span><span class="hint st-detail">${Bun.escapeHTML("PHP's default. On in pool legacy, set in its file under pool.d.")}</span></td>\n            <td class="st-state"><span class="badge tone-warn">Partly</span></td></tr>`,
   );
   expect(html).toContain(
     `<tr><td><span class="st-name">PHP 8.6</span><span class="hint st-detail">Set in ${join(b.phpRoot, "8.6", "fpm", "php.ini")}.</span></td>\n            <td class="st-state"><span class="badge tone-bad">On</span></td></tr>`,
@@ -2369,7 +2372,7 @@ test("invalid update schedules are rejected by the action and /api/updates witho
 test("the page renders the update schedule control, and setUpdateSchedule posts and reverts on error", async () => {
   const b = box();
   const offHtml = dashboardView(await act(b, ["state"]));
-  expect(offHtml).toContain("With the distro&#x27;s unattended-upgrades: its security updates and every PHP version CloudPanel ships.");
+  expect(offHtml).toContain("Installs the system&#x27;s security updates and every CloudPanel PHP version.");
   expect(offHtml).not.toContain('id="update-schedule"');
 
   const expected: Record<"hourly" | "6h" | "daily", string> = {
@@ -2463,12 +2466,12 @@ test("the page shows update options only once updates are on, and says what sile
   const now = Date.parse("2026-10-25T00:00:00Z");
   const outside = dashboardView(state, now);
   expect(outside).not.toContain('data-setting="nginx"');
-  expect(outside).toContain("Switch on Install updates automatically to also get CloudPanel's PHP security updates.");
+  expect(outside).toContain("Switch this on to include CloudPanel's PHP.");
   expect(outside).not.toContain("skip CloudPanel's PHP");
   // Partly covered is not covered, and a pool that turns upload progress back on is not Off.
   expect(outside).toContain("Repositories: 1 of 3 covered, 1 partly");
   expect(outside).toContain('<span class="badge tone-warn">Partly</span>');
-  expect(outside).toContain("Upload progress is off on the one PHP-FPM, but 1 pool turns it on");
+  expect(outside).toContain("One PHP pool turns it on again. Remove that setting unless a site needs it; the pool is named under PHP versions.");
   expect(outside).toContain("<strong>The server still runs the old kernel</strong>");
   // Reboot when required is only on the page once updates are.
   expect(outside).toContain("switch on Install updates automatically, then Reboot when required.");
@@ -2493,7 +2496,8 @@ test("the page shows update options only once updates are on, and says what sile
     updates: { ...updates, managed: true, reboot: true, rebootTime, timezone: "Europe/Berlin", timer: { state: "enabled", next } },
   }, now);
   expect(rebootAt("04:00")).toContain(
-    "Automatic reboot is on: the next update run (Sat 2026-10-24 06:32:16 UTC) schedules a restart for 04:00 Europe/Berlin.");
+    "Automatic reboot is on: the next update run schedules a restart for 04:00 Europe/Berlin.");
+  expect(rebootAt("04:00")).toContain("<dt>Next run</dt><dd>Sat 2026-10-24 06:32:16 UTC</dd>");
   expect(rebootAt("+15", "")).toContain("Automatic reboot is on: the server restarts 15 minutes after the next update run.");
   expect(rebootAt("04:00")).not.toContain("logged in");
   // apt can be told to skip the reboot while someone is logged in.
@@ -2543,9 +2547,9 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
   const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, keyboard: false, rootLogin: "prohibit-password" } } });
   expect(quiet).toContain("Blocked addresses: none");
   expect(quiet).not.toContain("SSH accepts");
-  expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("no separate panel nginx");
+  expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("so failed logins cannot be counted");
   const domain = (customDomain: typeof jails.customDomain) => dashboardView({ ...base, loginJails: { ...jails, customDomain } });
-  expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("Logins through cp.example.com count too, and a block for those covers HTTPS on port 443 for every site");
+  expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("An address blocked for failed logins through cp.example.com loses every site on this server for that hour.");
   expect(domain({ name: "cp.example.com", logged: false, supported: true })).toContain("<strong>Logins through cp.example.com are not counted yet</strong>");
   expect(domain({ name: "cp.example.com", logged: false, supported: false })).toContain("more than one server block");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: false } })).toContain(`Not running</span> <span>${RUN_REPAIR}`);
@@ -2584,7 +2588,7 @@ test("remote backup compression saves only after validation, survives repair, an
   expect(tabWarns({ ...unsupported, enabled: false })).toBe(false);
   expect(html).toContain("Compress remote backups with Zstandard");
   expect(html).toContain("Worker threads");
-  expect(html).toContain("To restore a downloaded backup.tar.zst");
+  expect(html).toContain("<summary>How to restore a backup</summary>");
   writeFileSync(remoteCommand, original);
   await systemTweaksMaintenance(b.options);
   expect(readFileSync(remoteCommand, "utf8")).toContain("clp-addons:backup-zstd:3:1");
@@ -2964,15 +2968,17 @@ const DRIFT: Record<string, Drift> = {
     setup: fakeFail2ban,
     partly: {
       "jail file edited": (b) => append(jailFile(b)),
-      "files gone, still running": (b) => rmSync(b.options.loginJails!.paths!.fail2banDir!, { recursive: true }),
+      "files gone, still running": (b) => {
+        const dir = b.options.loginJails!.paths!.fail2banDir!;
+        for (const name of ["jail.d", "filter.d"]) { rmSync(join(dir, name), { recursive: true }); mkdirSync(join(dir, name)); }
+      },
       "nginx log back to CloudPanel's": (b) => writeFileSync(b.options.loginJails!.paths!.panelConf!, LOGIN_NGINX_CONF),
       "fail2ban stopped": (b) => { b.options.loginJails!.run!("systemctl", ["stop", "fail2ban"]); },
       "only the jail file left": (b) => {
         const { fail2banDir, panelConf } = b.options.loginJails!.paths!;
         b.options.loginJails!.run!("systemctl", ["stop", "fail2ban"]);
         writeFileSync(panelConf!, LOGIN_NGINX_CONF);
-        rmSync(fail2banDir!, { recursive: true });
-        mkdirSync(dirname(jailFile(b)), { recursive: true });
+        for (const name of ["jail.d", "filter.d"]) { rmSync(join(fail2banDir!, name), { recursive: true }); mkdirSync(join(fail2banDir!, name)); }
         writeFileSync(jailFile(b), "[sshd]\nenabled = false\n");
       },
     },
@@ -3064,11 +3070,17 @@ for (const [name, drift] of Object.entries(DRIFT)) {
       const stored = existsSync(b.settingsFile) ? JSON.parse(readFileSync(b.settingsFile, "utf8")) : { version: 1 };
       mkdirSync(dirname(b.settingsFile), { recursive: true });
       writeFileSync(b.settingsFile, JSON.stringify({ ...stored, ...drift.stored(on) }), { mode: 0o600 });
-      return rowOf(dashboardView(await act(b, ["state"])), drift.row);
+      const html = rowOf(dashboardView(await act(b, ["state"])), drift.row);
+      if (html.includes("switch it on and off again")) {
+        await act(b, [drift.verb], drift.body ?? { enabled: true });
+        await switchedOff(b);
+        if (warns(rowOf(dashboardView(await act(b, ["state"])), drift.row))) wrong.push("switching it on and off again does not remove it");
+      }
+      return html;
     };
     const wrong: string[] = [];
     // Who reaches an open MySQL is a warning of its own, with nothing after it about the switch.
-    const warns = (html: string) => /badge tone-(?:warn|bad)/.test(html.replace(/<span class="badge [^"]+">\w+<\/span> <span>Listens on [^<]*<\/span>/, ""));
+    const warns = (html: string) => /badge tone-(?:warn|bad)/.test(html.replace(/<span class="badge [^"]+">\w+<\/span> <span>(?:This server's firewall lets|The firewall lets|Could not tell whether the firewall) [^<]*<\/span>/, ""));
     const switchedOff = async (b: Box) => { await act(b, [drift.verb], { ...drift.body, [Object.keys(drift.body ?? { enabled: true })[0]!]: false }); };
     if (warns(await row(true, switchedOff, false))) wrong.push("switched on and off again: warns");
     for (const on of [true, false]) {
@@ -3098,7 +3110,7 @@ test("a guard script an earlier release wrote is no fault while the pool still r
     await act(b, [verb], { enabled: true });
     append(script, "// 2.1.3\n");
     const row = async () => rowOf(dashboardView(await act(b, ["state"])), key);
-    expect(await row()).toContain("An earlier or edited copy of this guard is in force.");
+    expect(await row()).toContain("Another copy of this protection is in force.");
     expect(await row()).not.toContain("badge tone-");
     chmodSync(script, 0o666);
     expect(await row()).toContain("Not applied</span>");
@@ -3118,10 +3130,10 @@ test("updates that lost their file say what the switch then shows, and a masked 
   const row = async () => rowOf(dashboardView(await act(b, ["state"])), "enabled");
   append(b.dropIn);
   expect(await row()).toMatch(/ checked/);
-  expect(await row()).toContain(`Automatic updates are switched on, but their files are missing or changed. ${RUN_REPAIR}`);
+  expect(await row()).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
   rmSync(b.dropIn);
   expect(await row()).not.toMatch(/ checked/);
-  expect(await row()).toContain("This is on in System Tweaks' settings, but its file is missing or changed. Switch it on to put it back.");
+  expect(await row()).toContain("Its file is missing or changed. Switch this on again to put it back.");
   b.timers.set("apt-daily.timer", "masked");
   expect(await row()).toContain("systemctl unmask apt-daily.timer apt-daily-upgrade.timer");
 });
@@ -3133,9 +3145,9 @@ test("an upload-progress file that no longer turns it off does not count, and on
   await act(b, ["set-upload-guard"], { enabled: true });
   const row = async () => rowOf(dashboardView(await act(b, ["state"])), "uploadProgressGuard");
   const all = (await act(b, ["state"])).uploadProgress.fpms.length;
-  expect(await row()).not.toContain("clp-addons' setting is missing");
+  expect(await row()).not.toContain("st-status");
   writeFileSync(guardFile(b, "8.3"), "");
-  expect(await row()).toContain("clp-addons' setting is missing; run");
+  expect(await row()).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
   expect(all).toBeGreaterThan(0);
 });
 
@@ -3159,7 +3171,7 @@ test("an sshd jail its operator runs is told apart from one System Tweaks left",
   mkdirSync(dirname(b.settingsFile), { recursive: true });
   writeFileSync(b.settingsFile, JSON.stringify({ version: 1, loginJails: { panel: false, ssh: false } }), { mode: 0o600 });
   const ssh = async () => rowOf(dashboardView(await act(b, ["state"])), "ssh");
-  expect(await ssh()).toContain("fail2ban runs an sshd jail, so it blocks SSH login guessing even with this off.");
+  expect(await ssh()).toContain("fail2ban already does this with an sshd jail of its own, so nothing needs doing.");
   writeFileSync(jailFile(b), "[sshd]\nenabled = true\n");
   expect(await ssh()).toContain("Still on</span>");
 });
@@ -3167,18 +3179,25 @@ test("an sshd jail its operator runs is told apart from one System Tweaks left",
 test("every Hardening switch and every other switch on the page is in the drift table", async () => {
   const html = dashboardView(await act(box(), ["state"]));
   const switches = [...html.matchAll(/type="checkbox"[^>]* data-setting="([^"]+)"/g)].map((match) => match[1]!);
-  // Its row always names the certificate in use, below.
+  // Its row is about the certificate in use, below.
   const covered = [...Object.values(DRIFT).map((drift) => drift.row), "replacePanelCert"];
   // This fixture's MySQL cannot be asked, so its row is an error without a switch.
   expect(switches.filter((key) => !covered.includes(key))).toEqual([]);
   expect(switches.length).toBeGreaterThan(10);
 });
 
-test("the panel certificate's row always says which certificate is in use", async () => {
-  const { panelCertLine } = await import("../addons/system-tweaks/panel-cert");
+test("the panel certificate's row has a status only for the shared certificate or one that cannot be read", async () => {
+  const { panelCertDetails, panelCertLine } = await import("../addons/system-tweaks/panel-cert");
   for (const replace of [true, false]) {
-    for (const kind of ["shared", "generated", "own"] as const) expect(panelCertLine({ kind, replace })).toContain("The panel uses");
-    expect(panelCertLine({ kind: "unknown", replace, problem: "unreadable" })).toContain("Unknown</span> <span>unreadable");
+    for (const kind of ["generated", "own"] as const) expect(panelCertLine({ kind, replace })).toBe("");
+    expect(panelCertLine({ kind: "unknown", replace, problem: "unreadable" })).toMatchObject({ why: "unreadable" });
+    expect(panelCertLine({ kind: "shared", replace })).toContain("The panel still uses CloudPanel's default certificate.");
+    expect(panelCertDetails({ kind: "shared", replace })).toBe("");
   }
   expect(panelCertLine({ kind: "shared", replace: true })).toContain(RUN_REPAIR);
+  expect(panelCertLine({ kind: "shared", replace: false })).toContain("Switch this on to replace it.");
+  // Only the switch renews it.
+  const expires = "2029-01-12T11:13:22.000Z";
+  expect(panelCertDetails({ kind: "generated", replace: true, expires })).toContain("2029-01-12, replaced by itself before then");
+  expect(panelCertDetails({ kind: "generated", replace: false, expires })).toContain("<dd>2029-01-12</dd>");
 });

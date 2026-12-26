@@ -340,8 +340,9 @@ export function poolIsolationStatus(options: PoolIsolationOptions = {}): PoolIso
 type PhpPoolsState = PoolIsolationStatus & { enabled: boolean };
 
 function phpPoolsLine(state: PhpPoolsState): string {
-  if (state.problem && state.enabled) return `${badge("Not applied", "warn")} <span>${esc(state.problem)}</span>`;
-  return mismatchLine(state.enabled, state.active, state.leftover) || esc(state.problem);
+  if (!state.problem) return mismatchLine(state.enabled, state.active, state.leftover);
+  const label = state.enabled ? "Not applied" : state.leftover ? "Not removed" : "";
+  return `${label && `${badge(label, "warn")} `}<span>${esc(state.problem)}</span>`;
 }
 
 type Options = { phpPools?: PoolIsolationOptions };
@@ -369,10 +370,7 @@ export const PHP_POOLS_TWEAK = tweak<{ isolatePhpPools: boolean }, Options, { ph
   row: ({ phpPools }, locked) => switchRow("set-php-pools", {
     key: "isolatePhpPools",
     title: "Isolate PHP pools",
-    description: [
-      "Limits each site's PHP-FPM pool to Nginx and that site's own user to prevent cross-site PHP execution.",
-      "Tools that connect to a site's PHP-FPM pool from another account, such as a monitoring agent, stop working.",
-    ],
+    description: "Stops one site from running PHP as another. Tools that reach a site's PHP-FPM from another account, such as a monitoring agent, stop working.",
     checked: phpPools.enabled,
     extra: statusLine(phpPoolsLine(phpPools)),
   }, locked),

@@ -69,7 +69,7 @@ export interface PoolGuardStatus {
 }
 
 /** What a row says of an `outdated` guard that is on: not a fault, since an update that changes it leaves one for a moment. */
-export const OUTDATED_GUARD = "An earlier or edited copy of this guard is in force. clp-addons replaces it at its next repair, right after an update or within 15 minutes.";
+export const OUTDATED_GUARD = "Another copy of this protection is in force. It is replaced by itself within 15 minutes, so nothing needs doing.";
 
 interface PoolGuardSpec<P extends PoolGuardPaths> {
   /** As failures name it: "the vhost guard". */

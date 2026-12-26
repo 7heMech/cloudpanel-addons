@@ -13,7 +13,7 @@ import { writeFileAtomic } from "../../lib/atomic-write";
 import { present } from "../../lib/trusted-file";
 import { COMMAND_MS, TELEMETRY_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow, unknown, type Status } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 const DEFAULT_TELEMETRY_PATHS = {
@@ -66,13 +66,15 @@ function probe(result: CommandResult): ProbeResult | null {
   return refused[1]!.includes("Operation not permitted") ? "refused" : "other";
 }
 
+const NOT_ENFORCED = "systemd loaded the block, but this kernel or container does not enforce IP filters, so clp-agent can still send";
+
 function enforcementProblem(ctx: ReturnType<typeof context>): string {
   const address = PROBE_ADDRESSES.find((candidate) => probe(ctx.run(ctx.paths.bash, ["-c", probeScript(candidate)])) === "sent");
   if (!address) return "whether the block is enforced could not be checked: this server refuses a test send to IPv4 and IPv6 even outside the block";
   const filtered = ctx.run(ctx.paths.systemdRun, [...FILTER, ctx.paths.bash, "-c", probeScript(address)]);
   const inside = probe(filtered);
   if (inside === null) return `whether the block is enforced could not be checked: ${filtered.stderr.trim() || "systemd-run failed"}`;
-  if (inside === "sent") return "systemd loaded the block, but this kernel or container does not enforce IP filters, so clp-agent can still send";
+  if (inside === "sent") return NOT_ENFORCED;
   if (inside === "other") return `whether the block is enforced could not be checked: ${filtered.stdout.trim()}`;
   return "";
 }
@@ -144,9 +146,13 @@ export function applyTelemetryBlock(block: boolean, options: TelemetryOptions = 
 
 type TelemetryState = TelemetryStatus & { enabled: boolean };
 
-function telemetryLine(state: TelemetryState): string {
-  if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
-  if (!state.agent) return "CloudPanel's clp-agent is not installed here.";
+function telemetryLine(state: TelemetryState): Status {
+  if (state.problem === NOT_ENFORCED) {
+    return state.enabled ? { text: `${badge("Not working", "warn")} <span>This server cannot block it, so CloudPanel still gets the report.</span>`, why: state.problem }
+      : mismatchLine(false, false, true);
+  }
+  if (state.problem) return unknown(state.problem);
+  if (!state.agent) return "CloudPanel's clp-agent, which sends it, is not installed here, so nothing needs doing.";
   return mismatchLine(state.enabled, state.blocked, state.leftover);
 }
 
@@ -178,10 +184,7 @@ export const TELEMETRY_TWEAK = tweak<{ blockTelemetry: boolean }, { telemetry?: 
   row: ({ telemetry }, locked) => switchRow("set-telemetry", {
     key: "blockTelemetry",
     title: "Block CloudPanel telemetry",
-    description: [
-      "Cuts CloudPanel's clp-agent off from the network. Otherwise it sends the server's ID and hardware, every site's domain and every panel user's name and email once a day.",
-      "The agent keeps recording the dashboard's graphs.",
-    ],
+    description: "Stops the daily report to CloudPanel with the server's ID and hardware, every site's domain and every panel user's name and email.",
     checked: telemetry.enabled,
     extra: statusLine(telemetryLine(telemetry)),
   }, locked),

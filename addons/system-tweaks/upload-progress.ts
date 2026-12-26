@@ -13,7 +13,7 @@ import { runCommand, type CommandResult } from "../../lib/command";
 import { PANEL_FPM_UNIT, PHP_FPM_BIN_DIR, PHP_GUARD_INI_NAME, PHP_ROOT } from "../../lib/paths";
 import { reconcilePhpGuard, type PhpGuardOptions } from "../../lib/php-guard";
 import { saveThenApply, tweak } from "./tweak";
-import { badge, stateRow, switchRow } from "./app/rows";
+import { badge, fold, mismatchLine, stateRow, statusLine, switchRow } from "./app/rows";
 
 const KEY = "session.upload_progress.enabled";
 const VERSION_RE = /^[0-9]+\.[0-9]+$/;
@@ -276,7 +276,7 @@ interface UploadGuardState { guard: boolean; fpms: FpmUploadProgress[] }
 
 function uploadProgressSource(row: FpmUploadProgress): string {
   const file = row.source.includes("/conf.d/") ? row.source.slice(row.source.lastIndexOf("/") + 1) : row.source;
-  const pools = row.poolsOn.length ? ` On in pool${row.poolsOn.length === 1 ? "" : "s"} ${row.poolsOn.join(", ")}.` : "";
+  const pools = row.poolsOn.length ? ` On in pool${row.poolsOn.length === 1 ? "" : "s"} ${row.poolsOn.join(", ")}, set in its file under pool.d.` : "";
   if (!row.enabled && row.setBy === "clp-addons") {
     const also = !row.offWithoutGuard ? ""
       : row.offWithoutGuardBy === "default" ? " (also PHP's default)"
@@ -288,23 +288,27 @@ function uploadProgressSource(row: FpmUploadProgress): string {
   return `${row.setBy === "default" ? "PHP's default" : `Set in ${file}`}.${pools}`;
 }
 
-function uploadProgressDetails({ guard, fpms }: UploadGuardState): string {
-  if (!fpms.length) return `<p class="st-status hint">No PHP-FPM is installed.</p>`;
-  const on = fpms.filter((row) => row.enabled).length;
-  const pools = fpms.reduce((total, row) => total + row.poolsOn.length, 0);
-  const count = `${fpms.length} PHP-FPM${fpms.length === 1 ? "" : "s"}`;
-  const summary = on === 0 ? `Upload progress is off on ${fpms.length === 1 ? "the one PHP-FPM" : `all ${count}`}` : `Upload progress is on in ${on} of ${count}`;
-  const poolText = pools ? `, ${on ? "and" : "but"} ${pools === 1 ? "1 pool turns" : `${pools} pools turn`} it on` : "";
+function uploadProgressLine({ guard, fpms }: UploadGuardState): string {
+  if (!fpms.length) return "No PHP-FPM is installed.";
   const guarded = fpms.filter((row) => row.setBy === "clp-addons" || row.overridden).length;
-  const drift = guard ? (guarded < fpms.length ? `. clp-addons' setting is missing${guarded ? ` from ${fpms.length - guarded}` : ""}; run clp-addons repair as root` : "")
-    : guarded ? ". clp-addons' setting is still in place" : "";
-  return `
-          <details class="st-fold">
-            <summary>${on || pools || drift ? `${badge("Check", "warn")} ` : ""}${summary}${poolText}${drift}</summary>
+  if (!guard) return mismatchLine(false, false, guarded > 0);
+  if (guarded < fpms.length) return mismatchLine(true, false);
+  const on = fpms.filter((row) => row.enabled).length;
+  if (on) {
+    return `${badge("Check", "warn")} <span>Another PHP setting turns it on again for ${on === fpms.length ? "every PHP version" : on === 1 ? "one PHP version" : `${on} PHP versions`}. Remove that setting; its file is named under PHP versions.</span>`;
+  }
+  const pools = fpms.reduce((total, row) => total + row.poolsOn.length, 0);
+  if (!pools) return "";
+  return `${badge("Check", "warn")} <span>${pools === 1 ? "One PHP pool turns" : `${pools} PHP pools turn`} it on again. Remove that setting unless a site needs it; ${pools === 1 ? "the pool is" : "the pools are"} named under PHP versions.</span>`;
+}
+
+function uploadProgressDetails({ fpms }: UploadGuardState): string {
+  if (!fpms.length) return "";
+  return fold("PHP versions", `
+            <p class="hint">Known attacks on it: CVE-2026-109619 and CVE-2026-115560.</p>
             <div class="table-scroll"><table class="st-table"><thead><tr><th>PHP-FPM</th><th class="st-state">Upload progress</th></tr></thead>
               <tbody>${fpms.map((row) => stateRow(row.label, uploadProgressSource(row),
-                row.enabled ? badge("On", "bad") : row.poolsOn.length ? badge("Partly", "warn") : badge("Off", "ok"))).join("")}</tbody></table></div>
-          </details>`;
+                row.enabled ? badge("On", "bad") : row.poolsOn.length ? badge("Partly", "warn") : badge("Off", "ok"))).join("")}</tbody></table></div>`);
 }
 
 type Options = { uploadProgress?: UploadProgressOptions; phpGuard?: PhpGuardOptions };
@@ -326,8 +330,8 @@ export const UPLOAD_GUARD_TWEAK = tweak<{ uploadProgressGuard: boolean }, Option
   row: ({ uploadProgress }, locked) => switchRow("set-upload-guard", {
     key: "uploadProgressGuard",
     title: "PHP upload-progress mitigation",
-    description: "Turns off PHP session upload progress in every PHP-FPM, mitigating CVE-2026-109619 and CVE-2026-115560. Switching this off leaves your own PHP settings as they are.",
+    description: "Turns off PHP's session upload progress, which has known security holes. A site that uses it loses its upload progress bar.",
     checked: uploadProgress.guard,
-    extra: uploadProgressDetails(uploadProgress),
+    extra: `${statusLine(uploadProgressLine(uploadProgress))}${uploadProgressDetails(uploadProgress)}`,
   }, locked),
 });

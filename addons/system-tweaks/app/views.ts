@@ -1,27 +1,35 @@
 import { esc } from "../../../lib/app-http";
 import { createAddonChrome, TWEAK_ROW_JS, sectionShellHtml, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
-import { commandHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
+import { commandBlock, commandHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
 import type { CoverageRow, LastRun, UpdateSettings, UpdatesStatus } from "../updates";
 import { MAX_BACKUP_LEVEL } from "../backup-compression";
 import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from "../login-jails";
 import { MOTD_TWEAK } from "../motd";
-import { badge, listing, lockableRow, mismatchLine, settingRow, stateRow, statusLine } from "./rows";
+import { badge, fold, listing, lockableRow, mismatchLine, settingRow, stateRow, statusLine, unknown, type Status } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
 
 export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: TWEAK_ROW_JS + SCRIPT });
 
+function backupStatus(state: SystemTweaksState["backupCompression"]): Status {
+  if (!state.enabled && (state.active || state.leftover)) return `${badge("Still on", "warn")} <span>Remote backups are still compressed. ${RUN_REPAIR}</span>`;
+  if (!state.supported) {
+    return {
+      text: `${badge(state.enabled ? "Paused" : "Unavailable", "warn")} <span>clp-addons does not recognise CloudPanel's backup code on this server, so it leaves it alone.</span>`,
+      why: state.problem,
+    };
+  }
+  if (!state.installed) return `${state.enabled ? `${badge("Paused", "warn")} ` : ""}<span>This needs zstd. Run ${commandHtml("apt-get install zstd")} as root.</span>`;
+  return mismatchLine(state.enabled, state.active);
+}
+
 function backupCompressionCard(state: SystemTweaksState["backupCompression"]): string {
   const available = state.supported && state.installed;
-  const problem = esc(state.problem.charAt(0).toUpperCase() + state.problem.slice(1));
-  const status = state.enabled
-    ? (problem ? `${badge("Paused", "warn")} <span>${problem}</span>` : mismatchLine(true, state.active))
-    : state.active || state.leftover ? `${badge("Still on", "warn")} <span>The backup command still makes backup.tar.zst. ${RUN_REPAIR}</span>`
-    : state.supported ? problem : `${badge("Unavailable", "warn")} <span>${problem}</span>`;
+  const status: Status = backupStatus(state);
   const select = (key: "level" | "threads", count: number, label: string) => `
     <label for="backup-${key}">${label}</label>
     <select id="backup-${key}" aria-label="${label}" data-current="${state[key]}" onchange="setBackupCompression(this)"${available ? "" : " disabled"}>
@@ -31,14 +39,13 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
     <div class="card-header"><h2>Remote backups</h2></div>
     <div class="tweak-list">${settingRow({
       key: "backup-compression", title: "Compress remote backups with Zstandard",
-      description: [
-        "CloudPanel's Remote Backups become backup.tar.zst, which its File Manager cannot extract. Old backups, database dumps, schedules and retention are unchanged.",
-        "Higher compression levels can make smaller files but use more CPU time and memory.",
-      ],
+      description: "Remote backups are saved compressed, as backup.tar.zst. File Manager cannot extract those, so restoring one takes SSH.",
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
       extra: `${statusLine(status)}
         <div class="st-backup-options">${select("level", MAX_BACKUP_LEVEL, "Compression level")}${select("threads", 8, "Worker threads")}</div>
-        <p class="hint st-suggest">To restore a downloaded backup.tar.zst, run ${commandHtml("tar --zstd -xf ../backup.tar.zst")} over SSH, in an empty subdirectory next to it.</p>`,
+        <p class="hint st-suggest">A higher level can make smaller files but uses more CPU time and memory.</p>${fold("How to restore a backup", `
+            <p class="hint">Save the backup.tar.zst on the server, make an empty folder next to it, and run this over SSH in that folder:</p>
+            ${commandBlock("tar --zstd -xf ../backup.tar.zst")}`)}`,
     })}</div>
   </div>`;
 }
@@ -47,54 +54,47 @@ const DAY_MS = 86_400_000;
 /** How long a required reboot may wait, with automatic reboot off, before the page says so. */
 const REBOOT_OVERDUE_DAYS = 7;
 
-function updatesLine(status: UpdatesStatus): string {
-  if (!status.installed) {
-    return `${badge("Not installed", "bad")} <span>This needs unattended-upgrades, the distro's package for it.</span>`;
-  }
-  if (status.configUnknown) return `${badge("Unknown", "warn")} <span>apt's configuration could not be read: ${esc(status.configUnknown)}</span>`;
+function updatesLine(status: UpdatesStatus): Status {
+  if (!status.installed) return `${badge("Not installed", "bad")} <span>This needs the system's unattended-upgrades package.</span>`;
+  if (status.configUnknown) return unknown(status.configUnknown, "Could not check whether updates install automatically.");
+  const unmask = `Run ${commandHtml("systemctl unmask apt-daily.timer apt-daily-upgrade.timer")}, then ${commandHtml("clp-addons repair")}, as root.`;
   if (status.stale) {
-    const what = status.managed ? "Automatic updates are switched on, but their files are missing or changed."
-      : "This is on in System Tweaks' settings, but its file is missing or changed.";
-    const fix = status.timer.state === "masked"
-      ? `Run ${commandHtml("systemctl unmask apt-daily.timer apt-daily-upgrade.timer")}, then ${commandHtml("clp-addons repair")}, as root.`
-      : status.managed ? RUN_REPAIR : "Switch it on to put it back.";
-    return `${badge("Not applied", "warn")} <span>${what} ${fix}</span>`;
+    const fix = status.timer.state === "masked" ? unmask : status.managed ? RUN_REPAIR : "Its file is missing or changed. Switch this on again to put it back.";
+    return `${badge("Not applied", "warn")} <span>${fix}</span>`;
   }
   if (status.leftover) {
     return status.managed
-      ? `${badge("Not removed", "warn")} <span>This is off in System Tweaks' settings, but its file is still there. Switch it off to remove it.</span>`
+      ? `${badge("Not removed", "warn")} <span>This was switched off, but its file is still there. Switch it off to remove it.</span>`
       : mismatchLine(false, false, true);
   }
   if (status.enabled) {
-    const next = status.timer.next ? `Next run ${esc(status.timer.next)}.` : "";
-    if (status.managed) return next;
-    const where = status.outsideSource ? ` in ${esc(status.outsideSource)}` : "";
-    return `${badge("On", "ok")} <span>Configured outside System Tweaks${where}. ${next}</span>`;
+    if (status.managed) return "";
+    return `${badge("On", "ok")} <span>Updates already install by themselves, set up outside System Tweaks. ${
+      missesPhp(status) ? "Switch this on to include CloudPanel's PHP." : "Nothing needs doing."}</span>`;
   }
   if (!status.managed) return "";
-  const why = status.overriddenBy
-    ? `${esc(status.overriddenBy)} turns it off again after System Tweaks' file.`
-    : status.timer.state !== "enabled"
-      ? `apt-daily-upgrade.timer is ${esc(status.timer.state)}.`
-      : "apt does not run it.";
+  const why = status.overriddenBy ? `Another apt file, ${esc(status.overriddenBy)}, turns updates off again. Remove that setting.`
+    : status.timer.state === "masked" ? unmask
+    : status.timer.state !== "enabled" ? `The system's update timer is ${esc(status.timer.state)}, so updates do not run.`
+    : "apt does not run updates, though this is on.";
   return `${badge("Off", "warn")} <span>${why}</span>`;
 }
 
-/**
- * Updates that run but leave CloudPanel's PHP to a manual apt upgrade. Under
- * System Tweaks' own file that is a fault; under someone else's it is only
- * what the switch would add.
- */
-function phpGap(status: UpdatesStatus): string {
+/** Updates run, but not for every CloudPanel PHP. */
+function missesPhp(status: UpdatesStatus): boolean {
   const php = status.coverage.find((row) => row.name === "CloudPanel PHP");
-  if (!status.enabled || !php || php.covered === "all") return "";
-  return status.managed
+  return status.enabled && !!php && php.covered !== "all";
+}
+
+/** Under someone else's setup this is only what the switch would add, and its status says so. */
+function phpGap(status: UpdatesStatus): string {
+  return status.managed && missesPhp(status)
     ? taskNotice({
       title: "CloudPanel's PHP is not updated automatically",
       text: "apt's configuration leaves it out, so its security fixes wait until you run this as root:",
       command: "apt update && apt upgrade",
     })
-    : `<p class="hint st-suggest">Switch on Install updates automatically to also get CloudPanel's PHP security updates.</p>`;
+    : "";
 }
 
 function rebootTiming(status: UpdatesStatus, settings: UpdateSettings): string {
@@ -156,7 +156,7 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings): string {
   return settingRow({
     key: "enabled",
     title: "Install updates automatically",
-    description: "With the distro's unattended-upgrades: its security updates and every PHP version CloudPanel ships.",
+    description: "Installs the system's security updates and every CloudPanel PHP version.",
     checked: status.managed,
     disabled: !status.installed,
     onchange: "setUpdates(this)",
@@ -169,7 +169,7 @@ function lastRunText(run: LastRun | null): string {
   const at = run.at || "Unknown time";
   if (run.outcome === "upgraded") {
     const count = run.packages.length;
-    return `${at}: installed ${count} update${count === 1 ? "" : "s"}${count ? ` (${run.packages.join(", ")})` : ""}.`;
+    return `${at}: installed ${count} update${count === 1 ? "" : "s"}.`;
   }
   if (run.outcome === "nothing") return `${at}: nothing to install.`;
   if (run.outcome === "failed") return `${at}: ${/\b404\s+Not Found\b/i.test(run.message)
@@ -180,7 +180,7 @@ function lastRunText(run: LastRun | null): string {
 /** When the box restarts by itself: the next update run sees the flag and reboots, then or at its set time. */
 function selfReboot(status: UpdatesStatus): string {
   if (!status.enabled || !status.reboot) return "";
-  const run = `the next update run${status.timer.next ? ` (${esc(status.timer.next)})` : ""}`;
+  const run = "the next update run";
   const time = status.rebootTime || "now";
   const when = time === "now" ? `${run} restarts the server.`
     : /^\+\d+$/.test(time) ? `the server restarts ${esc(time.slice(1))} minutes after ${run}.`
@@ -192,8 +192,9 @@ function selfReboot(status: UpdatesStatus): string {
 function statusList(status: UpdatesStatus, now: number): string {
   if (!status.installed) return "";
   const required = status.rebootRequired;
-  const failure = status.lastRun?.outcome === "failed"
-    ? `<details class="st-run-details"><summary>Failure details</summary><pre>${esc(status.lastRun.message)}</pre></details>` : "";
+  const details = status.lastRun?.outcome === "failed"
+    ? `<details class="st-run-details"><summary>Failure details</summary><pre>${esc(status.lastRun.message)}</pre></details>`
+    : status.lastRun?.packages.length ? `<details class="st-run-details"><summary>What was installed</summary><p class="hint">${esc(status.lastRun.packages.join(", "))}</p></details>` : "";
   const overdue = required && !status.reboot && now - Date.parse(required.since) > REBOOT_OVERDUE_DAYS * DAY_MS
     ? taskNotice({
       title: `The server still runs the old ${required.packages.some((name) => name.startsWith("linux-")) ? "kernel" : "code"}`,
@@ -202,7 +203,9 @@ function statusList(status: UpdatesStatus, now: number): string {
     : "";
   return `
       <dl class="kv st-kv">
-        <dt>Last run</dt><dd>${esc(lastRunText(status.lastRun))}${failure}</dd>${required ? `
+        <dt>Last run</dt><dd>${esc(lastRunText(status.lastRun))}${details}</dd>${status.enabled && status.timer.next ? `
+        <dt>Next run</dt><dd>${esc(status.timer.next)}</dd>` : ""}${status.enabled && !status.managed && status.outsideSource ? `
+        <dt>Set up in</dt><dd>${esc(status.outsideSource)}</dd>` : ""}${required ? `
         <dt>Reboot</dt><dd>${badge("Required", "warn")} since ${esc(required.since.slice(0, 10))}${required.packages.length
           ? ` for ${esc(required.packages.join(", "))}` : ""}.${selfReboot(status)}</dd>` : ""}
       </dl>${overdue}`;
@@ -262,20 +265,23 @@ type LoginJailsReady = Exclude<LoginJails, { error: string }>;
 
 const LIMIT_TEXT = `${JAIL_LIMITS.maxretry} failed logins within an hour`;
 
-function jailLine(jails: LoginJailsReady, jail: string, on: boolean): string {
-  if (jails.jailsUnknown) return `${badge("Unknown", "warn")} <span>${esc(jails.jailsUnknown)}</span>`;
-  if (jail === PANEL_JAIL && jails.problem) return `${badge("Unknown", "warn")} <span>${esc(jails.problem)}</span>`;
+const NEVER_BLOCKED = fold("Who is never blocked", `
+            <p class="hint">This server, private networks and Cloudflare. If the panel is behind Cloudflare, every login comes from Cloudflare's addresses, so set up rate limiting in Cloudflare instead.</p>`);
+
+function jailLine(jails: LoginJailsReady, jail: string, on: boolean): Status {
+  if (jails.jailsUnknown) return unknown(jails.jailsUnknown);
+  if (jail === PANEL_JAIL && jails.problem) return unknown(jails.problem);
   if (!on && jail === PANEL_JAIL) return mismatchLine(false, jails.running.some((name) => name === PANEL_JAIL || name === DOMAIN_JAIL), jails.leftover?.panel);
   if (!on) {
     const running = jails.running.includes(jail);
     if (jails.leftover?.ssh) return mismatchLine(false, running, true);
     // Its operator may run this jail without System Tweaks.
-    return running ? "fail2ban runs an sshd jail, so it blocks SSH login guessing even with this off." : "";
+    return running ? "fail2ban already does this with an sshd jail of its own, so nothing needs doing." : "";
   }
   if (jails.missing.length) return `${badge("Not running", "warn")} <span>Install fail2ban below.</span>`;
-  if (jails.service === "masked") return `${badge("Not running", "warn")} <span>fail2ban.service is masked. Run ${commandHtml("systemctl unmask fail2ban")}, then ${commandHtml("clp-addons repair")}, as root.</span>`;
+  if (jails.service === "masked") return `${badge("Not running", "warn")} <span>fail2ban is masked. Run ${commandHtml("systemctl unmask fail2ban")}, then ${commandHtml("clp-addons repair")}, as root.</span>`;
   if (jail === PANEL_JAIL && jails.panelLog === null) {
-    return `${badge("Not running", "warn")} <span>This CloudPanel has no separate panel nginx to log failed logins from.</span>`;
+    return `${badge("Not running", "warn")} <span>This CloudPanel has no Nginx of its own for the panel, so failed logins cannot be counted.</span>`;
   }
   if (!jails.running.includes(jail) || (jail === PANEL_JAIL && !jails.panelLog)) {
     return `${badge("Not running", "warn")} <span>${RUN_REPAIR}</span>`;
@@ -330,7 +336,7 @@ function customDomainLine(jails: LoginJailsReady): string {
   if (!domain.logged || !jails.running.includes(DOMAIN_JAIL)) {
     return taskNotice({ title: `Logins through ${esc(domain.name)} are not counted yet`, text: "Run this as root:", command: "clp-addons repair" });
   }
-  return `<p class="hint st-suggest">Logins through ${esc(domain.name)} count too, and a block for those covers HTTPS on port 443 for every site on this server.</p>`;
+  return `<p class="hint st-suggest">An address blocked for failed logins through ${esc(domain.name)} loses every site on this server for that hour.</p>`;
 }
 
 function loginJailsCard(jails: LoginJails, locked: boolean): string {
@@ -350,20 +356,14 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
       <div class="tweak-list">${lockableRow("set-login-jails", {
         key: "panel",
         title: "Block panel login guessing",
-        description: [
-          `After ${LIMIT_TEXT}, fail2ban blocks the address from port 8443 for an hour, except this server and private networks.`,
-          "Logins through Cloudflare are never blocked, because the server sees only Cloudflare's addresses; use Cloudflare's rate limiting there.",
-        ],
+        description: `Blocks an address from the panel for an hour after ${LIMIT_TEXT}.`,
         checked: jails.panel,
         onchange: "setLoginJails(this)",
-        extra: `${statusLine(jailLine(jails, PANEL_JAIL, jails.panel))}${customDomainLine(jails)}`,
+        extra: `${statusLine(jailLine(jails, PANEL_JAIL, jails.panel))}${customDomainLine(jails)}${NEVER_BLOCKED}`,
       }, locked)}${lockableRow("set-login-jails", {
         key: "ssh",
         title: "Block SSH login guessing",
-        description: [
-          `After ${LIMIT_TEXT}, fail2ban blocks the address from SSH for an hour.`,
-          "An SSH client that offers several wrong keys counts as failed logins and could block you. Failed logins from the last hour already count when you switch this on.",
-        ],
+        description: `Blocks an address from SSH for an hour after ${LIMIT_TEXT}. It can block you too: an SSH client that offers several wrong keys counts, and so do failures from the hour before you switch this on.`,
         checked: jails.ssh,
         onchange: "setLoginJails(this)",
         extra: `${statusLine(jailLine(jails, "sshd", jails.ssh))}${sshdWarning(jails.sshd)}`,

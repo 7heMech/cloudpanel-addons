@@ -16,7 +16,7 @@ import { ROOT_UID, nginxLayout } from "../../lib/paths";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { COMMAND_MS, REAL_IP_GATEWAY_TIMEOUT_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, mismatchLine, statusLine, switchRow } from "./app/rows";
+import { badge, mismatchLine, statusLine, switchRow, unknown, type Status } from "./app/rows";
 import { esc } from "../../lib/app-http";
 
 // The /addons/ proxy's baseline in cli/inject.ts leaves this block out with withoutPhpMyAdminRules.
@@ -148,8 +148,11 @@ export function applyPhpMyAdmin(enabled: boolean, options: PhpMyAdminOptions = {
 
 type PhpMyAdminState = PhpMyAdminStatus & { enabled: boolean };
 
-function phpMyAdminLine(state: PhpMyAdminState): string {
-  if (state.problem) return `${badge("Unknown", "warn")} <span>${esc(state.problem)}</span>`;
+function phpMyAdminLine(state: PhpMyAdminState): Status {
+  if (state.problem === NO_ANCHOR) {
+    return { text: `${badge(state.enabled ? "Not applied" : "Unavailable", "warn")} <span>The panel's Nginx file is not laid out as clp-addons expects, so it is left alone.</span>`, why: state.problem };
+  }
+  if (state.problem) return unknown(state.problem);
   return mismatchLine(state.enabled, state.active, state.leftover);
 }
 
@@ -176,10 +179,7 @@ export const PHPMYADMIN_TWEAK = tweak<{ protectPhpMyAdmin: boolean }, { phpMyAdm
   row: ({ phpMyAdmin }, locked) => switchRow("set-phpmyadmin", {
     key: "protectPhpMyAdmin",
     title: "Lock down phpMyAdmin",
-    description: [
-      "Hardens phpMyAdmin access rules and hides unused phpMyAdmin files.",
-      "Signing in to phpMyAdmin from a site's Databases page works as before.",
-    ],
+    description: "Stops crafted phpMyAdmin addresses from getting around the panel's basic auth, and hides phpMyAdmin files nobody needs.",
     checked: phpMyAdmin.enabled,
     extra: statusLine(phpMyAdminLine(phpMyAdmin)),
   }, locked),
