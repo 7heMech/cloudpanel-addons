@@ -117,6 +117,10 @@ in the dark theme, all white. Twig reads the route, so there is no script and
 the first paint is right. A site's own pages and the new-site forms count as
 Sites; an account page marks neither. The Admin Area's header has no such links.
 
+From 761 to 1199px the tools drop their labels, so the links stay on the logo's
+row with the root terminal shown too. The Admin Area's server details are
+longer, and take a row of their own from 960px down.
+
 Below 760px those rules give the panel's header the shape the addon's own pages
 already use: the logo and the tools in one 64px row of equal cells, the
 navigation on the row beneath. The panel's 75px row and its 25px cell padding
@@ -355,10 +359,9 @@ placeholder. A certificate that cannot be parsed keeps the panel's own name.
 Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
 
-A valid certificate is plain text, 13px and 23px high like the boxes, so a column
-of both lines up. Only what may need a look has a box:
-amber for a certificate that has expired or has under 14 days left, grey for a
-self-signed one or none.
+Every value has the same 23px box and only its edge and colour change: grey for a
+valid certificate, amber for one that has expired or has under 14 days left,
+dashed for a self-signed one or none.
 
 Every value the script writes goes in as text or as an element it built. None of
 it is markup, because all of it came out of somebody's database.
@@ -467,9 +470,7 @@ value in the title. Resizing, changing column choices, and replacing the native
 type with the application name rerun only this placement choice.
 
 Application and SSL badges use the same exact 17px line-height and 23px outer height.
-On SSL badges the mobile edge is an inset stroke rather than a fractional
-rounded border, keeping all four sides the same visual weight without changing
-the badge's footprint. A timed SSL value remains one text label, including
+A timed SSL value remains one text label, including
 the middle-dot separator between issuer and expiry. A certificate that runs for
 years rather than months counts down in years, because a four-digit day count
 reads as noise. A card's badge is half the

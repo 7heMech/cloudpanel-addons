@@ -122,10 +122,11 @@ html.dark .clp-tweaks-columns-menu { border-color: var(--clp-border-color, #a8b3
 .clp-tweaks-table a.clp-tweaks-badge:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(0, 120, 212, .3); }
 .clp-tweaks-table .clp-tweaks-warn, .clp-tweaks-table a.clp-tweaks-warn:hover { color: #936319; }
 html.dark .clp-tweaks-table .clp-tweaks-warn, html.dark .clp-tweaks-table a.clp-tweaks-warn:hover { color: #e5bc76; }
-/* A certificate that is fine is the same size and height as the boxes, without
-   one, so the boxes left are the sites to look at. */
-.clp-tweaks-table a.clp-tweaks-ok { padding-left: 0; padding-right: 0; border-color: transparent; border-width: 1px 0; color: inherit; }
-.clp-tweaks-table a.clp-tweaks-ok:hover { background: none; color: #0078d4; text-decoration: underline; }
+/* Every certificate has the same box: a grey one is fine, amber is expiring or
+   expired, dashed is not one a browser accepts. */
+.clp-tweaks-table .clp-tweaks-ok, .clp-tweaks-table a.clp-tweaks-ok:hover { border-color: #ced4da; color: inherit; }
+html.dark .clp-tweaks-table .clp-tweaks-ok, html.dark .clp-tweaks-table a.clp-tweaks-ok:hover { border-color: #4a515c; }
+.clp-tweaks-table .clp-tweaks-none { border-style: dashed; }
 .clp-tweaks-table .clp-tweaks-none, .clp-tweaks-table a.clp-tweaks-none:hover { color: #5f6b75; }
 html.dark .clp-tweaks-table .clp-tweaks-none, html.dark .clp-tweaks-table a.clp-tweaks-none:hover { color: #9bacb6; }
 .clp-tweaks-table .clp-tweaks-size { font-variant-numeric: tabular-nums; white-space: nowrap; }

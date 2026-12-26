@@ -10,6 +10,7 @@ import {
   sectionShellHtml, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { copyChip, jobLogBlock } from "../../../lib/notices";
 
 const BASE = mountPath("stager");
 import { expandTarget, promoteBlocked, type CopyMailView, type JobResult, type JobView, type PromoteResult, type SiteSummary } from "./service";
@@ -209,7 +210,7 @@ export function siteStagingView(
     <div class="card split-card">
       <div>
         <h2>Promote to ${esc(cloneOf.source)}</h2>
-        <p class="hint">${blocked ? esc(blocked) : `Moves ${esc(domain)}'s files onto ${esc(cloneOf.source)}.${last}`}</p>
+        <p class="hint">${blocked ? esc(blocked) : `Replaces the live site's ${cloneOf.result?.siteType === "reverse-proxy" ? "content" : databaseOf(cloneOf.result) === "unlisted" ? "files, and any SQLite database in them" : "files"}.${last}`}</p>
       </div>
       ${promoteButton}
     </div>`;
@@ -231,6 +232,12 @@ export function siteStagingView(
         }</div></div>`;
 
   return heading + promote + clones;
+}
+
+/** `unlisted`: a PHP site cloned without a CloudPanel database may keep one in its files, or outside CloudPanel. */
+function databaseOf(result: JobView["result"]): "panel" | "unlisted" | "none" {
+  if (result && "database" in result && result.database) return "panel";
+  return result?.siteType === "php" ? "unlisted" : "none";
 }
 
 function typeLabel(t: string): string {
@@ -391,31 +398,37 @@ export function promoteView(job: JobView, error?: string, admin = true): string 
             <input id="promote-dst-mfa" autocomplete="off" inputmode="numeric" placeholder="123456">
           </div>
         </div>
-        <div class="hint">Both are used once, by the local promote job, and removed as soon as each sign-in
-          has succeeded. Neither is stored.</div>
+        <div class="hint">The passwords and authentication codes are used once, to sign in, then deleted.</div>
       </div>`
     : "";
 
-  const whatMoves = isInstatic
-    ? `<li>${esc(staging)}'s pages and media replace ${esc(live)}'s, through Instatic's own site bundle.
-        ${esc(live)}'s current content is exported first and kept with this job.</li>
-       <li>${esc(live)} keeps its own users, secret key and integration secrets. Publish it once afterwards.</li>`
-    : `<li>${esc(staging)}'s document root replaces ${esc(live)}'s, in one move once the whole copy is ready.</li>
-       <li>${esc(live)} keeps its own <span class="mono">wp-config.php</span>, <span class="mono">.env</span>
-         and <span class="mono">wp-content/uploads</span>. The staging copy's are discarded before anything is
-         switched over, so the live site is never pointed at the staging database.</li>
-       <li>The live database is dumped first and the replaced document root is kept for 14 days.</li>`;
+  const database = databaseOf(result);
+  const kept = `<span class="mono">wp-content/uploads</span>, <span class="mono">wp-config.php</span>`;
+  const effects: [string, string][] = isInstatic
+    ? [
+        ["Replaced", `<strong>All content on ${esc(live)}, including anything added since this clone.</strong>`],
+        ["Not changed", "Its users, plugins, secret key and integration secrets."],
+        ["Not copied", "Plugins and integration secrets added on staging. Add them to the live site too."],
+        ["Kept 14 days", "An export of the live site's current content."],
+        ["Afterwards", "Publish the live site once in its Instatic admin."],
+      ]
+    : [
+        ["Replaced", `${esc(live)}'s files${database === "unlisted" ? ", <strong>and any SQLite database in them</strong>" : ""}.`],
+        ["Not changed", `Its ${database === "panel" ? "database, " : ""}${kept}${database === "unlisted" ? `, <span class="mono">.env</span> and any database outside its files` : ` and <span class="mono">.env</span>`}.`],
+        ["Not copied", `Staging's ${database === "panel" ? "database, with any content edited there, and its uploads" : `uploads${database === "unlisted" ? " and any database outside its files" : ""}`}.`],
+        ["Kept 14 days", `The replaced files${database === "none" ? "" : ", and a dump of the live database if CloudPanel lists one"}.`],
+      ];
+  const warning = isInstatic
+    ? `All content on ${live} is replaced, including anything added since this clone.`
+    : `The live site's files are replaced${database === "unlisted" ? ", with any SQLite database in them" : ""}.${database === "panel" ? " Its database is not changed." : ""}`;
 
   return `
     <div class="form-page">
     <div class="page-heading"><h1>Promote to live</h1></div>
     <div class="card">
       <div class="card-header"><h2>${esc(staging)} → ${esc(live)}</h2></div>
-      <ul class="notes">${whatMoves}</ul>
-      <p class="hint danger-note">The live database is not overwritten. Everything created on ${esc(live)} since
-        this clone was taken (orders, form submissions, comments, accounts) stays exactly as it is, and any
-        content edited on ${esc(staging)} that lives in the database does not move.</p>
-      <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}">
+      <dl class="kv promote-effects">${effects.map(([label, text]) => `<dt>${label}</dt><dd>${text}</dd>`).join("")}</dl>
+      <form onsubmit="event.preventDefault(); startPromote(this);" data-job="${esc(job.id)}" data-staging="${esc(staging)}" data-live="${esc(live)}" data-warning="${esc(warning)}">
       ${credentialFields}
       <div class="form-actions">
         <a class="btn btn-lg" href="${esc(backHref(admin, live))}">Back</a>
@@ -455,7 +468,7 @@ export function jobView(
         <dl class="kv">
           <dt>Name</dt><dd>${esc(result.database.name)}</dd>
           <dt>User</dt><dd>${esc(result.database.user)}</dd>
-          <dt>Password</dt><dd>${result.database.password ? esc(result.database.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
+          <dt>Password</dt><dd>${result.database.password ? copyChip(result.database.password, "Password") : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
           <dt>Copied from</dt><dd>${esc(result.database.source)}</dd>
         </dl>
         <p class="hint">Already in the copy's configuration file. CloudPanel cannot show this password, and this
@@ -493,7 +506,7 @@ export function jobView(
           <dt>Port</dt><dd>127.0.0.1:${esc(String(result.instatic.port))}</dd>
           <dt>Version</dt><dd>${esc(result.instatic.tag)}</dd>
           <dt>Owner</dt><dd>${esc(result.instatic.email)}</dd>
-          <dt>Password</dt><dd>${result.instatic.password ? esc(result.instatic.password) : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
+          <dt>Password</dt><dd>${result.instatic.password ? copyChip(result.instatic.password, "Password") : '<span class="hint">Hidden (requires Site Write)</span>'}</dd>
         </dl>
         <p class="hint">Nothing else shows this password, and this record is deleted after 14 days. The
           source's users and secrets were not copied.</p>
@@ -522,9 +535,9 @@ export function jobView(
     ? `<div class="card">
         <div class="card-header"><h2>What was kept to go back</h2></div>
         <dl class="kv">
-          ${promoted.previousRoot ? `<dt>Replaced files</dt><dd class="mono">${esc(promoted.previousRoot)}</dd>` : ""}
-          ${promoted.databaseBackup ? `<dt>Database dump</dt><dd class="mono">${esc(promoted.databaseBackup)}</dd>` : ""}
-          ${promoted.contentBackup ? `<dt>Content export</dt><dd class="mono">${esc(promoted.contentBackup)}</dd>` : ""}
+          ${promoted.previousRoot ? `<dt>Replaced files</dt><dd>${copyChip(promoted.previousRoot, "Path")}</dd>` : ""}
+          ${promoted.databaseBackup ? `<dt>Database dump</dt><dd>${copyChip(promoted.databaseBackup, "Path")}</dd>` : ""}
+          ${promoted.contentBackup ? `<dt>Content export</dt><dd>${copyChip(promoted.contentBackup, "Path")}</dd>` : ""}
         </dl>
         <p class="hint">Deleted with this record after 14 days.${uploadsMoved
           ? " The live site's uploads moved to its new files, so the replaced files do not include them."
@@ -566,7 +579,7 @@ export function jobView(
     ${credentials}
     <div class="card">
       <div class="card-header"><h2>Log</h2></div>
-      <pre id="job-log">${esc(logText || "(no output yet)")}</pre>
+      ${jobLogBlock(logText)}
     </div>
     ${finished ? "" : `<div id="job-watch" data-job="${esc(job.id)}" hidden></div>`}`;
 }

@@ -33,7 +33,6 @@ const JOB: JobView = {
     siteUser: "stg-user",
     phpVersion: "",
     vhostCarried: false,
-    vhostCarriedBy: "stock",
     vhostTemplate: "Generic",
     database: null,
     instatic: null,
