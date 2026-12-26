@@ -8,7 +8,7 @@ import { ANYONE, openToOthers, parseCloudflareRanges, sshMissing, type Guard } f
 import * as rootState from "../lib/root-state";
 import {
   connectNetcup, disconnectNetcup, isPublicAddress, keepNetcupTimeSync, netcupOpenRules, netcupRules, netcupSetupState, netcupSignature, netcupView,
-  netcupGateClosed, netcupListChanged, NTP_SERVERS, pollNetcup, setNetcupSites, syncNetcup, followGateNetcup, type NetcupOptions,
+  netcupGateClosed, netcupListChanged, NTP_SERVERS, pollNetcup, setNetcupSites, setNetcupSsh, syncNetcup, followGateNetcup, type NetcupOptions,
 } from "../addons/firewall/netcup";
 import { NetcupApi, NetcupAuth, NetcupError, type NetcupRule } from "../addons/firewall/netcup-api";
 import { netcupActions } from "../addons/firewall/setup";
@@ -1038,8 +1038,7 @@ describe("review fixes", () => {
     const noneResolved = await setNetcupSites(true, undefined, server.options);
     if (!("review" in noneResolved)) throw new Error("expected a review");
     expect(noneResolved.review.details).toEqual([]);
-    expect(noneResolved.review.text).not.toContain("Every site resolves to Cloudflare");
-    expect(noneResolved.review.text).toContain("did not resolve");
+    expect(noneResolved.review.text).toContain("No site has a DNS record yet, so none could be checked.");
 
     const db = new Database(join(server.dir, "panel.db"));
     db.query("INSERT INTO site (domain_name) VALUES (?)").run("missing.example.com");
@@ -1048,8 +1047,16 @@ describe("review fixes", () => {
     const partial = await setNetcupSites(true, undefined, server.options);
     if (!("review" in partial)) throw new Error("expected a review");
     expect(partial.review.details).toEqual([]);
-    expect(partial.review.text).not.toContain("Every site resolves to Cloudflare.");
-    expect(partial.review.text).toContain("missing.example.com did not resolve");
+    expect(partial.review.text).toContain("Every site with a DNS record resolves to Cloudflare.");
+    expect(partial.review.unresolved).toEqual(["missing.example.com"]);
+
+    // The www1 name CloudPanel adds to a site counts only once it has a record of its own.
+    writeFileSync(join(server.dir, "sites", "shop.example.com.conf"), "server {\n  server_name shop.example.com www1.shop.example.com www1.other.example.com;\n}\n", { mode: 0o644 });
+    const named = await setNetcupSites(true, undefined, server.options);
+    expect("review" in named && named.review.unresolved).toEqual(["missing.example.com", "www1.other.example.com"]);
+    server.options.resolve = async (host) => host === "www1.shop.example.com" ? ["198.51.100.9"] : ["104.16.1.1"];
+    const elsewhere = await setNetcupSites(true, undefined, server.options);
+    expect("review" in elsewhere && elsewhere.review.details).toEqual(["www1.shop.example.com resolves to 198.51.100.9"]);
   });
 
   test("the web review warns of hostnames whose DNS could not be asked, and vouches for none", async () => {
@@ -1472,6 +1479,42 @@ describe("the policy for CloudPanel's rules", () => {
     expect(fake.userPolicies()).toEqual(["ssh", "clp-addons-cloudflare-web"]);
     expect(await syncNetcup("repair", server.options)).toBeNull();
     expect(mirrorOf(fake)).toBeUndefined();
+  });
+
+  test("the SSH switch opens SSH's port alone beside the operator's policies, as CloudPanel's page allows it", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("office", [ssh("9000")], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, true);
+    const view = async () => { const seen = await netcupView(server.options); return seen.state === "connected" ? { closed: seen.sshClosed, rules: seen.rules } : seen; };
+    expect(await view()).toEqual({ closed: [22], rules: null });
+    expect(await setNetcupSsh(true, server.options)).toEqual({ notice: "netcup lets SSH in again." });
+    expect(fake.userPolicies()).toEqual(["office", "clp-addons-cloudflare-web", "clp-addons-rules-512345"]);
+    expect(mirrorOf(fake)!.rules!.map((rule) => [rule.protocol, rule.destinationPorts, rule.sources])).toEqual([["TCP", "22", []]]);
+    expect(await view()).toEqual({ closed: [], rules: { name: "clp-addons-rules-512345", current: true, ssh: [22] } });
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+    expect(await setNetcupSsh(true, server.options)).toEqual({ notice: "SSH is already open." });
+
+    expect(await setNetcupSsh(false, server.options)).toEqual({ notice: "netcup no longer lets SSH in." });
+    expect(fake.userPolicies()).toEqual(["office", "clp-addons-cloudflare-web"]);
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+    // The policy stays in the account and goes on again; with no policy of the operator's left it holds all of CloudPanel's rules.
+    await setNetcupSsh(true, server.options);
+    fake.servers[0]!.firewall.user = fake.servers[0]!.firewall.user.filter((id) => id !== fake.named("office")[0]!.id);
+    expect(await syncNetcup("repair", server.options)).toContain("set to CloudPanel's Firewall rules");
+    expect(mirrorOf(fake)!.rules!.map((rule) => rule.destinationPorts)).toEqual(["22"]);
+    expect(await syncNetcup("repair", server.options)).toBeNull();
+    const last = await view();
+    expect(last).toEqual({ closed: [], rules: { name: "clp-addons-rules-512345", current: true } });
+  });
+
+  test("the SSH switch refuses where a policy of the operator's drops SSH first", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("no-ssh", [{ ...ssh(), action: "DROP" }, ssh("9000")], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, true);
+    expect(await refusal(setNetcupSsh(true, server.options))).toContain("Another policy on this server blocks SSH on port 22");
+    expect(fake.userPolicies()).toEqual(["no-ssh", "clp-addons-cloudflare-web"]);
   });
 
   test("comes off with the last switch in the same write, and stays in the account for next time", async () => {

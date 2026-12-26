@@ -37,7 +37,7 @@ export type NetcupPoll = { pending: true; interval: number } | { notice: string 
 // Hetzner's and netcup's changes wait for their tasks to finish and for each site's DNS lookup.
 // The gate waits for Cloudflare to deploy its certificate, and the tunnel for its package and connection; edge checks read across every zone.
 const SLOW = new Set<WebVerb<"firewall">>([
-  "hetzner-connect", "hetzner-disconnect", "hetzner-switch", "netcup-poll", "netcup-disconnect", "netcup-switch",
+  "hetzner-connect", "hetzner-disconnect", "hetzner-switch", "hetzner-ssh", "netcup-poll", "netcup-disconnect", "netcup-switch", "netcup-ssh",
   "panel-gate", "panel-gate-switch", "panel-tunnel", "edge-check", "edge-save", "edge-confirm", "edge-review-zone", "edge-zone-choice",
 ]);
 
@@ -127,6 +127,10 @@ export const firewallService = {
 
   setHetzner(enabled: boolean, confirm?: string, typed?: string): Promise<ActionResult<HetznerReply>> {
     return call<HetznerReply>("hetzner-switch", ["--enabled", enabled ? "yes" : "no"], JSON.stringify({ confirm, typed }));
+  },
+
+  setProviderSsh(provider: "hetzner" | "netcup", enabled: boolean): Promise<ActionResult<{ notice: string }>> {
+    return call(`${provider}-ssh`, ["--enabled", enabled ? "yes" : "no"]);
   },
 
   checkEdge(): Promise<ActionResult<{ notice: string; applied: number; held: number; conflicts: number; errors: number }>> {

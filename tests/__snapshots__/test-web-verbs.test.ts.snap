@@ -41,12 +41,14 @@ firewall:edge-zone-choice          admin
 firewall:hetzner                   admin
 firewall:hetzner-connect           admin
 firewall:hetzner-disconnect        admin
+firewall:hetzner-ssh               admin
 firewall:hetzner-switch            admin step-up enabled-no
 firewall:list                      admin
 firewall:netcup                    admin
 firewall:netcup-connect            admin
 firewall:netcup-disconnect         admin
 firewall:netcup-poll               admin
+firewall:netcup-ssh                admin
 firewall:netcup-switch             admin step-up enabled-no
 firewall:panel-gate                admin
 firewall:panel-gate-switch         admin step-up lower

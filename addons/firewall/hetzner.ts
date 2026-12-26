@@ -19,7 +19,7 @@ import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, DEFAULT_HOST_PATHS, firmwareVendor, followLine, formatSyncSummary,
   changePending, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
   readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules, SITES_SWITCH,
-  sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
+  sshMissing, sshNotice, sshPlan, sshPorts, sshPortsOr22, staleGateClosed, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
   type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
 } from "./cloud-firewall";
@@ -48,6 +48,8 @@ const ACCESS_KEY = "clp-addons-access";
 const RANGES_KEY = "clp-addons-ranges-at";
 /** The server whose CloudPanel rules a `clp-addons-role=rules` firewall keeps open. */
 const SERVER_KEY = "clp-addons-server";
+/** `ssh` on a rules firewall the SSH switch put on, which holds SSH's ports alone. */
+const PORTS_KEY = "clp-addons-ports";
 
 const WORDS: ProviderWords = {
   provider: "Hetzner",
@@ -144,9 +146,11 @@ function isRulesOf(firewall: HetznerFirewall, serverId?: number): boolean {
 
 const isOwned = (firewall: HetznerFirewall) => roleOf(firewall) !== null || isRulesOf(firewall);
 
-function rulesLabels(serverId: number): Record<string, string> {
-  return { [OWNER_KEY]: OWNER_VALUE, [ROLE_KEY]: "rules", [SERVER_KEY]: String(serverId) };
+function rulesLabels(serverId: number, sshOnly = false): Record<string, string> {
+  return { [OWNER_KEY]: OWNER_VALUE, [ROLE_KEY]: "rules", [SERVER_KEY]: String(serverId), ...(sshOnly ? { [PORTS_KEY]: "ssh" } : {}) };
 }
+
+const holdsSshOnly = (firewall: HetznerFirewall | null) => firewall?.labels[PORTS_KEY] === "ssh";
 
 function accessOf(firewall: HetznerFirewall): Access {
   return firewall.labels?.[ACCESS_KEY] === "open" ? "open" : "cloudflare";
@@ -280,7 +284,7 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
     const on = ctx.cloudflare.web;
     const current = !on || !ranges || rulesSignature(on.rules) === rulesSignature(desiredRules("web", ranges.ranges));
     const web = roleView("web", Boolean(on), (on ?? owned(firewalls, "web")[0])?.name ?? null, ctx.open.web?.name ?? null, current, ctx.others.map(guardOf), ranges, WORDS.noun);
-    const planning = planContext(ctx, ranges?.ranges ?? [], panel, panelGateOn(options.gate));
+    const planning = planContext(ctx, ranges?.ranges ?? [], panel, options);
     const follow = gateFollow(planning, paths, options);
     // Only while no change holds the lock, which records what it sees itself; only while the token is still
     // saved, so a read racing its removal does not bring hetzner.json back; and only when nothing recorded
@@ -295,7 +299,8 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
       others: ctx.others.map((firewall) => firewall.name),
       rules: mirror ? {
         name: mirror.name,
-        current: !panel || rulesSignature(mirror.rules) === rulesSignature(hetznerServerRules(serverRules(panel.rows, web.on))),
+        current: !panel || rulesSignature(mirror.rules) === rulesSignature(rulesStandIn(ctx, panel, web.on, options).rules),
+        ...(planning.sshOnly ? { ssh: sshPortsOr22(options.run) } : {}),
       } : null,
       terminal: existsSync(paths.terminalConfig),
       sshClosed: ctx.attached.some((firewall) => roleOf(firewall)) ? sshMissing(sshPorts(options.run), [...ctx.others, ...(mirror ? [mirror] : [])].map(guardOf)) : [],
@@ -432,21 +437,24 @@ function standIn(role: HetznerRole, access: Access, ranges: string[]): HetznerFi
     : { id: 0, name: HETZNER_ROLES[role].name, labels: labelsFor(role, 0), rules: desiredRules(role, ranges), applied_to: [] };
 }
 
+/** Once the operator's own firewalls are off, the firewall for SSH alone has to hold the rest of CloudPanel's rules too. */
+const sshOnlyHere = (ctx: Context) => holdsSshOnly(ctx.rules) && ctx.others.length > 0;
+
 /** This server's firewall for CloudPanel's own rules as it will be. */
-function rulesStandIn(ctx: Context, panel: PanelRules, webCloudflare: boolean): HetznerFirewall {
-  const rules = hetznerServerRules(serverRules(panel.rows, webCloudflare));
-  return ctx.rules ? { ...ctx.rules, rules } : { id: 0, name: rulesName(ctx.serverId), labels: rulesLabels(ctx.serverId), rules, applied_to: [] };
+function rulesStandIn(ctx: Context, panel: PanelRules, webCloudflare: boolean, options: HetznerOptions, sshOnly = sshOnlyHere(ctx)): HetznerFirewall {
+  const rules = hetznerServerRules(serverRules(panel.rows, webCloudflare, sshOnly ? sshPortsOr22(options.run) : undefined));
+  return ctx.rules ? { ...ctx.rules, rules } : { id: 0, name: rulesName(ctx.serverId), labels: rulesLabels(ctx.serverId, sshOnly), rules, applied_to: [] };
 }
 
 /** Once any firewall is attached, Hetzner drops all inbound traffic no attached firewall allows. */
-function planContext(ctx: Context, ranges: string[], panel: PanelRules | null, gateOn: boolean): PlanContext<HetznerFirewall> {
+function planContext(ctx: Context, ranges: string[], panel: PanelRules | null, options: HetznerOptions): PlanContext<HetznerFirewall> {
   const stored = readSync(ctx.paths);
   return {
     ...ctx, fallsOpenNow: !ctx.attached.length, guard: guardOf,
     fallsOpenAfter: (after) => !after.length,
     standIn: (role, access) => standIn(role, access, ranges),
-    rulesStandIn: (webCloudflare) => panel ? rulesStandIn(ctx, panel, webCloudflare) : null,
-    gateOn, gateClosed: stored.gateClosed === true, pending: changePending(stored, Date.now()),
+    rulesStandIn: (webCloudflare) => panel ? rulesStandIn(ctx, panel, webCloudflare, options) : null,
+    sshOnly: sshOnlyHere(ctx), gateOn: panelGateOn(options.gate), gateClosed: stored.gateClosed === true, pending: changePending(stored, Date.now()),
   };
 }
 
@@ -488,13 +496,14 @@ function roleWanted(role: HetznerRole, access: Access, ctx: { api: HetznerApi; s
   };
 }
 
-function rulesWanted(ctx: { api: HetznerApi; serverId: number }, rules: HetznerRule[]): Wanted {
+function rulesWanted(ctx: { api: HetznerApi; serverId: number }, rules: HetznerRule[], sshOnly = false): Wanted {
   return {
     name: rulesName(ctx.serverId),
     find: (firewalls) => firewalls.filter((firewall) => isRulesOf(firewall, ctx.serverId)).sort((a, b) => a.id - b.id)[0],
-    create: () => ctx.api.create(rulesName(ctx.serverId), rulesLabels(ctx.serverId), rules, ctx.serverId),
+    create: () => ctx.api.create(rulesName(ctx.serverId), rulesLabels(ctx.serverId, sshOnly), rules, ctx.serverId),
     bringCurrent: async (firewall) => {
       if (rulesSignature(firewall.rules) !== rulesSignature(rules)) await ctx.api.setRules(firewall.id, rules);
+      if (holdsSshOnly(firewall) !== sshOnly) await ctx.api.setLabels(firewall.id, rulesLabels(ctx.serverId, sshOnly));
     },
   };
 }
@@ -606,7 +615,7 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
     undo: async (api) => { await api.apply(firewall.id, ctx.serverId); attached.add(firewall.name); },
   });
   const adds = [
-    ...(plan.rules && !mirror ? [adding(rulesWanted(ctx, plan.rules.rules))] : []),
+    ...(plan.rules && !mirror ? [adding(rulesWanted(ctx, plan.rules.rules, holdsSshOnly(plan.rules)))] : []),
     ...[...plan.cloudflare].filter((each) => !ctx.cloudflare[each]).map((each) => adding(roleWanted(each, "cloudflare", ctx, list))),
     ...[...plan.open].filter((each) => !ctx.open[each]).map((each) => adding(roleWanted(each, "open", ctx, list))),
   ];
@@ -688,7 +697,7 @@ export async function setHetznerSites(
     if (enabled && on) return { notice: `${SITES_SWITCH} is already on.` };
     if (!enabled && !on) return { notice: `${SITES_SWITCH} is already off.` };
     const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, enabled);
-    const planning = planContext(ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
+    const planning = planContext(ctx, list?.ranges ?? [], panel, options);
     const plan = planFor(planning, enabled);
     if (plan.after.length > MAX_FIREWALLS) failAction(`Refused: ${tooMany(plan)}`);
     const review = await checkSwitchConfirmation(enabled, confirm, typed, planning, plan, list, paths, options, WORDS);
@@ -702,10 +711,26 @@ export async function setHetznerSites(
   return typeof confirm === "string" ? withPanelGateLocks("Hetzner firewall", change, options.gate) : change();
 }
 
+/** The SSH switch: opens SSH beside the operator's own firewalls that keep it closed, or takes that off again. */
+export async function setHetznerSsh(enabled: boolean, options: HetznerOptions = {}): Promise<{ notice: string }> {
+  const paths = pathsOf(options);
+  return withHetznerLock(paths, async () => {
+    const ctx = await context(options);
+    const { panel } = readRangesAndPanel(() => readCloudflareRanges(options), paths, false);
+    const planning = planContext(ctx, [], panel, options);
+    const standIn = enabled && panel ? rulesStandIn(ctx, panel, ctx.cloudflare.web !== null, options, ctx.others.length > 0) : null;
+    const plan = sshPlan(planning, enabled, sshPortsOr22(options.run), standIn, WORDS);
+    if ("notice" in plan) return plan;
+    if (plan.after.length > MAX_FIREWALLS) failAction(`Refused: ${tooMany(plan)}`);
+    await apply(ctx, plan, null, planning.gateClosed);
+    return { notice: sshNotice(enabled, WORDS) };
+  });
+}
+
 /** What brings 8443 here in line with the Panel gate, or null when it is. Refuses when that would close anything else. */
 function planFollow(ctx: Context, options: HetznerOptions) {
   const { list, panel } = readRangesAndPanel(() => readCloudflareRanges(options), ctx.paths, false);
-  const planning = planContext(ctx, list?.ranges ?? [], panel, panelGateOn(options.gate));
+  const planning = planContext(ctx, list?.ranges ?? [], panel, options);
   const follow = gateFollow(planning, ctx.paths, options);
   if (!follow) {
     if (staleGateClosed(planning)) writeSync(ctx.paths, { gateClosed: undefined });
@@ -739,10 +764,11 @@ export async function followGateHetzner(options: HetznerOptions = {}, deadline?:
 /**
  * Keeps this server's firewall for CloudPanel's own rules in line with them:
  * on while any of the addon's role firewalls is, when nothing of the
- * operator's makes Hetzner drop by default, and current. Rules that cannot be
- * read leave it as it is. Returns what it did, for the pass's report.
+ * operator's makes Hetzner drop by default, and current. One the SSH switch put
+ * on holds SSH's ports alone until none of the operator's is left. Rules that
+ * cannot be read leave it as it is. Returns what it did, for the pass's report.
  */
-async function keepRules(api: HetznerApi, serverId: number, firewalls: HetznerFirewall[], attachedIds: Set<number>, panel: PanelRules | null): Promise<string | null> {
+async function keepRules(api: HetznerApi, serverId: number, firewalls: HetznerFirewall[], attachedIds: Set<number>, panel: PanelRules | null, options: HetznerOptions): Promise<string | null> {
   const attached = firewalls.filter((firewall) => attachedIds.has(firewall.id));
   const mirror = attached.find((firewall) => isRulesOf(firewall, serverId));
   const roleOn = attached.some((firewall) => roleOf(firewall));
@@ -755,14 +781,16 @@ async function keepRules(api: HetznerApi, serverId: number, firewalls: HetznerFi
   }
   if (!roleOn || !panel) return null;
   const webCloudflare = owned(attached, "web").length > 0;
-  const rules = hetznerServerRules(serverRules(panel.rows, webCloudflare));
+  const operators = [...attachedIds].some((id) => !attached.some((firewall) => firewall.id === id));
+  const sshOnly = operators && holdsSshOnly(mirror ?? null);
+  const rules = hetznerServerRules(serverRules(panel.rows, webCloudflare, sshOnly ? sshPortsOr22(options.run) : undefined));
   if (mirror) {
-    if (rulesSignature(mirror.rules) === rulesSignature(rules)) return null;
-    await api.setRules(mirror.id, rules);
+    if (rulesSignature(mirror.rules) === rulesSignature(rules) && holdsSshOnly(mirror) === sshOnly) return null;
+    await rulesWanted({ api, serverId }, rules, sshOnly).bringCurrent(mirror);
     return `Hetzner firewall ${mirror.name} set to CloudPanel's Firewall rules`;
   }
   // Only where the addon's firewalls are all that make Hetzner drop by default; they then leave room under the limit.
-  if ([...attachedIds].some((id) => !attached.some((firewall) => firewall.id === id))) return null;
+  if (operators) return null;
   const added = await attach(rulesWanted({ api, serverId }, rules), { api, serverId, firewalls });
   return `Hetzner firewall ${added.name} attached for CloudPanel's Firewall rules`;
 }
@@ -832,7 +860,7 @@ export async function syncHetzner(mode: "repair" | "rules", options: HetznerOpti
         }
         let panel: PanelRules | null = null;
         try { panel = readPanelRules(paths); } catch (error) { problems.push(`${errorMessage(error)}; ${rulesName(serverId)} was not changed`); }
-        rulesLine = await keepRules(api, serverId, firewalls, attached, panel);
+        rulesLine = await keepRules(api, serverId, firewalls, attached, panel, options);
         if (panel && panel.hash !== stored.rulesHash) writeSync(paths, { rulesHash: panel.hash });
         remember(paths, { web }, (options.now ?? Date.now)());
         try {
@@ -872,7 +900,7 @@ async function syncRules(paths: HetznerPaths, token: string, stored: SyncState, 
   let line: string | null;
   try {
     const [server, firewalls] = await Promise.all([api.server(serverId), api.firewalls(OWNER_SELECTOR)]);
-    line = await keepRules(api, serverId, firewalls, new Set(server.firewalls.map((firewall) => firewall.id)), panel);
+    line = await keepRules(api, serverId, firewalls, new Set(server.firewalls.map((firewall) => firewall.id)), panel, options);
   } catch (error) {
     throw new Error(`Hetzner firewalls: ${api.clean(errorMessage(error))}`);
   }

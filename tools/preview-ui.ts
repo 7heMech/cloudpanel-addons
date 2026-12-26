@@ -880,7 +880,7 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
   .map((domain, index) => ({ domain, enabled: index % 2 === 0 }));
 
 /**
- * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules|drift: the Hetzner card's states; connected with the
+ * ?hetzner=absent|disconnected|error|off|open|ssh|ssh-closed|ssh-open|alone|rules|drift: the Hetzner card's states; connected with the
  * sites switch on by default. `alone` has no other firewall, so 8443 stays open through the addon's own while the
  * Panel access is Open, and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules
  * out of date; `drift` has 8443 not yet following the gate. `pending`, here and for netcup, draws the card
@@ -896,7 +896,8 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
   return {
     state: "connected", serverId: 166224552, serverName: "cp-fra-1",
     others: alone ? [] : ["ssh-from-office"], terminal: true,
-    rules: alone ? { name: "clp-addons-rules-166224552", current: mode !== "rules" } : null,
+    rules: alone ? { name: "clp-addons-rules-166224552", current: mode !== "rules" }
+      : mode === "ssh-open" ? { name: "clp-addons-rules-166224552", current: true, ssh: [22] } : null,
     roles: {
       web: {
         on, firewall: "clp-addons-cloudflare-web", open: null, current: true,
@@ -907,7 +908,7 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
       open: alone && !gateOn ? "clp-addons-open-panel" : null,
       drift: mode === "drift" ? ["clp-addons-cloudflare-panel still lets Cloudflare reach 8443; the next repair takes it off."] : [],
     },
-    sshClosed: mode === "ssh" ? [2222] : [],
+    sshClosed: mode === "ssh" ? [2222] : mode === "ssh-closed" ? [22] : [],
     rangesProblem: null,
   };
 }

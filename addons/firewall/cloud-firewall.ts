@@ -212,13 +212,15 @@ function cutPorts(from: number, to: number, holes: number[]): [number, number][]
  * server over HTTP/3, so it would only let everyone else past Cloudflare. UDP
  * 443 from a limited source stays either way: it lets no one else past. A
  * rule whose source is not an address or a range is left out; the review
- * names its port if that closes.
+ * names its port if that closes. With `only`, just those TCP ports.
  */
-export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean): ServerRule[] {
+export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean, only?: number[]): ServerRule[] {
   const groups = new Map<string, { protocol: "tcp" | "udp"; from: number; to: number; sources: Cidr[] }>();
   const add = (protocol: "tcp" | "udp", from: number, to: number, source: Cidr) => {
     const holes = protocol === "tcp" ? ROLE_PORTS : webCloudflare && source.prefix === 0 ? [443] : [];
-    for (const [start, end] of cutPorts(from, to, holes)) {
+    const parts = !only ? cutPorts(from, to, holes)
+      : protocol === "tcp" ? only.filter((port) => from <= port && port <= to && !ROLE_PORTS.includes(port)).map((port): [number, number] => [port, port]) : [];
+    for (const [start, end] of parts) {
       const key = `${protocol} ${start} ${end}`;
       const group = groups.get(key) ?? { protocol, from: start, to: end, sources: [] };
       group.sources.push(source);
@@ -231,7 +233,7 @@ export function serverRules(rows: PanelRulePorts[], webCloudflare: boolean): Ser
     if (!source) continue;
     for (const protocol of row.protocols) add(protocol, from, to, source);
   }
-  if (!webCloudflare) for (const anyone of ANYONE) add("udp", 443, 443, parseCidr(anyone)!);
+  if (!webCloudflare && !only) for (const anyone of ANYONE) add("udp", 443, 443, parseCidr(anyone)!);
   return [...groups.values()]
     .sort((a, b) => compareAscii(a.protocol, b.protocol) || a.from - b.from || a.to - b.to)
     .map((group) => ({
@@ -483,7 +485,7 @@ export function sshPorts(run: (command: string, args: string[]) => CommandResult
 }
 
 /** sshd's ports, or 22 when neither ss nor its configuration names one, so a closing SSH is never missed. */
-function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult): number[] {
+export function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult): number[] {
   const ports = sshPorts(run);
   return ports.length ? ports : [22];
 }
@@ -706,6 +708,8 @@ export interface PlanContext<F> {
   rules: F | null;
   /** It as it will be, by whether the sites answer only Cloudflare; null while CloudPanel's rules cannot be read. */
   rulesStandIn: (webCloudflare: boolean) => F | null;
+  /** `rules` holds only SSH's ports, beside firewalls of the operator's that close the rest on purpose. */
+  sshOnly: boolean;
   /** The Panel gate is on, so no firewall of the addon's admits 8443. */
   gateOn: boolean;
   /** Only the gate, or a change that stopped half way, keeps the open firewall for 8443 off here, so it goes on once the gate is off. */
@@ -769,6 +773,34 @@ export function planFor<F>(ctx: PlanContext<F>, sites: boolean): Plan<F> {
   return { cloudflare, open, rules, after };
 }
 
+/** Where CloudPanel opens ports, as the page links it. */
+const PANEL_FIREWALL_PAGE = "Admin → Security → Firewall";
+
+/**
+ * The SSH switch: beside firewalls of the operator's that keep SSH closed, the
+ * firewall for CloudPanel's own rules goes on with SSH's ports alone, open to
+ * the sources those rules allow. Refuses where that would not open SSH.
+ */
+export function sshPlan<F>(ctx: PlanContext<F>, enabled: boolean, ports: number[], standIn: F | null, words: ProviderWords): Plan<F> | { notice: string } {
+  const onHere = (firewalls: Record<CloudRole, F | null>) => new Set(ROLES.filter((role) => firewalls[role]));
+  const kept = ctx.attached.filter((firewall) => firewall !== ctx.rules);
+  const plan = (rules: F | null): Plan<F> => ({ cloudflare: onHere(ctx.cloudflare), open: onHere(ctx.open), rules, after: [...kept, ...(rules ? [rules] : [])] });
+  if (!enabled) return ctx.rules && ctx.sshOnly ? plan(null) : { notice: `${words.provider} has no SSH rule of the addon's on this server.` };
+  if (!sshMissing(ports, ctx.attached.map(ctx.guard)).length) return { notice: "SSH is already open." };
+  const named = `port${ports.length === 1 ? "" : "s"} ${ports.join(" and ")}`;
+  if (!addonAttached(ctx)) failAction(`Turn on ${SITES_SWITCH} first`);
+  if (!standIn) failAction(`Refused: CloudPanel's Firewall rules could not be read. Check ${PANEL_FIREWALL_PAGE}, then try again.`);
+  if (sshMissing(ports, [ctx.guard(standIn)]).length || (ctx.rules && !ctx.sshOnly)) {
+    failAction(`CloudPanel's own firewall does not open SSH on ${named} either. Add a rule for it under ${PANEL_FIREWALL_PAGE} first.`);
+  }
+  const after = plan(standIn);
+  if (sshMissing(ports, after.after.map(ctx.guard)).length) failAction(`Another ${words.noun} on this server blocks SSH on ${named} before the addon's could open it; change it at ${words.provider}.`);
+  return after;
+}
+
+export const sshNotice = (enabled: boolean, words: ProviderWords) =>
+  enabled ? `${words.provider} lets SSH in again.` : `${words.provider} no longer lets SSH in.`;
+
 // --- The review -------------------------------------------------------------
 
 export interface CloudReview {
@@ -779,6 +811,8 @@ export interface CloudReview {
   listLabel: string;
   /** The hostnames that stop answering. */
   details: string[];
+  /** The hostnames without a DNS record, which nobody reaches now either. */
+  unresolved?: string[];
   /** What leaves the change without effect. */
   warnings: string[];
   /** What anyone could reach before and nothing lets through afterwards. */
@@ -920,20 +954,21 @@ export async function enableReview<F>(
     .filter((entry) => entry.destination.startsWith("resolves to "))
     .map((entry) => `${named(entry.host)} ${entry.destination}`)
     .sort();
-  const unresolved = checked.filter((entry) => entry.destination === "nowhere").map((entry) => entry.host).sort();
+  // CloudPanel adds www1.<domain> to a site by itself, and nobody gives that name a record.
+  const unresolved = checked.filter(({ host, destination }) => destination === "nowhere" && !(host.startsWith("www1.") && hosts.includes(host.slice(5))))
+    .map((entry) => named(entry.host)).sort();
+  const answering = checked.some((entry) => entry.destination === "cloudflare");
   const unknown = checked.filter((entry) => entry.destination === "unknown").map((entry) => named(entry.host)).sort();
   if (unknown.length) warnings.push(unknownDns(unknown));
   const dnsSummary = failing.length || unknown.length || !hosts.length ? ""
-    : !unresolved.length ? " Every site resolves to Cloudflare."
-      : unresolved.length === hosts.length
-        ? ` ${unresolved.length === 1 ? `${unresolved[0]} did not resolve` : "No site resolved"}, so Cloudflare DNS could not be confirmed.`
-        : ` Every site that resolved points to Cloudflare; ${unresolved.length === 1 ? `${unresolved[0]} did not resolve` : `${unresolved.length} hostnames did not resolve`}.`;
+    : !answering ? " No site has a DNS record yet, so none could be checked."
+      : unresolved.length ? " Every site with a DNS record resolves to Cloudflare." : " Every site resolves to Cloudflare.";
   return reviewOf(true, {
     title: "Let only Cloudflare reach the sites?",
     text: `${words.provider} will drop every connection to ports 80 and 443 that does not come from Cloudflare.${dnsSummary}${http3Closes(ctx, plan) ? " HTTP/3 straight to this server (UDP 443) stops too; Cloudflare reaches the sites over TCP." : ""}${opening(ctx, plan, "web")}`,
     listLabel: failing.length === 1 ? "This hostname does not resolve to Cloudflare and stops answering"
       : failing.length ? `These ${failing.length} hostnames do not resolve to Cloudflare and stop answering` : "",
-    details: failing, warnings: [...warnings, ...closing.lead], closes: closing.closes, wayBack: closing.shell,
+    details: failing, unresolved, warnings: [...warnings, ...closing.lead], closes: closing.closes, wayBack: closing.shell,
     typed: closing.typed, confirmLabel: "Turn on", danger: true,
   });
 }
@@ -989,7 +1024,7 @@ export interface CloudConnectedView {
   /** The other firewalls attached to this server. */
   others: string[];
   /** The addon's firewall for CloudPanel's own rules while it is on this server, and whether its rules match those. */
-  rules: { name: string; current: boolean } | null;
+  rules: { name: string; current: boolean; /** The ports, while it holds SSH's alone. */ ssh?: number[] } | null;
   /** The Terminal addon is enabled, so the page offers it for a shell. */
   terminal: boolean;
   /** While one of the addon's firewalls is attached: the ports sshd listens on that no other firewall allows. */

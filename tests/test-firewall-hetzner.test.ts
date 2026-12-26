@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR,
-  parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
+  parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, setHetznerSsh, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
 import { followPanelGate } from "../addons/firewall/server-access";
 import { withFileLock } from "../lib/file-lock";
@@ -781,6 +781,63 @@ describe("the firewall for CloudPanel's rules", () => {
     expect(mirrorOf(fake)).toBeUndefined();
     expect(await syncHetzner("repair", server.options)).toBeNull();
     expect(mirrorOf(fake)).toBeUndefined();
+  });
+
+  test("the SSH switch opens sshd's port alone beside the operator's firewalls, as CloudPanel's page allows it", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const office = fake.firewall("Allow Cloudflare", [anyone("9000")], [SERVER]);
+    const server = await connected(fake);
+    const db = new Database(join(server.dir, "panel.db"));
+    db.query("DELETE FROM firewall_rule WHERE port_range = '22' AND source = '::/0'").run();
+    db.query("INSERT INTO firewall_rule (port_range, source) VALUES ('3306', '0.0.0.0/0')").run();
+    await turn(server, true);
+    const view = async () => { const seen = await hetznerView(server.options); return seen.state === "connected" ? { closed: seen.sshClosed, rules: seen.rules } : seen; };
+    expect(await view()).toEqual({ closed: [22], rules: null });
+
+    expect(await setHetznerSsh(true, server.options)).toEqual({ notice: "Hetzner lets SSH in again." });
+    expect(attachedNames(fake)).toEqual(["Allow Cloudflare", "clp-addons-cloudflare-web", `clp-addons-rules-${SERVER}`]);
+    expect(mirrorOf(fake)!.rules.map((rule) => [rule.port, rule.source_ips])).toEqual([["22", ["0.0.0.0/0"]]]);
+    expect(await view()).toEqual({ closed: [], rules: { name: `clp-addons-rules-${SERVER}`, current: true, ssh: [22] } });
+    expect(await setHetznerSsh(true, server.options)).toEqual({ notice: "SSH is already open." });
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+
+    // It follows CloudPanel's page, and never opens more than SSH there.
+    db.query("UPDATE firewall_rule SET source = '198.51.100.7/32' WHERE port_range = '22'").run();
+    expect(await syncHetzner("rules", server.options)).toContain("set to CloudPanel's Firewall rules");
+    expect(mirrorOf(fake)!.rules.map((rule) => [rule.port, rule.source_ips])).toEqual([["22", ["198.51.100.7/32"]]]);
+
+    expect(await setHetznerSsh(false, server.options)).toEqual({ notice: "Hetzner no longer lets SSH in." });
+    expect(attachedNames(fake)).toEqual(["Allow Cloudflare", "clp-addons-cloudflare-web"]);
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+
+    // Once no firewall of the operator's is left, it holds all of CloudPanel's rules, and so does the next one attached beside it.
+    await setHetznerSsh(true, server.options);
+    office.applied_to = [];
+    await syncHetzner("repair", server.options);
+    expect(mirrorOf(fake)!.rules.map((rule) => rule.port)).toEqual(["22", "3306"]);
+    expect(mirrorOf(fake)!.labels).toEqual(RULES_LABELS);
+    office.applied_to = [{ type: "server", server: { id: SERVER } }];
+    expect(await syncHetzner("repair", server.options)).toBeNull();
+
+    // The sites switch takes it off with the last of the addon's firewalls, and says what that closes.
+    db.query("DELETE FROM firewall_rule WHERE port_range = '22'").run();
+    db.close();
+    await syncHetzner("repair", server.options);
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("CloudPanel's own firewall does not open SSH on port 22 either. Add a rule for it under Admin → Security → Firewall first");
+  });
+
+  test("turning the sites switch off names SSH among what closes with the firewall the SSH switch put on", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    fake.firewall("Allow Cloudflare", [anyone("80"), anyone("443")], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, true);
+    await setHetznerSsh(true, server.options);
+    const off = await setHetznerSites(false, undefined, server.options);
+    if (!("review" in off)) throw new Error("expected a review");
+    expect(off.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP"]);
+    await turn(server, false);
+    expect(attachedNames(fake)).toEqual(["Allow Cloudflare"]);
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("Turn on Sites through Cloudflare only first");
   });
 
   test("stays beside the open firewalls once the sites switch is off, and opens HTTP/3 again", async () => {
