@@ -23,10 +23,10 @@
 .wp-section p.hint { margin: 0; }
 .wp-section p.hint.wp-cron-summary { margin-top: 6px; }
 .wp-tip { position: relative; white-space: nowrap; }
-.wp-tip button { position: relative; margin-left: 8px; width: 18px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none;
-  color: var(--muted); font-size: 12px; line-height: 16px; vertical-align: 1px; cursor: help; }
+.wp-tip button { position: relative; top: -1.5px; margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgb(127 143 153 / 18%);
+  color: var(--muted); font-size: 12px; line-height: 18px; vertical-align: middle; cursor: help; }
 .wp-tip button::after { content: ""; position: absolute; inset: -12px; }
-.wp-tip:is(:hover, :focus-within) button { border-color: var(--primary); color: var(--primary); }
+.wp-tip:is(:hover, :focus-within) button { background: var(--primary); color: #fff; }
 .wp-tip [role="tooltip"] { display: none; position: absolute; z-index: 5; top: calc(100% + 8px); right: -324px; width: 340px; padding: 10px 14px;
   border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 4px 14px rgb(0 0 0 / .14);
   color: var(--text); font-size: 14px; font-weight: 400; line-height: 1.5; white-space: normal; }
