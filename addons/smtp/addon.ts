@@ -13,7 +13,7 @@ export const SMTP_ADDON = defineAddon({
   docs: "docs/smtp-relay.md",
   disabling: ["Sites stop sending through your relay profiles, and Postfix gets its earlier settings back. Postfix stays installed."],
   changed: [
-    { in: "2.5.0", note: "Better protection against one site sending as another." },
+    { in: "2.5.0", note: "Apps that sent over SMTP through this server must now use sendmail." },
   ],
   requiresUnits: ["postfix"],
   targets: [],

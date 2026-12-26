@@ -27,11 +27,11 @@ export const RESOURCE_LIMITS_ADDON = defineAddon({
     "Sites keep their current PHP worker limits. To give them CloudPanel's own back, take them out of their category first.",
     "MySQL and Redis go back to their own memory settings, MySQL when it next restarts.",
   ],
-  changed: [
-    { in: "2.5.0", note: "A clearer page with tabs." },
-  ],
   activate: () => { restoreResourceMemory(); },
   withdrawn: () => { withdrawResourceMemory(); },
+  changed: [
+    { in: "2.1.0", note: "The new name of PHP Resources. It can also size MySQL and Redis." },
+  ],
   targets: RESOURCE_LIMITS_TARGETS,
   setup: RESOURCE_LIMITS_SETUP,
   handler: handle,

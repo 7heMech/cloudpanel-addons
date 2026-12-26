@@ -34,7 +34,8 @@ export const WP_TOOLS_ADDON = defineAddon({
     "Plugins it installed stay on their sites.",
   ],
   changed: [
-    { in: "2.5.0", note: "Default plugins for new sites, and one small helper plugin instead of two." },
+    { in: "2.5.0", note: "Default plugins for new sites." },
+    { in: "2.0.0", note: "The new name of WordPress Sign-In. It can also install CLP Varnish Cache and MainWP Child." },
   ],
   targets: WP_TOOLS_TARGETS,
   handler: handle,

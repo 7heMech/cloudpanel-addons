@@ -69,7 +69,7 @@ function itemHtml(addon: AddonFacts, job: ManagerJobView | null): string {
       noticeBadge(addon)}${!addon.enabled && addon.recommended ? '<span class="addon-badge tone-info">Recommended</span>' : ""}</h3>
     <div class="addon-slot">${shown ? `<span class="badge addon-state state-${shown}">${STATES[job!.kind]![shown]}</span>` : ""}${addon.href ? CHEVRON : ""}${lock}</div>
     <p class="addon-text" id="addon-about-${esc(addon.name)}">${esc(addon.description)}</p>${notesOf(addon).length ? `
-    <div class="addon-notes" id="notes-of-${esc(addon.name)}" hidden>${notesOf(addon).map((note) => `<p>${esc(note)}</p>`).join("")}</div>` : ""}
+    <div class="addon-notes" id="notes-of-${esc(addon.name)}" hidden>${notesOf(addon).map(esc).join(" ")}</div>` : ""}
   </article>`;
 }
 
