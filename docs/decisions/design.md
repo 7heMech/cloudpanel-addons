@@ -39,11 +39,6 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - On a phone, text, icons and buttons keep room around them: no title at the
   very edge, nothing touching the line above.
 
-## Notices
-
-- News about a person's CloudPanel account, such as that its 2FA changed, is
-  CloudPanel's to give. We put no banner of ours on its pages for it.
-
 ## Before a pull request
 
 Look at each changed page on a computer and a phone, in dark and light, and in
