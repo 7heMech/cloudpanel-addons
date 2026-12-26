@@ -399,7 +399,7 @@ function dnsPreviewReview(state: DnsState): DnsReview {
 /**
  * Redirects preview state. ?setup shows the focused first-run card, ?ask shows
  * Ask-first mode before Automatic, ?local omits Cloudflare connections, ?many
- * passes the phone list cut.
+ * makes the list long.
  */
 function redirectsPreviewState(url: URL): RedirectsState {
   const setup = url.searchParams.has("setup");
@@ -1477,6 +1477,7 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
   const measured = on && !url.searchParams.has("unmeasured");
   const at = "2026-09-17T08:45:00Z";
   if (url.searchParams.has("measuring") && !panelTweaksMeasurement) panelTweaksPreviewMeasure(Date.now() - 12_000);
+  const inDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 19).replace("T", " ");
   const ptSite = (
     domain: string, user: string, type: string, application: string, runtime: string, createdAt: string,
     cloudflareOnly: boolean, varnish: boolean,
@@ -1496,17 +1497,17 @@ function panelTweaksPreviewState(url: URL): PanelTweaksState {
     },
     diskMeasuredAt: measured ? at : "",
     sites: url.searchParams.has("empty") ? [] : [
-      ptSite("www.example.com", "example", "php", "WordPress", "PHP 8.2", "2024-03-02 09:30:00", true, false, { type: "2", expiresAt: "2026-11-30 10:00:00" }, [4_812_003_328, 412_003_328]),
-      ptSite("shop.example.com", "shop", "php", "WordPress", "PHP 8.3", "2025-11-19 14:05:00", true, true, { type: "2", expiresAt: "2026-09-24 10:00:00" }, [19_327_352_832, 2_147_483_648]),
+      ptSite("www.example.com", "example", "php", "WordPress", "PHP 8.2", "2024-03-02 09:30:00", true, false, { type: "2", expiresAt: inDays(73) }, [4_812_003_328, 412_003_328]),
+      ptSite("shop.example.com", "shop", "php", "WordPress", "PHP 8.3", "2025-11-19 14:05:00", true, true, { type: "2", expiresAt: inDays(6) }, [19_327_352_832, 2_147_483_648]),
       ptSite("static.example.com", "static", "static", "Static", "", "2026-01-08 08:15:00", false, false, null, [24_117_248, 0]),
-      ptSite("app.example.com", "app", "nodejs", "Nodejs", "Node.js 20", "2026-06-21 17:40:00", false, false, { type: "1", expiresAt: "2027-09-05 10:00:00" }, null),
-      ptSite("portal.staging.example-group.com", "portal", "reverse-proxy", "ReverseProxy", "", "2026-04-17 09:10:00", true, false, { type: "2", expiresAt: "2026-11-05 10:00:00" }, [2_097_152, 0]),
-      ptSite("staging.newsletter.example-church-of-the-hills.com", "news", "php", "WordPress", "PHP 8.2", "2026-08-03 12:00:00", false, false, { type: "2", expiresAt: "2026-10-30 10:00:00" }, [41_943_040, 8_388_608]),
-      ptSite("edge.example.com", "edge", "reverse-proxy", "ReverseProxy", "", "2026-02-11 10:20:00", true, false, { type: "3", expiresAt: "2041-02-07 10:00:00", issuer: "CF Origin" }, [8_388_608, 0]),
-      ptSite("mail.example.com", "mail", "php", "WordPress", "PHP 8.3", "2026-05-05 16:45:00", false, false, { type: "3", expiresAt: "2027-04-30 10:00:00", issuer: "ZeroSSL" }, [268_435_456, 33_554_432]),
-      ptSite("cdn.example.com", "cdn", "reverse-proxy", "ReverseProxy", "", "2026-09-01 11:00:00", false, true, { type: "2", expiresAt: "2026-12-20 10:00:00" }, [1_048_576, 0]),
-      ptSite("old-name.example.org", "old-name-example-org-3f9a1c2e", "static", "Static", "", "2026-07-14 09:00:00", false, false, { type: "2", expiresAt: "2027-01-12 10:00:00" }, [4096, 0], true),
-      ptSite("promo.example.net", "promo-example-net-b71d04aa", "static", "Static", "", "2026-08-02 15:30:00", false, false, { type: "1", expiresAt: "2036-08-02 15:30:00" }, [4096, 0], true),
+      ptSite("app.example.com", "app", "nodejs", "Nodejs", "Node.js 20", "2026-06-21 17:40:00", false, false, { type: "1", expiresAt: inDays(250) }, null),
+      ptSite("portal.staging.example-group.com", "portal", "reverse-proxy", "ReverseProxy", "", "2026-04-17 09:10:00", true, false, { type: "2", expiresAt: inDays(48) }, [2_097_152, 0]),
+      ptSite("staging.newsletter.example-church-of-the-hills.com", "news", "php", "WordPress", "PHP 8.2", "2026-08-03 12:00:00", false, false, { type: "2", expiresAt: inDays(42) }, [41_943_040, 8_388_608]),
+      ptSite("edge.example.com", "edge", "reverse-proxy", "ReverseProxy", "", "2026-02-11 10:20:00", true, false, { type: "3", expiresAt: inDays(5150), issuer: "CF Origin" }, [8_388_608, 0]),
+      ptSite("mail.example.com", "mail", "php", "WordPress", "PHP 8.3", "2026-05-05 16:45:00", false, false, { type: "3", expiresAt: inDays(186), issuer: "ZeroSSL" }, [268_435_456, 33_554_432]),
+      ptSite("cdn.example.com", "cdn", "reverse-proxy", "ReverseProxy", "", "2026-09-01 11:00:00", false, true, { type: "2", expiresAt: inDays(57) }, [1_048_576, 0]),
+      ptSite("old-name.example.org", "old-name-example-org-3f9a1c2e", "static", "Static", "", "2026-07-14 09:00:00", false, false, { type: "2", expiresAt: inDays(80) }, [4096, 0], true),
+      ptSite("promo.example.net", "promo-example-net-b71d04aa", "static", "Static", "", "2026-08-02 15:30:00", false, false, { type: "1", expiresAt: inDays(3500) }, [4096, 0], true),
     ],
     redirectsUrl: url.searchParams.has("site-manager") ? null : "/addons/redirects/",
   };
@@ -1601,10 +1602,11 @@ function securityKeysPreviewUsers(url: URL): UserKeysView[] {
   if (url.searchParams.has("empty")) return [];
   const origin = url.searchParams.has("here") ? url.origin : "https://panel.example.com:8443";
   const janes = url.searchParams.has("moved") ? url.origin : origin;
+  const second = url.searchParams.has("mixed") ? url.origin : origin;
   return [
     { user: "admin", active: true, role: "ROLE_ADMIN", keys: [
       { id: "a1", name: "YubiKey 5C", origin, synced: false, createdAt: "2026-09-02T08:14:00.000Z", lastUsedAt: "2026-10-22T07:51:00.000Z" },
-      { id: "a2", name: "Bitwarden", origin, synced: true, createdAt: "2026-09-10T16:40:00.000Z", lastUsedAt: null },
+      { id: "a2", name: "Bitwarden", origin: second, synced: true, createdAt: "2026-09-10T16:40:00.000Z", lastUsedAt: null },
       { id: "a3", name: "The thing is, kids will never know how notorious this man was. H", origin, synced: false, createdAt: "2026-10-24T09:00:00.000Z", lastUsedAt: "2026-10-24T10:00:00.000Z" },
     ] },
     { user: "jane", active: true, role: "ROLE_SITE_MANAGER", keys: [
@@ -3331,7 +3333,7 @@ const server = Bun.serve({
         { notice, site: site ? previewSiteContext(site.domain, site.user, site.type, url, isAdmin, ["dns", "maintenance"]) : undefined, admin: isAdmin },
       );
     } else if (path === "/addons/panel-tweaks/preview") {
-      return htmlReply(panelTweaksPreviewPage(panelTweaksPreviewState(url)));
+      return htmlReply(panelTweaksPreviewPage(panelTweaksPreviewState(refererUrl(req, url))));
     } else if (path === "/addons/panel-tweaks/" || path === "/addons/panel-tweaks") {
       html = panelTweaksLayout("Panel Tweaks", panelTweaksDashboardView(panelTweaksPreviewState(url), {
         ...DEFAULT_BRANDING, customCss: true, css: ".header { border-bottom: 2px solid #267ddd; }",
