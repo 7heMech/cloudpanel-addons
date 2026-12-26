@@ -1,12 +1,14 @@
+// Picked while another job ran, which repaints the page when it ends.
+let stillPicked = null;
+
 const JOB_WORDS = {
-  enable: { queued: 'Waiting', running: 'Enabling', done: 'Enabled', failed: 'Failed' },
-  disable: { queued: 'Waiting', running: 'Disabling', done: 'Disabled', failed: 'Failed' },
+  enable: { verb: 'Enable', queued: 'Waiting', running: 'Enabling', done: 'Enabled', failed: 'Failed' },
+  disable: { verb: 'Disable', queued: 'Waiting', running: 'Disabling', done: 'Disabled', failed: 'Failed' },
 };
 
 const addonGroup = (kind) => CLP_ROOT.querySelector('[data-group="' + kind + '"]');
 const pickedIn = (group) => group ? Array.from(group.querySelectorAll('.addon-pick:checked')) : [];
 const countAddons = (count) => count + (count === 1 ? ' addon' : ' addons');
-const listNames = (names) => new Intl.ListFormat('en').format(names);
 
 function paintPicked(group) {
   if (!group) return;
@@ -76,14 +78,23 @@ async function changePicked(event, group) {
     const res = await call('/api/addons/' + kind, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ addons: boxes.map((box) => box.value) }),
     });
-    const progress = group.querySelector('.addon-progress');
-    progress.setAttribute('data-manager-job-status', '');
-    progress.hidden = false;
-    progress.querySelector('pre').id = 'job-log';
-    boxes.forEach((box) => { box.checked = false; });
+    const { jobId, job, existing } = res.data;
+    if (!existing) boxes.forEach((box) => { box.checked = false; });
+    else {
+      stillPicked = { kind, names: boxes.map((box) => box.value) };
+      notify('Another change is still running. Yours has not started: press ' + JOB_WORDS[kind].verb + ' again once it has ended.', 'warn');
+    }
     paintPicked(group);
-    paintAddonJob(res.data.job);
-    watchJob(res.data.jobId, progress, managerJobFinished);
+    const own = addonGroup(job.kind);
+    const card = own ? own.querySelector('.addon-head') : managerJobCard(null, 'update', true);
+    if (own) {
+      const progress = own.querySelector('.addon-progress');
+      progress.setAttribute('data-manager-job-status', '');
+      progress.hidden = false;
+      progress.querySelector('pre').id = 'job-log';
+    } else showJob(describeManagerJob(job), card);
+    paintAddonJob(job);
+    watchJob(jobId, card, managerJobFinished, paintAddonJob);
   } catch (error) {
     busy(false);
     notify(error.message, 'error');
@@ -92,7 +103,7 @@ async function changePicked(event, group) {
 
 function paintAddonJob(job) {
   if (!job || !JOB_WORDS[job.kind]) return;
-  const addons = job.addons || [{ name: job.addon, state: job.state }];
+  const addons = job.addons || [];
   addons.forEach((addon) => {
     const row = CLP_ROOT.getElementById('addon-' + addon.name);
     if (!row) return;
@@ -111,35 +122,19 @@ function paintAddonJob(job) {
   if (status && status.textContent !== text) status.textContent = text;
 }
 
-const paintJobAlone = updateJobUI;
-updateJobUI = function (job, log, root) {
-  // Its log opens over the list, so only when asked.
-  const output = CLP_ROOT.querySelector('[data-output]:has(#job-log)');
-  if (output) output.dataset.userClosed = 'true';
-  paintAddonJob(job);
-  return paintJobAlone(job, log, root);
-};
-
-const finishOtherJob = managerJobFinished;
-managerJobFinished = async function (job) {
-  if (!job || !JOB_WORDS[job.kind]) return finishOtherJob(job);
-  const shown = await repaintPage();
-  const addons = job.addons || [{ name: job.addon, title: job.addon, state: job.state, error: job.error }];
+function addonsRepainted(job) {
   startAddonGroups();
-  findAddons();
-  showBadge();
-  clpGuide.refresh();
-  if (!shown) return;
-  const done = addons.filter((addon) => addon.state === 'done');
-  done.forEach((addon) => ringAddon(addon.name));
-  const failed = addons.filter((addon) => addon.state === 'failed');
-  if (!failed.length) notify(JOB_WORDS[job.kind].done + ' ' + listNames(done.map((addon) => addon.title)) + '.', 'ok');
-  // The page's own notice says why; the message only sends the eye there.
-  const notice = CLP_ROOT.getElementById('job-failure');
-  if (failed.length && !(notice && notice.getBoundingClientRect().bottom > 0)) {
-    notify(listNames(failed.map((addon) => addon.title)) + (failed.length > 1 ? ' were' : ' was') + ' not ' + job.kind + 'd. See why at the top of the page.', 'error');
+  if (stillPicked) {
+    const { kind, names } = stillPicked;
+    stillPicked = null;
+    const group = addonGroup(kind);
+    if (group && kind === 'disable') disableMode(true);
+    if (group) group.querySelectorAll('.addon-pick').forEach((box) => { if (names.includes(box.value)) box.checked = true; });
+    paintPicked(group);
   }
-};
+  findAddons();
+  (job && job.addons || []).filter((addon) => addon.state === 'done').forEach((addon) => ringAddon(addon.name));
+}
 
 function ringAddon(name) {
   const row = CLP_ROOT.getElementById('addon-' + name);
@@ -161,8 +156,8 @@ function pickLinked() {
 // it, its buttons go to the bottom of the screen, above the bar back to Setup.
 const awayWatcher = new IntersectionObserver((entries) => {
   entries.forEach((entry) => {
-    const bar = CLP_ROOT.querySelector('.guide-bar');
-    entry.target.style.setProperty('--addons-bottom', (bar ? bar.offsetHeight : 0) + 'px');
+    // The room the page keeps for that bar, which is in a tree of its own.
+    entry.target.style.setProperty('--addons-bottom', document.body.style.paddingBottom || '0px');
     entry.target.classList.toggle('is-away', !entry.isIntersecting);
   });
 }, { rootMargin: '0px 0px -60px 0px' });
@@ -175,18 +170,25 @@ function startAddonGroups() {
   });
 }
 
-const findAnyAddon = findAddons;
-findAddons = function () {
-  findAnyAddon();
-  // What is picked can be enabled whatever the search shows.
-  CLP_ROOT.querySelectorAll('.addon-group').forEach((group) => { if (pickedIn(group).length) group.hidden = false; });
-};
-
-const dismissAnyFailure = dismissFailure;
-dismissFailure = function (id) {
-  dismissAnyFailure(id);
-  forgetFailed();
-};
+function findAddons() {
+  const find = CLP_ROOT.getElementById('addon-find');
+  if (!find) return;
+  const words = find.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  let shown = 0;
+  CLP_ROOT.querySelectorAll('.addon-group').forEach((group) => {
+    let matches = 0;
+    group.querySelectorAll('.addon-item').forEach((item) => {
+      const text = (item.dataset.find || '').toLowerCase();
+      item.hidden = !words.every((word) => text.includes(word));
+      if (!item.hidden) matches++;
+    });
+    // What is picked can be enabled whatever the search shows.
+    group.hidden = matches === 0 && !pickedIn(group).length;
+    shown += matches;
+  });
+  const none = CLP_ROOT.getElementById('addon-none');
+  if (none) none.hidden = shown > 0;
+}
 
 function forgetFailed() {
   CLP_ROOT.querySelectorAll('.addon-state.state-failed').forEach((state) => {
@@ -208,24 +210,10 @@ document.addEventListener('keydown', (event) => {
     else if (pickedIn(group).length) clearPicked(group);
   }
   if (event.key === 'Enter' && event.target.id === 'addon-find' && event.target.value.trim()) {
-    const link = CLP_ROOT.querySelector('.addon-row:not([hidden]) .addon-name a');
+    const link = CLP_ROOT.querySelector('.addon-item:not([hidden]) .addon-name a');
     if (link) link.click();
   }
 });
-
-// What changed has each addon until its page was opened.
-const showAnyNewsRead = showNewsRead;
-showNewsRead = function (rows) {
-  rows.filter(Boolean).forEach((row) => {
-    const name = row.dataset.managerJobCard;
-    const notes = CLP_ROOT.getElementById('release-changes-' + name);
-    if (notes) notes.closest('li').remove();
-    CLP_ROOT.querySelectorAll('[data-changed="' + name + '"]').forEach((node) => node.remove());
-  });
-  const changes = CLP_ROOT.getElementById('addon-changes');
-  if (changes && !changes.querySelector('[data-changed]')) changes.remove();
-  showAnyNewsRead(rows);
-};
 
 if (!CLP_ROOT.getElementById('job-failure')) forgetFailed();
 startAddonGroups();

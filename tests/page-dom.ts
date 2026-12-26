@@ -30,6 +30,7 @@ export class El {
   get value() { return this.attrs.get("value") ?? ""; }
   get checked() { return this.attrs.has("checked"); }
   set checked(on: boolean) { if (on) this.attrs.set("checked", ""); else this.attrs.delete("checked"); }
+  get form() { return this.closest("form"); }
   get firstChild(): El | null { return this.children[0] ?? null; }
   get firstElementChild(): El | null { return this.children.find((child) => child.tag !== "#text") ?? null; }
   get nextSibling(): El | null { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
@@ -40,6 +41,7 @@ export class El {
     this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, this.children.pop()!);
     return child;
   }
+  prepend(child: El) { this.insertBefore(child, this.firstChild); }
   replaceChildren(...next: El[]) { for (const child of [...this.children]) child.remove(); for (const child of next) this.appendChild(child); }
   /** Of a dialog. */
   open = false;
@@ -110,6 +112,7 @@ export class El {
   }
   is(simple: string): boolean {
     if (simple === ":focus-visible") return this.page.active === this && !this.page.byMouse;
+    if (simple.includes(":checked") && !this.checked) return false;
     const tag = simple.match(/^[a-z][a-z0-9]*/)?.[0];
     if (tag && tag !== this.tag) return false;
     const id = /#([\w-]+)/.exec(simple.replace(/\[[^\]]*\]/g, ""))?.[1];

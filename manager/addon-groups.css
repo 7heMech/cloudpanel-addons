@@ -1,12 +1,11 @@
-/* Shared by both */
 #clp-content > .addon-find, [class^="addons-"] > .card, #clp-content > :is(.alert, .notice, .card) { margin-bottom: 20px; }
 
 .addon-group [hidden] { display: none; }
-.addon-list-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+.addon-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   height: 56px; padding: 0 24px; border-bottom: 1px solid var(--border); border-radius: 4px 4px 0 0; background: var(--panel); }
-.addon-list-head h2 { margin: 0; font-size: 16px; white-space: nowrap; }
-.addon-list-head .hint { margin-left: 4px; font-weight: 400; }
-.addon-group:is(.has-picked, .is-disabling, :has([data-manager-job-status])) > .addon-list-head { position: sticky; top: 0; z-index: 5; }
+.addon-head h2 { margin: 0; font-size: 16px; white-space: nowrap; }
+.addon-head .hint { margin-left: 4px; font-weight: 400; }
+.addon-group:is(.has-picked, .is-disabling, :has([data-manager-job-status])) > .addon-head { position: sticky; top: 0; z-index: 5; }
 .addon-basket { display: flex; align-items: center; gap: 4px; }
 .addon-basket .btn { padding: 6px 16px; white-space: nowrap; }
 .addon-picked { color: var(--muted); font-size: 14px; white-space: nowrap; }
@@ -20,17 +19,19 @@
 .addon-progress summary { color: var(--muted); cursor: pointer; }
 .addon-progress pre { position: absolute; top: calc(100% + 1px); right: -1px; width: min(640px, calc(100% + 2px)); max-height: 260px; margin: 0; border-radius: 0 0 4px 4px; }
 
-.addon-group .addon-item { position: relative; align-items: start; }
-.addon-item:target { background: none; scroll-margin-top: 76px; }
+.addon-group { padding: 0; }
+.addon-item { position: relative; display: grid; align-items: start; }
+.addon-item.is-flashed { outline-offset: -2px; }
+.addon-item { scroll-margin-top: 76px; }
 .addon-item .addon-name { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
 .addon-item .addon-name a { color: inherit; text-decoration: none; }
 .addon-item .addon-name a:focus-visible { outline: 0; }
 .addon-item .addon-name .badge { margin-left: 6px; vertical-align: 1px; }
-.addon-item .addon-text p { margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
+.addon-item .addon-text { margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
 /* The link or the checkbox lies over the whole item. */
 .addon-item .addon-name a::after { content: ""; position: absolute; inset: 0; }
 .addon-item .addon-pick { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
-.addon-item .addon-lock { position: relative; z-index: 2; }
+.addon-lock { position: relative; z-index: 2; }
 
 .addon-slot { display: flex; align-items: center; justify-content: flex-end; min-width: 18px; height: 22px; }
 .addon-go { flex: none; margin-right: -4px; color: var(--muted); }
@@ -74,14 +75,15 @@
 #job-failure p { margin: 0 0 8px; }
 #job-failure a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 
-/* The list: a line for each */
+/* The list layout: a line for each */
 .addons-list .addon-item { grid-template-columns: 190px minmax(0, 1fr) auto; gap: 0 24px; padding: 12px 24px; }
-.addons-list .addon-item:first-child { border-top: 0; }
+.addons-list .addon-item { border-top: 1px solid var(--row-border); }
+.addons-list .addon-item:nth-child(1 of :not([hidden])) { border-top: 0; }
 .addons-list .addon-name { grid-column: 1; grid-row: 1; }
 .addons-list .addon-text { grid-column: 2; grid-row: 1; }
 .addons-list .addon-slot { grid-column: 3; grid-row: 1; }
 
-/* The tiles */
+/* The tiles layout */
 .addons-tiles .addon-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 -1px -1px 0;
   clip-path: inset(0 1px 1px 0 round 0 0 4px 4px); }
 .addons-tiles .addon-item { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; gap: 4px 12px; padding: 14px 24px 16px;
@@ -95,7 +97,7 @@
 }
 /* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
 @media (max-width: 575px) {
-  .addon-list-head, .addons-list .addon-item { padding-left: 16px; padding-right: 16px; }
+  .addon-head, .addons-list .addon-item { padding-left: 16px; padding-right: 16px; }
   .is-on .addon-text { display: none; }
   .addon-basket .btn { padding: 6px 12px; }
   .addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -13px; }

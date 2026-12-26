@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { ADDONS } from "../addons/catalog";
+import type { ManagerJobView } from "../manager/action";
 import { disableLines } from "../lib/addon-changes";
 
 /**
@@ -34,12 +35,14 @@ interface Run {
   warnings: string[];
   /** Steps printed, each with how much provisioning had run by then. */
   said: [string, number][];
+  /** The record of a job for several addons. */
+  job?: ManagerJobView;
   error?: string;
 }
 
 const childScript = String.raw`
 import { mock } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const root = process.env.CLP_TEST_ROOT;
 writeFileSync(root + "/clp-addons", "#!/bin/sh\necho \"$*\" >> " + root + "/cli-calls\n", { mode: 0o755 });
@@ -158,10 +161,21 @@ const { ADDONS } = await import("./addons/catalog.ts");
 for (const name of Object.keys(ADDONS)) if (failing.includes("activate:" + name)) ADDONS[name].activate = () => { throw new Error(name + " did not activate"); };
 const cli = await import("./cli/toggle.ts");
 let error;
+let job;
 try {
   for (const step of JSON.parse(process.env.CLP_TEST_STEPS)) {
     if (step.verb === "enable") await cli.applyEnable(step.addon);
     else if (step.verb === "disable") await cli.applyDisable(step.addon);
+    else if (step.verb === "job") {
+      const { readManagerJob, runManagerJob } = await import("./manager/action.ts");
+      const id = "20261224T090000Z-aaaaaa";
+      const dir = root + "/jobs/" + id;
+      mkdirSync(dir, { recursive: true });
+      const fields = { kind: step.kind, addon: "", state: "queued", addons: JSON.stringify(step.addons.map((name) => ({ name, state: "queued", error: "" }))) };
+      for (const [field, value] of Object.entries(fields)) writeFileSync(dir + "/" + field, value + "\n");
+      await runManagerJob(id, { enable: cli.applyEnable, disable: cli.applyDisable }, root + "/jobs", undefined, root + "/setup-checks.json");
+      ({ job } = readManagerJob(id, root + "/jobs"));
+    }
     else if (step.verb === "uninstall") (await import("./cli/uninstall.ts")).cmdSelfUninstall(["--yes"]);
     // A between-steps nudge, so a test can spoil a unit file the way something
     // outside this binary would and watch the next toggle put it back.
@@ -181,6 +195,7 @@ console.log(JSON.stringify({
   cli: existsSync(root + "/cli-calls") ? readFileSync(root + "/cli-calls", "utf8").trim().split("\n") : [],
   warnings,
   said,
+  job,
   error,
 }));
 `;
@@ -215,6 +230,7 @@ function fixture(options: { provisioned: boolean; enabled: string[] }): string {
 
 type Step =
   | { verb: "enable" | "disable"; addon: string }
+  | { verb: "job"; kind: "enable" | "disable"; addons: string[] }
   | { verb: "uninstall" }
   | { verb: "chmod"; addon: string; mode: number };
 
@@ -526,6 +542,16 @@ test("a first enable that fails part-way leaves the addon disabled, whatever its
   expect(existsSync(join(block.root, "etc", "instatic.conf"))).toBe(true);
   expect(block.inject).toContain("maintenance:false");
 });
+
+test("one job for several undoes only the one that failed, and one whose last step failed stays on", () => {
+  const { job, root, error } = toggle([{ verb: "job", kind: "enable", addons: ["maintenance", "dns", "git"] }], { failing: ["maintenance:true", "activate:dns"] });
+  expect(error).toBeUndefined();
+  expect(job!.state).toBe("partial");
+  expect(job!.addons!.map(({ name, state, enabled, error }) => [name, state, enabled, error])).toEqual([
+    ["maintenance", "failed", false, "global_settings is not writable"], ["dns", "failed", true, "dns did not activate"], ["git", "done", undefined, ""],
+  ]);
+  expect(["maintenance", "dns", "git"].map((name) => existsSync(join(root, "etc", `${name}.conf`)))).toEqual([false, true, true]);
+}, 30_000);
 
 test("a first enable that fails stops the watchers it added", () => {
   const run = toggle([{ verb: "enable", addon: "wp-tools" }], { failing: ["templates"] });

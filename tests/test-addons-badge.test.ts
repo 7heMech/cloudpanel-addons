@@ -175,7 +175,7 @@ describe("the badge without a reload", () => {
   const unread = { since: "2.1.3" };
   const openAddons = () => open(index(unread), { kept: badge({ news: true }), answer: reply(badge({ news: true })), script: MANAGER_INDEX_JS });
   const press = async (tab: Awaited<ReturnType<typeof open>>, addon: string) => {
-    const target = tab.page.body.querySelector(`[data-manager-job-card="${addon}"] .addon-actions a`)!;
+    const target = tab.page.body.querySelector(`[data-manager-job-card="${addon}"] .addon-name a`)!;
     for (const listener of tab.page.body.listeners.click!) listener({ target });
     await settle();
   };
@@ -225,7 +225,7 @@ describe("the badge without a reload", () => {
     expect(tab.requests).toEqual(["/addons/api/setup/guide?addons=1", "/addons/api/setup/guide"]);
   });
 
-  test("stays for unread notes when a job ends on a page without the addons' rows", async () => {
+  test("stays for unread notes when a job ends on a page without the addons' list", async () => {
     const news = badge({ news: true });
     const tab = await open(updatePage(null, "2.5.0", { user: "ops" }), { kept: news, answer: reply(news), script: MANAGER_INDEX_JS });
     await tab.repaint(updatePage(null, "2.5.0", { user: "ops" }));

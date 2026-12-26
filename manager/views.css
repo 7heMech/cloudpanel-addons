@@ -1,42 +1,11 @@
 @import "../lib/assets/job.css";
 
-.addon-list { padding: 0; }
-.addon-list > h2 { margin: 0; padding: 18px 24px; border-bottom: 1px solid var(--border); font-size: 16px; }
-.addon-list > h2 .hint { margin-left: 4px; font-weight: 400; }
 .card.empty a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
-.addon-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px 24px;
-  padding: 16px 24px; border-top: 1px solid var(--row-border); }
-.addon-list > .addon-row:nth-child(1 of .addon-row:not([hidden])) { border-top: 0; }
-.addon-row.is-flashed { outline-offset: -2px; }
-.addon-row:target { background: rgb(38 125 221 / 7%); scroll-margin-top: 20px; }
 .addon-find { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 20px; }
 .addon-find > input { max-width: 320px; }
 .addon-find > .btn { flex-shrink: 0; }
-.addon-about h3 { margin: 0; font-size: 15px; font-weight: 600; }
-.addon-about h3 a { color: inherit; text-decoration: none; }
-.addon-about h3 a:hover { color: var(--link); }
-/* The name's link covers its row, under its controls and its release notes,
-   which hold commands to copy. */
-.addon-row:has(h3 a) { position: relative; }
-.addon-row:has(h3 a:is(:hover, :focus-visible)) { background: rgb(127 143 153 / 6%); }
-.addon-about h3 a::after { content: ""; position: absolute; inset: 0; }
-.addon-row :is(.addon-changed, .addon-actions, .manager-job-status) { position: relative; z-index: 1; }
-.addon-about h3 .badge { margin-left: 6px; vertical-align: 1px; }
-.addon-about p { margin: 3px 0 0; color: var(--muted); font-size: 14px; }
-.addon-changed { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
-.addon-changed li + li { margin-top: 2px; }
-.addon-actions { display: flex; gap: 8px; }
-.addon-actions .addon-quiet { min-width: 90px; }
-.addon-actions .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
-.addon-actions .addon-locked { opacity: 0.65; cursor: not-allowed; }
-.addon-actions .addon-locked:hover { background: none; border-color: transparent; }
-html.dark .addon-actions .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
-.addon-actions .addon-locked { opacity: 1; color: var(--muted); }
-.addon-row .manager-job-status { grid-column: 1 / -1; margin-top: 8px; }
 @media (max-width: 575px) {
   .addon-find > input { max-width: none; }
-  .addon-list > h2, .addon-row { padding-left: 16px; padding-right: 16px; }
-  .addon-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
 .manager-job-status { width: 100%; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .manager-job-status:only-child { margin-top: 0; padding-top: 0; border-top: 0; }

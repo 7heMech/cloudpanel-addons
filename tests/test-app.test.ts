@@ -69,7 +69,7 @@ test("addon theme follows CloudPanel's cookie before the page paints", () => {
 // nothing and no type, test or console message says so.
 test("every confirmAction call uses the keys the shared dialog reads", () => {
   const known = ["title", "text", "details", "confirmLabel", "danger", "typed", "onAccept"];
-  const files = [...ADDON_NAMES.map((name) => `addons/${name}/app/views.client.js`), "manager/views.client.js"]
+  const files = [...ADDON_NAMES.map((name) => `addons/${name}/app/views.client.js`), "manager/views.client.js", "manager/addon-groups.client.js"]
     .map((file) => join(repo, file)).filter((file) => existsSync(file));
   const unknown = new Set<string>();
   let calls = 0;

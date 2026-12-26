@@ -53,6 +53,12 @@ const ADDON_SPECS: AddonSpec[] = Object.values(ADDONS);
 
 export const ADDON_NAMES: string[] = Object.keys(ADDONS);
 
+/** A list of addons from a request: known names, each once, at least one. */
+export function addonList(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.length || new Set(value).size !== value.length) return null;
+  return value.every((name): name is string => typeof name === "string" && ADDON_NAMES.includes(name)) ? value : null;
+}
+
 export function addonEnabled(spec: AddonSpec): boolean {
   return existsSync(spec.configFile);
 }

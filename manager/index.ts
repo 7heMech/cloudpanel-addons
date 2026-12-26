@@ -3,7 +3,7 @@ import { callGatewayAction, streamGatewayAction, type ActionResult } from "../li
 import { panelUpdateParts } from "../lib/panel-nav";
 import { panelSessionId } from "../lib/sso-auth";
 import { isTerminalJobState, jobEventStream, type JobWatcher } from "../lib/job-stream";
-import { ADDON_NAMES } from "../addons/catalog";
+import { ADDON_NAMES, addonList } from "../addons/catalog";
 import { JOB_ID_RE } from "../lib/job-store";
 import type { ManagerJobView } from "./action";
 import type { CliUpdateInfo } from "../lib/update-check";
@@ -291,6 +291,17 @@ export async function handleManagerRoute(
   if (path === "/api/update" && req.method === "GET") {
     const panel = update?.hasUpdate && new URL(req.url).searchParams.has("panel") ? { panel: panelUpdateParts() } : {};
     return jsonResponse({ ok: true, data: update && { ...update, ...panel } });
+  }
+
+  const several = path.match(/^\/api\/addons\/(enable|disable)$/);
+  if (several && req.method === "POST") {
+    const body = await readMutation(req, 4096);
+    if (body instanceof Response) return body;
+    const names = addonList(body.addons);
+    if (!names) return jsonResponse({ ok: false, error: "expected addons: known names, each once" }, 400);
+    const result = await managerAction(several[1] === "enable" ? "enable" : "disable", names.map((name) => `--addon=${name}`));
+    clearQuiet();
+    return jsonResponse(result, result.ok ? 200 : 400);
   }
 
   const addonRoute = path.match(/^\/api\/addons\/([^/]+)\/(enable|disable)$/);

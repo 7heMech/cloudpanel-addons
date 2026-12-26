@@ -13,7 +13,7 @@ import type { ActionNeeded } from "../lib/addon-definition";
 import { writeFileAtomic } from "../lib/atomic-write";
 import { errorMessage } from "../lib/errors";
 import { withFileLock, withFileLockSync } from "../lib/file-lock";
-import { DEFAULT_STEP_UP_WORDING, type StepUpWording } from "../lib/root-locks";
+import { DEFAULT_STEP_UP_WORDING, namedAddons, type StepUpWording } from "../lib/root-locks";
 import { SESSION_SIGNED_IN_ENV } from "../lib/gateway-protocol";
 import { openPanelDatabase, panelTime } from "../lib/panel-db";
 import { compareSemver } from "../lib/semver";
@@ -448,9 +448,7 @@ function shellWord(word: string): string {
 /** The command that makes the same change from a root shell, which no lock or step-up holds. */
 export function rootCommandFor(addon: string, verb: string, args: readonly string[], input: string | undefined): string {
   if (addon === "manager" && verb === "disable") {
-    const at = args.findIndex((arg) => arg === "--addon" || arg.startsWith("--addon="));
-    const name = at < 0 ? "" : args[at]!.startsWith("--addon=") ? args[at]!.slice("--addon=".length) : args[at + 1] ?? "";
-    return `clp-addons disable ${shellWord(name)}`;
+    return ["clp-addons", "disable", ...namedAddons(args).filter((name) => name !== "--addon").map(shellWord)].join(" ");
   }
   const command = ["clp-addons", "action", addon, verb, ...args].map(shellWord).join(" ");
   return input === undefined ? command : `printf '%s' ${shellWord(input)} | ${command}`;

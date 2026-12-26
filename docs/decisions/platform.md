@@ -23,8 +23,8 @@ gate, and mount dispatch; `index.ts`, `service.ts`, and `views.ts` serve the
 Addons page; `action.ts` runs root verbs; and `cli/index.ts` delegates enable,
 disable, update, and reconcile commands to it.
 
-The Addons page splits into Enabled and Available lists in catalog order,
-placing server and panel addons before site tools, with word-matching search.
+The Addons page splits into Enabled and Available, each by name with the
+recommended addon first in Available, with word-matching search.
 The header's [Addons menu](#shared-interface) leads to our own pages. **Access**, at
 `/addons/access`, is where administrators manage role defaults, per-user
 overrides, effective-access inspection, and read-only site previews at
@@ -59,14 +59,16 @@ Read state is shared per server in `manager/news-seen.json` via the
 `mark-news-seen` verb, keyed as `<addon>@<release>` for New and
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
-obsolete ones. Opening an addon row marks its notices read; **Mark all read**,
-beside the search and there only while something is unread, marks every addon
-without enabling any. So does enabling an addon that was off, in the panel or
+obsolete ones. On the Addons page, **What changed** folds the enabled addons'
+unread notes into one line, in the Updates page's own list. Opening an addon
+from there marks its notices read; **Mark all read**, in What changed or beside
+the search and there only while something is unread, marks every addon without
+enabling any. So does enabling an addon that was off, in the panel or
 with `clp-addons`, for that addon alone: what changed before it was in use here
 is no news. If that fails, the enable only warns. An addon an update enables by
-itself keeps its notices unread, since they say why it is on. A New row shows
-its unread `changed` notes too. A row of an addon that is off shows New at most,
-never Changed or notes, and only enabled addons' notices light [the Addons
+itself keeps its notices unread, since they say why it is on. A new addon's
+unread `changed` notes are listed too. An addon that is off shows New at most,
+never notes, and only enabled addons' notices light [the Addons
 badge](#setup-checklist).
 
 The Updates page lists every notice of the newest release that has any, up to
@@ -77,8 +79,8 @@ found again.
 ### Addresses with no page
 
 For an administrator's browser, one that accepts `text/html`, the address of an
-addon that is off redirects to its highlighted row on the Addons page, where
-Enable is, and any other is a Page not found, under an addon that is on too.
+addon that is off redirects to the Addons page with that addon highlighted and
+picked, one click from enabled, and any other is a Page not found, under an addon that is on too.
 Scripts still read `{"ok":false,"error":"not found"}`, and the gate answers
 everyone else first.
 
@@ -186,7 +188,8 @@ changes in `enabling`, in a few short sentences. `enableNotice` in
 `lib/addon-changes.ts` puts them together with what enabling would install
 (Docker or Postfix, when its service has no unit file), with Site Managers'
 access where they start with Site Write, and with root's lock, if the addon is
-locked. The Addons page asks once with all of it; `clp-addons
+locked. The Addons page asks once with all of it, for every addon picked that
+has something to say; `clp-addons
 enable`, the menu, the installer and a panel job's output print it before
 anything changes and never wait, since scripts run them. With nothing to say,
 the page enables without asking. A test requires `enabling` from every addon
@@ -202,7 +205,7 @@ has.
 
 What `log.warn`, `log.err` and a `[addon] WARN:` diagnostic say while a panel job
 enables or disables an addon is kept in the job's record, up to 32 KB, and the
-Addons page lists it in a notice, or under the reason if the job failed,
+Addons page lists it in a notice, or under the reasons if any addon failed,
 until someone dismisses it in their browser or a newer job replaces it: a
 Cloudflare Tunnel left running, or a port that could not be opened again.
 
@@ -245,7 +248,26 @@ timeout diagnostics. Wait limits are generous to cover Docker installs; live
 panel template reconciliation caps at 15 seconds.
 
 The manager takes a short `manager.lock` when writing a job record so a second
-click follows the active job instead of starting another.
+click follows the active job instead of starting another. The Addons page then
+says that its own addons have not started, and keeps them picked.
+
+### Several addons in one job
+
+`POST /addons/api/addons/enable` and `disable` take a list of catalog names, each
+once, and start one job. The names go to root as repeated `--addon=<name>`
+arguments, the form the gateway's lock and step-up checks read in full, so one
+locked addon refuses the whole list and one lockable addon among those to disable
+asks for the second factor. Root checks names, duplicates and locks again before
+it records the job, and each addon's lock again as its turn comes.
+
+The job runs the same enable or disable as `clp-addons` for one addon after
+another, each under its own operation lock, in catalog order. When enabling,
+addons that must install Docker or Postfix come last, so the quick ones do not
+wait for a download. A failure does not stop the addons after it: the record
+keeps each addon's state and reason, and the job ends `done`, `failed` when every
+addon failed, or `partial`. An addon that fails before `activate` is undone
+alone; one whose `activate` fails stays on, and the notice says so. The Setup
+checks are cleared once and the page is drawn anew once, when all have run.
 
 ## Managed CloudPanel changes
 
@@ -469,8 +491,14 @@ Key layout patterns:
   runs this menu and the account's, and `busy` leaves both usable while a job
   has the page's other buttons switched off. At 400px and below the Root link in
   that row is its mark alone, which leaves the badge room from 345px up.
-- **Rows on the Addons page.** An enabled addon's row opens it, all but its
-  buttons and release notes, whose commands can be selected.
+- **Tiles on the Addons page.** An enabled addon's tile opens it. One that is off
+  is a checkbox as large as its tile; the heading counts what is picked, with
+  Clear and Enable, and stays in view, or moves to the bottom of the screen when
+  its group is out of sight. **Disable addons** in the Enabled heading turns those
+  tiles into checkboxes, except one that root has locked, which says how to
+  unlock it. Nothing changes its place while a job runs: each tile shows its own
+  state, and the heading how far the job is, with the output folded away. One
+  that failed stays picked, to try again, until the notice is dismissed.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a
@@ -513,8 +541,9 @@ Key layout patterns:
 - **Server-rendered updates and live jobs.** Mutations return `html` from the
   page renderer; `repaintView` swaps `#clp-content` while preserving scroll,
   focus, disclosures with stable IDs, ticked rows, and `data-keep` inputs.
-  Failed mutations leave the view intact. Manager jobs auto-expand live logs in
-  their owning card, or a dedicated top card if the page lacks one, refresh
+  Failed mutations leave the view intact. An update, or an
+  addon's job followed from another page, auto-expands its live log in a card at
+  the top. Manager jobs refresh
   from the server on completion, and reload after an update so new assets load.
 
 Site-scoped pages render in site mode using `lib/site-context.ts`. An addon's
@@ -564,8 +593,8 @@ visitor IPs, because a forged address gets around the refusal.
 
 - **Starting** a guide adds it to that administrator's `guides` and enables
   nothing. Several can be started.
-- **A step whose addon is off** has Enable in Addons, a link to the addon's
-  highlighted row on the Addons page. Enabling turns on the whole addon, not
+- **A step whose addon is off** has Enable in Addons, a link to the Addons page
+  with that addon highlighted and picked. Enabling turns on the whole addon, not
   only that step, so it is asked in one place, with what it changes. The bar
   there leads back to the step, and Setup shows a job that is still running
   above the guides.
@@ -685,9 +714,9 @@ administrator who has opened only CloudPanel's pages lacks.
   [release notices](#release-notices), and opens for them only when an enabled
   addon has one: any Action needed first, then the enabled addons that changed,
   then enabled new ones, then new ones that are off. Every row, new or changed,
-  leads to the addon's row on the Addons page and highlights it there, never to
-  the addon itself: the notes stay unread until the addon is opened from that
-  row. A changed addon shows its newest note in one line. An addon that is off
+  leads to the addon on the Addons page and highlights it there, never to
+  the addon itself: the notes stay unread until the addon is opened from
+  there. A changed addon shows its newest note in one line. An addon that is off
   and only changed is left out. Six addons fit, two rows of them kept for new
   ones that are off, and a line links to the Updates page, which keeps every
   note. A fresh install's notices start after its own release line, so it has

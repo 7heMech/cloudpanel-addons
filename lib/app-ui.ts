@@ -46,11 +46,11 @@ export function sinceText(iso: string): string {
 }
 
 export function jobStateClass(state: string): string {
-  return ["queued", "running", "done", "failed"].includes(state) ? `state-${state}` : "state-failed";
+  return ["queued", "running", "done", "failed", "partial"].includes(state) ? `state-${state}` : "state-failed";
 }
 
 export function jobStateLabel(state: string): string {
-  return ({ queued: "Queued", running: "Running", done: "Done", failed: "Failed" } as Record<string, string>)[state] ?? state;
+  return ({ queued: "Queued", running: "Running", done: "Done", failed: "Failed", partial: "Partly done" } as Record<string, string>)[state] ?? state;
 }
 
 export function plural(count: number, word: string, many = `${word}s`): string {
