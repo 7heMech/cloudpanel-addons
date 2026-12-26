@@ -730,6 +730,7 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
 
   const pending = dashboardView({ ...state, database: { ...database, loopback: true, fileInPlace: true, defaultPassword: [] } });
   expect(pending).toContain("at MySQL's next restart");
+  expect(pending).toContain("This server's firewall lets anyone reach MySQL.");
   expect(pending).not.toContain("default password");
   const local = dashboardView({ ...state, database: { ...database, exposed: [], loopback: true, fileInPlace: true, remoteClients: [] } });
   expect(local).not.toContain("accepts connections only from this server");

@@ -249,11 +249,13 @@ export function panelCertDetails(state: PanelCertState): string {
   if (state.kind !== "shared" && expires) facts.push(["Expires", `${expires}${state.kind === "generated" && state.replace ? ", replaced by itself before then" : ""}`]);
   if (state.kind === "generated" && state.fingerprint) facts.push(["Fingerprint", `SHA-256 ${esc(state.fingerprint)}`]);
   const intro = state.kind === "generated"
-    ? "This server made the certificate itself, so a browser warns the first time it opens the panel on port 8443. Compare the fingerprint in that warning with this one: if they match, you are on your own server and can accept it. After that there is nothing to do until this certificate is replaced."
+    ? `This server made the certificate itself, so a browser warns the first time it opens the panel on port 8443. Compare the fingerprint in that warning with this one: if they match, you are on your own server and can accept it. ${state.replace
+      ? "After that there is nothing to do until this certificate is replaced."
+      : "It stays while this switch is off, but is no longer replaced before it expires."}`
     : state.kind === "own" ? "You installed this certificate yourself, so it is left alone." : "";
   const domain = state.customDomain ? `Your custom domain ${esc(state.customDomain)} has its own certificate on port 443, which this does not change.` : "";
   if (!facts.length && !intro && !domain) return "";
-  return fold("Certificate details", `${[intro, domain].filter(Boolean).map((line) => `<p class="hint">${line}</p>`).join("")}${facts.length ? `
+  return fold("certificate", "Certificate details", `${[intro, domain].filter(Boolean).map((line) => `<p class="hint">${line}</p>`).join("")}${facts.length ? `
             <dl class="kv st-kv">${facts.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("")}</dl>` : ""}`);
 }
 

@@ -18,7 +18,8 @@ import {
   allowedPatterns, coverageOf, dropInFor, fnmatch, parseAptConfig, parsePolicy, updatesStatus, updatesSwitch,
   DEFAULT_UPDATE_SETTINGS, SCHEDULE_ERROR, UPDATE_SCHEDULES, validUpdateSchedule, type UpdatesStatus,
 } from "../addons/system-tweaks/updates";
-import { iniBoolean, iniSetting, phpDefaultUploadProgress, uploadProgressStatus } from "../addons/system-tweaks/upload-progress";
+import { iniBoolean, iniSetting, phpDefaultUploadProgress, UPLOAD_GUARD_TWEAK, uploadProgressStatus, type FpmUploadProgress } from "../addons/system-tweaks/upload-progress";
+import { fold, lockableRow, mismatchLine, reasonFold, statusLine } from "../addons/system-tweaks/app/rows";
 import { dashboardView } from "../addons/system-tweaks/app/views";
 import { isSwitchVerb } from "../addons/system-tweaks/app/service";
 import { releaseRealIp } from "../addons/system-tweaks/real-ip";
@@ -2552,10 +2553,35 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
   expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("An address blocked for failed logins through cp.example.com loses every site on this server for that hour.");
   expect(domain({ name: "cp.example.com", logged: false, supported: true })).toContain("<strong>Logins through cp.example.com are not counted yet</strong>");
   expect(domain({ name: "cp.example.com", logged: false, supported: false })).toContain("more than one server block");
+  // Which jails run is unknown, so nothing says this one does not.
+  expect(dashboardView({ ...base, loginJails: { ...jails, running: [], jailsUnknown: "no answer", customDomain: { name: "cp.example.com", logged: true, supported: true } } })).not.toContain("are not counted yet");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: false } })).toContain(`Not running</span> <span>${RUN_REPAIR}`);
   expect(dashboardView({ ...base, loginJails: { ...jails, problem: "refusing /x: it is a symlink" } })).toContain("refusing /x: it is a symlink");
 });
 
+
+test("details a repaint has to keep open carry an id of their own", () => {
+  expect(fold("php-versions", "PHP versions", "")).toContain('<details class="st-fold" id="st-php-versions">');
+  const id = (why: string) => /id="([^"]+)"/.exec(reasonFold(why))![1];
+  expect(id("one")).toBe(id("one"));
+  expect(id("one")).not.toBe(id("two"));
+});
+
+test("while root's lock is on, a protection left on the server is removed after unlocking, not by switching it on", () => {
+  const row = (locked: boolean) => lockableRow("set-vhost-guard", { key: "x", title: "x", description: "", checked: false, extra: statusLine(mismatchLine(false, true)) }, locked);
+  expect(row(false)).toContain("To remove it from the server, switch it on and off again.");
+  expect(row(true)).not.toContain("server, switch it on");
+  expect(row(true)).toContain("clp-addons unlock system-tweaks");
+});
+
+test("the upload-progress row counts PHP versions, not pools of one, and repairs its own edited file", () => {
+  const fpm = (over: Partial<FpmUploadProgress>): FpmUploadProgress => ({ label: "PHP 8.4", version: "8.4", enabled: false, setBy: "clp-addons", source: "/etc/php/8.4/fpm/conf.d/99-clp-addons.ini", offWithoutGuard: false, poolsOn: [], ...over });
+  const row = (fpms: FpmUploadProgress[]) => UPLOAD_GUARD_TWEAK.row!({ uploadProgress: { guard: true, fpms } } as Parameters<NonNullable<typeof UPLOAD_GUARD_TWEAK.row>>[0], false);
+  const turnedOn = { enabled: true, setBy: "config" as const, overridden: true as const };
+  expect(row([fpm({ version: "8.1" }), fpm(turnedOn), fpm({ ...turnedOn, label: "CloudPanel (PHP 8.4)" })])).toContain("turns it on again for one PHP version.");
+  expect(row([fpm({ enabled: true })])).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
+  expect(row([fpm({ enabled: true })])).not.toContain("Another PHP setting");
+});
 
 test("remote backup compression saves only after validation, survives repair, and withdraws with the addon", async () => {
   const b = box();

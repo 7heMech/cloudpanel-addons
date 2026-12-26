@@ -290,12 +290,15 @@ function uploadProgressSource(row: FpmUploadProgress): string {
 
 function uploadProgressLine({ guard, fpms }: UploadGuardState): string {
   if (!fpms.length) return "No PHP-FPM is installed.";
-  const guarded = fpms.filter((row) => row.setBy === "clp-addons" || row.overridden).length;
-  if (!guard) return mismatchLine(false, false, guarded > 0);
-  if (guarded < fpms.length) return mismatchLine(true, false);
-  const on = fpms.filter((row) => row.enabled).length;
+  const ours = fpms.filter((row) => row.setBy === "clp-addons" || row.overridden);
+  if (!guard) return mismatchLine(false, false, ours.length > 0);
+  // Our own file edited to turn it on is for repair to write again.
+  if (ours.length < fpms.length || ours.some((row) => row.enabled && !row.overridden)) return mismatchLine(true, false);
+  // The panel's PHP can be one of the sites' versions too.
+  const versions = (rows: FpmUploadProgress[]) => new Set(rows.map((row) => row.version)).size;
+  const on = versions(fpms.filter((row) => row.enabled));
   if (on) {
-    return `${badge("Check", "warn")} <span>Another PHP setting turns it on again for ${on === fpms.length ? "every PHP version" : on === 1 ? "one PHP version" : `${on} PHP versions`}. Remove that setting; its file is named under PHP versions.</span>`;
+    return `${badge("Check", "warn")} <span>Another PHP setting turns it on again for ${on === versions(fpms) ? "every PHP version" : on === 1 ? "one PHP version" : `${on} PHP versions`}. Remove that setting; its file is named under PHP versions.</span>`;
   }
   const pools = fpms.reduce((total, row) => total + row.poolsOn.length, 0);
   if (!pools) return "";
@@ -304,7 +307,7 @@ function uploadProgressLine({ guard, fpms }: UploadGuardState): string {
 
 function uploadProgressDetails({ fpms }: UploadGuardState): string {
   if (!fpms.length) return "";
-  return fold("PHP versions", `
+  return fold("php-versions", "PHP versions", `
             <p class="hint">Known attacks on it: CVE-2026-109619 and CVE-2026-115560.</p>
             <div class="table-scroll"><table class="st-table"><thead><tr><th>PHP-FPM</th><th class="st-state">Upload progress</th></tr></thead>
               <tbody>${fpms.map((row) => stateRow(row.label, uploadProgressSource(row),

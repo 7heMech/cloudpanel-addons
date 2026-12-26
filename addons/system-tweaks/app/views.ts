@@ -43,7 +43,7 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
       extra: `${statusLine(status)}
         <div class="st-backup-options">${select("level", MAX_BACKUP_LEVEL, "Compression level")}${select("threads", 8, "Worker threads")}</div>
-        <p class="hint st-suggest">A higher level can make smaller files but uses more CPU time and memory.</p>${fold("How to restore a backup", `
+        <p class="hint st-suggest">A higher level can make smaller files but uses more CPU time and memory.</p>${fold("restore-backup", "How to restore a backup", `
             <p class="hint">Save the backup.tar.zst on the server, make an empty folder next to it, and run this over SSH in that folder:</p>
             ${commandBlock("tar --zstd -xf ../backup.tar.zst")}`)}`,
     })}</div>
@@ -265,7 +265,7 @@ type LoginJailsReady = Exclude<LoginJails, { error: string }>;
 
 const LIMIT_TEXT = `${JAIL_LIMITS.maxretry} failed logins within an hour`;
 
-const NEVER_BLOCKED = fold("Who is never blocked", `
+const NEVER_BLOCKED = fold("never-blocked", "Who is never blocked", `
             <p class="hint">This server, private networks and Cloudflare. If the panel is behind Cloudflare, every login comes from Cloudflare's addresses, so set up rate limiting in Cloudflare instead.</p>`);
 
 function jailLine(jails: LoginJailsReady, jail: string, on: boolean): Status {
@@ -326,7 +326,7 @@ function bansTable(bans: Ban[]): string {
 /** Logins through CloudPanel's custom domain reach the panel from loopback, so the sites' nginx counts them. */
 function customDomainLine(jails: LoginJailsReady): string {
   const domain = jails.customDomain;
-  if (!domain || !jails.panel || jails.missing.length || jails.service === "masked") return "";
+  if (!domain || !jails.panel || jails.jailsUnknown || jails.missing.length || jails.service === "masked") return "";
   if (!domain.supported) {
     return taskNotice({
       title: `Logins through ${esc(domain.name)} are not counted`,

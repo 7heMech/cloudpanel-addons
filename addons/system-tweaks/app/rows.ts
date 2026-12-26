@@ -1,7 +1,7 @@
 // The pieces a tweak's row on the page is made of; each tweak module renders its own row with them.
 import { esc } from "../../../lib/app-http";
 import { badgeHtml, settingRowHtml, type SettingRow } from "../../../lib/app-ui";
-import { commandsHtml, RUN_REPAIR } from "../../../lib/notices";
+import { commandHtml, commandsHtml, RUN_REPAIR } from "../../../lib/notices";
 import { declaresLock } from "../../../lib/root-locks";
 import type { SystemTweaksVerb } from "../tweak";
 
@@ -9,9 +9,14 @@ export type Row = SettingRow;
 export const badge = badgeHtml;
 export const settingRow = settingRowHtml;
 
+const REMOVE = "To remove it from the server, switch it on and off again.";
+const REMOVE_LOCKED = `To remove it from the server, run ${commandHtml("clp-addons unlock system-tweaks")} as root, then switch it on and off again.`;
+
 /** A row of a protection root can lock (`clp-addons lock system-tweaks`): while it is, an on switch stays on and an off one can only go on. */
 export function lockableRow(verb: SystemTweaksVerb, row: Row, locked: boolean): string {
-  return settingRow({ ...row, disabled: row.disabled || (frozen(verb, locked) && !!row.checked) });
+  if (!frozen(verb, locked)) return settingRow(row);
+  // On and off again would end on: the lock lets it go only one way.
+  return settingRow({ ...row, disabled: row.disabled || !!row.checked, extra: row.extra?.replace(REMOVE, REMOVE_LOCKED) });
 }
 
 /** A switch row: its verb's route is the verb without `set-`. */
@@ -28,10 +33,10 @@ export function frozen(verb: SystemTweaksVerb, locked: boolean): boolean {
 export interface Explained { text: string; why: string }
 export type Status = string | Explained;
 
-/** What only matters to someone who looks into it, closed under its row; `html` is block content. */
-export function fold(summary: string, html: string): string {
+/** What only matters to someone who looks into it, closed under its row; `html` is block content. A repaint keeps it open by its id. */
+export function fold(id: string, summary: string, html: string): string {
   return `
-          <details class="st-fold"><summary>${summary}</summary>${html}</details>`;
+          <details class="st-fold" id="st-${id}"><summary>${summary}</summary>${html}</details>`;
 }
 
 /** The status line under a row's description; nothing when there is nothing to add to the switch. */
@@ -41,7 +46,7 @@ export function statusLine(status: Status): string {
 }
 
 export function reasonFold(why: string): string {
-  return why ? fold("Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
+  return why ? fold(`why-${Bun.hash.crc32(why).toString(36)}`, "Reason", `<p class="hint">${commandsHtml(why)}</p>`) : "";
 }
 
 export function unknown(why: string, text = "Could not check whether this is in place."): Explained {
@@ -52,7 +57,7 @@ export function unknown(why: string, text = "Could not check whether this is in 
 export function mismatchLine(enabled: boolean, active: boolean, leftover = false): string {
   if (enabled) return active ? "" : `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
   if (!active && !leftover) return "";
-  return `${badge(active ? "Still on" : "Not removed", "warn")} <span>To remove it from the server, switch it on and off again.</span>`;
+  return `${badge(active ? "Still on" : "Not removed", "warn")} <span>${REMOVE}</span>`;
 }
 
 export function listing(items: string[]): string {

@@ -174,6 +174,7 @@ test("the page names the certificate and a custom domain", () => {
   expect(panelCertLine(generated)).toBe("");
   expect(panelCertDetails(generated)).toContain("<dd>panel.example.com, 203.0.113.10, 2001:DB8:0:0:0:0:0:10</dd>");
   expect(panelCertDetails(generated)).toContain(`SHA-256 ${generated.fingerprint}`);
+  expect(panelCertDetails({ ...generated, replace: false })).toContain("is no longer replaced before it expires");
   expect(panelCertDetails({ kind: "own", subject: "CN=panel.example.net", replace: true })).toContain("CN=panel.example.net");
 });
 

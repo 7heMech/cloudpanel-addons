@@ -682,7 +682,7 @@ function databaseStatusHtml(state: DatabaseStatus & { loopback: boolean }): stri
   if (!state.exposed.length) return statusLine(files || (state.loopback ? "" : "MySQL already accepts connections only from this server, so nothing needs doing."));
   if (state.loopback && state.fileInPlace) {
     const restart = state.socketUnit ? `systemctl stop mysql ${state.socketUnit}; systemctl start ${state.socketUnit} mysql` : "systemctl restart mysql";
-    return statusLine(`${badge("Not applied", "warn")} <span>This takes effect at MySQL's next restart, which disconnects sites briefly: ${commandHtml(restart)}</span>`);
+    return statusLine(`${badge("Not applied", "warn")} <span>This takes effect at MySQL's next restart, which disconnects sites briefly: ${commandHtml(restart)}</span>`) + statusLine(databaseExposure(state, false));
   }
   if (files) return `${statusLine(files)}${statusLine(databaseExposure(state, false))}`;
   return statusLine(databaseExposure(state, !state.loopback) || "The firewall already keeps other machines out, so nothing needs doing.");
@@ -691,7 +691,7 @@ function databaseStatusHtml(state: DatabaseStatus & { loopback: boolean }): stri
 function databaseDetails(state: DatabaseStatus): string {
   if (!state.exposed.length) return "";
   const { firewall } = state;
-  return fold("Where MySQL listens", `<p class="hint">On ${listing(state.exposed)}, which other machines can reach unless a firewall stops them. ${
+  return fold("mysql-listens", "Where MySQL listens", `<p class="hint">On ${listing(state.exposed)}, which other machines can reach unless a firewall stops them. ${
     firewall.state === "on" ? firewall.openTo.length ? `This server's firewall allows ${listing(firewall.openTo)}.` : "This server's firewall drops them."
       : firewall.state === "off" ? "This server's firewall does not; one outside it, such as your provider's, still may." : ""}</p>`);
 }
