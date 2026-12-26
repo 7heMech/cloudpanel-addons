@@ -2,8 +2,9 @@
 @import "../../../lib/assets/fleet-row-selection.css";
 
 .instatic-table td[data-label] > :is(.badge, a):has(+ :is(.badge, a)) { margin-right: 4px; }
-.instatic-table .state-log { font-size: 14px; color: var(--info); text-decoration: underline; text-underline-offset: 3px; }
+.instatic-table .state-log { font-size: 14px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
 .instatic-table .state-log.tone-bad { color: var(--bad); }
+.instatic-table .state-log:hover { color: var(--text); }
 .state-reason { margin-top: 5px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .btn-update { border-color: var(--warn); color: var(--warn); }
 .instatic-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }

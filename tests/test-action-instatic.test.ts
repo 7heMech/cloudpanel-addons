@@ -275,8 +275,8 @@ describe("version awareness", () => {
     ]);
     expect(html).toMatch(/>Creating<\/span> <a class="state-log" href="[^"]+job-new\.example\.com" title="Open the log">downloading 0\.0\.19<\/a>/);
     expect(html).toInclude(">starting the site<");
-    expect(html).toMatch(/>Creation failed<\/span> <a class="state-log tone-bad" [^>]+>health check failed<\/a>/);
-    expect(html).toMatch(/<a [^>]+jobs\/s" [^>]+>Snapshot failed<\/a> <a [^>]+jobs\/u" [^>]+>Update to 0\.0\.19 failed</);
+    expect(html).toMatch(/>Creation failed<\/span> <a class="state-log" [^>]+>health check failed<\/a>/);
+    expect(html).toMatch(/<a class="state-log tone-bad" [^>]+jobs\/s" [^>]+>Snapshot failed<\/a> <a [^>]+jobs\/u" [^>]+>Update to 0\.0\.19 failed</);
   });
 });
 

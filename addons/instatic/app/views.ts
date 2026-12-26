@@ -61,7 +61,7 @@ function rowText(text: string, domain: string): string {
   return RUNNING_STEPS.reduce((line, [from, to]) => line.replace(from, to), text.replace(` for ${domain}`, ""));
 }
 
-/** The badge, then on its line what the job is doing or why it failed, which opens its log; only a long reason takes lines of its own. */
+/** The badge, then on its line what the job is doing or why it failed, which opens its log and is red where the badge is not; only a long reason takes lines of its own. */
 function stateHtml(badge: string, says: { job: InstaticJobView; text: string; bad?: boolean }[]): string {
   const [short, long] = [false, true].map((isLong) => says.filter(({ text }) => text.length > 48 === isLong).map(({ job, text, bad }) => {
     const link = `<a class="state-log${bad ? " tone-bad" : ""}" href="${BASE}/jobs/${esc(job.id)}" title="Open the log">${esc(text || "Log")}</a>`;
@@ -111,7 +111,7 @@ export function dashboardView(
   <td data-label="State">${stateHtml(job.state === "failed"
     ? `<span class="badge state-failed">Creation failed</span>`
     : `<span class="badge state-running">${RUNNING_LABELS.create}</span>`,
-    [{ job, text: rowText(job.state === "failed" ? job.error ?? "" : job.step, job.domain), bad: job.state === "failed" }])}</td>
+    [{ job, text: rowText(job.state === "failed" ? job.error ?? "" : job.step, job.domain) }])}</td>
   <td class="action-cell"></td>
 </tr>`).join("\n");
 
