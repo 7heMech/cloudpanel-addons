@@ -686,7 +686,7 @@ const DIALOGS = `
     <div class="dns-rows-wrap"><table class="dns-rows" id="dns-rows-table"><thead><tr><th>Type</th><th>Name</th><th>Content</th><th class="dns-adv">TTL</th><th class="dns-adv">Apex only</th><th class="dns-proxy-col" id="dns-proxy-head">Proxy</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
       <tbody id="dns-rows"></tbody></table></div>
     <p class="hint dns-empty-rows" id="dns-empty-rows" hidden>No records yet. Add one, or start from a preset.</p>
-    <p class="hint dns-mixed-note" id="dns-dmarc-note" hidden>DMARC is added only where a domain has none. Editing it here changes no record already published.</p>
+    <p class="hint dns-mixed-note" id="dns-dmarc-note" hidden>DMARC is added only where a domain has none. Editing it here changes no record already published. A subdomain without its own follows its parent domain; tick Apex only to leave it so.</p>
     <p class="hint dns-mixed-note" id="dns-mixed-note" hidden>Proxy applies to Cloudflare zones only. PowerDNS zones use unproxied records and their connection's default TTL when a row is set to Auto.</p>
     <div class="dns-placeholders"><span class="hint">Placeholders, inserted where the cursor is:</span>
       ${PLACEHOLDERS.map(([token, meaning, mailcowOnly]) => `<button class="dns-chip" type="button"${mailcowOnly ? " data-mailcow-chip" : ""} title="${esc(meaning)}" onmousedown="event.preventDefault()" onclick="dnsInsert('${token}')">${token}</button>`).join("")}</div>

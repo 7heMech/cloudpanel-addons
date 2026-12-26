@@ -55,7 +55,7 @@ export interface Rendered {
 }
 
 const DKIM_RE = /^v=DKIM1(?:;|\s|$)/i;
-const DMARC_RE = /^v=DMARC1(?:;|\s|$)/i;
+const DMARC_RE = /^v\s*=\s*DMARC1(?:;|\s|$)/i;
 const PLACEHOLDER_RE = /\{([^{}]+)\}/g;
 const MULTI_DOT_RE = /\.{2,}/g;
 const EDGE_DOT_RE = /^\.|\.$/g;
@@ -580,6 +580,10 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     for (let j = 0; j < atName.length; j++) {
       const current = atName[j]!;
       if (!claimedBy(current, claimsAtName)) continue;
+      if (current.type === "CNAME" && isPublishedDmarc(current)) {
+        diff.problems.push(`${name} has a CNAME to a hosted DMARC service, which cannot share its name with other records`);
+        continue;
+      }
       pool.push(current);
       let bucket = poolByName.get(name);
       if (!bucket) { bucket = []; poolByName.set(name, bucket); }

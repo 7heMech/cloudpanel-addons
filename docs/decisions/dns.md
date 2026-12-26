@@ -136,7 +136,9 @@ wildcard that gave it one, the plan says so in a note.
 `_dmarc` name, writes only where the name has none. Any published `v=DMARC1`
 `TXT`, several at one name included, and a `CNAME` or `NS` that hands `_dmarc`
 to a hosted service stay as they are in every mode and are no difference, so a
-profile never weakens a policy or drops a report address. Editing the row
+profile never weakens a policy or drops a report address. Any other row at a
+name with such a `CNAME` stops the site with a problem, as the two cannot share
+it. On PowerDNS another `TXT` at the name sets the TTL they share. Editing the row
 leaves published records alone, those DNS added included: `managed.json` tracks
 records equal to the profile's whoever made them, and PowerDNS keeps no
 comments, so nothing tells DNS's own apart. The profile list and editor say so.

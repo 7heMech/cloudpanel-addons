@@ -105,7 +105,7 @@ function dnsRenderRows() {
 /** The same test as `isDmarcRow` in records.ts, for rows still being typed. */
 function dnsPaintDmarcNote() {
   CLP_ROOT.getElementById('dns-dmarc-note').hidden = !dnsRowsState.some(function (row) {
-    return row.type === 'TXT' ? /^\s*v=DMARC1(?:;|\s|$)/i.test(row.content) : row.type === 'CNAME' && /(?:^|\.)_dmarc\./i.test(row.name);
+    return row.type === 'TXT' ? /^\s*v\s*=\s*DMARC1(?:;|\s|$)/i.test(row.content) : row.type === 'CNAME' && /(?:^|\.)_dmarc\./i.test(row.name);
   });
 }
 

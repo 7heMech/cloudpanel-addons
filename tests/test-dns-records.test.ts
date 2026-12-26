@@ -403,6 +403,7 @@ describe("wildcard coverage (RFC 4592)", () => {
     test.each([
       ["a stricter policy with reports", [published("TXT", at, "v=DMARC1; p=reject; sp=quarantine; rua=mailto:reports@example.com")]],
       ["a weaker policy than the row's", [published("TXT", at, "v=DMARC1; p=none; rua=mailto:reports@example.com")]],
+      ["spaces around the version's =", [published("TXT", at, "v = DMARC1; p=reject")]],
       ["another TTL and letter case", [published("TXT", at, "V=dmarc1;p=quarantine", { ttl: 3600 })]],
       ["a CNAME to a hosted service", [published("CNAME", at, "example.com.dmarc-host.example")]],
       ["NS records to a hosted service", [published("NS", at, "ns1.dmarc-host.example")]],
@@ -434,6 +435,16 @@ describe("wildcard coverage (RFC 4592)", () => {
       expect(plan(row("v=DMARC1; p=none"), [zone, published("TXT", "_dmarc.shop.example.com", "v=DMARC1; p=reject")], "shop.example.com").ops).toEqual([]);
       const shared = profile([{ type: "TXT", name: "_dmarc.{zone}", content: "v=DMARC1; p=none" }], { mailcow: false });
       expect(plan(shared, [zone], "shop.example.com").ops).toEqual([]);
+    });
+
+    test("another row at the name of a hosted CNAME is a problem, never a reason to delete it", () => {
+      const hosted = published("CNAME", at, "example.com.dmarc-host.example");
+      const verify = { type: "TXT" as const, name: "_dmarc.{domain}", content: "verify=1" };
+      for (const records of [[verify], [...row("v=DMARC1; p=none").records, verify], [verify, ...row("v=DMARC1; p=none").records]]) {
+        const diff = plan(profile(records, { mailcow: false }), [hosted]);
+        expect(diff.problems).toEqual([`${at} has a CNAME to a hosted DMARC service, which cannot share its name with other records`]);
+        expect(diff.ops.filter((op) => op.action !== "create")).toEqual([]);
+      }
     });
 
     test("the rest of the profile is still held to its rows", () => {

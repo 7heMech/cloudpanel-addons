@@ -49,7 +49,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    domain gets; **TTL and apex only** shows the less common columns. A DMARC row
    is added only where a domain has none: a domain keeps its own policy, report
    address, or CNAME to a hosted service. Editing the row changes no record
-   already published; change those at your DNS provider. When no
+   already published; change those at your DNS provider. A subdomain without its
+   own record follows its parent domain's, so tick **Apex only** to leave it so. When no
    Cloudflare connection is configured, the Proxy column stays hidden; when both
    Cloudflare and PowerDNS are connected, proxy settings apply only to
    Cloudflare zones. Zone-wide Cloudflare SSL/TLS, Always Use HTTPS, Full SSL

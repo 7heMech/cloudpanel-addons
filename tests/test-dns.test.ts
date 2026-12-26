@@ -2114,6 +2114,23 @@ describe("a domain keeps the DMARC it has", () => {
     expect((await env.act("check")).orphans).toEqual([]);
   });
 
+  test("two sites that disagree over a hosted CNAME's name block the review", async () => {
+    const env = setup();
+    env.sites.push({ ...env.sites[0]!, domain: "shop.example.com" });
+    env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
+    await env.connect();
+    const save = (name: string, row: object) => env.act("save-profile", { name, role: "mail", mailcow: false, records: [{ name: "_dmarc.{zone}", ttl: 1, ...row }] });
+    await save("Hosted", { type: "CNAME", content: "example.com.dmarc-host.example" });
+    await save("Verify", { type: "TXT", content: "verify=1" });
+    await env.act("assign", { domains: ["example.com"], mailProfileId: "hosted" });
+    await env.act("assign", { domains: ["shop.example.com"], mailProfileId: "verify" });
+    expect((await env.act("set-automatic", { automatic: true })).review!.blocked).toBe(true);
+    expect(env.cf.writes()).toEqual([]);
+    const reply = await env.act("check");
+    expect(siteOf(reply).plan!.problems).toEqual([]);
+    expect(siteOf(reply, "shop.example.com").plan!.problems).toHaveLength(1);
+  });
+
   test("a Mailcow profile with a DMARC row sets up the rest and keeps a hosted CNAME", async () => {
     const env = setup();
     env.cf.record("example.com", { type: "CNAME", name: "_dmarc.example.com", content: "example.com.dmarc-host.example", ttl: 1, proxied: false });
