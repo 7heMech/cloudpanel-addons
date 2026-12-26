@@ -22,6 +22,7 @@
 .branding-tile-actions .btn { flex: 1 0 auto; margin: 0; min-height: 32px; padding: 4px 10px;
   font-size: 13px; white-space: nowrap; cursor: pointer; }
 .branding-label { display: block; margin: 16px 0 6px; font-size: 14px; font-weight: 600; }
+.tweak-note + .branding-code { margin-top: 12px; }
 .branding-code { font-family: Monaco, "Courier New", monospace; font-size: 13px; line-height: 1.5; resize: vertical; }
 .branding-card .form-actions { margin-top: 12px; }
 .branding-card .hint code { font-size: 12px; }
