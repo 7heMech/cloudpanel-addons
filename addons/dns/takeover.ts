@@ -32,7 +32,7 @@ export interface SiteFit {
 export interface Decisions {
   /** Whether DNS ever had a provider or was used before this file: any site not listed yet is then made later. */
   connected: boolean;
-  /** The CloudPanel ID behind each name looked at, also of a site left unmanaged that the last read lacked. */
+  /** The CloudPanel ID behind each name looked at, also of a site something was decided on that the last read lacked. */
   sites: Record<string, number>;
   /** Sites left with no role on purpose: never offered a profile, never taken over. */
   unmanaged: string[];
@@ -42,15 +42,19 @@ export interface Decisions {
   taken: { at: string; sites: Record<string, SiteAssignment> } | null;
 }
 
-export function parseDecisions(value: unknown): Decisions {
-  const raw = (value ?? {}) as Partial<Record<keyof Decisions, unknown>>;
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Null for a damaged file, which then counts as one not written yet: every site is only offered a profile. */
+export function parseDecisions(value: unknown): Decisions | null {
+  if (!isObject(value) || !isObject(value.sites)) return null;
   const list = (entry: unknown) => Array.isArray(entry) ? [...new Set(entry.filter((item): item is string => typeof item === "string"))] : [];
-  const taken = raw.taken as Decisions["taken"] | undefined;
+  const { taken } = value;
   return {
-    connected: raw.connected === true,
-    sites: Object.fromEntries(Object.entries(raw.sites ?? {}).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
-    unmanaged: list(raw.unmanaged), offered: list(raw.offered),
-    taken: taken && typeof taken.at === "string" && taken.sites && typeof taken.sites === "object" ? taken : null,
+    connected: value.connected === true,
+    sites: Object.fromEntries(Object.entries(value.sites).filter((entry): entry is [string, number] => typeof entry[1] === "number")),
+    unmanaged: list(value.unmanaged), offered: list(value.offered),
+    taken: isObject(taken) && typeof taken.at === "string" && isObject(taken.sites)
+      ? { at: taken.at, sites: Object.fromEntries(Object.entries(taken.sites).filter((entry): entry is [string, SiteAssignment] => isObject(entry[1]))) } : null,
   };
 }
 
@@ -70,7 +74,7 @@ const namesSenders = (record: Pick<RecordWrite, "type" | "content">): boolean =>
 
 const sameValue = (op: RecordOp): boolean => op.action === "update" && op.current!.content === op.record.content;
 
-/** A site with none of a profile's own records does not use it. DMARC alone never tells, since any profile may add it. */
+/** A site with none of a profile's own records does not use it. `covered` counts its names a wildcard here serves. DMARC alone never tells, since any profile may add it. */
 export function judge(profile: Profile, matched: readonly DnsRecord[], covered: number, ops: readonly RecordOp[], problems: readonly string[], changes: PlanChange[]): Comparison {
   const tells = (record: DnsRecord) => !isPublishedDmarc(record) && namesSenders(record);
   const held = matched.filter(tells).length + covered + ops.filter((op) => sameValue(op) && tells(op.current!)).length;
@@ -146,7 +150,7 @@ export function rowsAsPublished(
   for (const op of ops) {
     if (op.action === "delete") { added.push(rowOf(op.current!, site)); continue; }
     const at = rendered.findIndex((record, index) => next[index] !== null && record !== null && record.type === op.record.type && record.name === op.record.name
-      && (record.content === op.record.content || (record.type === "TXT" && isSpf(record.content) && isSpf(op.record.content))));
+      && (record.content === op.record.content || (record.type === "TXT" && isSpf(record.content) && isSpf(op.record.content)) || (isDmarcRow(record) && isDmarcRow(op.record))));
     if (at < 0) continue;
     next[at] = op.action === "create" ? null : { ...rowOf(op.current!, site), apexOnly: rows[at]!.apexOnly };
   }

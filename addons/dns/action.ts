@@ -465,7 +465,7 @@ class Files extends JsonStateDir<Pending, LogLine> {
   /** Null until first written. */
   decisions(): Decisions | null {
     const raw = this.read<unknown>("takeover", () => null);
-    return raw === null ? null : parseDecisions(raw);
+    return parseDecisions(raw);
   }
   /** Whether DNS ever saved a policy or a check, with a provider connected now or not. */
   usedBefore(): boolean { return ["policy", "status"].some((name) => this.read<unknown>(name, () => null) !== null); }
@@ -674,23 +674,24 @@ class Action {
     const used = saved !== null || this.files.usedBefore();
     // An empty read is a panel database being restored, not every site deleted.
     if (used && !panel.length) return;
-    const { connections, powerdns } = this.files.policy();
+    const policy = this.files.policy();
+    const { connections, powerdns } = policy;
     const decisions = saved ?? { ...this.decisions(), connected: used, offered: used ? panel.map((site) => site.domain) : [] };
     const connected = decisions.connected || connections.length + (powerdns?.length ?? 0) > 0;
     const sites = Object.fromEntries(panel.map((site) => [site.domain, site.id]));
     // Nothing decided about a deleted site holds for a new one with its name.
     const same = (domain: string) => domain in sites && (!saved || saved.sites[domain] === sites[domain]);
-    // One read may lack a site for a moment, so a site left unmanaged is remembered with its ID.
-    const unmanaged = decisions.unmanaged.filter((domain) => !(domain in sites) || same(domain));
+    // One read may lack a site for a moment, so what was decided on it is remembered with its ID.
+    const kept = (domain: string) => !(domain in sites) || same(domain);
+    const unmanaged = decisions.unmanaged.filter(kept);
+    // Once a provider was connected, a site that comes back is offered anyway.
+    const offered = decisions.offered.filter(connected ? same : kept);
     // Until a provider is connected, every site there is one to compare on connecting, unless its name or ID was decided on.
     const decided = new Set([...decisions.unmanaged, ...decisions.offered].flatMap((domain) => [domain, decisions.sites[domain]]));
     const later = Object.keys(sites).filter((domain) => !same(domain) && (connected || decided.has(domain) || decided.has(sites[domain])));
-    const taken = Object.entries(decisions.taken?.sites ?? {}).filter(([domain]) => same(domain));
-    const next: Decisions = {
-      connected, sites: { ...Object.fromEntries(unmanaged.map((domain) => [domain, decisions.sites[domain]!])), ...sites },
-      unmanaged, offered: [...decisions.offered.filter(same), ...later],
-      taken: taken.length ? { at: decisions.taken!.at, sites: Object.fromEntries(taken) } : null,
-    };
+    const taken = takenStill(decisions.taken, policy, kept);
+    const known = [...unmanaged, ...offered, ...Object.keys(taken?.sites ?? {})].map((domain) => [domain, decisions.sites[domain]]);
+    const next: Decisions = { connected, sites: { ...Object.fromEntries(known), ...sites }, unmanaged, offered: [...offered, ...later], taken };
     if (JSON.stringify(next) !== JSON.stringify(saved)) this.files.saveDecisions(next);
   }
 
@@ -714,13 +715,14 @@ class Action {
 
   /**
    * Adds `domains` to the sites left with no role on purpose. Those with a role
-   * count as offered: an older release may clear it without saying so here.
+   * count as offered: an older release may clear it without saying so here. One
+   * whose role changed is no longer among those taken over, so Undo leaves it.
    */
   leaveUnmanaged(domains: string[], policy = this.files.policy()): void {
     const decisions = this.decisions();
     const managed = this.panelSites().map((site) => site.domain).filter((domain) => hasRole(policy, domain));
     const unmanaged = [...new Set([...decisions.unmanaged, ...domains])].filter((domain) => !hasRole(policy, domain));
-    const next: Decisions = { ...decisions, unmanaged, offered: [...new Set([...decisions.offered, ...managed])] };
+    const next: Decisions = { ...decisions, unmanaged, offered: [...new Set([...decisions.offered, ...managed])], taken: takenStill(decisions.taken, policy) };
     if (JSON.stringify(next) !== JSON.stringify(decisions)) this.files.saveDecisions(next);
   }
 
@@ -788,13 +790,10 @@ class Action {
     return taken;
   }
 
-  /** The sites taken over that still have exactly the roles they were given. */
+  /** The sites taken over that still have the roles they were given. */
   private stillTaken(policy: Policy, taken: Decisions["taken"]): string[] {
     const sites = new Set(this.sites().map((site) => site.domain));
-    return Object.entries(taken?.sites ?? {}).filter(([domain, gave]) => {
-      const has = policy.assignments[domain];
-      return sites.has(domain) && has !== undefined && has.http === gave.http && has.mail === gave.mail;
-    }).map(([domain]) => domain);
+    return Object.keys(takenStill(taken, policy)?.sites ?? {}).filter((domain) => sites.has(domain));
   }
 
   undoTakeover(): DnsReply {
@@ -808,11 +807,7 @@ class Action {
     this.savePolicy(next);
     this.files.savePending(null);
     this.dismissTakeover();
-    const changed = Object.keys(taken.sites).filter((domain) => !domains.includes(domain) && hasRole(next, domain)).length;
-    return this.reply({
-      notice: `${domains.length} site${domains.length === 1 ? " is" : "s are"} not managed again. Their records stay as they are.${
-        changed ? ` ${changed} other${changed === 1 ? " was" : "s were"} given other roles since and keep${changed === 1 ? "s" : ""} them.` : ""}`,
-    });
+    return this.reply({ notice: `${domains.length} site${domains.length === 1 ? " is" : "s are"} not managed again. Their records stay as they are.` });
   }
 
   dismissTakeover(): void {
@@ -2454,6 +2449,7 @@ class Action {
     if (isPowerDns) return this.savePowerDnsConnection(body);
     const saved = await saveCloudflareConnection(body, { paths: this.cfPaths, fetch: this.options.fetch });
     this.noticeConnections();
+    this.syncDecisions();
     await this.tryRefresh("all");
     return this.reply({ notice: saved.notice });
   }
@@ -2532,6 +2528,7 @@ class Action {
       backoff: { ...latestStatus.backoff, powerdns: Math.max(latestStatus.backoff.powerdns ?? 0, backoff.until) },
     });
 
+    this.syncDecisions();
     await this.tryRefresh("all");
     return this.reply({ notice: `${connection.label} reaches ${checked.zones.length} zone${checked.zones.length === 1 ? "" : "s"}.` });
   }
@@ -2669,6 +2666,15 @@ function profileById(policy: Policy, id: unknown, role?: ProfileRole): Profile {
   if (!profile) failAction("That profile no longer exists");
   if (role && profile.role !== role) failAction(`"${profile.name}" is a ${profile.role === "http" ? "HTTP" : "Mail"} profile, not a ${role === "http" ? "HTTP" : "Mail"} profile`);
   return profile;
+}
+
+/** The sites DNS took over without those whose roles changed since, or that `keep` drops. */
+function takenStill(taken: Decisions["taken"], policy: Policy, keep: (domain: string) => boolean = () => true): Decisions["taken"] {
+  const left = Object.entries(taken?.sites ?? {}).filter(([domain, gave]) => {
+    const has = policy.assignments[domain];
+    return has && has.http === gave.http && has.mail === gave.mail && keep(domain);
+  });
+  return taken && left.length ? { at: taken.at, sites: Object.fromEntries(left) } : null;
 }
 
 const zoneIsMissing = (zone: string): string => `The DNS zone ${zone} does not exist yet; ask an administrator to add it`;

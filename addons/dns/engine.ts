@@ -611,8 +611,13 @@ export class DnsRun {
     const rendered = render(rows.records);
     const diff = diffRecords(rendered, state.records, { publishedIndex: this.publishedIndexFor(state) });
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, zoneDmarc(resolved.ref.zone.name, state.records!)));
+    // A record of its own that points elsewhere is what serves a name, not the wildcard.
+    const covered = Object.keys(diff.covered).filter((name) => {
+      const own = (this.publishedIndexFor(state).byName.get(name) ?? []).filter((record) => WEB_TYPES.has(record.type));
+      return !own.length || own.some((record) => rendered.records.some((row) => row.name === name && row.type === record.type && row.content === record.content));
+    });
     return {
-      ...judge(profile, diff.matched, Object.keys(diff.covered).length, diff.ops, diff.problems, changes),
+      ...judge(profile, diff.matched, covered.length, diff.ops, diff.problems, changes),
       ops: diff.ops, render: (records) => render(records).records, autoTtl: provider.capabilities.autoTtl ? 1 : provider.defaultTtl,
     };
   }

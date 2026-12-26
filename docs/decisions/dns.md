@@ -229,7 +229,8 @@ each profile against the site's zone. A profile fits when nothing would change,
 and comes near when some of its own records are there. DMARC and an SPF record
 that names no sender are on many servers' domains, so they never count alone. A
 site whose web records fit no HTTP profile is served elsewhere and left alone,
-whatever its mail. A zone's wildcard counts as a subdomain's address.
+whatever its mail. A zone's wildcard counts as a subdomain's address, unless the
+subdomain has a record of its own that points elsewhere.
 
 DNS gives a site its roles by itself only the first time it reads the site's
 zone, and only once a full plan for it, Mailcow included, has no change and no
@@ -244,15 +245,16 @@ as they were. Every other site is only offered its profile under To decide:
   to None from one nobody had looked at;
 - one that had a role, also where an older release cleared it after a rollback.
 
-`takeover.json` tells the two apart from then on. It lists as unmanaged each site
-whose last role was cleared, by assigning None, deleting a profile or Undo, each
-given None while it had none, and each left with **Leave unmanaged**. Those are
-never offered or taken over again until given a role. All of this holds for a
-site by its CloudPanel ID: one made again under a deleted site's name is a new
-site, and Undo leaves its roles alone. As a restore can change every ID too, such
-a site is only offered its profile. One left unmanaged is remembered while a read
-of the panel database lacks it. The file is separate from the policy, so what a
-check learns leaves an open review valid.
+`takeover.json` tells the two apart from then on. It lists as unmanaged each
+site whose last role was cleared, by assigning None, deleting a profile or Undo,
+each given None while it had none, and each left with **Leave unmanaged**. Those
+are never offered or taken over again until given a role. All of this holds for
+a site by its CloudPanel ID: one made again under a deleted site's name is a new
+site, and Undo leaves its roles alone. As a restore can change every ID too,
+such a site is only offered its profile. What was decided on a site is
+remembered while a read of the panel database lacks it. A damaged file counts as
+one not written yet. The file is separate from the policy, so what a check
+learns leaves an open review valid.
 
 A site stays open, neither offered nor passed over, while its zone cannot be
 read, is pending, is in no connection, or is in more than one; its row says
@@ -264,9 +266,9 @@ answer. **Use** assigns the profiles, with the review Automatic needs. **Keep as
 they are** reads the zones again, refuses unless each still differs as the page
 showed (`decisionKey`), saves the profile changed to what is published, and
 assigns it only if a second read then shows no change; it is not offered where
-only Mailcow lacks the site. **Undo** reverts only sites that still have exactly
-the roles they were given. All of it is for administrators, enforced by the
-server as for the rest of the page.
+only Mailcow lacks the site. **Undo** reverts only sites whose roles were never
+changed since. All of it is for administrators, enforced by the server as for
+the rest of the page.
 
 ## DNS-only domains
 
@@ -461,21 +463,21 @@ identity hostname or alias, receives no roles.
 Panel Tweaks' completion page calls `POST /addons/dns/api/provision`, reachable
 by non-administrators for sites verified via `panelUserOwnsSite`. It returns
 readiness, a generic reason for non-admins to hide sibling domains and provider
-errors, pending or newly created zone nameservers, `zoneCreated`, and cert
-names from HTTP profile addresses or unobstructed wildcards only. Non-admin
-calls hit providers only for sites created within 15 minutes and reuse cached
-checks for older sites to protect `dns.lock` and rate limits. The pass that
-gives a new site its roles also answers for it, unless its DNS is not ready
-yet, which is tried once more, without creating a zone for a non-admin. Newly created
-zones record `connectionId:zoneId`, timestamp, and nameservers in `status.json`
-for `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance
-even on PowerDNS Native zones that immediately report `status: "active"`. With
-`--ssl`, `provision` records an automatic SSL request; the 15-minute pass
-retries `clpctl lets-encrypt:install:certificate` after two minutes, then 5,
-15, 60, and 360 minutes up to five attempts, saving the count before invoking
-`clpctl`. As in a manual retry, `dns.lock` is free while `clpctl` runs, so each
-site is judged again, by its last saved plan, when its turn comes. Real
-certificates end the request; unassigned sites drop it.
+errors, pending or newly created zone nameservers, `zoneCreated`, and cert names
+from HTTP profile addresses or unobstructed wildcards only. Non-admin calls hit
+providers only for sites created within 15 minutes and reuse cached checks for
+older sites to protect `dns.lock` and rate limits. The pass that gives a new
+site its roles also answers for it, unless its DNS is not ready yet, which is
+tried once more, without creating a zone for a non-admin. Newly created zones
+record `connectionId:zoneId`, timestamp, and nameservers in `status.json` for
+`NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance even on
+PowerDNS Native zones that immediately report `status: "active"`. With `--ssl`,
+`provision` records an automatic SSL request; the 15-minute pass retries `clpctl
+lets-encrypt:install:certificate` after two minutes, then 5, 15, 60, and 360
+minutes up to five attempts, saving the count before invoking `clpctl`. As in a
+manual retry, `dns.lock` is free while `clpctl` runs, so each site is judged
+again, by its last saved plan, when its turn comes. Real certificates end the
+request; unassigned sites drop it.
 
 On a site's SSL/TLS tab, users with admin or delegated DNS access fetch
 `GET /addons/dns/api/site/detail?cached=1` to render a compact DNS and SSL card

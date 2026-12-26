@@ -99,7 +99,7 @@ describe("sites that already match when a provider is connected", () => {
     // One given another role since keeps it.
     await env.act("assign", { domains: ["birch.example"], mailProfileId: "google" });
     const undone = await env.act("undo-takeover", {});
-    expect(undone.notice).toContain("2 sites are not managed again. Their records stay as they are. 1 other was given other roles since and keeps them.");
+    expect(undone.notice).toContain("2 sites are not managed again. Their records stay as they are.");
     expect(undone.taken).toBeNull();
     expect(roles(undone, "birch.example")).toEqual(["web", "google"]);
     for (let n = 0; n < 2; n++) {
@@ -312,6 +312,80 @@ describe("sites that already match when a provider is connected", () => {
     expect(env.cf.recordsOf("alder.example").find((record) => record.type === "A" && record.name === "alder.example")!.content).toBe("203.0.113.10");
   });
 
+  test("a subdomain served elsewhere is left alone though its zone's wildcard points here", async () => {
+    const env = setup(["alder.example", "tunnel.alder.example", "other.alder.example", "own.alder.example", "shop.alder.example"]);
+    env.web("alder.example", [
+      { type: "CNAME", name: "tunnel.alder.example", content: "deadbeef.cfargotunnel.com", proxied: true },
+      { type: "A", name: "other.alder.example", content: "198.51.100.4", proxied: true },
+      { type: "A", name: "own.alder.example", content: "203.0.113.10", proxied: true },
+    ]);
+    await env.connect();
+    const state = await env.act("check");
+    expect(view(state, "tunnel.alder.example")).toMatchObject({ httpProfileId: null, fit: { state: "none", http: null, changes: [], note: "Points to deadbeef.cfargotunnel.com" } });
+    expect(view(state, "other.alder.example")).toMatchObject({ httpProfileId: null, fit: { state: "none", http: null, changes: [], note: "Points to 198.51.100.4" } });
+    // One with a record of its own that points here is only untidy.
+    expect(view(state, "own.alder.example").fit).toMatchObject({ state: "near", http: "web" });
+    expect(roles(state, "shop.alder.example")).toEqual(["web", null]);
+  });
+
+  test("Undo leaves a role given by hand, also when it is the one DNS gave", async () => {
+    const env = setup(["alder.example", "birch.example"]);
+    for (const zone of ["alder.example", "birch.example"]) env.web(zone);
+    await env.connect();
+    await env.act("assign", { domains: ["alder.example"], httpProfileId: null });
+    const again = await env.act("assign", { domains: ["alder.example"], httpProfileId: "web" });
+    expect(again.taken).toMatchObject({ sites: 1 });
+    const undone = await env.act("undo-takeover", {});
+    expect(roles(undone, "alder.example")).toEqual(["web", null]);
+    expect(roles(undone, "birch.example")).toEqual([null, null]);
+  });
+
+  test("what DNS took over or saw with a role is remembered while a read lacks the site", async () => {
+    const taken = setup(["alder.example", "birch.example"]);
+    taken.web("alder.example");
+    await taken.connect();
+    const [alder] = taken.sites.splice(0, 1);
+    await taken.act("leave-unmanaged", { domains: ["birch.example"] });
+    taken.sites.unshift(alder!);
+    expect(roles(await taken.act("undo-takeover", {}), "alder.example")).toEqual([null, null]);
+
+    const offered = setup(["alder.example", "birch.example"]);
+    offered.web("alder.example");
+    await offered.act("assign", { domains: ["alder.example"], httpProfileId: "web" });
+    const [gone] = offered.sites.splice(0, 1);
+    await offered.act("leave-unmanaged", { domains: ["birch.example"] });
+    offered.sites.unshift(gone!);
+    const file = join(offered.dir, "state", "policy.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), assignments: {} }));
+    await offered.connect();
+    expect(view(await offered.act("check"), "alder.example")).toMatchObject({ httpProfileId: null, fit: { state: "match" } });
+  });
+
+  test("a damaged list of decisions breaks no page and gives no site a role", async () => {
+    const env = setup(["alder.example", "birch.example"]);
+    env.web("alder.example");
+    await env.connect();
+    await env.act("undo-takeover", {});
+    await env.act("assign", { domains: ["birch.example"], httpProfileId: "web" });
+    const file = join(env.dir, "state", "takeover.json");
+    const saved = JSON.parse(readFileSync(file, "utf8"));
+    for (const damaged of [{}, [], "text", { ...saved, sites: [1] }, { ...saved, sites: null }, { ...saved, taken: { at: "2026-10-18T10:00:00Z", sites: { "birch.example": null } } }]) {
+      await env.act("remove-connection", { id: (await env.act("list")).connections[0]!.id });
+      writeFileSync(file, JSON.stringify(damaged));
+      expect(roles(await env.act("list"), "alder.example")).toEqual([null, null]);
+      await env.connect();
+      const state = await env.act("check");
+      expect(roles(state, "alder.example")).toEqual([null, null]);
+      expect(state.taken).toBeNull();
+    }
+  });
+
+  test("a provider counts as connected from the moment it is saved", async () => {
+    const env = setup(["alder.example"]);
+    await env.connect();
+    expect(JSON.parse(readFileSync(join(env.dir, "state", "takeover.json"), "utf8")).connected).toBe(true);
+  });
+
   test("a parked mail record or DMARC alone does not make a site anyone's", async () => {
     const env = setup(["alder.example"]);
     env.cf.zone("alder.example", env.agency);
@@ -365,6 +439,20 @@ describe("keeping sites as they are published", () => {
     await expect(env.keep(domains, seen)).rejects.toThrow("changed since the last check");
     await expect(env.act("keep-published", { domains })).rejects.toThrow("changed since the last check");
     expect((await env.keep(domains)).notice).toContain("kept as published");
+    expect(env.cf.writes()).toEqual([]);
+  });
+
+  test("keeps a DMARC record that says the same with other spacing and TTL", async () => {
+    const env = setup(["alder.example"]);
+    const mail = (await env.act("list")).profiles.find((profile) => profile.id === "google")!;
+    await env.act("save-profile", { ...mail, replaceDmarc: true, records: [...mail.records, { type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", proxied: false, ttl: 1, priority: null, apexOnly: true }] });
+    env.web("alder.example", [...google("alder.example"), { type: "TXT", name: "_dmarc.alder.example", content: "v=DMARC1;p=none", ttl: 300 }]);
+    await env.connect();
+    expect(view(await env.act("list"), "alder.example").fit).toMatchObject({ state: "near", mail: "google" });
+    const reply = await env.keep(["alder.example"]);
+    expect(view(reply, "alder.example").plan).toMatchObject({ changes: [], problems: [] });
+    expect(reply.profiles.find((profile) => profile.id === view(reply, "alder.example").mailProfileId)!.records.find((row) => row.name === "_dmarc.{domain}"))
+      .toMatchObject({ content: "v=DMARC1;p=none", ttl: 300 });
     expect(env.cf.writes()).toEqual([]);
   });
 
