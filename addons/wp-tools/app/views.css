@@ -22,13 +22,19 @@
 .wp-section h3 { margin: 0 0 6px; font-size: 16px; }
 .wp-section p.hint { margin: 0; }
 .wp-section p.hint.wp-cron-summary { margin-top: 6px; }
-.wp-details { margin-top: 6px; font-size: 14px; }
-.wp-details > summary { width: fit-content; color: var(--muted); cursor: pointer; }
-.wp-section .wp-details p.hint { margin-top: 6px; max-width: 72ch; }
+.wp-tip { position: relative; white-space: nowrap; }
+.wp-tip button { position: relative; margin-left: 8px; width: 18px; height: 18px; padding: 0; border: 1px solid var(--border); border-radius: 50%; background: none;
+  color: var(--muted); font-size: 12px; line-height: 16px; vertical-align: 1px; cursor: help; }
+.wp-tip button::after { content: ""; position: absolute; inset: -12px; }
+.wp-tip:is(:hover, :focus-within) button { border-color: var(--primary); color: var(--primary); }
+.wp-tip [role="tooltip"] { display: none; position: absolute; z-index: 5; top: calc(100% + 8px); right: -324px; width: 340px; padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: 4px; background: var(--surface); box-shadow: 0 4px 14px rgb(0 0 0 / .14);
+  color: var(--text); font-size: 14px; font-weight: 400; line-height: 1.5; white-space: normal; }
+.wp-tip:is(:hover, :focus-within) [role="tooltip"] { display: block; }
 .wp-section .alert { margin: 0; }
 .wp-section + .wp-section { margin-top: 22px; padding-top: 22px; border-top: 1px solid var(--row-border); }
 .wp-section .split-card { align-items: flex-start; }
-.wp-controls { display: flex; flex-direction: row-reverse; align-items: center; gap: 16px; }
+.wp-controls { display: flex; align-items: center; gap: 16px; }
 .mainwp-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 14px; }
 .mainwp-picker label { margin: 0; color: var(--muted); font-size: 14px; }
 .mainwp-picker select { flex: 1 1 220px; min-width: 0; max-width: 360px; }
@@ -45,10 +51,13 @@
   .wp-site-table td.action-cell .btn { width: 100%; }
   /* The switch stays on its name's line; the text and any other control go below. */
   .wp-section .split-card { gap: 0 24px; }
+  .wp-section .split-card h3 { position: relative; }
+  .wp-tip { position: static; }
+  .wp-tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
   .wp-section .split-card > :first-child, .wp-controls { display: contents; }
   .wp-section .split-card h3 { flex: 1 1 0; align-self: center; }
   .wp-section .split-card .switch { flex: none; margin-bottom: 6px; }
-  .wp-section .split-card p.hint, .wp-section .split-card .wp-error, .wp-details { flex-basis: 100%; order: 1; }
+  .wp-section .split-card p.hint, .wp-section .split-card .wp-error { flex-basis: 100%; order: 1; }
   .wp-section .split-card .btn, .wp-section .split-card select { order: 1; margin-top: 14px; }
   .mainwp-controls .mainwp-picker { flex-basis: 100%; }
   .mainwp-picker select { max-width: none; flex-basis: 100%; }

@@ -149,11 +149,12 @@ function jobLine(job: WpJobView | null): string {
           <div class="wp-job"><div>${jobProgressHtml(job, JOB_TITLES[job.task], false, "You can leave this page.")}</div></div>` : "";
 }
 
-/** What a switch does in one line; what only somebody about to use it needs is under Details. */
-function about(id: string, line: string, details: string[] = [], status = ""): string {
-  return `<p class="hint">${line}</p>${status}${details.length ? `
-            <details class="wp-details" id="${id}-details"><summary>Details</summary>${
-  details.map((detail) => `<p class="hint">${detail}</p>`).join("")}</details>` : ""}`;
+/** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
+function heading(id: string, title: string, tip = ""): string {
+  if (!tip) return `<h3>${title}</h3>`;
+  // Kept on the title's last word, so it never starts a line of its own.
+  const cut = title.lastIndexOf(" ") + 1;
+  return `<h3>${title.slice(0, cut)}<span class="wp-tip">${title.slice(cut)}<button type="button" aria-label="About ${title}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span></span></h3>`;
 }
 
 function batchToolbar(data: WpDashboard, count: number): string {
@@ -319,16 +320,12 @@ function varnishSection(automatic: boolean, error: string, job: WpJobView | null
       <div class="wp-section">
         <div class="split-card">
           <div>
-            <h3>${title}</h3>
-            ${about("varnish-automatic", "Installs the plugin that clears a WordPress site's Varnish cache when its content changes.", [
-    "Covers sites with Varnish Cache on in CloudPanel, checked every 15 minutes. On a multisite the plugin is activated network-wide.",
-    "A plugin someone deactivated or removed is left alone.",
-    "While this is off, Check now only reports.",
-  ])}
+            ${heading("varnish-automatic", title, "Checks every 15 minutes, on sites with Varnish Cache on in CloudPanel. A plugin someone removed or deactivated stays that way.")}
+            <p class="hint">Installs the plugin that clears a WordPress site's Varnish cache when its content changes.</p>
           </div>
           <div class="wp-controls">
-            <label class="switch"><input id="varnish-automatic" type="checkbox" aria-label="${title}" ${automatic ? "checked" : ""}${busy} onchange="setAutomatic(this)"><span></span></label>
             <button class="btn" id="varnish-check" type="button"${busy} onclick="checkSites()">${job?.task === "varnish-check" ? "Checking…" : "Check now"}</button>
+            <label class="switch"><input id="varnish-automatic" type="checkbox" aria-label="${title}" ${automatic ? "checked" : ""}${busy} onchange="setAutomatic(this)"><span></span></label>
           </div>
         </div>${jobLine(job)}
       </div>`;
@@ -371,22 +368,17 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
         ${note}
       </div>`;
   }
-  const summary = state.remote
-    ? about("mainwp-automatic", "Installs MainWP Child, inactive, on each WordPress site that never had it.", [
-      "Activate a site just before adding it in your Dashboard. MainWP Child turns itself off when no Dashboard connects soon after.",
-      "Sites are checked every 15 minutes. A Child removed in WordPress is left alone.",
-    ])
-    : about("mainwp-automatic", "Installs MainWP Child on each WordPress site and connects it to this Dashboard.", [
-      "Sites are checked every 15 minutes, and connected once they answer over HTTPS. Multisite networks are left alone.",
-      "A site connected to another Dashboard is moved to this one. A site removed in the Dashboard is connected again, usually within 15 minutes; other changes are noticed within 6 hours.",
-      "Site administrators cannot see, deactivate or disconnect MainWP Child. Turning this off keeps the connections.",
-    ]);
+  const [line, tip] = state.remote
+    ? ["Installs MainWP Child, inactive, on each WordPress site that never had it.",
+      "Activate a site just before you add it in your Dashboard, because MainWP Child turns itself off when nothing connects. One removed in WordPress stays that way."]
+    : ["Installs MainWP Child on each WordPress site and connects it to this Dashboard.",
+      "Checks every 15 minutes. A site on another Dashboard is moved to this one, and one you remove in the Dashboard is connected again. Site administrators cannot see or remove MainWP Child. Turning this off keeps the connections."];
   return `
       <div class="wp-section">
         <div class="split-card">
           <div>
-            <h3>${title}</h3>
-            ${summary}
+            ${heading("mainwp-automatic", title, tip)}
+            <p class="hint">${line}</p>
           </div>
           <label class="switch"><input id="mainwp-automatic" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} ${state.cleanup || job ? "disabled" : ""} onchange="setMainwpAutomatic(this)"><span></span></label>
         </div>
@@ -399,15 +391,15 @@ function mainwpSection(sites: WpSiteView[], state: MainwpView, error: string, jo
       </div>`;
 }
 
-function switchSection(title: string, id: string, on: boolean, handler: string, line: string, details: string[], error: string): string {
+function switchSection(title: string, id: string, on: boolean, handler: string, line: string, tip: string, error: string): string {
   return error
     ? `<div class="wp-section"><h3>${title}</h3><div class="alert" role="alert">${esc(error)}</div></div>`
     : `
       <div class="wp-section">
         <div class="split-card">
           <div>
-            <h3>${title}</h3>
-            ${about(id, line, details)}
+            ${heading(id, title, tip)}
+            <p class="hint">${line}</p>
           </div>
           <label class="switch"><input id="${id}" type="checkbox" aria-label="${title}" ${on ? "checked" : ""} onchange="${handler}(this)"><span></span></label>
         </div>
@@ -420,15 +412,14 @@ function panelPagesCard(data: WpDashboard): string {
     <div class="card">
       <div class="card-header"><h2>CloudPanel's pages</h2></div>
       ${switchSection("Sign in from the domain", "domain-link", data.domainLink.signIn, "setDomainLink",
-    "Clicking the domain on a WordPress site's pages signs you in. Ctrl-click still opens the site.", [],
+    "Clicking the domain on a WordPress site's pages signs you in. Ctrl-click still opens the site.", "",
     data.domainLinkError)}
       ${switchSection("Site managers choose plugins for new sites", "new-site-managers", data.newSiteAccess?.siteManagers ?? false, "setNewSiteManagers",
-    "Adds the Plugins row to the New WordPress Site form for site managers too.",
-    ["They can choose WordPress.org plugins and the server's default plugins, and save their own default. Only administrators can upload zips."],
+    "Adds the Plugins row to the New WordPress Site form for them too. Only administrators can upload zips.", "",
     data.newSiteAccessError ?? "")}
       ${switchSection("Two-factor sign-in for new sites", "new-site-two-factor", data.newSiteAccess?.twoFactor ?? false, "setNewSiteTwoFactor",
     "Offers two-factor sign-in for the admin user on the New WordPress Site form.",
-    ["It installs the Two Factor plugin. Only the page after creation shows the code to scan. WP Login needs no code."],
+    "The code to scan is shown once, on the page after the site is created. WP Login needs no code.",
     data.newSiteAccessError ?? "")}
       ${passwordManagerSection(data)}
     </div>`;
@@ -478,12 +469,8 @@ function wpCronSection(data: WpDashboard): string {
       <div class="wp-section">
         <div class="split-card">
           <div>
-            <h3>${title}</h3>
-            ${about("wp-cron", "Runs each WordPress site's scheduled tasks every 5 minutes instead of on visits.", [
-    "Tasks can wait for hours on cached and password-protected sites, which seldom get visits.",
-    "Each site gets a job in its Cron Jobs tab, unless it has its own. New sites are found every 15 minutes, and multisite networks are left alone.",
-    "Turning this off removes what it added.",
-  ], status)}
+            ${heading("wp-cron", title, "Each site gets a job in its Cron Jobs tab, unless it has its own. Turning this off removes those jobs again.")}
+            <p class="hint">Runs each WordPress site's scheduled tasks every 5 minutes instead of on visits.</p>${status}
           </div>
           <label class="switch"><input id="wp-cron" type="checkbox" aria-label="${title}" ${state.enabled ? "checked" : ""} onchange="setWpCron(this)"><span></span></label>
         </div>
