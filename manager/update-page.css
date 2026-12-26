@@ -12,6 +12,9 @@
 .update-do { display: flex; align-items: center; gap: 20px; }
 .update-do .btn { white-space: nowrap; }
 .update-link { color: var(--muted); font-size: 14px; line-height: 22px; white-space: nowrap; }
+/* As tall as a finger needs. */
+:is(.update-link, .update-progress) { position: relative; }
+:is(.update-link, .update-progress summary)::after { content: ""; position: absolute; inset: -11px -8px; }
 .update-link:is(:hover, :focus-visible) { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 
 /* While it installs, there is nothing to press. */
@@ -20,8 +23,7 @@
 .update-progress .step { display: flex; gap: 10px; margin: 0 90px 0 0; color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .update-progress .step::before { content: ""; flex: none; box-sizing: border-box; width: 14px; height: 14px; margin-top: 4px; border: 2px solid var(--border); border-top-color: var(--text); border-radius: 50%; animation: update-runs .8s linear infinite; }
 @keyframes update-runs { to { transform: rotate(1turn); } }
-.update-progress details { margin-top: -22px; }
-.update-progress summary { width: max-content; margin-left: auto; color: var(--muted); cursor: pointer; }
+.update-progress summary { position: absolute; top: 12px; right: 24px; color: var(--muted); cursor: pointer; }
 .update-progress pre { max-height: 260px; margin: 12px 0 4px; white-space: pre-wrap; }
 @media (prefers-reduced-motion: reduce) { .update-progress .step::before { animation: none; } }
 .update-page > #job-failure { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -41,9 +43,11 @@
 @media (max-width: 575px) {
   :is(.update-head, .update-progress, .update-list-head) { padding-left: 16px; padding-right: 16px; }
   .update-list > li { padding-left: 16px; padding-right: 16px; }
+  .update-progress summary { right: 16px; }
   .update-head { padding-top: 14px; padding-bottom: 14px; }
-  .update-head h2 { font-size: 20px; line-height: 32px; }
+  .update-head h2 { position: relative; font-size: 20px; line-height: 32px; }
   .update-name { flex: 0 0 100%; font-size: 16px; line-height: 24px; }
+  .update-state.is-urgent { position: absolute; top: 0; right: 0; line-height: 24px; }
   .update-do:has(.btn) { flex: 1 0 100%; justify-content: space-between; }
 }
 @media (max-width: 350px) { .update-head h2 { column-gap: 8px; font-size: 17px; } }
