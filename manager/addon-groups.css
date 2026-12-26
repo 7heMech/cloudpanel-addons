@@ -1,4 +1,4 @@
-#clp-content > .addon-find, [class^="addons-"] > .card, #clp-content > :is(.alert, .notice, .card) { margin-bottom: 20px; }
+#clp-content > :is(.addon-find, .alert, .notice, .card) { margin-bottom: 20px; }
 
 .addon-group [hidden] { display: none; }
 .addon-head { position: relative; display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -20,95 +20,84 @@
 .addon-progress pre { position: absolute; top: calc(100% + 1px); right: -1px; width: min(640px, calc(100% + 2px)); max-height: 260px; margin: 0; border-radius: 0 0 4px 4px; }
 
 .addon-group { padding: 0; }
-.addon-item { position: relative; display: grid; align-items: start; }
+.addon-item { position: relative; display: grid; grid-template-columns: 232px minmax(0, 1fr) auto; align-items: start; gap: 0 24px; padding: 12px 24px;
+  border-top: 1px solid var(--row-border); scroll-margin-top: 76px; }
+.addon-item:nth-child(1 of :not([hidden])) { border-top: 0; }
 .addon-item.is-flashed { outline-offset: -2px; }
-.addon-item { scroll-margin-top: 76px; }
-.addon-item .addon-name { margin: 0; font-size: 15px; font-weight: 600; line-height: 22px; }
+.addon-item .addon-name { display: flex; align-items: center; gap: 8px; margin: 0; white-space: nowrap; font-size: 15px; font-weight: 600; line-height: 22px; }
 .addon-item .addon-name a { color: inherit; text-decoration: none; }
 .addon-item .addon-name a:focus-visible { outline: 0; }
-.addon-item .addon-name .badge { margin-left: 6px; vertical-align: 1px; }
+.addon-badge { flex: none; padding: 0 6px; border: 1px solid var(--border); border-radius: 4px; background: none;
+  color: var(--muted); font-family: inherit; font-size: 11px; font-weight: 500; line-height: 16px; }
+.addon-badge.tone-info { color: var(--info); }
+button.addon-badge { position: relative; z-index: 2; cursor: pointer; }
+/* As large as a finger needs. */
+button.addon-badge::before { content: ""; position: absolute; inset: -13px -8px; }
+button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--muted); color: var(--text); }
+.addon-notes { position: relative; z-index: 1; grid-column: 2 / -1; margin: 8px 0 4px; padding-left: 18px; }
 .addon-item .addon-text { margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
-/* The link or the checkbox lies over the whole item. */
+/* The link or the checkbox lies over the whole row. */
 .addon-item .addon-name a::after { content: ""; position: absolute; inset: 0; }
 .addon-item .addon-pick { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .addon-lock { position: relative; z-index: 2; }
 
-.addon-slot { display: flex; align-items: center; justify-content: flex-end; min-width: 18px; height: 22px; }
+.addon-item .addon-name, .addon-slot { grid-row: 1; }
+.addon-item .addon-text { grid-column: 2; grid-row: 1; }
+.addon-slot { grid-column: -2; display: flex; align-items: center; justify-content: flex-end; min-width: 18px; height: 22px; }
 .addon-go { flex: none; margin-right: -4px; color: var(--muted); }
-.addon-box { flex: none; width: 18px; height: 18px; border: 1px solid var(--muted); border-radius: 4px; }
-.is-on .addon-box { display: none; }
-.is-disabling .is-on:has(.addon-pick) .addon-box { display: block; }
 .is-disabling .addon-go { display: none; }
-.addon-pick:checked ~ .addon-slot .addon-box { border-color: var(--primary); background: var(--primary); }
-.addon-pick:checked ~ .addon-slot .addon-box::after { content: ""; display: block; width: 16px; height: 16px; background: #fff; mask: var(--clp-check) center / 14px no-repeat; }
 .addon-lock { padding: 0; border: 0; background: none; color: var(--muted); font-size: 14px; cursor: not-allowed; }
 .addon-state:not(.state-failed) ~ * { display: none; }
-.addon-state.state-failed { margin-right: 10px; }
+.addon-state.state-failed + .addon-go { margin-left: 10px; }
 .addon-state.state-done { padding: 0; border: 0; background: none; font-size: 14px; font-weight: 400; }
 
-.is-off .addon-name { color: var(--muted); }
-.is-off:has(.addon-pick:checked) .addon-name, .is-off:has(.addon-state) .addon-name { color: var(--text); }
+.is-off .addon-name, .is-disabling .addon-name { color: var(--muted); }
+.addon-item:has(.addon-pick:checked, .addon-state) .addon-name { color: var(--text); }
 .addon-item:has(.addon-pick:checked) { background: rgb(38 125 221 / 14%); box-shadow: inset 0 0 0 1px var(--primary); }
 @media (hover: hover) {
   .addon-item:has(.addon-name a:hover, .addon-pick:hover):not(:has(.addon-pick:checked)) { background: rgb(127 143 153 / 9%); }
   .addon-item:has(.addon-name a:hover) .addon-go { color: var(--text); }
-  .addon-pick:hover:not(:checked) ~ .addon-slot .addon-box { border-color: var(--accent); }
 }
 .addon-item:has(.addon-name a:active) { background: rgb(127 143 153 / 16%); }
 .addon-item:has(.addon-name a:focus-visible, .addon-pick:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .addon-item:has(.addon-pick:checked:focus-visible) { outline-offset: -4px; }
 .addon-pick:disabled { cursor: default; }
-.addon-pick:disabled ~ .addon-slot .addon-box { opacity: .4; }
 @media (forced-colors: active) {
   .addon-item:has(.addon-pick:checked) { outline: 3px solid Highlight; outline-offset: -3px; }
 }
 
-.addon-changes { position: relative; padding: 0; }
-.addon-changes > .btn { position: absolute; top: 9px; right: 24px; padding: 5px 14px; }
-.addon-changes > details > summary { padding: 14px 170px 14px 24px; font-size: 14px; }
+/* ?changes=b: the card above the list */
+.addon-changes { padding: 0; }
+.addon-changes > details > summary { padding: 14px 24px; font-size: 14px; }
 .addon-changes-names { margin-left: 8px; color: var(--muted); }
 .addon-changes-names > span + span::before { content: ", "; }
 /* Open, the list has the names. */
 .addon-changes > details[open] .addon-changes-names { display: none; }
 .addon-changes details > .release-changes-list { margin: 0; padding: 0 24px; border-top: 1px solid var(--border); color: var(--text); font-size: 16px; list-style: none; }
-.addon-changes details > .release-changes-list > li { margin: 0; }
+.addon-changes details > .release-changes-list > li { margin: 0; scroll-margin-top: 20px; }
+@media (max-width: 575px) {
+  .addon-changes > details > summary { padding: 14px 16px; }
+  .addon-changes-names { display: block; margin: 8px 0 0; }
+  .addon-changes details > .release-changes-list { padding: 0 16px; }
+}
+
 #job-failure p { margin: 0 0 8px; }
 #job-failure a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 
-/* The list layout: a line for each */
-.addons-list .addon-item { grid-template-columns: 190px minmax(0, 1fr) auto; gap: 0 24px; padding: 12px 24px; }
-.addons-list .addon-item { border-top: 1px solid var(--row-border); }
-.addons-list .addon-item:nth-child(1 of :not([hidden])) { border-top: 0; }
-.addons-list .addon-name { grid-column: 1; grid-row: 1; }
-.addons-list .addon-text { grid-column: 2; grid-row: 1; }
-.addons-list .addon-slot { grid-column: 3; grid-row: 1; }
-
-/* The tiles layout */
-.addons-tiles .addon-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 0 -1px -1px 0;
-  clip-path: inset(0 1px 1px 0 round 0 0 4px 4px); }
-.addons-tiles .addon-item { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto 1fr; gap: 4px 12px; padding: 14px 24px 16px;
-  border: solid var(--row-border); border-width: 0 1px 1px 0; }
-.addons-tiles .addon-text { grid-column: 1 / -1; }
 @media (max-width: 900px) {
-  .addons-tiles .addon-items { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .addons-list .addon-item { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
-  .addons-list .addon-text { grid-column: 1; grid-row: 2; }
-  .addons-list .addon-slot { grid-column: 2; }
+  .addon-item { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
+  .addon-item .addon-text { grid-column: 1; grid-row: 2; }
+  .addon-notes { grid-column: 1 / -1; }
 }
 /* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
 @media (max-width: 575px) {
-  .addon-head, .addons-list .addon-item { padding-left: 16px; padding-right: 16px; }
+  .addon-head, .addon-item { padding-left: 16px; padding-right: 16px; }
+  .addon-item .addon-text { grid-column: 1 / -1; }
   .is-on .addon-text { display: none; }
   .addon-basket .btn { padding: 6px 12px; }
   .addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: -13px; }
-  .addons-list .addon-text { grid-column: 1 / -1; }
   .is-away.has-picked .addon-basket { left: 12px; right: 12px; justify-content: flex-end; }
-  .addons-tiles .addon-item { padding: 12px 12px 14px 16px; }
-  .addons-tiles [data-group="enable"] .addon-items { grid-template-columns: minmax(0, 1fr); }
-  .addons-tiles [data-group="enable"] .addon-item { padding-right: 16px; }
-  .addons-tiles .is-on { gap: 0 6px; }
-  .addon-changes > details > summary { padding: 14px 16px; }
-  .addon-changes > .btn { right: 16px; }
-  .addon-changes-names { display: block; margin: 8px 0 0; }
-  .addon-changes details > .release-changes-list { padding: 0 16px; }
+}
+@media (max-width: 350px) {
+  .addon-head .hint { display: none; }
 }

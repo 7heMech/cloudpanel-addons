@@ -59,12 +59,13 @@ Read state is shared per server in `manager/news-seen.json` via the
 `mark-news-seen` verb, keyed as `<addon>@<release>` for New and
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
-obsolete ones. On the Addons page, **What changed** folds the enabled addons'
-unread notes into one line, in the Updates page's own list. Opening an addon
-from there marks its notices read; **Mark all read**, in What changed or beside
-the search and there only while something is unread, marks every addon without
-enabling any. So does enabling an addon that was off, in the panel or
-with `clp-addons`, for that addon alone: what changed before it was in use here
+obsolete ones. On the Addons page an enabled addon with unread notes has a small
+badge with their number beside its name, or New, and pressing it opens them
+under the row. That marks them read for every administrator, through a guarded
+POST that names the addon; opening the page or the addon does not, and the notes
+stay until the page is left. A new addon without notes is read by opening it.
+Enabling an addon that was off, in the panel or with `clp-addons`, also marks
+its notices read, and only its own: what changed before it was in use here
 is no news. If that fails, the enable only warns. An addon an update enables by
 itself keeps its notices unread, since they say why it is on. A new addon's
 unread `changed` notes are listed too. An addon that is off shows New at most,
@@ -491,12 +492,14 @@ Key layout patterns:
   runs this menu and the account's, and `busy` leaves both usable while a job
   has the page's other buttons switched off. At 400px and below the Root link in
   that row is its mark alone, which leaves the badge room from 345px up.
-- **Tiles on the Addons page.** An enabled addon's tile opens it. One that is off
-  is a checkbox as large as its tile; the heading counts what is picked, with
-  Clear and Enable, and stays in view, or moves to the bottom of the screen when
-  its group is out of sight. **Disable addons** in the Enabled heading turns those
-  tiles into checkboxes, except one that root has locked, which says how to
-  unlock it. Nothing changes its place while a job runs: each tile shows its own
+- **Rows on the Addons page.** An enabled addon's row opens it. One that is off
+  is picked by pressing its row: an unseen checkbox as large as the row keeps the
+  keyboard and screen readers working, and the highlight and a bright name show
+  it. The heading says so while nothing is picked, then counts, with Clear and
+  Enable, and stays in view, or moves to the bottom of the screen when
+  its group is out of sight. **Disable addons** in the Enabled heading makes those
+  rows pickable in the same way, except one that root has locked, which says how to
+  unlock it. Nothing changes its place while a job runs: each row shows its own
   state, and the heading how far the job is, with the output folded away. One
   that failed stays picked, to try again, until the notice is dismissed.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
@@ -715,8 +718,7 @@ administrator who has opened only CloudPanel's pages lacks.
   addon has one: any Action needed first, then the enabled addons that changed,
   then enabled new ones, then new ones that are off. Every row, new or changed,
   leads to the addon on the Addons page and highlights it there, never to
-  the addon itself: the notes stay unread until the addon is opened from
-  there. A changed addon shows its newest note in one line. An addon that is off
+  the addon itself: the notes stay unread until they are opened there. A changed addon shows its newest note in one line. An addon that is off
   and only changed is left out. Six addons fit, two rows of them kept for new
   ones that are off, and a line links to the Updates page, which keeps every
   note. A fresh install's notices start after its own release line, so it has

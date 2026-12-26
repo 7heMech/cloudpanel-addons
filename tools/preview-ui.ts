@@ -1,6 +1,6 @@
 // Local UI review with fictional data. Never starts the manager, reads panel
 // state or invokes an action. Supported mutations change fictional data only.
-import { ADDONS_LAYOUTS } from "../manager/addon-groups";
+import { CHANGES_PLACES } from "../manager/addon-groups";
 import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, updatePage } from "../manager/views";
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView, AddonProgress, ManagerJobView } from "../manager/action";
@@ -3019,6 +3019,7 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
 }
 
 function managerPreviewMutation(path: string, source: URL, body: Record<string, any>): Response | null {
+  if (path === "/addons/api/addons/news-seen") return Response.json({ ok: true, data: [] });
   const route = path.match(/^\/addons\/api\/addons(?:\/([^/]+))?\/(enable|disable)$/);
   if (route) {
     const names = addonList(route[1] ? [route[1]] : body.addons);
@@ -3399,8 +3400,10 @@ const server = Bun.serve({
       }
       const page = indexPage(catalogNames.filter((name) => enabledSet.has(name)), notice, {
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: stillJob ?? previewManagerJob, csrf: "preview-csrf-token",
-        layout: ADDONS_LAYOUTS.find((layout) => layout === url.searchParams.get("variant")),
-        version: url.searchParams.has("news") ? "2.1.0-rc.4" : "2.0.0", since: url.searchParams.has("news") ? "2.0.0" : undefined,
+        changes: CHANGES_PLACES.find((place) => place === url.searchParams.get("changes")),
+        // ?news=2.5.0 has new addons too.
+        version: url.searchParams.has("news") ? url.searchParams.get("news") || "2.1.0-rc.4" : "2.0.0",
+        since: url.searchParams.get("news") ? "2.1.3" : url.searchParams.has("news") ? "2.0.0" : undefined,
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
         unitInstalled: () => url.searchParams.has("docker"),
         setupOff: () => url.searchParams.get("setup") === "off",

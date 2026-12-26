@@ -253,7 +253,7 @@ export function readNewsSeen(file = NEWS_SEEN_FILE, version = CLI_VERSION, since
     typeof key === "string" && addonNoticeKeys(key.split("@")[0]!, current, since).includes(key));
 }
 
-export function markNewsSeen(addons: string[] = ADDON_NAMES, file = NEWS_SEEN_FILE, version = CLI_VERSION, since = readNewsSince()): string[] {
+export function markNewsSeen(addons: string[], file = NEWS_SEEN_FILE, version = CLI_VERSION, since = readNewsSince()): string[] {
   const current = version.replace(/^v/, "");
   // Locked so two administrators reading different addons both keep their keys.
   return withFileLockSync(`${file}.lock`, 5, "another addon is being marked as read", () => {
@@ -751,7 +751,6 @@ export async function runManagerAction(
   requireRoot("manager");
   const [verb, ...rest] = argv;
   const flags = parseManagerFlags(rest);
-  const addon = flags.addon ?? "";
   const id = flags.job ?? flags.id ?? "";
   // Joined onto the jobs directory, so checked here too, not only by the web side.
   if (id && !JOB_ID_RE.test(id)) return failReply("not a valid job id", undefined, options.emitReply !== false);
@@ -788,8 +787,9 @@ export async function runManagerAction(
       case "news-seen":
         return reply({ ok: true, data: newsRecord(options) }, options.emitReply !== false);
       case "mark-news-seen":
-        if (addon && !ADDONS[addon]) return failReply(`unknown addon '${addon}'`, undefined, options.emitReply !== false);
-        return reply({ ok: true, data: markNewsSeen(addon ? [addon] : undefined, options.newsFile, options.version, readNewsSince(options.sinceFile)) }, options.emitReply !== false);
+        if (!requestedAddons(rest).length) return failReply("'mark-news-seen' needs --addon", undefined, options.emitReply !== false);
+        for (const name of requestedAddons(rest)) if (!ADDON_NAMES.includes(name)) return failReply(`unknown addon '${name}'`, undefined, options.emitReply !== false);
+        return reply({ ok: true, data: markNewsSeen(requestedAddons(rest), options.newsFile, options.version, readNewsSince(options.sinceFile)) }, options.emitReply !== false);
       case "setup":
       case "setup-pref": {
         const user = flags.user ?? "";

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { createAuthActionServer } from "../cli/auth-action";
 import {
   activeManagerJob, createJob, type CreateJobOptions, latestManagerJob, markNewsSeen, parseManagerFlags, pruneManagerJobs,
-  keepNewsSince, readManagerJob, readNewsSeen, readNewsSince, recordNewsSince, runManagerJob, type AddonProgress, type ManagerJobView, type ManagerOps,
+  keepNewsSince, readManagerJob, readNewsSeen, readNewsSince, recordNewsSince, runManagerAction, runManagerJob, type AddonProgress, type ManagerJobView, type ManagerOps,
 } from "../manager/action";
 import { installedInjections } from "../cli/reconcile";
 import { handleManagerRoute } from "../manager/index";
@@ -572,15 +572,23 @@ describe("opened badges", () => {
     }
   });
 
-  test("are all read at once, available addons included", () => {
+  test("root marks only the addons it is given, all of them known", async () => {
     const dir = mkdtempSync(join(tmpdir(), "clp-news-"));
-    const file = join(dir, "news-seen.json");
+    const uid = spyOn(process, "getuid").mockReturnValue(0);
+    const out: any[] = [];
+    const printed = spyOn(stdio, "out").mockImplementation((text: string) => { out.push(JSON.parse(text)); });
     try {
-      const seen = markNewsSeen(undefined, file, "2.0.0", "1.5.2");
-      expect(seen).toContain("dns@2.0.0");
-      expect(seen).toContain(stagerKey);
-      expect(Object.keys(ADDONS).filter((name) => addonNews(name, "2.0.0", "1.5.2", seen))).toEqual([]);
+      const sinceFile = join(dir, "since");
+      writeFileSync(sinceFile, "1.5.2\n");
+      const options = { newsFile: join(dir, "news-seen.json"), sinceFile, version: "2.0.0" };
+      const mark = async (...args: string[]) => { await runManagerAction(["mark-news-seen", ...args], NOOP_OPS, options); return out.pop(); };
+      expect((await mark()).error).toBe("'mark-news-seen' needs --addon");
+      expect((await mark("--addon=dns", "--addon=constructor")).error).toBe("unknown addon 'constructor'");
+      expect(existsSync(options.newsFile)).toBe(false);
+      expect((await mark("--addon=dns", "--addon=stager")).data).toEqual(["dns@2.0.0", stagerKey]);
     } finally {
+      printed.mockRestore();
+      uid.mockRestore();
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -680,13 +688,13 @@ describe("opened badges", () => {
         const render = (seen: string[]) => indexPage(["dns"], null, { version: current, since: previous, seen }).text();
         const fresh = await render(openedBefore);
         expect(fresh).not.toContain(">New<");
-        expect(fresh).toContain("<strong>What changed</strong>");
+        expect(fresh).toContain(">1 change</button>");
         expect(fresh).toContain("New DNS controls.");
         expect(fresh).toContain(`data-news="${key}"`);
         const openedNow = markNewsSeen(["dns"], file, current, previous);
         expect(openedNow).toEqual([key]);
         const seen = await render(openedNow);
-        expect(seen).not.toContain("<strong>What changed</strong>");
+        expect(seen).not.toContain(">1 change</button>");
         expect(seen).not.toContain("New DNS controls.");
       }
     } finally {
@@ -711,11 +719,6 @@ describe("the manager index", () => {
     expect(html).toMatch(/<input class="addon-pick" type="checkbox"[^>]* value="instatic" data-title="Instatic CMS"[^>]* aria-label="Disable Instatic CMS"[^>]* hidden>/);
   });
 
-  test("serves the tiles unless the preview asks for the list", async () => {
-    expect(await render(["instatic"], null, {})).toContain('<div class="addons-tiles">');
-    expect(await render(["instatic"], null, { layout: "list" })).toContain('<div class="addons-list">');
-  });
-
   test("shows a Locked button that tells how to unlock in place of the checkbox on an addon root has locked", async () => {
     const html = await render(["system-tweaks"], null, { locks: () => "locked" });
     expect(html).toMatch(/<button class="addon-lock" type="button" aria-disabled="true" [^>]*>Locked<\/button>/);
@@ -727,40 +730,45 @@ describe("the manager index", () => {
     for (const version of ["2.0.0-rc.1", "2.0.0-rc.4", "2.0.0"]) {
       const html = await render(["dns", "stager"], null, { version, since: "1.5.2" });
       expect(html.match(/>New</g)).toHaveLength(1);
-      expect(html).toContain('<strong>What changed</strong>');
-      expect(html).toContain('<span data-changed="stager">Stager</span>');
       expect(html).toContain('data-news="dns@2.0.0"');
       expect(html).toContain(`data-news="${noteKey("stager", "2.0.0", STAGER_NOTE)}"`);
-      expect(html).toContain(STAGER_NOTE);
-      expect(html).toContain("readAllNews(this)");
+      // New without notes has nothing to open.
+      expect(html).toContain('<span class="addon-badge addon-news">New</span>');
+      expect(html).toContain('aria-label="1 change in Stager" aria-expanded="false" aria-controls="addon-notes-stager" onclick="toggleNotes(this)">1 change</button>');
+      expect(html).toMatch(new RegExp(`<ul class="release-notes addon-notes" id="addon-notes-stager" hidden><li>${STAGER_NOTE}</li></ul>`));
+      expect(html).not.toContain('id="addon-changes"');
+
+      const card = await render(["dns", "stager"], null, { version, since: "1.5.2", changes: "b" });
+      expect(card).toContain('<section class="card release-changes addon-changes" id="addon-changes">');
+      expect(card).toContain('<span data-changed="stager">Stager</span>');
+      expect(card).toContain('aria-label="1 change in Stager" onclick="openChanges(this)">1 change</button>');
+      expect(card).not.toContain('id="addon-notes-stager"');
     }
     // A box tracking from the release, or installed fresh on a later one, sees none, opened or not.
     for (const since of ["2.0.0", "2.0.1"]) {
       const updated = await render(["dns"], null, { available: ["stager"], version: "2.0.1", since });
       expect(updated).not.toContain(">New<");
-      expect(updated).not.toContain("<span data-changed=");
+      expect(updated).not.toContain(" data-notes ");
       expect(updated).not.toContain('data-news="');
-      expect(updated).not.toContain('id="addon-changes"');
-      expect(updated).not.toContain("readAllNews(this)");
     }
   });
 
   test("an addon that is off shows that it is new, and nothing about what changed", async () => {
-    const options = { version: "2.0.0", since: "1.5.2" };
-    const changed = await render([], null, { available: ["stager"], ...options });
-    for (const gone of ["<span data-changed=", 'id="addon-changes"', 'data-news="', "readAllNews(this)", STAGER_NOTE]) expect(changed).not.toContain(gone);
-    const added = await render([], null, { available: ["dns"], ...options });
-    expect(added).toContain(">New<");
-    expect(added).not.toContain('id="addon-changes"');
+    for (const changes of ["a", "b"] as const) {
+      const options = { version: "2.0.0", since: "1.5.2", changes };
+      const changed = await render(["git"], null, { available: ["stager"], ...options });
+      for (const gone of [" data-notes ", 'data-changed="stager"', 'data-news="stager', STAGER_NOTE]) expect(changed).not.toContain(gone);
+      const added = await render([], null, { available: ["dns"], ...options });
+      expect(added).toContain('<span class="addon-badge addon-news">New</span>');
+    }
   });
 
-  test("names itself in the tab, and has one Mark all read, only while something is unread", async () => {
-    const buttons = (html: string) => html.match(/<button [^>]*data-news-all[^>]*>Mark all read<\/button>(?=<\/section>)/g)?.length ?? 0;
-    const unread = await render(["dns", "stager"], null, { version: "2.0.0", since: "1.5.2" });
-    expect(unread).toContain('<div id="clp-content"><h1 class="visually-hidden">Addons</h1>');
-    expect(buttons(unread)).toBe(1);
-    expect(unread.match(/>Mark all read</g)).toHaveLength(1);
-    expect(await render(["dns"], null, { version: "2.0.0", since: "2.0.0" })).not.toContain(">Mark all read<");
+  test("names itself in the tab, and says how to pick while nothing is", async () => {
+    const html = await render(["dns"], null, { available: ["stager"] });
+    expect(html).toContain('<div id="clp-content"><h1 class="visually-hidden">Addons</h1>');
+    expect(html).toContain('data-hint="Select the ones you want">Select the ones you want</span>');
+    // Only once Disable addons is pressed.
+    expect(html).toContain('data-hint="Select to disable"></span>');
   });
 
   test("leaves out a badge an administrator has opened", async () => {

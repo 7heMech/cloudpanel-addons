@@ -1,9 +1,8 @@
 @import "../lib/assets/job.css";
 
 .card.empty a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
-.addon-find { display: flex; justify-content: space-between; gap: 10px; margin: 0 0 20px; }
+.addon-find { margin: 0 0 20px; }
 .addon-find > input { max-width: 320px; }
-.addon-find > .btn { flex-shrink: 0; }
 @media (max-width: 575px) {
   .addon-find > input { max-width: none; }
 }
@@ -28,9 +27,9 @@
 .release-changes summary strong { font-weight: 600; }
 .release-changes summary:hover strong { color: var(--link); }
 .release-changes summary .badge, .release-changes summary .hint { margin-left: 8px; }
-.release-changes details > p, .release-changes details > ul { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
-.release-changes details > ul { padding-left: 34px; list-style: disc; }
-.release-changes details li + li { margin-top: 6px; }
+.release-changes details > p, .release-notes { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+.release-notes { padding-left: 34px; list-style: disc; }
+.release-notes li + li { margin-top: 6px; }
 .panel-holds { color: var(--text); border-color: var(--warn); }
 .panel-holds h2 { margin: 0 0 6px; font-size: 15px; color: var(--warn); }
 .panel-holds p { margin: 0 0 10px; color: var(--muted); }

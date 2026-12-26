@@ -15,7 +15,7 @@ import type { AccessAdminView, ManagerJobView } from "./action";
 import { setupOff, type SetupView, type ViewerBadge } from "./setup";
 import { setupPanelHtml } from "./setup-view";
 import { accessContent } from "./access-view";
-import { type AddonFacts, type AddonsLayout, addonGroupsHtml, changedAddons, liveSwitch, switchOutcomeHtml, titleList } from "./addon-groups";
+import { type AddonFacts, type ChangesPlace, addonGroupsHtml, changedAddons, liveSwitch, switchOutcomeHtml, titleList } from "./addon-groups";
 import { commandsHtml } from "../lib/notices";
 import { type PanelHold, UPDATES_GUIDE_URL, holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -45,7 +45,7 @@ function addonFacts(name: string, enabled: boolean, notice: AddonNews | null, lo
     locked: lock !== "unlocked",
     unlock,
     notice,
-    // Opening the addon from here reads its notice for every administrator.
+    // Reading its notice here reads it for every administrator.
     itemAttrs: ` id="addon-${esc(spec.name)}" data-manager-job-card="${esc(spec.name)}"${notice ? ` data-news="${esc(notice.keys.join(" "))}"` : ""} data-find="${esc(`${title} ${spec.name} ${spec.description ?? ""}`)}"`,
     enabling: enabled ? null : enableNotice(spec, { lock, installed }),
     disabling: disableLines(spec),
@@ -147,7 +147,7 @@ function lockSnapshot(): (addon: string) => LockState {
 export function indexPage(
   enabled: string[],
   update?: UpdateNotice | null,
-  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null; layout?: AddonsLayout } = {},
+  options: ManagerPageOptions & { available?: string[]; version?: string; since?: string; seen?: string[]; holds?: PanelHold[]; locks?: (addon: string) => LockState; unitInstalled?: (unit: string) => boolean; setupOff?: () => boolean; badge?: ViewerBadge | null; changes?: ChangesPlace } = {},
 ): Response {
   const available = options.available ?? [];
   const version = options.version ?? CLI_VERSION;
@@ -156,12 +156,10 @@ export function indexPage(
   const locks = options.locks ?? lockSnapshot();
   const unitInstalled = options.unitInstalled ?? serviceInstalled;
   const job = options.job ?? null;
-  let unread = false;
   const facts = (names: string[], on: boolean) => names.map((name) => {
     const found = addonNews(name, version, since, seen);
     // What changed in an addon that is off concerns nobody; that it exists may.
     const notice = on ? found : found?.kind === "new" ? { ...found, notes: [] } : null;
-    if (notice) unread = true;
     return addonFacts(name, on, notice, locks, unitInstalled);
   }).filter((addon) => addon !== null);
   const on = facts(enabled, true);
@@ -169,11 +167,10 @@ export function indexPage(
   const empty = enabled.length ? "" : `<div class="card empty">${available.length
     ? `No addons are enabled. Enable one below${(options.setupOff ?? setupOff)() ? "" : `, or pick a guide in <a href="${SETUP_PATH}">Setup</a>`}.`
     : "No addons are currently available."}</div>`;
-  const changed = changedAddons(on);
-  const readAll = unread ? `<button class="btn" type="button" data-news-all onclick="readAllNews(this)">Mark all read</button>` : "";
-  const groups = addonGroupsHtml(options.layout ?? "tiles", [...on, ...off], { job, changes: releaseChangesList(changed, true), readAll });
+  const place = options.changes ?? "a";
+  const groups = addonGroupsHtml([...on, ...off], job, place, place === "b" ? releaseChangesList(changedAddons(on), true) : "");
   const search = enabled.length + available.length > 0
-    ? `<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()">${changed.length ? "" : readAll}</div>`
+    ? '<div class="addon-find"><input type="search" id="addon-find" data-keep placeholder="Find an addon" aria-label="Find an addon" oninput="findAddons()"></div>'
     : "";
   const content = '<h1 class="visually-hidden">Addons</h1>' +
     managerJobOutcome(job) +
@@ -196,7 +193,7 @@ function releaseChangesList(addons: { name: string; isNew: boolean; notes: strin
     const count = notes.length > 1 ? `<span class="hint">${notes.length} changes</span>` : "";
     return `<li><details id="release-changes-${esc(name)}"${open ? " open" : ""}>
       <summary><strong>${esc(title)}</strong>${isNew ? '<span class="badge tone-info">New</span>' : ""}${count}</summary>
-      ${notes.length ? `<ul>${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
+      ${notes.length ? `<ul class="release-notes">${notes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>` : `<p>${esc(description ?? "")}</p>`}
     </details></li>`;
   }).join("")}</ul>`;
 }

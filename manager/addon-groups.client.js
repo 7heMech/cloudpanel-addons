@@ -16,10 +16,12 @@ function paintPicked(group) {
   const disabling = group.dataset.group === 'disable';
   const mode = group.classList.contains('is-disabling');
   const apply = group.querySelector('[data-apply]');
+  const picked = group.querySelector('[data-picked]');
   group.classList.toggle('has-picked', count > 0);
   apply.hidden = count === 0;
   group.querySelector('[data-clear]').hidden = disabling ? !mode : count === 0;
-  group.querySelector('[data-picked]').textContent = count ? count + ' selected' : '';
+  const free = (!disabling || mode) && group.querySelector('.addon-pick:not(:disabled)');
+  picked.textContent = count ? count + ' selected' : free ? picked.dataset.hint : '';
 }
 
 function clearPicked(group) {
@@ -33,8 +35,8 @@ function disableMode(on) {
   const group = addonGroup('disable');
   group.classList.toggle('is-disabling', on);
   group.querySelectorAll('.addon-pick, .addon-lock').forEach((control) => { control.hidden = !on; });
-  // Under its checkbox the name is not a second thing to press.
-  group.querySelectorAll('.addon-name a').forEach((link) => { link.inert = on; });
+  // Under its checkbox nothing else in the row is there to press.
+  group.querySelectorAll('.addon-name a, [data-notes], .addon-notes').forEach((part) => { part.inert = on; });
   group.querySelector('[data-disable-mode]').hidden = on;
   pickedIn(group).forEach((box) => { box.checked = false; });
   paintPicked(group);
@@ -168,6 +170,30 @@ function startAddonGroups() {
     awayWatcher.observe(group);
     paintPicked(group);
   });
+}
+
+/** Opened, a row's notes are read; they stay here until the page is left. */
+function toggleNotes(button) {
+  const notes = CLP_ROOT.getElementById(button.getAttribute('aria-controls'));
+  notes.hidden = !notes.hidden;
+  button.setAttribute('aria-expanded', String(!notes.hidden));
+  if (!notes.hidden) markNewsRead([button.closest('.addon-item')]);
+}
+
+/** ?changes=b: opening the card reads all the notes in it. */
+function readChanges(summary) {
+  if (summary.parentNode.open) return;
+  markNewsRead(Array.from(summary.querySelectorAll('[data-changed]')).map((name) => CLP_ROOT.getElementById('addon-' + name.dataset.changed)));
+}
+
+function openChanges(button) {
+  const card = CLP_ROOT.getElementById('addon-changes-open');
+  readChanges(card.querySelector('summary'));
+  card.open = true;
+  const notes = CLP_ROOT.getElementById('release-changes-' + button.closest('.addon-item').dataset.managerJobCard);
+  notes.open = true;
+  notes.parentNode.scrollIntoView();
+  notes.querySelector('summary').focus({ preventScroll: true });
 }
 
 function findAddons() {

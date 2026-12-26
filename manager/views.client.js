@@ -144,33 +144,30 @@ function dismissFailure(id) {
   if (seen === alertBox.getAttribute('data-job')) alertBox.remove();
 })();
 
-// New and Changed are for an addon nobody has opened since this release
-// marked it. Opening it from here is the read, recorded on the server so
-// every administrator and device stops seeing it. Kept alive past the
-// navigation the click starts; a lost one only leaves the badge up.
-function readNews(event) {
-  const link = event.target instanceof Element ? event.target.closest('[data-news] a[href]') : null;
-  if (!link) return;
-  const name = link.closest('[data-manager-job-card]').getAttribute('data-manager-job-card');
-  fetch(CLP_BASE + '/api/addons/' + encodeURIComponent(name) + '/news-seen', {
-    method: 'POST', keepalive: true, headers: { 'X-CLP-Addons-CSRF': csrf() },
-  }).then((response) => { if (response.ok) showNewsRead([link.closest('[data-news]')]); }).catch(() => {});
+// Notes are read by opening them, and a new addon without any by opening it
+// from here. Recorded on the server, so every administrator and device stops
+// seeing them. Kept alive past the navigation the click starts; a lost one
+// only leaves the badge up.
+function markNewsRead(items) {
+  const unread = items.filter((item) => item && item.hasAttribute('data-news'));
+  if (!unread.length) return;
+  fetch(CLP_BASE + '/api/addons/news-seen', {
+    method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf() },
+    body: JSON.stringify({ addons: unread.map((item) => item.dataset.managerJobCard) }),
+  }).then((response) => {
+    if (!response.ok) return;
+    unread.forEach((item) => {
+      item.removeAttribute('data-news');
+      item.querySelectorAll('.addon-news').forEach((badge) => badge.remove());
+    });
+    showBadge();
+  }).catch(() => {});
 }
 
-function showNewsRead(rows) {
-  rows.filter(Boolean).forEach((row) => {
-    row.removeAttribute('data-news');
-    row.querySelectorAll('.addon-news').forEach((node) => node.remove());
-    const name = row.dataset.managerJobCard;
-    const notes = CLP_ROOT.getElementById('release-changes-' + name);
-    if (notes) notes.closest('li').remove();
-    CLP_ROOT.querySelectorAll('[data-changed="' + name + '"]').forEach((node) => node.remove());
-  });
-  const changes = CLP_ROOT.getElementById('addon-changes');
-  if (changes && !changes.querySelector('[data-changed]')) changes.remove();
-  const all = CLP_ROOT.querySelector('[data-news-all]');
-  if (all && !CLP_ROOT.querySelector('[data-news]')) all.remove();
-  showBadge();
+function readNews(event) {
+  const link = event.target instanceof Element ? event.target.closest('[data-news] a[href]') : null;
+  const item = link && link.closest('[data-news]');
+  if (item && !item.querySelector('[data-notes]')) markNewsRead([item]);
 }
 
 // The badge after the list changed: notes light it only while an enabled
@@ -188,13 +185,3 @@ document.addEventListener('click', readNews);
 if (/^#addon-/.test(location.hash)) flashTarget();
 // A middle click opens it in a tab without a click event; a right click opens nothing.
 document.addEventListener('auxclick', (event) => { if (event.button === 1) readNews(event); });
-
-function readAllNews(button) {
-  button.disabled = true;
-  fetch(CLP_BASE + '/api/addons/news-seen', {
-    method: 'POST', headers: { 'X-CLP-Addons-CSRF': csrf() },
-  }).then((response) => {
-    if (!response.ok) throw new Error('not marked');
-    showNewsRead(Array.from(CLP_ROOT.querySelectorAll('[data-news]')));
-  }).catch(() => { button.disabled = false; });
-}
