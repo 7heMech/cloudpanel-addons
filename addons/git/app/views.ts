@@ -93,7 +93,7 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
   const deployed = site.commit !== null || job !== null;
   const finished = !job || job.state === "done" || job.state === "failed";
   const deployButton = canWrite
-    ? `<button class="btn btn-primary" id="git-deploy" type="button"${preview ? " disabled" : ` onclick="deployGitSite('${esc(site.domain)}')"${running(site) ? " disabled" : ""}`}>${running(site) ? "Deploying…" : "Deploy now"}</button>`
+    ? `<button class="btn${site.publicKey || !config || !usesDeployKey(config.remote) ? " btn-primary" : ""}" id="git-deploy" type="button"${preview ? " disabled" : ` onclick="deployGitSite('${esc(site.domain)}')"${running(site) ? " disabled" : ""}`}>${running(site) ? "Deploying…" : "Deploy now"}</button>`
     : "";
   return `
     <div class="card git-status" id="git-job-card">
@@ -144,6 +144,8 @@ export function siteView(site: GitSiteStatus, log: string, options: GitSiteViewO
 function summary(title: string, hint: string, id = ""): string {
   return `<summary><span class="git-summary-text"><span class="summary-title">${title}</span><span class="hint"${id ? ` id="${id}"` : ""}>${hint}</span></span></summary>`;
 }
+
+const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
 
 /** Repository, deploy key and push to deploy: each set once, so each is a row that opens. */
 function settingsCard(site: GitSiteStatus, options: GitSiteViewOptions = {}): string {
@@ -294,10 +296,11 @@ function webhookSection(site: GitSiteStatus, options: GitSiteViewOptions = {}): 
       <p class="hint">Deploys pushes to <strong>${esc(branch)}</strong>.</p>
       <div class="git-hook-label">Webhook URL</div>
       <div class="key-block">
-        ${copyBlock(path, "Webhook URL", { id: "git-webhook-url", attributes: `data-path="${esc(path)}"` })}
-        <div class="actions">
-          <button class="btn btn-danger" type="button" onclick="rotateGitWebhook('${esc(site.domain)}')">Rotate URL</button>
-        </div>
+        ${copyBlock(path, "Webhook URL", {
+          id: "git-webhook-url",
+          attributes: `data-path="${esc(path)}"`,
+          action: `<button class="btn git-webhook-rotate" type="button" title="Rotate URL" aria-label="Rotate URL" onclick="rotateGitWebhook('${esc(site.domain)}')">${ROTATE_ICON}</button>`,
+        })}
       </div>
       <div class="hint">Keep this URL private. Anyone with it can deploy this site.</div>
       ${github ? githubSteps : `<details id="git-webhook-github" class="disclosure git-webhook-setup"><summary>GitHub</summary>${githubSteps}</details>`}

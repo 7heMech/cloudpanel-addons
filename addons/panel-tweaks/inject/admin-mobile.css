@@ -1,8 +1,6 @@
 /* Only the Admin header includes these rules. Keep the sidebar's links in the
    document and move them above the content, so navigation needs no script. */
 @media (max-width: 760px) {
-  body .header .logo { flex: 1 1 0; }
-  body .header .logo > a { min-width: 0; }
   body #main-container { flex-wrap: wrap; }
   body #sidebar { width: 100%; flex: 0 0 100%; min-height: 0;
     border-right: 0; border-bottom: 1px solid #e5e5e5; }

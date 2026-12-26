@@ -68,12 +68,14 @@ export interface CopyBlockOptions {
   /** Shown while the block is empty, when there is nothing to copy. */
   empty?: string;
   disabled?: boolean;
+  /** Another icon button beside Copy, as HTML. */
+  action?: string;
 }
 
 /** A value on its own, with Copy inside its top right corner. Copying says `what` was copied. */
-export function copyBlock(value: string, what: string, { id, attributes, log, empty, disabled }: CopyBlockOptions = {}): string {
+export function copyBlock(value: string, what: string, { id, attributes, log, empty, disabled, action = "" }: CopyBlockOptions = {}): string {
   const pre = `<pre${id ? ` id="${esc(id)}"` : ""}${attributes ? ` ${attributes}` : ""}${empty ? ` data-empty="${esc(empty)}"` : ""}>${esc(value)}</pre>`;
-  return `<div class="copy-block${log ? " copy-log" : ""}">${pre}<button class="btn copy-button" type="button"${disabled ? " disabled" : ` onclick="copyText(this.previousElementSibling, '${escJs(what)}')"`} title="${esc(copyLabel(what))}" aria-label="${esc(copyLabel(what))}">${CLIPBOARD}</button></div>`;
+  return `<div class="copy-block${log ? " copy-log" : ""}">${pre}<button class="btn copy-button" type="button"${disabled ? " disabled" : ` onclick="copyText(this.previousElementSibling, '${escJs(what)}')"`} title="${esc(copyLabel(what))}" aria-label="${esc(copyLabel(what))}">${CLIPBOARD}</button>${action}</div>`;
 }
 
 export const commandBlock = (command: string): string => copyBlock(command, "Command");

@@ -1,0 +1,14 @@
+/* Every page keeps the scrollbar's room, so the header stays put between a page
+   that scrolls and one that does not. */
+html { scrollbar-gutter: stable; }
+/* Bootstrap makes up for a scrollbar its dialogs hide; the room is still there. */
+body.modal-open, .modal-open .fixed-bottom { padding-right: 0 !important; }
+/* CloudPanel's dark theme leaves the browser's scrollbars white. */
+@media (forced-colors: none) {
+  * { scrollbar-width: thin; }
+  html { scrollbar-color: #868d96 transparent; }
+  html.dark { scrollbar-color: #717985 transparent; }
+}
+/* A site's pages nest a second container, 12px narrower on each side than
+   Dashboard. The new-site forms' own has a width of its own. */
+body .container-limited-width > .container-limited-width:not(.new-site-container-fix) { padding-left: 0; padding-right: 0; }
