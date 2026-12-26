@@ -696,7 +696,7 @@ function maintenancePreviewFleet(url: URL): MaintenanceFleet {
     domain: site.domain, type: site.siteType, user: site.siteUser,
     enabled: maintenanceChanges.enabled.get(site.domain) ?? (index === 0 || site.domain === "new.example.com"),
     customTemplate: index === 1, bypasses: index === 0 ? ["203.0.113.8"] : index === 3 ? ["198.51.100.4", "198.51.100.5"] : [],
-    uncovered: site.domain === "new.example.com" || (index === 0 && url.searchParams.has("uncovered")) ? "Nginx has no vhost for it yet" : null,
+    uncovered: (site.domain === "new.example.com" && !url.searchParams.has("covered")) || (index === 0 && url.searchParams.has("uncovered")) ? "Nginx has no vhost for it yet" : null,
     ...(index === 2 ? { error: "status unavailable" } : {}),
   }));
   return {

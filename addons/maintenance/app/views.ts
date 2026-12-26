@@ -37,8 +37,10 @@ function statusBadge(site: MaintenanceSiteView, globalEnabled = false): string {
   return `<span class="badge state-live" ${attrs}>Live</span>`;
 }
 
-function uncoveredText(reason: string): string {
-  return `Not covered: ${reason}.`;
+/** Why Nginx does not cover the site, naming the problem only where the badge does not. */
+function uncoveredNote(site: MaintenanceSiteView, globalEnabled: boolean): string {
+  const reason = site.uncovered ?? "";
+  return site.enabled || globalEnabled ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.` : `Not covered: ${reason}.`;
 }
 
 export interface MaintenanceSiteViewOptions {
@@ -60,10 +62,10 @@ function bypassFields(
   if (!canWrite) {
     return bypasses.length
       ? `<p class="hint">${scope}</p><pre class="mono">${esc(bypasses.join("\n"))}</pre>`
-      : `<p class="hint">${scope} None configured.</p>`;
+      : `<p class="hint">${scope}</p>`;
   }
   const disabled = preview ? " disabled" : "";
-  return `<p class="hint">${scope} One visitor IP per line.</p>
+  return `<p class="hint">${scope} One IP per line.</p>
     <textarea id="${id}" class="bypass-list" aria-label="IP bypasses" spellcheck="false" rows="${Math.min(Math.max(bypasses.length + 1, 3), 8)}"${disabled}${preview ? "" : ' oninput="syncBypassSave(this)"'}>${esc(bypasses.join("\n"))}</textarea>
     <div class="form-actions">${currentIp ? `<button class="btn" type="button"${disabled}${preview ? "" : ` onclick="addCurrentIp('${id}', '${escJs(currentIp)}')"`}>Add my IP (${esc(currentIp)})</button>` : ""}<button class="btn btn-primary" type="button" data-bypass-save="${id}" disabled${preview ? "" : ` onclick="${save}"`}>Save bypasses</button></div>`;
 }
@@ -107,7 +109,6 @@ function pageEditor(
   if (!canWrite) {
     return `<details class="disclosure" id="${copy.id}"${attrs}>
       <summary><span><span class="summary-title">${esc(copy.title)}</span><span class="hint" id="template-kind">${esc(page.custom ? copy.kinds[0] : copy.kinds[1])}</span></span></summary>
-      <p class="hint">${esc(copy.hint)}</p>
       <textarea id="template-editor" aria-label="${esc(copy.label)}" spellcheck="false" hidden>${esc(page.html)}</textarea>
       ${previewFrame}
     </details>`;
@@ -123,7 +124,7 @@ function pageEditor(
       <textarea id="template-editor" aria-label="${esc(copy.label)}" spellcheck="false" hidden>${esc(page.html)}</textarea>
       <div id="template-ace" hidden></div>
       ${previewFrame}
-      <div class="form-actions"><button class="btn btn-danger" id="reset-template" type="button"${disabled}${preview ? "" : ' onclick="resetTemplate()"'}${page.custom ? "" : " hidden"}>Reset to default</button><button class="btn btn-primary" id="save-template" type="button"${disabled}${preview ? "" : ' onclick="saveTemplate()"'}>Save template</button></div>
+      <div class="form-actions"><button class="btn btn-danger" id="reset-template" type="button"${disabled}${preview ? "" : ' onclick="resetTemplate()"'}${page.custom ? "" : " hidden"}>Reset to default</button><button class="btn btn-primary" id="save-template" type="button"${disabled}${preview ? "" : ' onclick="saveTemplate()"'}>Save page</button></div>
     </details>`;
 }
 
@@ -151,14 +152,12 @@ function globalCard(
   globalEnabled: boolean, disabled: boolean, bypasses: string[], currentIp: string, defaultPage: MaintenancePageView,
 ): string {
   return `<div class="card">
-    <div class="split-card">
+    <div class="split-card maintenance-global">
       <div>
         <h2>Global maintenance</h2>
         <p class="hint">Serve the maintenance page for every site at once. Each site keeps its own setting and goes back to it when this is off.</p>
       </div>
-      <label class="switch-field" for="global-toggle"><span class="switch-state">${globalEnabled ? "On" : "Off"}</span>
-        <span class="switch switch-danger"><input type="checkbox" id="global-toggle" ${globalEnabled ? "checked" : ""} ${disabled ? "disabled" : ""} onchange="toggleGlobalMaintenance(this.checked)"><span></span></span>
-      </label>
+      <label class="switch-field" for="global-toggle"><span class="switch switch-danger"><input type="checkbox" aria-label="Global maintenance" id="global-toggle" ${globalEnabled ? "checked" : ""} ${disabled ? "disabled" : ""} onchange="toggleGlobalMaintenance(this.checked)"><span></span></span></label>
     </div>
     <details class="disclosure bypass-disclosure" id="global-bypasses">
       ${bypassSummary("global-bypass-ips", "Global IP bypasses", bypasses.length ? plural(bypasses.length, "address", "addresses") : "None")}
@@ -174,9 +173,9 @@ function siteRow(site: MaintenanceSiteView, globalEnabled: boolean): string {
   const show = [serving(site, globalEnabled) ? "maintenance" : "live", site.uncovered ? "uncovered" : "", filterWord("type", siteTypeLabel(site.type))].filter(Boolean).join(" ");
   const domain = esc(site.domain);
   const rank = serving(site, globalEnabled) ? ATTENTION_RANK.bad : site.uncovered ? ATTENTION_RANK.warn : ATTENTION_RANK.ok;
-  return `<tr data-domain="${domain}" data-show="${show}" data-sort-status="${rank}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  return `<tr data-domain="${domain}" data-show="${show}" data-sort-status="${rank}"${site.uncovered ? ` data-uncovered="${esc(site.uncovered)}"` : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${site.error ? " disabled" : ""}></td>
-    <td class="site-cell"><a href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a>${notes ? `<div class="hint">${esc(notes)}</div>` : ""}${site.error ? `<div class="hint">${esc(site.error)}</div>` : ""}${site.uncovered ? `<div class="hint">${esc(uncoveredText(site.uncovered))}</div>` : ""}</td>
+    <td class="site-cell"><a href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a>${notes ? `<div class="hint">${esc(notes)}</div>` : ""}${site.error ? `<div class="hint">${esc(site.error)}</div>` : ""}${site.uncovered ? `<div class="hint">${esc(uncoveredNote(site, globalEnabled))}</div>` : ""}</td>
     <td class="type-cell">${esc(siteTypeLabel(site.type))}</td>
     <td data-label="Status">${statusBadge(site, globalEnabled)}</td>
     <td class="action-cell" data-label="Site setting"><label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${domain}" aria-label="Maintenance mode for ${domain}" ${site.enabled ? "checked" : ""} ${site.error ? "disabled" : ""} onchange="toggleMaintenance('${escJs(site.domain)}', this.checked)"><span></span></label></td>
@@ -210,7 +209,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
   ${globalCard(globalEnabled, sites.length === 0, fleet.global.bypasses, currentIp, fleet.defaultPage)}
   <div class="card card-table">
     <div class="card-header toolbar">
-      <div><h2>Sites</h2><div class="hint">${inMaintenance} of ${sites.length} in maintenance</div></div>
+      <div><h2>Sites</h2>${sites.length ? `<div class="hint">${inMaintenance} of ${sites.length} in maintenance</div>` : ""}</div>
       ${sites.length ? `${FLEET_SELECTION_HTML}
       <div class="toolbar-end actions bulk-actions">
         <button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(true)">Turn on selected</button>
@@ -240,7 +239,7 @@ export function siteView(
     ? `<label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${esc(site.domain)}" aria-label="Maintenance mode for ${esc(site.domain)}" ${site.enabled ? "checked" : ""}${preview ? " disabled" : ` onchange="toggleMaintenance('${domain}', this.checked)"`}><span></span></label>`
     : "";
   return `<div class="page-heading maintenance-heading" data-global-maintenance="${globalEnabled}" data-uncovered="${site.uncovered ? "true" : "false"}">
-    <div><h1>Maintenance Mode</h1><p>Visitors get HTTP 503 with a five-minute Retry-After. Certificate challenges and bypassed IPs stay live.</p></div>
+    <div><h1>Maintenance Mode</h1><p>In maintenance, visitors get HTTP 503 with a five-minute Retry-After. Certificate challenges and bypassed IPs still reach the site.</p></div>
     <div class="heading-controls">${statusBadge(site, globalEnabled)}
       ${toggleSwitch}
       ${admin ? `<a class="btn" href="${BASE}/">All sites</a>` : ""}
@@ -251,18 +250,18 @@ export function siteView(
   <div class="card">
     <details class="disclosure" id="site-bypasses">
       ${bypassSummary("bypass-ips", "IP bypasses", site.bypasses.length ? plural(site.bypasses.length, "bypass", "bypasses") : "None")}
-      ${bypassFields("bypass-ips", "These skip maintenance on this site, as do any server-wide bypasses.", site.bypasses, currentIp, `saveBypasses('${domain}')`, { canWrite, preview })}
+      ${bypassFields("bypass-ips", "These skip maintenance on this site, as do any global bypasses.", site.bypasses, currentIp, `saveBypasses('${domain}')`, { canWrite, preview })}
     </details>
     ${pageEditor(template, {
       id: "site-page",
       endpoint: `/api/sites/${encodeURIComponent(site.domain)}/template`,
       title: "Maintenance page",
       kinds: ["Custom", "Default"],
-      hint: "Custom HTML and CSS are stored for this site. Active scripts and form controls are removed.",
+      hint: "A page saved here is served by this site only. Active scripts and form controls are removed.",
       label: "Maintenance page HTML",
       saved: "Custom maintenance page saved.",
       resetTitle: "Reset to the default maintenance page?",
-      resetText: `The custom template saved for ${site.domain} is removed and cannot be recovered from here.`,
+      resetText: `The page saved for ${site.domain} is removed and cannot be recovered from here.`,
       resetDone: "Reset to the default maintenance page.",
       discardText: `The maintenance page for ${site.domain} goes back to the version that is saved.`,
     }, { canWrite, preview })}
