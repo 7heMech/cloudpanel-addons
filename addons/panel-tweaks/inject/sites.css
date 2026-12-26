@@ -102,7 +102,10 @@ html.dark .clp-tweaks-columns-menu { border-color: var(--clp-border-color, #a8b3
   background: var(--clp-bg-secondary, #1c1f26); color: var(--clp-text, #fff); }
 .clp-tweaks-count { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
   min-height: 28px; margin-left: 12px; padding: 0 10px; border: 1px solid currentColor; border-radius: 99px;
-  color: #9bacb6; font-size: 14px; font-weight: 600; line-height: 1; vertical-align: bottom; }
+  color: #9bacb6; font-size: 14px; font-weight: 600; line-height: 1;
+  /* Its digits stand on the title's baseline; half of what the title's 30px
+     capitals have over them puts it on the title's middle line. */
+  vertical-align: .571cap; }
 /* A font's line box holds more room above its digits than below them, more in
    some fonts than others, so the digits are centred by their own height. */
 .clp-tweaks-count > span { text-box: trim-both cap alphabetic; }
@@ -127,7 +130,10 @@ html.dark .clp-tweaks-table .clp-tweaks-ok, html.dark .clp-tweaks-table a.clp-tw
 html.dark .clp-tweaks-table .clp-tweaks-none, html.dark .clp-tweaks-table a.clp-tweaks-none:hover { color: #9bacb6; }
 .clp-tweaks-table .clp-tweaks-size { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .clp-tweaks-table .clp-tweaks-muted { color: #9bacb6; }
-.clp-tweaks-mobile-type, .clp-tweaks-details, .clp-tweaks-badge-compact { display: none; }
+.clp-tweaks-badge-compact, .clp-tweaks-options, .clp-tweaks-sort, .clp-tweaks-ssl-tab.clp-tweaks-ssl-tab { display: none; }
+/* A phone's list of controls; a wide screen has them in the toolbar itself. */
+.clp-tweaks-panel { display: contents !important; }
+.clp-tweaks-panel > label:not(.clp-tweaks-sort) { display: contents; }
 .clp-tweaks-empty { padding: 25px; color: #9bacb6; }
 /* CloudPanel pads its cells 32px each side, which is comfortable for four
    columns and overflows the 1200px container at six. The table is also given a

@@ -197,7 +197,7 @@ describe("version awareness", () => {
 
   test("an out-of-date instance is badged, counted and offered Update", () => {
     const html = dashboardView([instance("0.0.17")], live("0.0.18"));
-    expect(html).toInclude("0.0.18 available");
+    expect(html).toInclude('update available: </span><span class="badge tone-warn">0.0.18</span>');
     expect(html).toInclude("1 update available");
     expect(html).toInclude("askUpdate(");
   });
@@ -223,7 +223,7 @@ describe("version awareness", () => {
   // may long since have been superseded.
   test("the offline fallback never claims an update", () => {
     const html = dashboardView([instance("0.0.17")], { tags: ["0.0.18"], source: "fallback", latest: null });
-    expect(html).not.toInclude("0.0.18 available");
+    expect(html).not.toInclude("update available: ");
     expect(html).toInclude("Can't reach ghcr.io");
     expect(html).toInclude('<button class="btn" disabled title="Can\'t reach ghcr.io">Update</button>');
     expect(html).not.toInclude("(latest)");
@@ -255,6 +255,28 @@ describe("version awareness", () => {
     ]);
     const html = dashboardView([instance("0.0.18")], live("0.0.18"), [job("new.example.com", "running")]);
     expect(html.indexOf("new.example.com")).toBeLessThan(html.indexOf("demo.example.com"));
+    // Only the site that is up says Running.
+    expect(html).toInclude(">Creating<");
+    expect(html.match(/>Running</g)?.length).toBe(1);
+    expect(dashboardView([], live("0.0.18"), [job("broken.example.com", "failed")])).toInclude(">Creation failed<");
+  });
+
+  test("puts the step or reason and its log on the badge's line, in short words", () => {
+    const job = (domain: string, over: Partial<InstaticJobView>): InstaticJobView => ({
+      id: `job-${domain}`, domain, port: 39_010, tag: "0.0.19", tls: true, state: "running",
+      step: "", createdAt: "2026-07-24T10:00:00Z", ...over,
+    });
+    const html = dashboardView([instance("0.0.18")], live("0.0.18"), [
+      job("new.example.com", { step: "pulling ghcr.io/corebunch/instatic:0.0.19" }),
+      job("next.example.com", { step: "starting instatic-next.example.com on 127.0.0.1:39011" }),
+      job("broken.example.com", { state: "failed", error: "health check failed for broken.example.com" }),
+      job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
+      job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
+    ]);
+    expect(html).toMatch(/>Creating<\/span> <a class="state-log" href="[^"]+job-new\.example\.com" title="Open the log">downloading 0\.0\.19<\/a>/);
+    expect(html).toInclude(">starting the site<");
+    expect(html).toMatch(/>Creation failed<\/span> <a class="state-log" [^>]+>health check failed<\/a>/);
+    expect(html).toMatch(/<a class="state-log tone-bad" [^>]+jobs\/s" [^>]+>Snapshot failed<\/a> <a [^>]+jobs\/u" [^>]+>Update to 0\.0\.19 failed</);
   });
 });
 

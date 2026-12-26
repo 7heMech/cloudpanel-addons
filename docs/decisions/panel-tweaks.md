@@ -435,8 +435,8 @@ later page or put a count out of step with the server.
 Every column is built for every row and hidden by a rule rather than left out,
 so the picker beside the search turns one back on without asking the box
 anything or building the table again. The choice is kept in `localStorage`, and
-a narrow screen keeps a different one from a wide one: a phone has room for two
-values beside each other and a desktop for eight, and a desktop dropping the
+a narrow screen keeps a different one from a wide one: two or three
+columns fit a phone's one line and eight a desktop's, and a desktop dropping the
 runtime column is not a phone's decision. Only the keys somebody moved are
 stored, so a column a later release adds arrives at its own default rather than
 switched off by an old answer.
@@ -459,51 +459,38 @@ class. Until the script can name the cells, the panel's own two columns are
 hidden by their position, which is the only thing known about them that early;
 the sheet is written again, without those rules, as soon as they are named.
 
-A card on a phone gives the hostname the full card width and puts the details in
-a separate two-column grid. Both column starts are always derived from the
-card's inner width. SSL and Disk therefore stay at the same x and y positions
-when Application is shown or hidden, and content wrapping in one field does not move
-the field beside it.
+On a phone the panel's own cells become the row: the hostname, and under it one
+line of values without headings. Every row is the same grid of narrow units and
+every column has a fixed span and order in it, so the same columns stand at the
+same place in every site however long a value is. Three columns take one line,
+five take two and all eight take three. The user, the date and the two switches
+say nothing alone, so they carry a word: `User shop`, `Created 8/3/2026`,
+`Varnish on`. A switch that is off is as quiet as the rest and one that is on is
+not. The second line is reserved, so the default columns arrive without moving
+the list.
 
-Application first tries the unused right side of a one-line hostname. The script reads
-the natural widths of the hostname and badge and chooses that placement only
-when both fit in full; it does not assign a width to either. A wrapped hostname
-keeps its whole line. If it wraps to exactly two lines and the full badge fits
-beside the second line, the fallback is lifted by one hostname line-height to
-use that space at any phone width, with a small downward optical offset.
-Otherwise it is centred vertically between
-the hostname and the right-hand value. If only one detail is visible, the badge
-uses the same position over the otherwise empty second grid cell. Its place
-remains in a label row whose fixed height replaces the old bottom margin, so the
-larger badge and either visual offset leave the detail values fixed.
-A type too long for that spare space ends in an ellipsis and exposes its full
-value in the title. Resizing, changing column choices, and replacing the native
-type with the application name rerun only this placement choice.
+A tap anywhere on a row opens the site. The certificate's own link stays for a
+keyboard, and is repeated as SSL/TLS among the row's actions, on a phone only.
+The menu button is as tall as the row and its dots end 24px from the edge, where
+the hostname starts on the other side. They are drawn, because a font's own
+dots carry a margin of their own. With the menu off, the panel's action links
+follow the values, each 40px high.
 
-Application and SSL badges use the same exact 17px line-height and 23px outer height.
-A timed SSL value remains one text label, including
-the middle-dot separator between issuer and expiry. A certificate that runs for
-years rather than months counts down in years, because a four-digit day count
-reads as noise. A card's badge is half the
-card wide, which the full issuer and expiry overrun at every phone size, so the
-card carries a short name and a bare countdown such as `Let's Enc · 46d`; a
-type with no short name keeps the countdown alone. The full text stays
-available to screen readers and the certificate date stays in the title.
-Untimed, missing, and self-signed certificates keep their normal labels and can
-wrap if an unknown name is unusually long.
+The search keeps the toolbar's one line. The filter, the sort, the columns, the
+download and Redirects are the desktop's own controls inside a panel behind one
+button, which carries a dot while a filter is set. On a wide screen that panel
+has no box, so the controls are in the toolbar. The sort is a list only the phone
+shows, because it has no headings to tap; it runs the headings' own sort.
 
-The mobile type and details are copies inside the hostname cell; the original
-cells stay in place for the desktop table. Both copies share their column keys
-and CSS displays only the version for the current layout. Native details are
-copied when the table is labelled, then refreshed when the extra data arrives.
-Only display data is copied: the hostname link and action controls stay live.
-Hostname sorting uses the stored domain rather than the cell's combined text.
+An SSL badge on a phone carries a short name and a bare countdown, such as
+`Let's Enc · 46d`, since the full issuer and expiry would overrun it; a type with
+no short name keeps the countdown alone. The full text stays available to screen
+readers and the date stays in the title. A certificate that runs for years
+rather than months counts down in years, because a four-digit day count reads as
+noise.
 
-The row menu's button uses the empty far-right end of the values and is outside
-the details grid, so it does not change either column start. The known right-side
-values are short; the layout checks also cover every optional column and long
-type names so the button, badge, and values do not overlap. With the menu off,
-the panel's action links follow the details.
+The count beside the heading is raised by half the difference between its
+capitals and the title's, so it sits on the title's middle line in any font.
 
 ## The switches are shown against the page they change
 

@@ -44,7 +44,9 @@ update is a job, like a creation: one update opens its job page, which streams
 the log, including a rolled-back update's container output. Sites can be
 selected and updated to the latest version or restarted together; each update
 is its own job. While any job runs, the dashboard fetches itself again every
-four seconds, and an updating row shows its step and cannot be selected. A
+four seconds, and an updating row shows its step and cannot be selected. A job's
+step or failure stands beside the State badge and opens its log, with image,
+container and site names left to that log. A
 failed update is named on its row until another replaces it. From six sites
 the shared search has filters for update available, not running, can't send mail
 and version, and every heading sorts. The number of updates is beside the table's
