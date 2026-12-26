@@ -1601,10 +1601,11 @@ function securityKeysPreviewUsers(url: URL): UserKeysView[] {
   if (url.searchParams.has("empty")) return [];
   const origin = url.searchParams.has("here") ? url.origin : "https://panel.example.com:8443";
   const janes = url.searchParams.has("moved") ? url.origin : origin;
+  const second = url.searchParams.has("mixed") ? url.origin : origin;
   return [
     { user: "admin", active: true, role: "ROLE_ADMIN", keys: [
       { id: "a1", name: "YubiKey 5C", origin, synced: false, createdAt: "2026-09-02T08:14:00.000Z", lastUsedAt: "2026-10-22T07:51:00.000Z" },
-      { id: "a2", name: "Bitwarden", origin, synced: true, createdAt: "2026-09-10T16:40:00.000Z", lastUsedAt: null },
+      { id: "a2", name: "Bitwarden", origin: second, synced: true, createdAt: "2026-09-10T16:40:00.000Z", lastUsedAt: null },
       { id: "a3", name: "The thing is, kids will never know how notorious this man was. H", origin, synced: false, createdAt: "2026-10-24T09:00:00.000Z", lastUsedAt: "2026-10-24T10:00:00.000Z" },
     ] },
     { user: "jane", active: true, role: "ROLE_SITE_MANAGER", keys: [
