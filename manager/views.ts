@@ -220,7 +220,7 @@ export function updatePage(
   const installed = (info?.current ?? currentVersion).replace(/^v/, "");
   // Up to date, the version above is the one the list is about, so the list needs no heading of its own.
   const one = !update && releaseChanges(installed)?.release === releaseLine(installed);
-  const state = update ? (update.urgent ? ["Urgent", "is-urgent"] : null)
+  const state = update ? null
     : info ? ["Up to date", "is-ok"] : [currentVersion === DEV_VERSION ? "Development build" : "Unable to check for updates", ""];
   const content = `<div class="update-page">
   <h1 class="visually-hidden">Update CloudPanel Addons</h1>
@@ -228,7 +228,7 @@ export function updatePage(
   ${managerJobBlock(options.job ?? null, "update")}
   <article class="card update-now" data-manager-job-card="update">
     <div class="update-head">
-      <h2><span class="update-name">CloudPanel Addons</span>
+      <h2><span class="update-name">CloudPanel Addons${update?.urgent ? ' <span class="update-new is-urgent">Urgent</span>' : ""}</span>
         <span class="visually-hidden">installed</span> <span${update ? ' class="update-from"' : ""}>v${esc(installed)}</span>${update
           ? ` <span class="update-to">${UPDATE_ARROW} <span class="visually-hidden">latest release, changelog of</span> ${changelogLink(update.latest, `v${esc(update.latest)}`)}</span>` : ""}
         ${state ? `<span class="update-state ${state[1]}">${state[0]}</span>` : ""}</h2>
