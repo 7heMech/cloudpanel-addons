@@ -117,14 +117,26 @@ in the dark theme, all white. Twig reads the route, so there is no script and
 the first paint is right. A site's own pages and the new-site forms count as
 Sites; an account page marks neither. The Admin Area's header has no such links.
 
-From 761 to 1199px the tools drop their labels, so the links stay on the logo's
+Both headers also carry `layout.css`, under no switch, as the addon pages have
+the same rules: `scrollbar-gutter: stable` keeps the scrollbar's room on a page
+that does not scroll, so the header and the content stay put from page to page.
+Bootstrap pads the page for a scrollbar its dialog hides, which the kept room
+makes wrong, so that padding is off. Scrollbars are thin, with a thumb of at
+least 3:1 on every background in either theme; forced colours leave them to the
+browser. A site's pages lose the second container's 12px on each side, so their
+content is as wide as Dashboard's. The Admin Area's column beside its sidebar
+and the 800px of the new-site forms stay CloudPanel's own.
+
+From 961px the header is CloudPanel's 75px, border included, on its pages and
+ours. From 761 to 1199px the tools drop their labels, so the links stay on the logo's
 row with the root terminal shown too. The Admin Area's server details are
 longer, and take a row of their own from 960px down.
 
 Below 760px those rules give the panel's header the shape the addon's own pages
 already use: the logo and the tools in one 64px row of equal cells, the
 navigation on the row beneath. The panel's 75px row and its 25px cell padding
-are drawn for a desktop and only crowd a phone, and an operator moving between
+are drawn for a desktop and only crowd a phone, the logo shrinks before the
+tools leave its row, and an operator moving between
 CloudPanel's pages and an addon's should not see the header change height. The
 same switch fixes the Dashboard, whose charts are drawn at a fixed 545px and
 whose information boxes at a fixed 240px -- both wider than the phone they are
@@ -149,8 +161,7 @@ navigation and tabs hide their native scrollbar tracks while keeping scrolling,
 as the frontend navigation does. The content loses its desktop
 side margins, card headings wrap, and tables scroll inside their existing body
 wrapper. Below 576px the form columns take the whole row, including the narrow
-columns used for firewall rules, except a form's Back and submit row. Long site labels wrap beside their checkboxes,
-and the logo can shrink beside the header tools on the smallest phones. Events
+columns used for firewall rules, except a form's Back and submit row. Long site labels wrap beside their checkboxes. Events
 gives its date-range input a full row and stacks the two calendars in a popup
 bounded by that row and 65% of the viewport height, with an inner scroller and
 sticky Apply and Cancel controls. These rules only ship in the Admin header, so

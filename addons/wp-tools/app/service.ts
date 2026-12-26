@@ -2,7 +2,7 @@ import { callGatewayAction, type ActionResult, type GatewayStream } from "../../
 import type { WebVerb } from "../../../lib/gateway-protocol";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 import type {
-  AccountPluginDefaults, WpLoginResult, WpMaintenanceReply, WpBasicAuthReply, WpRemoveResult, WpSiteView, NewSiteStatus,
+  AccountPluginDefaults, WpLoginResult, WpMaintenanceReply, WpBasicAuthReply, WpSiteView, NewSiteStatus,
 } from "../action";
 import type { WpJobs, WpJobTask, WpJobView } from "../jobs";
 import type { MainwpView } from "../mainwp";
@@ -92,10 +92,6 @@ export const wpToolsService = {
   /** Whether a site's pages offer the sign-in; `asUser` as for `signIn`. */
   siteKind(domain: string, asUser?: string): Promise<ActionResult<{ wordpress: boolean }>> {
     return call("site-kind", [`--domain=${domain}`, ...(asUser ? [`--as-user=${asUser}`] : [])]);
-  },
-
-  remove(): Promise<ActionResult<WpRemoveResult>> {
-    return call<WpRemoveResult>("remove", [], LIST_TIMEOUT_MS);
   },
 
   mainwpSettings(enabled: boolean, dashboard?: string, remote?: boolean): Promise<ActionResult<{ mainwp: MainwpView }>> {
