@@ -24,11 +24,10 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 ## Lists and buttons
 
-- Rows and tiles have no visible checkboxes. A click picks one, shown by the
-  highlight, and one button acts on everything picked. The checkbox stays for
-  the keyboard and screen readers.
-- The action used less stands on the left. A button has no number in it; the
-  count is text beside it.
+- Rows and tiles have no visible checkboxes. A click picks one, shown by a
+  slight background without a border, and one button acts on everything picked.
+  Once one is picked, Select all and Clear stand beside the count. The checkbox
+  stays for the keyboard and screen readers.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
@@ -42,8 +41,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 ## Notices
 
-- No notice about something the person did themselves, or cannot act on. They
-  read it where they need it.
+- News about a person's CloudPanel account, such as that its 2FA changed, is
+  CloudPanel's to give. We put no banner of ours on its pages for it.
 
 ## Before a pull request
 
