@@ -3,6 +3,7 @@
 // `status` read it from the binary, and the build publishes it as the
 // `cloudpanel.json` release asset so `update` can read a release's range
 // before downloading the release itself.
+import { readFileSync } from "node:fs";
 import { run } from "./command";
 
 /**
@@ -151,8 +152,23 @@ export function packageBusy(pkg: string, query: PackageQuery = dpkgQuery): boole
   }
 }
 
-/** The package that installed `path`, such as `nginx-common` for /etc/nginx/global_settings. */
-export function owningPackage(path: string, query: PackageQuery = dpkgQuery): string | null {
+/** Whether dpkg's own file list, which `dpkg-query -S` searches, gives `path` to this package. A diverted path is left to dpkg. */
+function packageLists(pkg: string, path: string, dpkgDir: string): boolean {
+  const has = (file: string) => readFileSync(`${dpkgDir}/${file}`, "utf8").split("\n").includes(path);
+  try {
+    return has(`info/${pkg}.list`) && !has("diversions");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The package that installed `path`, such as `nginx-common` for
+ * /etc/nginx/global_settings. `likely` is looked at first, since
+ * `dpkg-query -S` reads the file list of every installed package.
+ */
+export function owningPackage(path: string, likely?: string, query: PackageQuery = dpkgQuery, dpkgDir = "/var/lib/dpkg"): string | null {
+  if (likely && packageLists(likely, path, dpkgDir)) return likely;
   try {
     const line = query(["-S", path]).split("\n").find((entry) => entry.endsWith(`: ${path}`));
     return line?.slice(0, -`: ${path}`.length).split(",")[0]?.trim() || null;

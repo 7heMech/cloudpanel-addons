@@ -209,6 +209,9 @@ Cloudflare Tunnel left running, or a port that could not be opened again.
 A managed unit file is rewritten if its content differs or if the path is not a
 plain `0644` file, catching symlinks or group-writable files for units that run
 as root. `systemctl daemon-reload` runs only when a managed definition changed.
+Watchers an addon adds are enabled with `--no-reload` before it: enabled after
+it, they would have systemd on Ubuntu 24.04 and Debian 13 warn that every unit on
+the server changed on disk until the next reload.
 Templates are reconciled only for addons declaring injection targets, and the
 Twig cache is purged only when markup changes. Panel identity is written when
 the enabled set becomes non-empty and removed when empty.
@@ -272,9 +275,10 @@ for its optional narrow-screen phone layout.
 
 Each patched file has a baseline record under `/var/lib/clp-addons` via
 `lib/baseline.ts` storing its unmarked text, SHA-256, path, and owning package
-version: `cloudpanel` for panel files, or `dpkg-query -S` for
-`global_settings`. If a file's unmarked text still matches, repair patches it
-again and updates the recorded version.
+version: `cloudpanel` for panel files, or the package that owns
+`global_settings`: `nginx-common` when dpkg's file list for it names the file and
+no diversion does, otherwise what `dpkg-query -S` answers. If a file's unmarked
+text still matches, repair patches it again and updates the recorded version.
 
 A changed file is re-baselined and patched only when every condition holds:
 
