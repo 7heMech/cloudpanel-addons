@@ -59,14 +59,14 @@ function recordRow(record: SiteDnsRecordRow): string {
   </tr>`;
 }
 
-function txtRow(domain: string, record: VerificationTxtRecord, canWrite: boolean, preview: boolean, editable: boolean): string {
+function txtRow(domain: string, record: VerificationTxtRecord, canWrite: boolean, preview: boolean): string {
   const disabled = preview ? " disabled" : "";
   return `<tr>
     <td class="site-cell" data-label="Name"><strong>${esc(record.name)}</strong></td>
     <td class="wide-cell" data-label="Value"><div class="dns-site-value">${esc(record.content)}</div></td>
-    <td class="action-cell" data-label="Actions">${canWrite
-      ? `<button class="btn btn-danger" type="button"${disabled} onclick="dnsSiteDeleteTxt('${escJs(domain)}', '${escJs(record.id)}', '${escJs(record.name)}', this)">Delete</button>`
-      : `<span class="hint">${editable ? "Read-only" : "Ask first"}</span>`}</td>
+    ${canWrite
+      ? `<td class="action-cell" data-label="Actions"><button class="btn btn-danger" type="button"${disabled} onclick="dnsSiteDeleteTxt('${escJs(domain)}', '${escJs(record.id)}', '${escJs(record.name)}', this)">Delete</button></td>`
+      : ""}
   </tr>`;
 }
 
@@ -93,10 +93,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
 
   const readBadge = !canWrite ? ` ${badgeHtml("Read-only", "plain")}` : "";
   const heading = `<div class="page-heading" data-dns-domain="${domainEsc}">
-    <div>
-      <h1>DNS${readBadge}</h1>
-      <p>DNS status, assigned roles, SSL readiness, and verification TXT records for ${domainEsc}.</p>
-    </div>
+    <div><h1>DNS${readBadge}</h1></div>
     ${headingActions.length ? `<div class="page-actions">${headingActions.join("")}</div>` : ""}
   </div>`;
 
@@ -105,7 +102,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
     return `${heading}
     <div class="card">
       <h2>DNS is not configured on this server</h2>
-      <p class="hint">An administrator has not connected a DNS provider yet. Once connected, this tab shows ${domainEsc}'s DNS status, nameservers, and verification TXT records.</p>
+      <p class="hint">An administrator has to connect a DNS provider first.</p>
     </div>`;
   }
 
@@ -127,11 +124,13 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
     ? `<div class="hint mono">${esc(detail.zone.nameServers.join(", "))}</div>`
     : "";
 
+  // The alert, the nameserver notice and the zone below already say these.
+  const hint = problems || nameservers || detail.status.hint === detail.zone?.name ? "" : detail.status.hint || detail.readyReason;
   const overviewCard = `<div class="card">
     <div class="card-header">
       <div>
         <h2>Overview</h2>
-        <p class="hint">${esc(detail.status.hint || detail.readyReason)}</p>
+        ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
       </div>
       ${badgeHtml(detail.status.label, statusTone(detail.status.tone))}
     </div>
@@ -152,7 +151,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       </div>
       <div>
         <dt>SSL certificate</dt>
-        <dd>${badgeHtml(detail.ssl.installed ? "Installed" : "Self-signed", detail.ssl.installed ? "ok" : "warn")}<div class="hint">${esc(detail.ssl.state)}</div></dd>
+        <dd>${badgeHtml(detail.ssl.installed ? "Installed" : "Self-signed", detail.ssl.installed ? "ok" : "warn")}${detail.ssl.installed ? "" : `<div class="hint">${esc(detail.ssl.state)}</div>`}</dd>
       </div>
     </dl>
   </div>`;
@@ -162,16 +161,15 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
     return `${heading}${problems}${overviewCard}`;
   }
 
+  const recordsHint = detail.wildcard
+    ? `Address records are covered by ${esc(detail.wildcard)}.`
+    : detail.liveRead ? "" : "The DNS provider did not answer just now, so this is from the last check.";
   const recordsCard = detail.managed || detail.records.length > 0
     ? `<div class="card card-table">
       <div class="card-header">
         <div>
           <h2>Site DNS records</h2>
-          <p class="hint">${detail.wildcard
-            ? `Address records are covered by ${esc(detail.wildcard)}.`
-            : detail.liveRead
-              ? "Live comparison against this site's assigned DNS roles."
-              : "Showing cached status because the DNS provider did not answer just now."}</p>
+          ${recordsHint ? `<p class="hint">${recordsHint}</p>` : ""}
         </div>
       </div>
       ${detail.records.length
@@ -198,7 +196,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       <button class="btn btn-primary" type="submit"${disabled}>Add TXT record</button>
     </form>`
     : canWrite
-      ? '<p class="hint">DNS is set to Ask first, so TXT records cannot be changed here until an administrator turns on Automatic.</p>'
+      ? '<p class="hint dns-site-note">DNS is set to Ask first, so TXT records cannot be changed here until an administrator turns on Automatic.</p>'
       : "";
 
   const txtCard = detail.zone
@@ -206,13 +204,13 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       <div class="card-header">
         <div>
           <h2>Verification TXT records</h2>
-          <p class="hint">Allowed on ${domainEsc} or a single underscore label directly under it (for example <code>_verification.${domainEsc}</code>). SPF, DKIM, DMARC, and ACME challenge labels stay managed by DNS roles.</p>
+          <p class="hint">Allowed on ${domainEsc} or one underscore label under it, such as <code>_verification</code>. The DNS roles manage SPF, DKIM, DMARC and ACME records.</p>
         </div>
       </div>
       ${detail.verificationTxt.length
         ? `<div class="table-scroll"><table class="fleet-table">
-          <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col" class="action-cell">Actions</th></tr></thead>
-          <tbody>${detail.verificationTxt.map((record) => txtRow(detail.domain, record, txtWrite, preview, canWrite)).join("")}</tbody>
+          <thead><tr><th scope="col">Name</th><th scope="col">Value</th>${txtWrite ? '<th scope="col" class="action-cell">Actions</th>' : ""}</tr></thead>
+          <tbody>${detail.verificationTxt.map((record) => txtRow(detail.domain, record, txtWrite, preview)).join("")}</tbody>
         </table></div>`
         : '<div class="empty">No verification TXT records found for this site.</div>'}
       ${txtForm}
