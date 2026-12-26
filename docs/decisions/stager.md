@@ -103,8 +103,13 @@ reply carries `panelSite` and `sourcePanelSite` from the panel database, and the
 list, the job page, the Staging tab and the promote page all refuse up front
 rather than after the confirmation. An unknown answer, when the panel database
 cannot be read, refuses too, since the action would. `/promote` without `?job=` returns to the
-list. The promote page is one card; the operator types the live hostname in
-the shared confirmation.
+list. The promote page is one card that lists in a few
+words what is replaced, not changed, not copied and kept for 14 days, by the
+site's type: an Instatic promote overwrites what was added on the live site since
+the clone, and a PHP site cloned without a CloudPanel database may keep an SQLite
+one in the files that are replaced. The page does not look up whether the live
+site still has a database, so it promises a dump only if CloudPanel lists one. The operator types
+the live hostname in the shared confirmation, which repeats the main effect.
 
 A clone starts from that page, from the site's own Staging tab, or from a Sites
 row's action menu. Not from a link in the row

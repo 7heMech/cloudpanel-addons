@@ -138,7 +138,6 @@ interface JobResult {
   phpVersion: string;
   vhostTemplate: string;
   vhostCarried: boolean;
-  vhostCarriedBy: string;
   database: { source: string; name: string; user: string; password: string } | null;
   instatic: { port: number; tag: string; email: string; password: string } | null;
   notes: string[];
@@ -480,7 +479,6 @@ interface RunContext {
   srcDb: string;
   cloneApplication: string;
   vhostCarried: boolean;
-  vhostBy: string;
   notes: string[];
 }
 
@@ -2033,7 +2031,7 @@ export function newRunContext(id: string, dir: string, paths: StagerActionPaths)
     templateName: "", templateStage: "", templateFile: "", vhostStage: "",
     srcPort: "", srcTag: "", exportZip: "", srcUser: "", stgUser: "", srcType: "",
     srcRoot: "", srcApp: "", phpVersion: "", srcDb: "", cloneApplication: "",
-    vhostCarried: false, vhostBy: "stock", notes: [],
+    vhostCarried: false, notes: [],
   };
 }
 
@@ -2232,7 +2230,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
 
     if (templateRoute) {
       ctx.vhostCarried = true;
-      ctx.vhostBy = "template";
       let currentApplication = "";
       try { currentApplication = applicationOf(paths, ctx.target); } catch { currentApplication = ""; }
       if (currentApplication !== ctx.cloneApplication && !panelUpdateSite(ctx, ctx.srcType, ctx.cloneApplication)) {
@@ -2243,7 +2240,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       const carried = carryVhost(ctx, ctx.srcType, ctx.cloneApplication);
       if (carried.ok) {
         ctx.vhostCarried = true;
-        ctx.vhostBy = "rendered";
         logLine(`carried ${ctx.source}'s vhost across by writing the clone's panel record and rendering its file`);
       } else {
         ctx.notes.push(`${ctx.source}'s vhost was not carried across: ${carried.reason}. The clone keeps the stock ${ctx.cloneApplication} vhost; copy the edits across in Site -> Vhost`);
@@ -2346,7 +2342,6 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       phpVersion: ctx.phpVersion,
       vhostTemplate: ctx.cloneApplication,
       vhostCarried: ctx.vhostCarried,
-      vhostCarriedBy: ctx.vhostBy,
       database: ctx.srcDb ? { source: ctx.srcDb, name: ctx.stgDbName, user: ctx.stgDbUser, password: ctx.stgDbPass } : null,
       instatic: ctx.srcType === "reverse-proxy" ? { port: Number(ctx.port), tag: ctx.srcTag, email: instaticEmail, password: instaticPassword } : null,
       notes: ctx.notes,

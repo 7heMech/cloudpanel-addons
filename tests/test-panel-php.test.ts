@@ -511,3 +511,22 @@ test("under root's lock a single newer version stays choosable after a fallback"
   expect(page).toContain(`onchange="setPanelPhp(this)">`);
   expect(page).toContain("PHP 8.2 (unavailable)");
 });
+
+test("the row says when the panel's PHP file and the choice disagree, and is quiet when they agree", async () => {
+  const line = (env: ReturnType<typeof box>) => panelPhpLine({ ...panelPhpStatus(env.options), choices: [] });
+  const drifted = "The file that sets this choice does not match it. Run clp-addons repair as root.";
+  for (const chosen of ["", "8.4"]) {
+    const env = box();
+    await setPanelPhp(chosen, env.options);
+    expect(line(env)).toBe("");
+    // The running PHP is still right in each of these; the next restart would change it.
+    if (chosen) rmSync(env.dropIn);
+    else { mkdirSync(join(env.dropIn, ".."), { recursive: true }); writeFileSync(env.dropIn, "# left behind\n", { mode: 0o644 }); }
+    expect(line(env)).toBe(drifted);
+    writeFileSync(env.dropIn, "# edited\n", { mode: 0o644 });
+    expect(line(env)).toBe(drifted);
+  }
+  const env = box();
+  rmSync(join(env.options.paths!.procRoot!, "4242", "exe"));
+  expect(line(env)).toBe("The PHP the panel runs on could not be read.");
+});

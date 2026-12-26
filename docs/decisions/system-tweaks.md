@@ -12,6 +12,27 @@ logins, Remote backups, and SSH login. Because every mutation replies with the
 full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
+A row is its name, its switch and one short description, which keeps what stops
+working for sites or people when the switch is on. It has a status only when the
+server disagrees with the switch, something needs doing, or a fact decides
+whether anything does, and the status is one plain sentence that says what to do
+or that nothing is needed. Everything else, such as the certificate's
+fingerprint, where MySQL listens, pool names or the server's own error text, is
+in a closed expander under the row, `fold` in `app/rows.ts`.
+
+A switch with no status under it is in effect as it stands, so every status
+reads the server and not only the setting. A protection that is not fully in
+place is **Not applied** when its switch is on, and **Still on** or **Not
+removed** when it is off, however little of it is left: an edited file, a
+drop-in without its rules, a jail still running. It names `clp-addons repair`
+only where repair changes that state, and switching on and off again only where
+that removes it. A guard script the panel still refuses with, but which this
+release did not write, gets a plain sentence: an update that changes a guard
+starts the repair that replaces it, and the server is protected meanwhile. The
+drift table in `tests/test-system-tweaks.test.ts` puts each tweak through on and
+off against applied, not applied, partly applied and unreadable, and a new
+switch must be added to it.
+
 Disabling withdraws protections under the settings lock and removes
 `system-tweaks.conf` only after releasing it. Before releasing the lock,
 withdrawal writes a `withdrawn` mark beside `settings.json` so waiting page
@@ -224,7 +245,7 @@ every install at `/home/clp/services/nginx/ssl-certificates/cert.crt` and
 `private.key` under CVE-2023-0391 with SHA-256 `6D:13:60:EC:…:62:4F:2B`, which
 stays on port 8443 even with a custom domain configured.
 
-**Replace the shared panel certificate**, stored as `replacePanelCert` and on
+**Use a unique panel certificate**, stored as `replacePanelCert` and on
 by default, replaces only CloudPanel's two fixed paths when the server block
 names them and the certificate matches the shared fingerprint. Restricting
 writes to those fixed paths prevents `clp` from redirecting root writes through

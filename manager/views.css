@@ -39,6 +39,7 @@ html.dark .addon-actions .addon-quiet:not(:hover, :focus-visible) { background: 
   .addon-row { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 }
 .manager-job-status { width: 100%; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
+.manager-job-status:only-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .manager-job-status .job-summary { justify-content: space-between; }
 .manager-job-status .step { margin: 6px 0 0; overflow-wrap: anywhere; }
 .job-log-details { margin-top: 10px; }

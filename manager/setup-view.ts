@@ -1,5 +1,5 @@
 import { esc } from "../lib/app-http";
-import { actionKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
+import { actionKey, enableKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type GuideItem, type SetupGuide } from "./setup-guides";
 import { isDelegatableAddon } from "../lib/delegated-addons";
 import { commandsHtml } from "../lib/notices";
@@ -142,6 +142,10 @@ function unlocksNoteHtml(dependents: GuideItem[]): string {
   return `<p class="setup-hint">Finishing this step <span class="setup-unlocks">${parts.join(" and ")}</span>.</p>`;
 }
 
+/** To the addon's row on the Addons page, which says what enabling changes and asks. */
+const enableLink = (id: string, addon: { name: string; title: string }): string =>
+  `<a class="btn btn-primary" href="${esc(returnHref(`/addons/#addon-${addon.name}`, enableKey(id)))}" aria-label="Enable in Addons: ${esc(addon.title)}">Enable in Addons</a>`;
+
 function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string, unlocksHint: string): string {
   const openLabel = `Open ${esc(step.addon?.title ?? step.title)}`;
   if (step.manual && step.state !== "skipped" && step.addon?.enabled) {
@@ -171,12 +175,10 @@ function stepControlsHtml(step: GuideItem, ctx: SetupContext | undefined, guideI
     const manual = step.id === "panel-hostname"
       ? `<a class="btn" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>`
       : "";
-    return `<div data-manager-job-card="${esc(step.addon.name)}">
-      <div class="setup-controls">
-        <button class="btn btn-primary" type="button" data-setup-enable="${esc(step.addon.name)}" aria-label="Enable ${esc(step.addon.title)}">Enable ${esc(step.addon.title)}</button>
-        ${manual}
-        ${skipBtn}
-      </div>
+    return `<div class="setup-controls">
+      ${enableLink(step.id, step.addon)}
+      ${manual}
+      ${skipBtn}
     </div>${unlocksHint}`;
   }
   if (step.id === "panel-hostname") {
@@ -245,10 +247,10 @@ function stepRowHtml(
             <span class="setup-step-note">Available on this origin</span>
           </span>
         </div>
-        <div class="setup-passkey-origin" data-setup-passkey-blocked hidden${step.addon ? ` data-manager-job-card="${esc(step.addon.name)}"` : ""}>
+        <div class="setup-passkey-origin" data-setup-passkey-blocked hidden>
           <p class="setup-body-note" data-setup-passkey-note></p>
           <div class="setup-controls">${step.addon && !step.addon.enabled
-            ? `<button class="btn btn-primary" type="button" data-setup-enable="${esc(step.addon.name)}" aria-label="Enable ${esc(step.addon.title)}">Enable ${esc(step.addon.title)}</button>`
+            ? enableLink(step.id, step.addon)
             : `<a class="btn btn-primary" href="${esc(returnHref(step.href, step.id))}">Add a security key</a>`}</div>
         </div>`
       : "";
@@ -294,6 +296,7 @@ function stepRowHtml(
 export const SETUP_RETURN_PARAM = "clp-setup";
 
 export function returnHref(href: string, id: string): string {
+  if (href.includes(`${SETUP_RETURN_PARAM}=`)) return href;
   if (!href.startsWith("/") || href.startsWith("//") || /^\/addons\/setup(?:[/?#]|$)/.test(href)) return href;
   const at = href.indexOf("#");
   const path = at === -1 ? href : href.slice(0, at);

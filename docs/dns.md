@@ -109,7 +109,7 @@ that still receives mail, choose **Add domain** in **Sites** and give it a
 sites**. If you later create a site at the domain, the site takes it over.
 
 Redirects run in the **Redirects** addon, which never manages mail. A row whose
-domain a redirect covers shows **Redirected in Redirects**; DNS still keeps its
+domain a redirect covers shows **Redirected**, a link to it; DNS still keeps its
 records. Redirects' stand-in sites are ordinary sites here, except while their
 redirect is served at Cloudflare, when DNS leaves them out.
 
