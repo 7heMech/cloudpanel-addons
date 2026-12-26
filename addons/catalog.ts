@@ -61,7 +61,7 @@ export function enabledAddons(): AddonSpec[] {
   return ADDON_SPECS.filter(addonEnabled);
 }
 
-/** The stable release `version` belongs to: 2.2.0-rc.3 is on the 2.2.0 line. */
+/** The stable release `version` belongs to: 2.5.0-rc.3 is on the 2.5.0 line. */
 export function releaseLine(version: string): string {
   return version.replace(/^v/, "").split(/[-+]/)[0]!;
 }

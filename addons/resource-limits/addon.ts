@@ -28,7 +28,7 @@ export const RESOURCE_LIMITS_ADDON = defineAddon({
     "MySQL and Redis go back to their own memory settings, MySQL when it next restarts.",
   ],
   changed: [
-    { in: "2.2.0", note: "Resource Limits now splits into Memory, PHP sites and Categories tabs." },
+    { in: "2.5.0", note: "Resource Limits now splits into Memory, PHP sites and Categories tabs." },
     { in: "2.1.0", note: "Pending MySQL sizes show Restart MySQL; any administrator can restart it for every site." },
     { in: "2.1.0", note: "PHP Resources is now Resource Limits, with memory settings from System Tweaks." },
     { in: "2.1.0", note: "Out of memory, the kernel kills PHP workers before MySQL or nginx. A Memory card can size MySQL and Redis; both start off." },

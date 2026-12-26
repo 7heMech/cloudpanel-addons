@@ -389,7 +389,7 @@ describe("collecting the checklist", () => {
   test("a release candidate's preferences still read, Hide aside, and damaged ones read as none", async () => {
     const file = join(dir, "setup.json");
     const source = { core: [step("updates", () => ({ state: "todo", reason: "r" }))], addons: [] };
-    const firstRun = { release: "2.2.0", seen: ["dns@2.2.0"], closed: true as const };
+    const firstRun = { release: "2.5.0", seen: ["dns@2.5.0"], closed: true as const };
     writeFileSync(file, JSON.stringify({ admin: { hidden: true, skipped: ["updates", 7], firstRun }, ops: { hidden: true }, odd: null, list: { guides: "secure", skipped: {}, marked: [null] } }));
     expect(readSetupPrefs(file)).toEqual({ admin: { skipped: ["updates"], firstRun }, ops: {}, odd: {}, list: {} });
     const view = await setupView("admin", file, source);
@@ -410,7 +410,7 @@ describe("collecting the checklist", () => {
       seen: [{ release: "2.1.0", seen: 5 }, { release: "2.1.0" }],
       mixed: [{ release: "2.1.0", seen: ["dns@2.1.0", 5, null], closed: "yes", laterUntil: "soon", snoozes: {} }, { release: "2.1.0", seen: ["dns@2.1.0"] }],
       // A release candidate's Ask later, which there is no more.
-      snoozed: [{ release: "2.2.0", seen: ["dns@2.1.0"], laterUntil: 9e15, snoozes: 2 }, { release: "2.2.0", seen: ["dns@2.1.0"] }],
+      snoozed: [{ release: "2.5.0", seen: ["dns@2.1.0"], laterUntil: 9e15, snoozes: 2 }, { release: "2.5.0", seen: ["dns@2.1.0"] }],
       release: [{ release: 2, seen: ["dns@2.1.0"] }, undefined],
       list: [["2.1.0"], undefined],
     };
@@ -420,11 +420,11 @@ describe("collecting the checklist", () => {
       expect([user, view.firstRun]).toEqual([user, kept]);
       expect(view.skippedIds).toEqual(["one"]);
       const release = { ...view, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
-      expect(firstRunPending(release, "2.2.0")).toBe(true);
-      expect(setupPanelHtml(release, "2.2.0")).toContain("What do you want to do?");
+      expect(firstRunPending(release, "2.5.0")).toBe(true);
+      expect(setupPanelHtml(release, "2.5.0")).toContain("What do you want to do?");
     }
-    changeSetupPrefs("seen", { firstRun: "seen", ids: ["dns@2.2.0"], release: "2.2.0" }, file);
-    expect(readSetupPrefs(file).seen!.firstRun).toEqual({ release: "2.2.0", seen: ["dns@2.2.0"], closed: true });
+    changeSetupPrefs("seen", { firstRun: "seen", ids: ["dns@2.5.0"], release: "2.5.0" }, file);
+    expect(readSetupPrefs(file).seen!.firstRun).toEqual({ release: "2.5.0", seen: ["dns@2.5.0"], closed: true });
   });
 
   test("Setup lists the guides to pick, and shows steps only of a started one", () => {
@@ -700,9 +700,9 @@ describe("Action needed", () => {
       expect(view).toEqual({ off: true, actions: [], steps: [], enabledAddons: ["dns"] });
       expect(existsSync(checks)).toBe(false);
       const news = { since: "2.1.3", seen: [] };
-      expect(headerBadge({ ...view, news }, "2.2.0")).toEqual({ actions: 0, steps: 0, news: true });
-      expect(headerBadge({ ...view, news: { ...news, since: "2.2.0" } }, "2.2.0").news).toBe(false);
-      expect(firstRunPending({ ...view, news }, "2.2.0")).toBe(false);
+      expect(headerBadge({ ...view, news }, "2.5.0")).toEqual({ actions: 0, steps: 0, news: true });
+      expect(headerBadge({ ...view, news: { ...news, since: "2.5.0" } }, "2.5.0").news).toBe(false);
+      expect(firstRunPending({ ...view, news }, "2.5.0")).toBe(false);
     });
   });
 
@@ -720,9 +720,9 @@ describe("Action needed", () => {
         expect(alone.actions.map((action) => action.id)).toEqual(["step-up-2fa"]);
         expect(setupPanelHtml(alone)).toContain("Set up 2FA");
         expect(setupShows(alone)).toBe(false);
-        expect(headerBadge(alone, "2.2.0").actions).toBe(0);
+        expect(headerBadge(alone, "2.5.0").actions).toBe(0);
         const updated = { enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
-        const popup = firstRunHtml({ ...alone, ...updated }, "2.2.0");
+        const popup = firstRunHtml({ ...alone, ...updated }, "2.5.0");
         expect(popup).toContain("What&#x27;s new");
         expect(popup).not.toContain("Set up 2FA");
         expect(popup).not.toContain("Open Setup");
@@ -730,8 +730,8 @@ describe("Action needed", () => {
         const both = await see([shared]);
         expect(both.actions.map((action) => action.id)).toEqual(["step-up-2fa", "step-up"]);
         expect(setupShows(both)).toBe(true);
-        expect(headerBadge(both, "2.2.0").actions).toBe(1);
-        const warned = firstRunHtml({ ...both, ...updated }, "2.2.0");
+        expect(headerBadge(both, "2.5.0").actions).toBe(1);
+        const warned = firstRunHtml({ ...both, ...updated }, "2.5.0");
         expect(warned).toContain("New admin intruder");
         expect(warned).not.toContain("Set up 2FA");
       });
@@ -1242,7 +1242,7 @@ describe("Setup client and route contracts", () => {
   test("usage sharing card renders at top while unanswered and collapses to a bottom toggle once answered", async () => {
     const step = { id: "one", title: "One", href: "/addons/x/", addon: null, state: "todo" as const, reason: "r" };
     const payload = {
-      version: "2.2.0", channel: "stable" as const, arch: "x64",
+      version: "2.5.0", channel: "stable" as const, arch: "x64",
       usage: { id: "3f9c1e7a2b6d4058a1c9e0f7b2d4a6c8", cloudpanel: "2.5.4", addons: ["dns", "system-tweaks"], activity: { dns: { list: 3 } } },
     };
 
