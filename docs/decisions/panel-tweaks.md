@@ -493,6 +493,11 @@ the Phone button does. And the look being previewed is the panel's, so the frame
 loads `/assets/css/style.css` from the CloudPanel it is installed beside instead
 of a copy kept here that would drift with the next panel release.
 
+The card is narrower than the window, below the 1100px where the table becomes
+cards, so a frame of its width would show a desktop the phone layout. This
+screen therefore lays the frame out at the window's width, up to 1240px, and
+scales it down to fit.
+
 The two things that costs are named on the route that serves the frame: it
 allows this origin to frame it, and to load styles from it. The page holding it
 allows the frame. Everything else in the shared policy stands.
