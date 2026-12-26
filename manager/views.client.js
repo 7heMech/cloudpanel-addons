@@ -163,10 +163,12 @@ function markNewsRead(items) {
       item.querySelectorAll('.addon-news, [data-notes][aria-expanded="false"]').forEach((badge) => badge.remove());
     });
     CLP_ROOT.querySelectorAll('[data-read-all]').forEach((all) => {
-      if (all.closest('.addon-group').querySelector('[data-news]')) return;
+      const group = all.closest('.addon-group');
+      if (group.querySelector('[data-news]')) return;
       if (CLP_ROOT.activeElement === all) {
-        all.previousElementSibling.tabIndex = -1;
-        all.previousElementSibling.focus({ preventScroll: true });
+        const title = group.querySelector('h2');
+        title.tabIndex = -1;
+        title.focus({ preventScroll: true });
       }
       all.remove();
     });

@@ -251,7 +251,7 @@ describe("acting on a card", () => {
       const job = jobOf("enable", ["stager"], { state: "done" });
       job.addons![0]!.state = "done";
       await tab.watched[0]!.done(job);
-      expect(tab.tab.active.id || tab.tab.active.textContent).toBe(keeps ?? "Enabled 1");
+      expect(tab.tab.active.id || tab.tab.active.textContent).toBe(keeps ?? "Enabled");
     }
   });
 

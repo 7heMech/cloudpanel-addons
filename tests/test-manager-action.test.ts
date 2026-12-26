@@ -741,7 +741,7 @@ describe("the manager index", () => {
 
   test("offers an addon that is compiled in but not enabled", async () => {
     const html = await render(["instatic"], null, { available: ["stager"] });
-    expect(html).toContain('<h2>Available <span class="hint">1</span></h2>');
+    expect(html).toContain('<h2>Available</h2>');
     expect(html).toContain('<a href="/addons/instatic/">Instatic CMS</a>');
     // The slug the route takes, and the name the dialog puts in its question.
     expect(html).toMatch(/<input class="addon-pick" type="checkbox"[^>]* value="stager" data-title="Stager"[^>]* aria-label="Enable Stager"/);
@@ -948,7 +948,7 @@ describe("the manager index", () => {
       id: "20260908T120000Z-aaaaaa", kind, addon: "", state: "running", step: "", error: "", createdAt: "", startedAt: "", finishedAt: "", addons,
     });
     const disabling = await render([], null, { available: ["git", "dns"], job: job("disable", [progress("git", "done"), progress("dns", "done")]) });
-    expect(disabling).toContain('<h2>Enabled <span class="hint">2</span></h2>');
+    expect(disabling).toContain('<h2>Enabled</h2>');
     expect(disabling).not.toContain("No addons are enabled");
     const enabling = await render(["git"], null, { available: ["dns"], job: job("enable", [progress("git", "done"), progress("dns", "running")]) });
     expect(enabling).not.toContain("No addons are enabled");
