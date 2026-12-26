@@ -231,11 +231,6 @@ export async function handle(
 
   // The remaining mutation routes are administrators' whatever other WP Tools
   // routes the manager's gate lets through by name; keep that boundary explicit.
-  if (path === "/api/remove") {
-    if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);
-    return actionReply(await wpToolsService.remove());
-  }
-
   if (path.startsWith("/api/mainwp-") || path.startsWith("/api/varnish-") || path === "/api/domain-link" || path === "/api/new-site-settings"
     || path === "/api/new-site-defaults" || path === "/api/wp-cron-settings") {
     if (!auth?.roles.includes("ROLE_ADMIN")) return jsonResponse({ ok: false, error: "not found" }, 404);

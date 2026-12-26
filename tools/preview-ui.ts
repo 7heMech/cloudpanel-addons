@@ -1793,9 +1793,16 @@ function panelSecurityStub(dark: boolean): string {
 </div></div></main>`, dark);
 }
 
+/** CloudPanel's own footer, which Bootstrap pins over the bottom of every page. */
+const PANEL_FOOTER = `<style>.footer.fixed-bottom { position: fixed; right: 0; bottom: 0; left: 0; z-index: 1030; }</style>
+<footer class="footer fixed-bottom"><div class="container"><ul>
+  <li class="locale-selector"><form><select class="form-select form-select-sm"><option>English</option></select></form></li>
+  <li><a href="#">Blog</a></li> <li><a href="#">Docs</a></li> <li><a href="#">Issues</a></li> <li><a href="#">Contact</a></li> <li>© 2026 <a href="#">CloudPanel</a></li>
+</ul></div></footer>`;
+
 /** What CloudPanel's header snippet adds for an administrator: the Setup guide's loader. */
 function withPanelGuide(html: string): string {
-  return html.replace("</body>", `<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
+  return html.replace("</body>", `${PANEL_FOOTER}<script>${SETUP_GUIDE_LOADER}clpGuide.start();</script>\n</body>`);
 }
 
 /**
@@ -1806,7 +1813,7 @@ function withPanelGuide(html: string): string {
  */
 function withPanelHeader(html: string): string {
   const target = headerTarget();
-  return html.replace(/<body[^>]*>/, (body) => `${body}
+  return html.replace("</body>", `${PANEL_FOOTER}\n</body>`).replace(/<body[^>]*>/, (body) => `${body}
 <header class="header d-flex">
   <div class="logo"><a href="/sites"><img src="/assets/images/logo.svg" alt="CloudPanel" width="155" height="31"></a></div>
   <div class="navbar-right-container d-flex w-100">
@@ -1890,10 +1897,10 @@ function wpToolsPreviewSites(url: URL): WpSiteView[] {
     }
     : null;
   return [
-    { domain: "www.example.com", user: "example", helper: true, varnishCache: false, varnishPlugin: null },
-    { domain: "shop.example.com", user: "shop", helper: true, varnishCache: true, varnishPlugin: { status: "active", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
-    { domain: "blog.example.com", user: "blog", helper: false, varnishCache: true, varnishPlugin: plugin },
-    { domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", helper: false, varnishCache: true, varnishPlugin: { status: "inactive", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
+    { domain: "www.example.com", user: "example", varnishCache: false, varnishPlugin: null },
+    { domain: "shop.example.com", user: "shop", varnishCache: true, varnishPlugin: { status: "active", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
+    { domain: "blog.example.com", user: "blog", varnishCache: true, varnishPlugin: plugin },
+    { domain: "staging.newsletter.example-church-of-the-hills.com", user: "news", varnishCache: true, varnishPlugin: { status: "inactive", seen: true, error: "", checkedAt: "2026-10-09T08:45:00Z" } },
   ];
 }
 
@@ -2405,11 +2412,6 @@ async function wpToolsPreviewApi(req: Request, path: string): Promise<Response |
         }
       }));
     }
-    case "remove": {
-      const removed = wpToolsPreview.sites.filter((entry) => entry.helper);
-      removed.forEach((entry) => { entry.helper = false; });
-      return ok({ removed: removed.length, failed: [] });
-    }
   }
   return Response.json({ ok: false, error: "the preview cannot sign in to WordPress" }, { status: 400 });
 }
@@ -2725,13 +2727,8 @@ const setupPreviewSteps = [
   ? [{ id, title, href, ...(why ? { why } : {}), ...(requires ? { requires } : {}), addon, ...SETUP_PREVIEW_FOUND[id] }] : []);
 const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   {
-    id: "step-up", addon: null, title: "Your new 2FA counts from 2026-12-20 03:15 UTC",
-    reason: "Until then it cannot confirm switching a protection off or raising delegated access. If you added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust admin. If you did not, remove it in Account → Security.",
-    href: "/security", label: "Open Account → Security",
-  },
-  {
-    id: "step-up-1", addon: null, title: "2FA changed for alex",
-    reason: "The new 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-20 02:40 UTC. If alex added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove the account or its 2FA.",
+    id: "step-up", addon: null, title: "New admin alex",
+    reason: "Its 2FA cannot confirm switching a protection off or raising delegated access until 2026-12-28 03:15 UTC. If you know this account, root can check its 2FA with clp-addons step-up and make it count now with clp-addons step-up trust alex; if not, remove it.",
     href: "/admin/users", label: "Open Users",
   },
   {
@@ -2763,7 +2760,7 @@ function initialPreviewEnabled(params: URLSearchParams): string[] {
   return (params.get("enabled") ?? DEFAULT_PREVIEW_ENABLED).split(",").filter(Boolean);
 }
 
-const SETUP_PREVIEW_RELEASE = "2.2.0";
+const SETUP_PREVIEW_RELEASE = "2.5.0";
 const SETUP_PREVIEW_USER = "admin";
 const setupPreviewPrefs: {
   /** Null until a button changes them, which `?guides=` sets for the page. */
@@ -2818,7 +2815,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     ...shareState,
     lastSentAt: shareState.enabled ? "2026-11-28T00:07:12.000Z" : null,
     payload: {
-      version: "2.2.0",
+      version: "2.5.0",
       channel: "stable" as const,
       arch: "x64",
       usage: {
@@ -3264,7 +3261,7 @@ const server = Bun.serve({
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
       // ?changes: a release whose addons have notes, so the page lists what changed.
-      const [current, latest] = url.searchParams.has("changes") ? ["2.2.0", "2.2.1"] : ["0.9.3", "0.9.4"];
+      const [current, latest] = url.searchParams.has("changes") ? ["2.5.0", "2.5.1"] : ["0.9.3", "0.9.4"];
       return themedPage(updatePage(url.searchParams.has("offline") ? null : {
         current, latest: url.searchParams.has("current") ? current : latest, hasUpdate: !url.searchParams.has("current"),
         ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),
@@ -3392,7 +3389,7 @@ const server = Bun.serve({
       };
       if (!empty) {
         for (const domain of ["mainwp.example.com", "new.example.com", "waiting.example.com", "removed.example.com", "network.example.com", "retry.example.com"]) {
-          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, helper: false, varnishCache: false, varnishPlugin: null });
+          wpToolsPreview.sites.push({ domain, user: domain.split(".")[0]!, varnishCache: false, varnishPlugin: null });
         }
       }
       wpCronPreview = wpCronPreviewState(url, wpToolsPreview.sites.map((entry) => entry.domain));

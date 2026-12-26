@@ -148,7 +148,7 @@ interface SettingsPackage {
 
 function settingsPackage(settingsPath: string, options: MaintenanceNginxPaths): SettingsPackage {
   let owner: string | null | undefined;
-  const name = () => owner === undefined ? (owner = owningPackage(settingsPath)) : owner;
+  const name = () => owner === undefined ? (owner = owningPackage(settingsPath, "nginx-common")) : owner;
   return {
     name,
     version: () => {

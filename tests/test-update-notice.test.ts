@@ -246,7 +246,7 @@ describe("the snippet injected into CloudPanel's header", () => {
     const css = panelUpdateParts().css.replace(/\s+/g, " ");
     const narrow = css.slice(css.indexOf("@media (width <= 960px)"));
     expect(narrow).toMatch(/\.header\.clp-addons-has-update \.nav-link-container, [^{]*\{[^}]*flex: 1 0 100%; order: 2;/);
-    expect(css).toMatch(/@media \(width <= 1250px\) \{ \.header #clp-addons-update-notice \{[^}]*order: 3;/);
+    expect(css).toMatch(/@media \(width <= 1700px\) \{ \.header #clp-addons-update-notice \{[^}]*order: 3;/);
   });
 
   // The panel renders this header for every signed-in user, so the guard is

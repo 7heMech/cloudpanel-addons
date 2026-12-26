@@ -55,9 +55,8 @@ export interface SetupItem {
 export interface ActionItem extends ActionNeeded {
   id: string;
   addon: { name: string; title: string } | null;
-  /** The administrator a notice is about, who reads it as `own` instead. */
+  /** The administrator a notice is about, who does not get it. */
   account?: string;
-  own?: ActionNeeded;
   /** Nothing is broken: the Setup page lists it, but nothing leads there because of it. */
   quiet?: true;
 }
@@ -347,7 +346,7 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
   return true;
 }
 
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 interface Checked { v?: number; gen?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
 const generationFile = (file: string): string => `${file}.gen`;
@@ -438,7 +437,7 @@ export async function setupView(
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
-  const actions = checked.actions.map((item) => forViewer(item, user));
+  const actions = checked.actions.flatMap((item) => forViewer(item, user));
   return {
     off: false, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
@@ -545,10 +544,9 @@ export function viewerBadge(view: SetupView, release: string, user: string): Vie
   return { ...headerBadge(view, release), user };
 }
 
-/** A notice about the viewer's own account in their words; anyone else's without them. */
-function forViewer(item: ActionItem, user: string): ActionItem {
-  const { account, own, ...shared } = item;
-  return account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared;
+/** Without a notice about the viewer's own account. */
+function forViewer({ account, ...item }: ActionItem, user: string): ActionItem[] {
+  return account === user ? [] : [item];
 }
 
 /** This administrator's own: 2FA to set up before step-up can be confirmed, which the step-up prompt also says when it matters. Outside the shared cache, since it is theirs. */

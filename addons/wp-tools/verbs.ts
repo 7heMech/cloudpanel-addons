@@ -12,7 +12,6 @@ export const WP_TOOLS_VERBS = {
   // non-administrator is named with --as-user and held to their own sites.
   "sign-in": { web: "panel-user" },
   "site-kind": { web: "panel-user" },
-  remove: { web: "admin" },
   "varnish-settings": { web: "admin" },
   "mainwp-settings": { web: "admin" },
   "domain-link-settings": { web: "admin" },
