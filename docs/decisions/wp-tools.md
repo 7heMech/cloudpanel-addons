@@ -277,7 +277,7 @@ leaves it inactive so it does not auto-deactivate after its 20-minute
 Security ID or touching password requirements. Switching from a local Dashboard
 to remote requires cleanup first.
 
-**Locking and batching.** MainWP holds its own lock; Remove and disable take
+**Locking and batching.** MainWP holds its own lock; disabling takes
 MainWP's lock before the sign-in lock so guard writes never race helper
 removal. Timer passes run for 25 seconds, giving started enrollments up to a
 minute, querying at most 64 sites per Dashboard batch; jobs process full fleets

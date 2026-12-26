@@ -209,7 +209,6 @@ wp-tools:new-site-settings         admin
 wp-tools:new-site-status           site-manager
 wp-tools:plugin-discard            admin
 wp-tools:plugin-upload             admin
-wp-tools:remove                    admin
 wp-tools:save-my-new-site-defaults own-account
 wp-tools:sign-in                   panel-user
 wp-tools:site-kind                 panel-user
