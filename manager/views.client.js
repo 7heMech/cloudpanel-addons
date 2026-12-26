@@ -158,6 +158,8 @@ function markNewsRead(items) {
     if (!response.ok) return;
     unread.forEach((item) => {
       item.removeAttribute('data-news');
+      const closed = item.querySelector('[data-notes][aria-expanded="false"]');
+      if (closed && CLP_ROOT.activeElement === closed) item.querySelector('.addon-name a').focus({ preventScroll: true });
       item.querySelectorAll('.addon-news, [data-notes][aria-expanded="false"]').forEach((badge) => badge.remove());
     });
     const all = CLP_ROOT.querySelector('[data-read-all]');

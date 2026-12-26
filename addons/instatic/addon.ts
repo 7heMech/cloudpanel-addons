@@ -26,7 +26,7 @@ export const INSTATIC_ADDON = defineAddon({
     "To remove a site, delete it in Instatic CMS first. Docker stays installed.",
   ],
   changed: [
-    { in: "2.5.0", note: "Sites come back after a crash, are down for less time during an update, and can send email." },
+    { in: "2.5.0", note: "Sites are down for less time during an update, and can send email." },
   ],
   requiresUnits: ["docker"],
   targets: INSTATIC_TARGETS,

@@ -445,6 +445,10 @@ describe("what the installed release changed", () => {
     const html = await updatePage(null, "2.5.0").text();
     expect(html).toInclude('id="release-changes"');
     expect(html).toInclude("What changed in v2.5.0");
+    // The page's Changelog button leads to the installed release, until a newer one waits.
+    expect(html).not.toInclude(">Release notes</a>");
+    const waiting = await updatePage({ current: "2.5.0-rc.2", latest: "2.5.0", hasUpdate: true }, "2.5.0-rc.2").text();
+    expect(waiting).toInclude('releases/tag/v2.5.0-rc.2" target="_blank" rel="noopener noreferrer">Release notes</a>');
     for (const { name, notes } of releaseChanges("2.5.0")!.addons) {
       expect(html).toInclude(`id="release-changes-${name}"`);
       for (const note of notes) expect(html).toInclude(Bun.escapeHTML(note));

@@ -1,6 +1,6 @@
 // The Addons page: the card list, the update page, and the job card a
 // mutation leaves behind.
-import { ADDONS, addedInThisMinor, addonHandler, addonNews, releaseChanges } from "../addons/catalog";
+import { ADDONS, addedInThisMinor, addonHandler, addonNews, releaseChanges, releaseLine } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, jobStateLabel, plural, renderLayout } from "../lib/app-ui";
@@ -187,7 +187,7 @@ export function indexPage(
 }
 
 /** What the installed release changed, read or not, so a note read once can be found again. */
-function releaseChangesCard(version: string): string {
+function releaseChangesCard(version: string, linked: boolean): string {
   const changes = releaseChanges(version);
   if (!changes) return "";
   const rows = changes.addons.map(({ name, isNew, notes }) => {
@@ -196,7 +196,9 @@ function releaseChangesCard(version: string): string {
       <div>${(notes.length ? notes : [description ?? ""]).map((note) => `<p>${esc(note)}</p>`).join("")}</div></li>`;
   }).join("");
   return `<section class="card release-changes" id="release-changes">
-    <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2></div>
+    <div class="card-header"><h2>What changed in v${esc(changes.release)}</h2>${linked
+      // With no update waiting, the page's own Changelog button leads there.
+      ? `<a href="${esc(changelogUrl(releaseLine(version) === changes.release ? version : changes.release))}" target="_blank" rel="noopener noreferrer">Release notes</a>` : ""}</div>
     <ul class="release-changes-list">${rows}</ul>
   </section>`;
 }
@@ -230,7 +232,7 @@ export function updatePage(
     ${live && live.kind === "update" ? managerJobStatus(live) : ""}
     ${live && live.kind !== "update" ? '<p class="hint">Waiting for another addon operation to finish.</p>' : ""}
   </article>
-  ${releaseChangesCard(info?.current ?? currentVersion)}
+  ${releaseChangesCard(info?.current ?? currentVersion, update !== null)}
 </div>`;
   // No update notice in the header: its Update button leads here.
   return managerPage("Update CloudPanel Addons", content, null, { ...options, tab: "updates" });

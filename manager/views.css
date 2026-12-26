@@ -21,6 +21,7 @@
 @media (max-width: 480px) {
   .update-versions { grid-template-columns: minmax(0, 1fr); }
 }
+.release-changes .card-header a { color: var(--muted); font-size: 14px; font-weight: 400; text-decoration: underline; text-underline-offset: 3px; }
 .release-changes-list { margin: -12px 0; padding: 0; list-style: none; }
 .release-changes-list > li + li { border-top: 1px solid var(--row-border); }
 .release-changes-list > li { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0 24px; padding: 12px 0; line-height: 22px; }
