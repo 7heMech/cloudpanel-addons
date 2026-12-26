@@ -2461,6 +2461,15 @@ function movePreserved(origin: string, destination: string, user: string): "abse
     && moveRoot(user, origin, destination) ? "moved" : "failed";
 }
 
+/** Moves what the live site owns onto a release that is live already, with what the site got there since beside it. */
+function mergePreserved(from: string, to: string, user: string): "absent" | "moved" | "failed" {
+  if (!pathExists(from) || !pathExists(to)) return movePreserved(from, to, user);
+  if (isDirectory(from, true) && isDirectory(to, true)
+    && asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) return movePreserved(from, to, user);
+  // They do not fit into each other, as where one is a link, so what the site made there is kept beside it.
+  return asSiteUser(user, "mv", ["-T", "--backup=numbered", "--", from, to]).ok ? "moved" : "failed";
+}
+
 /** Records how far the switch got; a rollback goes on when even that cannot be written. */
 function noteSwap(ctx: PromoteContext, state: "moved" | "rolled-back"): void {
   try { jobSet(ctx.dir, "swap", state); } catch (error) { warnLine(`could not record the switch as ${state}: ${errorMessage(error)}`); }
@@ -2777,7 +2786,7 @@ export function switchOver(ctx: PromoteContext, moved: PreservedPlace[]): void {
 
   setStep(ctx, "restoring what the live site owns");
   for (const place of moved) {
-    const outcome = movePreserved(join(ctx.prevRoot, place.from), join(ctx.dstRoot, place.to), ctx.dstUser);
+    const outcome = mergePreserved(join(ctx.prevRoot, place.from), join(ctx.dstRoot, place.to), ctx.dstUser);
     if (outcome === "failed") {
       failJob(ctx, `could not move ${ctx.target}'s own ${place.from} onto the new release; check that ${ctx.dstUser} owns it`);
     } else if (outcome === "moved") {
@@ -2959,13 +2968,8 @@ function finishPreserved(dir: string, liveRoot: string, prevRoot: string): boole
   if (!left) return false;
   const user = userOfRoot(liveRoot);
   for (const place of left) {
-    const [from, to] = [join(prevRoot, place.from), join(liveRoot, place.to)];
-    const merge = isDirectory(from, true) && isDirectory(to, true);
-    const placed = pathExists(to) && !merge
-      // One of them is a link, so what the site made there is kept beside it.
-      ? asSiteUser(user, "mv", ["-T", "--backup=numbered", "--", from, to]).ok
-      : (!merge || asSiteUser(user, "cp", ["-rlP", "--backup=numbered", "--", `${to}/.`, from]).ok) && movePreserved(from, to, user) === "moved";
-    if (!placed) {
+    const from = join(prevRoot, place.from);
+    if (mergePreserved(from, join(liveRoot, place.to), user) !== "moved") {
       warnLine(`could not move ${from} onto ${liveRoot}, where a promote was interrupted; it is kept there`);
       return false;
     }
