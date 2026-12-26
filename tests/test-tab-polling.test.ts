@@ -118,18 +118,21 @@ describe("a repeated request", () => {
 
 describe("following a job without a stream", () => {
   test("a job page finishes once, and reloads when the session ended", async () => {
+    const watch = "function (id, done, update) { EventSource = undefined; watchJob(id, null, done, update); }";
     let state = "running";
-    const jobs = page(JOB_WATCH_JS, "pollJob", () => ({ body: { ok: true, data: { job: { state }, log: "" } } }));
+    const jobs = page(JOB_WATCH_JS, watch, () => ({ body: { ok: true, data: { job: { state }, log: "" } } }));
     const done: unknown[] = [];
-    jobs.api("a", (_close: unknown, job: unknown) => { done.push(job); return true; });
+    const seen: string[] = [];
+    jobs.api("a", (job: unknown) => { done.push(job); }, (job: { state: string }) => { seen.push(job.state); });
     await jobs.pass(4000);
-    state = "done";
+    state = "partial";
     await jobs.pass(60_000);
-    expect(done).toEqual([{ state: "done" }]);
+    expect(done).toEqual([{ state: "partial" }]);
     expect(jobs.asked).toHaveLength(4);
+    expect(seen).toEqual(["running", "running", "running", "partial"]);
 
-    const signedOut = page(JOB_WATCH_JS, "pollJob", () => ({ url: "/login", body: null }));
-    signedOut.api("a", () => true);
+    const signedOut = page(JOB_WATCH_JS, watch, () => ({ url: "/login", body: null }));
+    signedOut.api("a", () => {});
     await signedOut.pass(60_000);
     expect(signedOut.asked).toHaveLength(1);
     expect(signedOut.reloads).toEqual(["reload"]);

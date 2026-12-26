@@ -13,12 +13,7 @@ export const REDIRECTS_ADDON = defineAddon({
   docs: "docs/redirects.md",
   disabling: ["Redirects keep working: their Cloudflare rules, DNS records and stand-in sites stay. To remove them, delete the redirects in Redirects first."],
   added: "2.5.0",
-  changed: [
-    {
-      in: "2.5.0",
-      note: "Redirect domains and local stand-in sites moved out of DNS into this standalone Redirects addon. A CloudPanel site created at a redirect's domain now replaces the redirect: Redirects removes its Cloudflare rule and stand-in site, at once when Automatic and after review in Ask first; a redirect that already shared its domain with a site before the upgrade waits for your review. Deleting a redirect always removes its Cloudflare rule, after a review; deleting or replacing waits while that rule cannot be read.",
-    },
-  ],
+  changed: [{ in: "2.5.0", note: "Now an addon of its own instead of a part of DNS." }],
   targets: CREATE_SITE_TARGETS,
   actionNeeded: REDIRECTS_ACTIONS,
   handler: handle,

@@ -274,7 +274,9 @@ off removes all validation checks under this switch.
 
 With this setting on, Varnish backends load from root-owned files under
 `/etc/nginx/clp-addons-varnish/<domain>.conf`, refreshed on each Nginx reload.
-Invalid Varnish settings are skipped until fixed.
+Invalid Varnish settings are skipped until fixed. A Varnish server must be an IP
+address or `localhost`: a site that names another host is served without Varnish
+until you enter its IP address, and the page lists it.
 
 Each site's Nginx logs move to `/var/log/clp-addons-nginx/<user>/`, with a link
 at `~/logs/nginx`, so CloudPanel's **Logs** tab, SSH access, and logrotate keep

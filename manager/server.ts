@@ -55,6 +55,8 @@ function candidateMountedAddons(path: string): string[] {
 }
 
 /** Asked only when an administrator's page draws the header's menu, and like every addon's own check a look for its config file. */
+const enabledNames = (): string[] => ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));
+
 const delegatableAddonOn = (): boolean => DELEGATABLE_ADDONS.some((name) => addonEnabled(ADDONS[name]!));
 
 export async function handleRequest(req: Request, server: Server<unknown>): Promise<Response> {
@@ -156,7 +158,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     return browser && answer?.status === 404 && answer.headers.get("content-type")?.startsWith("application/json") ? await missing() : answer;
   }
   if (path === "/update" && req.method === "GET") {
-    return updatePage(update, CLI_VERSION, { job: await latestManagerJobView(), csrf: newCsrfToken(), user });
+    return updatePage(update, CLI_VERSION, { enabled: enabledNames(), job: await latestManagerJobView(), csrf: newCsrfToken(), user });
   }
   if ((path === "/access" || path === "/access/") && req.method === "GET") {
     const csrf = newCsrfToken();
@@ -195,7 +197,7 @@ async function handleSignedIn(req: Request, server: Server<unknown>, url: URL, p
     return setupPage(view, notice, { job, csrf, user: setupUser });
   }
   if (path === "/") {
-    const enabled = ADDON_NAMES.filter((name) => addonEnabled(ADDONS[name]!));
+    const enabled = enabledNames();
     const enabledSet = new Set(enabled);
     const available = ADDON_NAMES.filter((name) => !enabledSet.has(name));
     const [job, news, holds] = await Promise.all([latestManagerJobView(), seenNews(), panelHolds()]);

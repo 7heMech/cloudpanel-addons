@@ -669,7 +669,7 @@ test("a quiet answer keeps the header badge, and what changes it is asked again"
   const [first, kept, skip, after, read, asked] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
     guide, guide,
     { path: "/addons/api/setup", method: "POST", headers: csrf, body: JSON.stringify({ skip: "updates" }) }, guide,
-    { path: "/addons/api/addons/news-seen", method: "POST", headers: csrf }, guide,
+    { path: "/addons/api/addons/news-seen", method: "POST", headers: csrf, body: '{"addons":["dns"]}' }, guide,
   ], false, {
     "manager:setup": { ok: true, data: open },
     "manager:setup-pref": { ok: true, data: { ...open, actions: [], steps: [{ ...step, state: "skipped" }] } },
@@ -728,6 +728,46 @@ test("a Setup change is read only up to its size limit", () => {
   expect(large!.status).toBe(413);
   expect(junk!.status).toBe(400);
   for (const refused of [large, junk]) expect(refused!.reached).not.toContain("gateway");
+});
+
+test("several addons are switched only as a list of known names, each once, and each reaches root by name", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const post = (body: unknown, headers: Record<string, string> = csrf, verb = "enable") => ({
+    path: `/addons/api/addons/${verb}`, method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body),
+  });
+  const refused = [{ addons: [] }, { addons: "dns" }, { addons: ["dns", "dns"] }, { addons: ["dns", "nope"] }, { addons: ["dns", "constructor"] },
+    { addons: ["dns", "--addon=git"] }, { addons: ["dns", ["git"]] }, { addons: ["dns; reboot"] }, {}, null, "not json"];
+  const admin = { user: "ops", roles: ["ROLE_ADMIN"] };
+  const started = { "manager:enable": { ok: true, data: { jobId: "x" } }, "manager:disable": { ok: true, data: { jobId: "y" } } };
+  const results = probe(admin, [...refused.map((body) => post(body)), post({ addons: ["dns"] }, {}), post({ addons: ["dns", "git"] }), post({ addons: ["git", "dns"] }, csrf, "disable")], false, started);
+  for (const result of results.slice(0, refused.length)) expect([result.status, result.reached]).toEqual([400, []]);
+  expect(results[refused.length]!.status).toBe(403);
+  expect(results[refused.length]!.reached).toEqual([]);
+  const [enable, disable] = results.slice(-2);
+  expect(enable).toMatchObject({ status: 200, body: { ok: true, data: { jobId: "x" } } });
+  expect(enable!.reached).toContain("gateway manager enable --addon=dns --addon=git");
+  expect(disable!.reached).toContain("gateway manager disable --addon=git --addon=dns");
+
+  for (const role of ["ROLE_SITE_MANAGER", "ROLE_USER"]) {
+    const [turned] = probe({ user: "bob", roles: [role] }, [post({ addons: ["dns"] })], false, started);
+    expect(turned!.status).not.toBe(200);
+    expect(turned!.reached).not.toContain("gateway");
+  }
+});
+
+test("notes are marked read only by a guarded POST for named addons, never by opening the page", () => {
+  const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
+  const seen = { path: "/addons/api/addons/news-seen", method: "POST", headers: csrf };
+  const marking = "gateway manager mark-news-seen";
+  const [page, read, forged, all, unknown, named] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    { path: "/addons/" }, { path: seen.path }, { ...seen, headers: {}, body: '{"addons":["dns"]}' },
+    { ...seen, body: "{}" }, { ...seen, body: '{"addons":["nope"]}' }, { ...seen, body: '{"addons":["dns","git"]}' },
+  ], false, { "manager:mark-news-seen": { ok: true, data: [] } });
+  for (const { reached } of [page!, read!, forged!, all!, unknown!]) expect((reached as string[]).filter((call) => call.startsWith(marking))).toEqual([]);
+  expect([read!.status, forged!.status, all!.status, unknown!.status, named!.status]).toEqual([404, 403, 400, 400, 200]);
+  expect(named!.reached).toContain(`${marking} --addon=dns --addon=git`);
+  const [user] = probe({ user: "bob", roles: ["ROLE_USER"] }, [{ ...seen, body: '{"addons":["dns"]}' }]);
+  expect(user!.reached).toEqual([]);
 });
 
 test("opening Setup leaves an update summary due, which it does not show", () => {
@@ -1013,7 +1053,7 @@ same((await header()).badge.news, true, "before");
 setupImpl = async () => answer({ enabledAddons: ["dns"] });
 const marking = Promise.withResolvers();
 managerImpl = () => marking.promise;
-const marked = call("/api/addons/dns/news-seen", { method: "POST", headers: csrf });
+const marked = call("/api/addons/news-seen", { method: "POST", headers: csrf, body: '{"addons":["dns"]}' });
 await Bun.sleep(1);
 same((await header()).badge.news, false, "while root marks them");
 marking.resolve({ ok: true, data: [] });
@@ -1065,7 +1105,7 @@ setupImpl = async () => {
 };
 const inflightHeader = call("/api/setup/guide");
 await headerReady;
-await call("/api/addons/news-seen", { method: "POST", headers: csrf });
+await call("/api/addons/news-seen", { method: "POST", headers: csrf, body: '{"addons":["dns"]}' });
 releaseHeader({ ok: true, data: baseView({ enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } }) });
 await inflightHeader;
 const callsAfterHeader = setupCalls;

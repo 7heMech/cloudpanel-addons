@@ -6,8 +6,9 @@ export function validateJobId(value: unknown): string | null {
   return typeof value === "string" && JOB_ID_RE.test(value) ? value : null;
 }
 
+/** `partial`: a job for several addons in which some of them failed. */
 export function isTerminalJobState(state: string): boolean {
-  return state === "done" || state === "failed";
+  return state === "done" || state === "failed" || state === "partial";
 }
 
 export function isActiveJobState(state: string): boolean {

@@ -301,8 +301,8 @@ describe("what the pop-up shows", () => {
     const order = ["<strong>DNS</strong>", "<strong>Git Deploy</strong>", "<strong>Redirects</strong>"].map((title) => html.indexOf(title));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
-    // New or changed, a row leads to its notes on the Addons page.
-    for (const name of ["dns", "git", "redirects"]) expect(html).toInclude(`href="/addons/#addon-${name}"`);
+    // An enabled one opens its notes on the Addons page; one that is off has none there.
+    for (const name of ["notes-dns", "notes-git", "redirects"]) expect(html).toInclude(`href="/addons/#addon-${name}"`);
     expect(html).toInclude('href="/addons/update#release-changes"');
     expect(footOf(html, "update")).toInclude("data-guide-finish>Got it</button>");
     // Closing it is reading it.

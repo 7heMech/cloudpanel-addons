@@ -231,7 +231,7 @@ td a:hover { color: var(--accent); }
   background: color-mix(in srgb, currentColor 10%, transparent); }
 .tone-ok, .state-done, .state-live { color: var(--ok); }
 .tone-info, .state-running { color: var(--info); }
-.tone-warn, .state-uncovered { color: var(--warn); }
+.tone-warn, .state-uncovered, .state-partial { color: var(--warn); }
 .tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
 /* A site table's column repeats its normal state on every row, so there it is

@@ -54,7 +54,7 @@ async function cmdAction(argv: string[]): Promise<number> {
      */
     const ops: ManagerOps = {
       enable: async (name) => (await import("./toggle")).applyEnable(name),
-      disable: async (name) => (await import("./toggle")).applyDisable(name),
+      disable: async (name, check) => (await import("./toggle")).applyDisable(name, check),
       update: async (beforeManagerRestart, onStep, onProgress) =>
         (await import("./update")).cmdUpdate([], { beforeManagerRestart, onStep, onProgress }),
       // Short: this one answers a live request from the panel, so it refuses and

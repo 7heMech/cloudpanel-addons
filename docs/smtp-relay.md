@@ -63,6 +63,8 @@ one of its extra sending domains, or the profile's From.
   each other separate profiles.
 - While any site is in a profile, Discard included (as every Stager clone
   is), Postfix stops relaying unauthenticated SMTP from `localhost:25`. Point apps that used it at sendmail or PHP `mail()`.
+- Mail sent over SMTP from a routed site's domain to a mailbox on this server is
+  refused. An app that writes to a local mailbox has to use sendmail.
 - Apps with their own SMTP settings keep connecting to their provider directly.
 - The DNS addon can fill its Mailcow settings from a profile here, so a Mailcow
   relay mailbox is typed once, in SMTP Relay.

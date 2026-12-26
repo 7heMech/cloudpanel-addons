@@ -155,7 +155,10 @@ test("only switching off needs step-up", () => {
   expect(weakens("manager", "disable", ["--addon=system-tweaks"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon", "firewall"], undefined)).toBe("yes");
   expect(weakens("manager", "disable", ["--addon=dns"], undefined)).toBe("no");
+  expect(weakens("manager", "disable", ["--addon=dns", "--addon=git", "--addon=system-tweaks"], undefined)).toBe("yes");
+  expect(weakens("manager", "disable", ["--addon=dns", "--addon=git"], undefined)).toBe("no");
   expect(weakens("manager", "enable", ["--addon=system-tweaks"], undefined)).toBe("no");
+  expect(weakens("manager", "enable", ["--addon=dns", "--addon=system-tweaks"], undefined)).toBe("no");
   expect(weakens("manager", "access-save", [], "{}")).toBe("action");
 });
 
@@ -168,6 +171,12 @@ test("the gateway refuses switching off without a fresh step-up, and asks for th
   expect((await ask({ ...realIpOff, sessionId: "gone" })).argv).toBeNull();
   // Disabling an addon root could lock asks too.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=firewall"], sessionId: "live" })).reply.data).toEqual({ stepUp: true });
+  // Among several, one is enough, wherever it is.
+  for (const names of [["firewall", "dns"], ["dns", "firewall"]]) {
+    const several = await ask({ kind: "action", addon: "manager", verb: "disable", args: names.map((name) => `--addon=${name}`), sessionId: "live" });
+    expect(several.reply).toEqual({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } });
+    expect(several.argv).toBeNull();
+  }
 });
 
 test("automatic updates and Cloudflare-only sites ask only when switched off, on the one-shot path alone", async () => {
@@ -262,6 +271,7 @@ test("an administrator with no 2FA is refused, and told the root command", async
   expect(reply.data).toBeUndefined();
   expect(reply.error).toBe(`Switching this off needs 2FA, and ${USER} has none. Turn it on in Account → Security, or run as root: printf '%s' '{"enabled":false}' | clp-addons action system-tweaks set-real-ip`);
   expect(rootCommandFor("manager", "disable", ["--addon=system-tweaks"], undefined)).toBe("clp-addons disable system-tweaks");
+  expect(rootCommandFor("manager", "disable", ["--addon=dns", "--addon=system-tweaks"], undefined)).toBe("clp-addons disable dns system-tweaks");
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths)).toThrow("has none");
 });
 
@@ -394,6 +404,9 @@ test("a root lock still wins over a fresh step-up", async () => {
   // Disabling it, from a session that has not passed step-up, gets the lock's answer rather than a prompt.
   expect((await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=system-tweaks"], sessionId: "other" }, locks)).reply)
     .toEqual({ ok: false, error: "root has locked system-tweaks; run clp-addons unlock system-tweaks on the server" });
+  const among = await ask({ kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns", "--addon=system-tweaks"], sessionId: "live" }, locks);
+  expect(among.reply).toEqual({ ok: false, error: "root has locked system-tweaks; run clp-addons unlock system-tweaks on the server" });
+  expect(among.argv).toBeNull();
 });
 
 test("Panel access is left to its action, which alone knows whether a level lowers it", async () => {

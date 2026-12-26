@@ -49,7 +49,9 @@ import {
 } from "../lib/job-store";
 import { ADDONS, ADDON_NAMES, addonNews, addonNoticeKeys, addonEnabled, releaseLine } from "../addons/catalog";
 import { CLI_VERSION } from "../lib/version";
+import { OperationBusy } from "../lib/operation-lock";
 import { type OnProgress, Fatal, collectWarnings, log, requireRoot } from "../lib/log";
+import { enableNotice } from "../lib/addon-changes";
 import type { PanelHold } from "../lib/panel-holds";
 import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView, type StartedGuides } from "./setup";
 import { finishedGuides, guideItems, hasOpenStep, manualStepIds, setupGuide } from "./setup-guides";
@@ -77,7 +79,8 @@ type ManagerJobKind = "enable" | "disable" | "update";
  */
 export interface ManagerOps {
   enable(addon: string): Promise<void> | void;
-  disable(addon: string): Promise<void> | void;
+  /** `check` throws to refuse, under the operation lock. */
+  disable(addon: string, check: () => void): Promise<void> | void;
   update(
     beforeManagerRestart?: () => void,
     onStep?: (step: string) => void,
@@ -102,6 +105,17 @@ export interface ManagerJobView {
   event?: string;
   /** What an enable or disable could not do, or left for the administrator to do. */
   warnings?: string[];
+  /** Of an enable or a disable, in the order they run. */
+  addons?: AddonProgress[];
+}
+
+export interface AddonProgress {
+  name: string;
+  title: string;
+  state: "queued" | "running" | "done" | "failed";
+  error: string;
+  /** Of a failed one: whether it is enabled now, as an addon whose last step failed is. */
+  enabled?: boolean;
 }
 
 function newsRecord(options: CreateJobOptions): { since: string; seen: string[] } {
@@ -241,7 +255,7 @@ export function readNewsSeen(file = NEWS_SEEN_FILE, version = CLI_VERSION, since
     typeof key === "string" && addonNoticeKeys(key.split("@")[0]!, current, since).includes(key));
 }
 
-export function markNewsSeen(addons: string[] = ADDON_NAMES, file = NEWS_SEEN_FILE, version = CLI_VERSION, since = readNewsSince()): string[] {
+export function markNewsSeen(addons: string[], file = NEWS_SEEN_FILE, version = CLI_VERSION, since = readNewsSince()): string[] {
   const current = version.replace(/^v/, "");
   // Locked so two administrators reading different addons both keep their keys.
   return withFileLockSync(`${file}.lock`, 5, "another addon is being marked as read", () => {
@@ -315,17 +329,35 @@ function jobWarnings(dir: string): string[] {
   }
 }
 
+const MAX_ADDON_ERROR = 1000;
+const MAX_ADDONS_BYTES = 128 * 1024;
+
+const storedAddons = (addons: AddonProgress[]): string => JSON.stringify(addons.map(({ title: _title, ...item }) => item));
+
+/** Without a list, as in a record an earlier release queued, the job is for its one addon. */
+function readAddons(dir: string): AddonProgress[] {
+  const addon = jobGet(dir, "addon");
+  let stored: unknown;
+  try {
+    stored = JSON.parse(jobGet(dir, "addons", MAX_ADDONS_BYTES));
+  } catch {}
+  if (!Array.isArray(stored)) stored = addon ? [{ name: addon, state: jobGet(dir, "state"), error: jobGet(dir, "error") }] : [];
+  return (stored as AddonProgress[]).map((item) => ({ ...item, title: ADDONS[item.name]?.title ?? item.name }));
+}
+
 export function readManagerJob(id: string, jobsDir = MANAGER_JOBS_DIR): { job: ManagerJobView; log: string } | null {
   const dir = jobDir(jobsDir, id);
   if (!existsSync(dir)) return null;
+  const kind = jobGet(dir, "kind");
   return {
     job: {
       id,
-      kind: jobGet(dir, "kind"),
+      kind,
       addon: jobGet(dir, "addon"),
       ...jobCommonFields(dir),
       event: jobGet(dir, "event"),
       warnings: jobWarnings(dir),
+      ...(kind === "enable" || kind === "disable" ? { addons: readAddons(dir) } : {}),
     },
     log: readJobLog(dir),
   };
@@ -358,10 +390,13 @@ function rejectImpossible(kind: ManagerJobKind, addon: string, options: Pick<Cre
     const locked = disableLocked(addon, options.locks);
     if (locked) return locked;
   }
-  const isEnabled = enabled(addon);
-  if (kind === "enable" && isEnabled) return `${addon} is already enabled`;
-  if (kind === "disable" && !isEnabled) return `${addon} is already disabled`;
   return null;
+}
+
+/** Asked after a running job, which may be what switched it. */
+function alreadySwitched(kind: ManagerJobKind, addons: readonly string[]): string | null {
+  const there = addons.find((name) => enabled(name) === (kind === "enable"));
+  return there === undefined ? null : `${there} is already ${kind}d`;
 }
 
 /** Enabling only adds protection, so a lock refuses disabling alone. */
@@ -369,8 +404,21 @@ function disableLocked(addon: string, locks?: CreateJobOptions["locks"]): string
   return addonLocked(addon, locks?.file, locks?.rootUid) ? `root has locked ${addon}; run clp-addons unlock ${addon} on the server first` : null;
 }
 
-function describe(kind: ManagerJobKind, addon: string): string {
-  return kind === "update" ? "clp-addons update" : `clp-addons ${kind} ${addon}`;
+/** Every `--addon`, as `namedAddons` in lib/root-locks.ts reads them for the gateway. */
+function requestedAddons(argv: readonly string[]): string[] {
+  return argv.flatMap((arg, index) => {
+    if (arg.startsWith("--addon=")) return [arg.slice("--addon=".length)];
+    const next = argv[index + 1];
+    return arg === "--addon" && next !== undefined && !next.startsWith("--") ? [next] : [];
+  });
+}
+
+/** Catalog order, with an addon that installs Docker or Postfix after those that are quick. */
+function runOrder(kind: ManagerJobKind, addons: readonly string[], installed?: (unit: string) => boolean): string[] {
+  const inCatalog = ADDON_NAMES.filter((name) => addons.includes(name));
+  if (kind !== "enable") return inCatalog;
+  const installs = (name: string) => enableNotice(ADDONS[name]!, { lock: "unlocked", installed }).installs !== "";
+  return [...inCatalog.filter((name) => !installs(name)), ...inCatalog.filter(installs)];
 }
 
 export interface CreateJobOptions {
@@ -383,6 +431,8 @@ export interface CreateJobOptions {
   stateDir?: string;
   lockDir?: string;
   startUnit?: typeof startJobUnit;
+  /** Tests only: which services have a unit file. */
+  unitInstalled?: (unit: string) => boolean;
   emitReply?: boolean;
   onReply?: (res: any) => void;
   /** Tests only: a lock file of their own, owned by them. */
@@ -508,11 +558,12 @@ function buildMyAccessView(user: string, domain: string, options: CreateJobOptio
 /**
  * The unit's StandardOutput= points at the job's log: the runner's progress is
  * whatever `clp-addons` prints, and systemd puts it in a file the unprivileged
- * manager can be shown through this action.
+ * manager can be shown through this action. It is one job for all the addons
+ * named, and one that cannot be enabled or disabled refuses them all.
  */
 export async function createJob(
   kind: ManagerJobKind,
-  addon: string,
+  addons: string | readonly string[],
   options: CreateJobOptions = {},
 ): Promise<number> {
   const jobsDir = options.jobsDir ?? MANAGER_JOBS_DIR;
@@ -530,8 +581,15 @@ export async function createJob(
     return failReply(error, data, emit);
   };
 
-  const refusal = rejectImpossible(kind, addon, options);
-  if (refusal) return emitFail(refusal);
+  const requested = kind === "update" ? [] : [addons].flat();
+  const twice = requested.find((name, index) => requested.indexOf(name) !== index);
+  if (twice !== undefined) return emitFail(`'${twice}' is named twice`);
+  for (const name of requested) {
+    const refusal = rejectImpossible(kind, name, options);
+    if (refusal) return emitFail(refusal);
+  }
+  const names = runOrder(kind, requested, options.unitInstalled);
+  const operation = [kind, ...names].join(" ");
 
   const running = activeManagerJob(jobsDir);
   if (running) {
@@ -547,18 +605,24 @@ export async function createJob(
         return emitOk({ ok: true, data: { jobId: lockedRunning, existing: true, job: existing?.job } });
       }
 
+      const there = alreadySwitched(kind, names);
+      if (there) return emitFail(there);
+
       mkdirSync(stateDir, { recursive: true, mode: 0o700 });
       const { id, dir } = recordQueuedJob(
         jobsDir,
-        { kind, addon: kind === "update" ? "" : addon },
-        kind === "update" ? "queued" : `queued: ${kind} ${addon}`,
+        {
+          ...(names.length ? { addons: storedAddons(names.map((name) => ({ name, title: "", state: "queued", error: "" }))) } : {}),
+          kind, addon: names.length === 1 ? names[0]! : "",
+        },
+        kind === "update" ? "queued" : `queued: ${operation}`,
       );
       const logPath = join(dir, "log");
 
       const started = startUnit({
         addon: "manager",
         id,
-        description: describe(kind, addon),
+        description: `clp-addons ${operation}`,
         actionBinary: CLI_BIN,
         properties: [`StandardOutput=append:${logPath}`, `StandardError=append:${logPath}`],
       });
@@ -566,11 +630,62 @@ export async function createJob(
         rmSync(dir, { recursive: true, force: true });
         return emitFail(started.stderr.trim() || started.stdout.trim() || "could not start the job");
       }
-      return emitOk({ ok: true, data: { jobId: id, existing: false } });
+      return emitOk({ ok: true, data: { jobId: id, existing: false, job: readManagerJob(id, jobsDir)?.job } });
     });
   } catch (error) {
     return emitFail(errorMessage(error));
   }
+}
+
+/**
+ * One addon after another, each as `clp-addons enable` or `disable` does it and
+ * under its own operation lock. One that fails does not stop the ones after it,
+ * unless another operation kept that lock: they would each wait as long for it.
+ */
+async function switchAddons(
+  dir: string, kind: "enable" | "disable", ops: ManagerOps, keepWarnings: (warnings: string[]) => void, locks?: CreateJobOptions["locks"],
+): Promise<{ state: "done" | "partial" | "failed"; error: string; step: string }> {
+  const addons = readAddons(dir);
+  const several = addons.length > 1;
+  const save = () => jobSet(dir, "addons", storedAddons(addons));
+  const warnings: string[] = [];
+  for (const item of addons) {
+    item.state = "running";
+    item.error = "";
+    save();
+    jobSet(dir, "step", `${kind === "enable" ? "enabling" : "disabling"} ${item.name}`);
+    let busy = false;
+    try {
+      // Again here: root may have locked it since the job was asked for.
+      const check = () => {
+        const locked = kind === "disable" ? disableLocked(item.name, locks) : null;
+        if (locked) throw new Fatal(locked);
+      };
+      check();
+      await collectWarnings(() => kind === "enable" ? ops.enable(item.name) : ops.disable(item.name, check), (found) => {
+        warnings.push(...found.map((warning) => several ? `${item.title}: ${warning}` : warning));
+        keepWarnings(warnings);
+      });
+      item.state = "done";
+    } catch (error) {
+      item.state = "failed";
+      item.error = errorMessage(error).slice(0, MAX_ADDON_ERROR);
+      item.enabled = enabled(item.name);
+      busy = error instanceof OperationBusy;
+      if (several) log.err(`${item.name}: ${errorMessage(error)}`);
+    }
+    save();
+    if (busy) break;
+  }
+  const failed = addons.filter((item) => item.state === "failed");
+  const done = addons.filter((item) => item.state === "done").length;
+  // One whose last step failed is on all the same.
+  const there = done + failed.filter((item) => item.enabled === (kind === "enable")).length;
+  return {
+    state: !failed.length ? "done" : done ? "partial" : "failed",
+    error: failed.map((item) => several ? `${item.title}: ${item.error}` : item.error).join(" "),
+    step: several ? `${kind}d ${there} of ${addons.length} addons` : failed.length ? jobGet(dir, "step") : `${kind}d ${addons[0]!.name}`,
+  };
 }
 
 /**
@@ -589,7 +704,6 @@ export async function runManagerJob(
   const dir = jobDir(jobsDir, id);
   if (!existsSync(dir)) return failReply(`no such job '${id}'`);
   const kind = jobGet(dir, "kind");
-  const addon = jobGet(dir, "addon");
 
   // Before the job reads as ended, so no answer after it comes from the old checks.
   const keepWarnings = (warnings: string[]) => saveWarnings(dir, warnings);
@@ -597,15 +711,14 @@ export async function runManagerJob(
 
   markJobRunning(dir);
   try {
-    if (kind === "enable") {
-      jobSet(dir, "step", `enabling ${addon}`);
-      await collectWarnings(() => ops.enable(addon), keepWarnings);
-    } else if (kind === "disable") {
-      // Again here: root may have locked it while the job waited to start.
-      const locked = disableLocked(addon, locks);
-      if (locked) throw new Fatal(locked);
-      jobSet(dir, "step", `disabling ${addon}`);
-      await collectWarnings(() => ops.disable(addon), keepWarnings);
+    if (kind === "enable" || kind === "disable") {
+      const { state, error, step } = await switchAddons(dir, kind, ops, keepWarnings, locks);
+      dropChecks();
+      jobSet(dir, "error", error);
+      jobSet(dir, "step", step);
+      jobSet(dir, "finishedAt", jobTimestamp());
+      jobSet(dir, "state", state);
+      return state === "done" ? 0 : 1;
     } else if (kind === "update") {
       jobSet(dir, "step", "installing the latest release");
       await ops.update(() => {
@@ -629,9 +742,8 @@ export async function runManagerJob(
     jobSet(dir, "state", "failed");
     return 1;
   }
-  dropChecks();
   jobSet(dir, "event", "");
-  jobSet(dir, "step", kind === "update" ? "updated" : `${kind}d ${addon}`);
+  jobSet(dir, "step", "updated");
   markJobDone(dir);
   return 0;
 }
@@ -650,7 +762,6 @@ export async function runManagerAction(
   requireRoot("manager");
   const [verb, ...rest] = argv;
   const flags = parseManagerFlags(rest);
-  const addon = flags.addon ?? "";
   const id = flags.job ?? flags.id ?? "";
   // Joined onto the jobs directory, so checked here too, not only by the web side.
   if (id && !JOB_ID_RE.test(id)) return failReply("not a valid job id", undefined, options.emitReply !== false);
@@ -659,8 +770,8 @@ export async function runManagerAction(
     switch (verb) {
       case "enable":
       case "disable":
-        if (!addon) return failReply(`'${verb}' needs --addon`, undefined, options.emitReply !== false);
-        return await createJob(verb, addon, options);
+        if (!requestedAddons(rest).length) return failReply(`'${verb}' needs --addon`, undefined, options.emitReply !== false);
+        return await createJob(verb, requestedAddons(rest), options);
       case "update":
         return await createJob("update", "", options);
       // Not a job: rendering the templates restarts nothing, so the request
@@ -687,8 +798,9 @@ export async function runManagerAction(
       case "news-seen":
         return reply({ ok: true, data: newsRecord(options) }, options.emitReply !== false);
       case "mark-news-seen":
-        if (addon && !ADDONS[addon]) return failReply(`unknown addon '${addon}'`, undefined, options.emitReply !== false);
-        return reply({ ok: true, data: markNewsSeen(addon ? [addon] : undefined, options.newsFile, options.version, readNewsSince(options.sinceFile)) }, options.emitReply !== false);
+        if (!requestedAddons(rest).length) return failReply("'mark-news-seen' needs --addon", undefined, options.emitReply !== false);
+        for (const name of requestedAddons(rest)) if (!ADDON_NAMES.includes(name)) return failReply(`unknown addon '${name}'`, undefined, options.emitReply !== false);
+        return reply({ ok: true, data: markNewsSeen(requestedAddons(rest), options.newsFile, options.version, readNewsSince(options.sinceFile)) }, options.emitReply !== false);
       case "setup":
       case "setup-pref": {
         const user = flags.user ?? "";

@@ -30,6 +30,7 @@ export class El {
   get value() { return this.attrs.get("value") ?? ""; }
   get checked() { return this.attrs.has("checked"); }
   set checked(on: boolean) { if (on) this.attrs.set("checked", ""); else this.attrs.delete("checked"); }
+  get form() { return this.closest("form"); }
   get firstChild(): El | null { return this.children[0] ?? null; }
   get firstElementChild(): El | null { return this.children.find((child) => child.tag !== "#text") ?? null; }
   get nextSibling(): El | null { return this.parentNode?.children[this.parentNode.children.indexOf(this) + 1] ?? null; }
@@ -40,6 +41,7 @@ export class El {
     this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, this.children.pop()!);
     return child;
   }
+  prepend(child: El) { this.insertBefore(child, this.firstChild); }
   replaceChildren(...next: El[]) { for (const child of [...this.children]) child.remove(); for (const child of next) this.appendChild(child); }
   /** Of a dialog. */
   open = false;
@@ -51,7 +53,10 @@ export class El {
   }
   get dataset() {
     const kebab = (key: string) => `data-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
-    return new Proxy({}, { get: (_target, key: string) => this.attrs.get(kebab(key)) }) as Record<string, string | undefined>;
+    return new Proxy({}, {
+      get: (_target, key: string) => this.attrs.get(kebab(key)),
+      set: (_target, key: string, value) => { this.attrs.set(kebab(key), String(value)); return true; },
+    }) as Record<string, string | undefined>;
   }
   get classList() {
     const names = () => new Set((this.attrs.get("class") ?? "").split(" ").filter(Boolean));
@@ -110,6 +115,10 @@ export class El {
   }
   is(simple: string): boolean {
     if (simple === ":focus-visible") return this.page.active === this && !this.page.byMouse;
+    for (const [, inner] of simple.matchAll(/:not\(([^)]*)\)/g)) if (this.is(inner!)) return false;
+    simple = simple.replace(/:not\([^)]*\)/g, "");
+    if (simple.includes(":checked") && !this.checked) return false;
+    if (simple.includes(":disabled") && !this.disabled) return false;
     const tag = simple.match(/^[a-z][a-z0-9]*/)?.[0];
     if (tag && tag !== this.tag) return false;
     const id = /#([\w-]+)/.exec(simple.replace(/\[[^\]]*\]/g, ""))?.[1];
@@ -129,6 +138,7 @@ export class El {
   getBoundingClientRect() { return { top: 100, bottom: 200, left: 0 }; }
   focus() { if (!this.disabled && !this.closest("[hidden]")) this.page.active = this; }
   attachShadow() {}
+  click() {}
   scrollIntoView() { this.page.scrolled.push(this); }
   addEventListener(type: string, listener: (event: unknown) => unknown) { (this.listeners[type] ??= []).push(listener); }
 }

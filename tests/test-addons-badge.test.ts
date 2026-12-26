@@ -6,6 +6,7 @@ import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with
 import { renderLayout } from "../lib/app-ui";
 import type { ManagerJobView } from "../manager/action";
 import type { SetupItem, SetupView, ViewerBadge } from "../manager/setup";
+import ADDON_GROUPS_JS from "../manager/addon-groups.client.js" with { type: "text" };
 import MANAGER_INDEX_JS from "../manager/views.client.js" with { type: "text" };
 import SETUP_PAGE_JS from "../manager/setup-page.client.js" with { type: "text" };
 import { setupPanelHtml } from "../manager/setup-view";
@@ -22,6 +23,8 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   const { page, document } = newPage();
   const storage: Record<string, string> = options.kept ? { [KEY]: JSON.stringify(options.kept) } : {};
   const requests: string[] = [];
+  const sent: { url: string; body?: string; headers: Record<string, string> }[] = [];
+  let accepts = true;
   let answer: unknown = options.answer ?? { ok: false };
   let readyState = "loading";
   let repainted = "";
@@ -37,7 +40,13 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
     csrf: () => "tok", notify() {}, clearNotice() {}, flashTarget() {},
     repaintView: (holder: El, markup: string) => { holder.innerHTML = markup; },
     repaintPage: async () => { document.getElementById("clp-content")!.innerHTML = repainted; return true; },
-    fetch: async (url: string) => { requests.push(url); return { ok: true, json: async () => answer }; },
+    MutationObserver: class { observe() {} disconnect() {} }, announce() {},
+    IntersectionObserver: class { observe() {} disconnect() {} },
+    fetch: async (url: string, init: { body?: string; headers?: Record<string, string> } = {}) => {
+      requests.push(url);
+      sent.push({ url, body: init.body, headers: init.headers ?? {} });
+      return { ok: accepts, json: async () => answer };
+    },
   };
   // One scope, as one page has, with the header's inline script as the server wrote it.
   const loaderCall = html.includes("clpGuide.start();</script>") ? "clpGuide.start();" : "";
@@ -53,13 +62,13 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
   const during: ReturnType<typeof state>[] = [];
   const api = new Function(...Object.keys(globals), "during", `${SETUP_GUIDE_LOADER}${badgeCall}${loaderCall}\nduring();\n${options.script ?? ""}
-    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "readAllNews, managerJobFinished", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
+    return { clpGuide, ${[options.script?.includes(MANAGER_INDEX_JS) && "managerJobFinished", options.script?.includes(ADDON_GROUPS_JS) && "toggleNotes, readAll", options.script?.includes(SETUP_PAGE_JS) && "setupRefresh"].filter(Boolean).join()} };`)(
     ...Object.values(globals), () => during.push(state())) as Record<string, (...args: unknown[]) => Promise<unknown>>;
   readyState = "complete";
   const first = during[0]!;
   await settle();
   return {
-    page, api, requests, state, storage, first,
+    page, api, requests, sent, refuse: () => { accepts = false; }, state, storage, first,
     answer: (value: unknown) => { answer = value; },
     async repaint(next: Response) { repainted = /<div id="clp-content">([\s\S]*)<\/div><\/main>/.exec(await next.text())![1]!; },
   };
@@ -173,33 +182,61 @@ describe("Setup in the menu", () => {
 
 describe("the badge without a reload", () => {
   const unread = { since: "2.1.3" };
-  const openAddons = () => open(index(unread), { kept: badge({ news: true }), answer: reply(badge({ news: true })), script: MANAGER_INDEX_JS });
+  const openAddons = () => open(index(unread), { kept: badge({ news: true }), answer: reply(badge({ news: true })), script: MANAGER_INDEX_JS + ADDON_GROUPS_JS });
   const press = async (tab: Awaited<ReturnType<typeof open>>, addon: string) => {
-    const target = tab.page.body.querySelector(`[data-manager-job-card="${addon}"] .addon-actions a`)!;
+    const target = tab.page.body.querySelector(`[data-manager-job-card="${addon}"] .addon-name a`)!;
     for (const listener of tab.page.body.listeners.click!) listener({ target });
     await settle();
   };
 
-  test("goes with the last unread notes of an enabled addon", async () => {
+  const marked = (tab: Awaited<ReturnType<typeof open>>) => tab.sent.filter(({ url }) => url.endsWith("/news-seen")).map(({ body }) => JSON.parse(body!).addons);
+
+  test("goes with the last unread notes opened, and closing them takes their badge away, but never by opening the page or the addon", async () => {
     const tab = await openAddons();
     expect(tab.state().link).toBe("dot");
-    await press(tab, "dns");
-    expect(tab.page.body.querySelector("#addon-dns")!.attributes.map(({ name }) => name)).not.toContain("data-news");
-    expect(tab.state().link).toBe("dot");
+    expect(marked(tab)).toEqual([]);
+    const notes = (name: string) => tab.page.body.querySelector(`#notes-of-${name}`)!;
+    // Its notes were not seen, so opening the addon leaves them unread.
     await press(tab, "git");
-    expect(tab.state().link).toBeNull();
+    expect(marked(tab)).toEqual([]);
+    for (const [name, link] of [["dns", "dot"], ["git", null]] as const) {
+      const button = tab.page.body.querySelector(`#addon-${name}`)!.querySelector("[data-notes]")!;
+      tab.api.toggleNotes!(button);
+      await settle();
+      expect([notes(name).hidden, button.getAttribute("aria-expanded")]).toEqual([false, "true"]);
+      expect(tab.state().link).toBe(link);
+      tab.api.toggleNotes!(button);
+      expect(notes(name).hidden).toBe(true);
+      expect(tab.page.body.querySelector(`#addon-${name}`)!.querySelector("[data-notes]")).toBeNull();
+    }
+    expect(marked(tab)).toEqual([["dns"], ["git"]]);
+    expect(tab.sent.at(-1)!.headers["X-CLP-Addons-CSRF"]).toBe("tok");
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
   });
 
-  test("goes with Mark all read, which leaves other reasons", async () => {
-    for (const steps of [0, 2]) {
-      const tab = await open(index(unread), { kept: badge({ news: true, steps }), answer: reply(badge({ news: true, steps })), script: MANAGER_INDEX_JS });
-      const all = tab.page.body.querySelector("[data-news-all]")!;
-      await tab.api.readAllNews!(all);
-      await settle();
-      expect(tab.page.body.querySelector("[data-news-all]")).toBeNull();
-      expect([tab.state().link, tab.state().setup]).toEqual(steps ? ["dot", "Setup: 2 steps left"] : [null, "Setup"]);
-    }
+  test("goes at once with Mark all read, which each group has while it has something unread", async () => {
+    const tab = await openAddons();
+    const all = () => tab.page.body.querySelector("[data-read-all]");
+    expect(tab.page.body.querySelectorAll("[data-read-all]")).toHaveLength(1);
+    tab.api.readAll!(all()!.closest(".addon-group"));
+    await settle();
+    expect(marked(tab)).toEqual([["dns", "git"]]);
+    expect(tab.page.body.querySelector("[data-notes]")).toBeNull();
+    expect([all(), tab.state().link]).toEqual([null, null]);
+    const groups = async (enabled: string[], available: string[]) =>
+      (await indexPage(enabled, null, { available, version: "2.5.0", since: "2.1.3" }).text()).split('<form class="card addon-group" data-group="').slice(1).map((group) => [group.split('"')[0], group.includes(" data-read-all ")]);
+    // An addon that is off has only New.
+    expect(await groups(["git"], ["redirects", "stager"])).toEqual([["disable", true], ["enable", true]]);
+    expect(await groups(["git"], ["stager"])).toEqual([["disable", true], ["enable", false]]);
+  });
+
+  test("stays when the server did not take it", async () => {
+    const tab = await openAddons();
+    tab.refuse();
+    tab.api.toggleNotes!(tab.page.body.querySelector("#addon-git")!.querySelector("[data-notes]")!);
+    await settle();
+    expect(tab.page.body.querySelector("#addon-git")!.hasAttribute("data-news")).toBe(true);
+    expect(tab.state().link).toBe("dot");
   });
 
   test("is drawn again when an addon was switched and the list painted anew", async () => {
@@ -225,7 +262,7 @@ describe("the badge without a reload", () => {
     expect(tab.requests).toEqual(["/addons/api/setup/guide?addons=1", "/addons/api/setup/guide"]);
   });
 
-  test("stays for unread notes when a job ends on a page without the addons' rows", async () => {
+  test("stays for unread notes when a job ends on a page without the addons' list", async () => {
     const news = badge({ news: true });
     const tab = await open(updatePage(null, "2.5.0", { user: "ops" }), { kept: news, answer: reply(news), script: MANAGER_INDEX_JS });
     await tab.repaint(updatePage(null, "2.5.0", { user: "ops" }));
