@@ -85,7 +85,7 @@ export interface ManagerOps {
     beforeManagerRestart?: () => void,
     onStep?: (step: string) => void,
     onProgress?: OnProgress,
-  ): Promise<void>;
+  ): Promise<string | void>;
   /** Render every installed addon's block into the panel's templates again. */
   reconcile(): void;
   /** What the addons are leaving alone in CloudPanel's files, for the Addons page. */
@@ -103,7 +103,7 @@ export interface ManagerJobView {
   startedAt: string;
   finishedAt: string;
   event?: string;
-  /** What an enable or disable could not do, or left for the administrator to do. */
+  /** What it could not do, or left for the administrator to do. */
   warnings?: string[];
   /** Of an enable or a disable, in the order they run. */
   addons?: AddonProgress[];
@@ -615,7 +615,7 @@ export async function createJob(
           ...(names.length ? { addons: storedAddons(names.map((name) => ({ name, title: "", state: "queued", error: "" }))) } : {}),
           kind, addon: names.length === 1 ? names[0]! : "",
         },
-        kind === "update" ? "Queued" : `queued: ${operation}`,
+        kind === "update" ? "queued" : `queued: ${operation}`,
       );
       const logPath = join(dir, "log");
 
@@ -709,6 +709,7 @@ export async function runManagerJob(
   const keepWarnings = (warnings: string[]) => saveWarnings(dir, warnings);
   const dropChecks = () => { if (kind === "enable" || kind === "disable") clearSetupChecksCache(checksCacheFile); };
 
+  let ended = "";
   markJobRunning(dir);
   try {
     if (kind === "enable" || kind === "disable") {
@@ -720,9 +721,8 @@ export async function runManagerJob(
       jobSet(dir, "state", state);
       return state === "done" ? 0 : 1;
     } else if (kind === "update") {
-      jobSet(dir, "step", "Starting update");
-      await collectWarnings(() => ops.update(() => {
-        jobSet(dir, "step", "Restarting");
+      ended = await collectWarnings(() => ops.update(() => {
+        jobSet(dir, "step", "Restarting the Addons services");
         jobSet(dir, "event", "restarting");
       }, (step) => {
         log.step(step);
@@ -730,20 +730,22 @@ export async function runManagerJob(
       }, (progress, done) => {
         if (done) log.step(progress);
         jobSet(dir, "step", progress);
-      }), keepWarnings);
+      }), keepWarnings) ?? "";
     } else {
       throw new Fatal(`job '${id}' has no kind this binary knows how to run`);
     }
   } catch (error) {
     dropChecks();
+    log.err(errorMessage(error));
     jobSet(dir, "event", "");
-    jobSet(dir, "error", errorMessage(error));
+    // A field is one line.
+    jobSet(dir, "error", errorMessage(error).replace(/\s*\n\s*/g, " "));
     jobSet(dir, "finishedAt", jobTimestamp());
     jobSet(dir, "state", "failed");
     return 1;
   }
   jobSet(dir, "event", "");
-  jobSet(dir, "step", "Updated");
+  jobSet(dir, "step", ended || "Updated");
   markJobDone(dir);
   return 0;
 }

@@ -761,7 +761,7 @@ function reconcileWatchPaths(): string[] {
  * nothing, and one that only added the new-site watcher should start that
  * watcher and leave the armed reconcile timer and the auth socket alone.
  */
-export interface UnitChanges {
+interface UnitChanges {
   /** The manager unit's own text differs, so its next start will differ. */
   manager: boolean;
   /** Any shared reconcile/anchor definition was written differently. */
@@ -923,49 +923,50 @@ export function platformProvisioned(commands: ProvisionCommandRunner = { run, tr
 
 interface StartUnitsOptions {
   beforeManagerRestart?: () => void;
-  unitChanges?: UnitChanges;
+  /** From `installUnits`: beside the two services, only units it changed restart. Without it all do. */
+  changes?: UnitChanges;
 }
 
 export function startUnits(options: StartUnitsOptions = {}): void {
   const watchers = [NEW_SITES_PATH, CERTIFICATES_PATH, FIREWALL_PATH].filter((path) => existsSync(`${SYSTEMD_DIR}/${path}`));
-  const allUnits = [AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers];
-  const changes = options.unitChanges;
-
-  if (!changes) {
-    // In one call, as each one reloads systemd.
-    run("systemctl", ["enable", ...allUnits]);
-    // Before the manager: without it every authenticated request fails closed.
-    run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
-    run("systemctl", ["restart", AUTH_SERVICE_UNIT]);
-    options.beforeManagerRestart?.();
-    run("systemctl", ["restart", MANAGER_UNIT]);
-    for (const unit of [RECONCILE_TIMER, RECONCILE_PATH, ...watchers]) run("systemctl", ["restart", unit]);
-    ensureTimerArmed(RECONCILE_TIMER);
-    return;
-  }
-
-  // Skip systemctl enable (which triggers a full daemon-reload) when unit files did not change and all are enabled.
-  if (changes.systemd || !tryRun("systemctl", ["is-enabled", ...allUnits]).ok) {
-    run("systemctl", ["enable", ...allUnits]);
-  }
-  if (changes.auth || unitActive(AUTH_SOCKET_UNIT) !== "active") {
-    run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
-  }
-  run("systemctl", ["restart", AUTH_SERVICE_UNIT]);
+  const units = [AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers];
+  // Enabling reloads all of systemd even when nothing changes, so only then.
+  const states = tryRun("systemctl", ["is-enabled", ...units]).out.split("\n");
+  if (states.length !== units.length || states.some((state) => state.trim() !== "enabled")) run("systemctl", ["enable", ...units]);
   options.beforeManagerRestart?.();
-  run("systemctl", ["restart", MANAGER_UNIT]);
-
-  const passive = [RECONCILE_TIMER, RECONCILE_PATH, ...watchers];
-  const activeLines = tryRun("systemctl", ["is-active", ...passive]).out.trim().split(/\r?\n/);
-  const changedPassive = new Set<string>([
-    ...(changes.reconcile ? [RECONCILE_TIMER, RECONCILE_PATH] : []),
-    ...(changes.newSites === "added" ? [NEW_SITES_PATH] : []),
-    ...(changes.certificates === "added" ? [CERTIFICATES_PATH] : []),
-    ...(changes.firewall === "added" ? [FIREWALL_PATH] : []),
-  ]);
-  const toRestart = passive.filter((unit, index) => changedPassive.has(unit) || activeLines[index]?.trim() !== "active");
-  if (toRestart.length > 0) run("systemctl", ["restart", ...toRestart]);
+  // In one call, which systemd orders by the units' own After=: the socket
+  // comes before the manager, whose requests all fail closed without it.
+  const { changes } = options;
+  if (!changes) run("systemctl", ["restart", ...units]);
+  else {
+    run("systemctl", ["restart", ...changes.auth ? [AUTH_SOCKET_UNIT] : [], AUTH_SERVICE_UNIT, MANAGER_UNIT,
+      ...changes.reconcile ? [RECONCILE_TIMER, RECONCILE_PATH] : [], ...addedWatchers(changes)]);
+    // Leaves what runs alone.
+    run("systemctl", ["start", ...units]);
+  }
   ensureTimerArmed(RECONCILE_TIMER);
+}
+
+/**
+ * The manager's unit state once it answers on its socket: systemd calls it
+ * active before its first line has run, so one that dies on it would pass.
+ */
+export async function managerState(waitMs = 10_000): Promise<string> {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const state = unitActive(MANAGER_UNIT);
+    if (state !== "active") return state;
+    try {
+      await fetch("http://localhost/health", { unix: SOCKET_PATH, redirect: "manual", signal: AbortSignal.timeout(2_000) });
+      return state;
+    } catch {
+      if (Date.now() >= until) {
+        log.warn(`The Addons page does not answer yet; check systemctl status ${MANAGER_UNIT} if it stays away`);
+        return state;
+      }
+      await Bun.sleep(20);
+    }
+  }
 }
 
 export function stopUnits(): void {

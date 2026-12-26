@@ -893,3 +893,77 @@ test("repair removes the per-addon new-site units 1.5.x left and reloads systemd
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function probe(script: string, env: Record<string, string>): string {
+  return execFileSync(process.execPath, ["-e", script], { cwd: REPO, encoding: "utf8", env: { ...process.env, ...env } });
+}
+
+test("services restart in one call, and are enabled only when one is not", () => {
+  const root = mkdtempSync(join(tmpdir(), "start-units-test-"));
+  const calls = join(root, "calls");
+  try {
+    writeFileSync(join(root, "systemctl"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$CALLS"
+[ "$1" = show ] && echo soon
+[ "$1" = is-enabled ] && { shift; for unit; do echo "$STATE"; done; }
+exit 0
+`, { mode: 0o755 });
+    const run = (state: string) => {
+      rmSync(calls, { force: true });
+      probe(`import { startUnits } from "./cli/provision.ts"; startUnits();`, { PATH: `${root}:${process.env.PATH}`, CALLS: calls, STATE: state });
+      return readFileSync(calls, "utf8").trim().split("\n").map((line) => line.split(" ")[0]);
+    };
+    expect(run("enabled")).toEqual(["is-enabled", "restart", "is-enabled", "show"]);
+    expect(run("disabled").slice(0, 3)).toEqual(["is-enabled", "enable", "restart"]);
+
+    // An update passes what it changed on disk, and everything else keeps running.
+    const restarted = (changes: Record<string, unknown>) => {
+      rmSync(calls, { force: true });
+      probe(`import { startUnits } from "./cli/provision.ts"; startUnits({ changes: ${JSON.stringify(changes)} });`, { PATH: `${root}:${process.env.PATH}`, CALLS: calls, STATE: "enabled" });
+      return readFileSync(calls, "utf8").split("\n").filter((line) => /^(re)?start /.test(line));
+    };
+    const none = { manager: false, reconcile: false, newSites: null, certificates: null, firewall: null, auth: false, cron: false, systemd: false };
+    expect(restarted(none)[0]).toBe("restart clp-addons-auth.service clp-addons.service");
+    expect(restarted(none)[1]).toStartWith("start clp-addons-auth.socket clp-addons-auth.service clp-addons.service clp-addons-reconcile.timer");
+    expect(restarted({ ...none, auth: true, reconcile: true, firewall: "added" })[0])
+      .toBe("restart clp-addons-auth.socket clp-addons-auth.service clp-addons.service clp-addons-reconcile.timer clp-addons-anchor.path clp-addons-firewall.path");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the manager counts as started only once it answers, and at once as failed when its unit is", () => {
+  const root = mkdtempSync(join(tmpdir(), "manager-state-test-"));
+  try {
+    writeFileSync(join(root, "systemctl"), `#!/bin/sh\necho "$STATE"\n`, { mode: 0o755 });
+    const script = `
+      import { mock } from "bun:test";
+      const paths = await import("./lib/paths.ts");
+      mock.module("./lib/paths.ts", () => ({ ...paths, SOCKET_PATH: process.env.SOCKET }));
+      const { managerState } = await import("./cli/provision.ts");
+      let answered = false;
+      setTimeout(() => Bun.serve({ unix: process.env.SOCKET, fetch() { answered = true; return new Response("", { status: 302, headers: { Location: "/login" } }); } }), 150);
+      const state = await managerState();
+      console.log(JSON.stringify({ state, answered }));
+      process.exit(0);`;
+    const state = (value: string) => JSON.parse(probe(script, { PATH: `${root}:${process.env.PATH}`, SOCKET: join(root, "m.sock"), STATE: value }));
+    expect(state("active")).toEqual({ state: "active", answered: true });
+    expect(state("failed")).toEqual({ state: "failed", answered: false });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("an update counts the template blocks in one line and still names the one that failed", () => {
+  const lines = probe(`
+    import { mock } from "bun:test";
+    const inject = await import("./cli/inject.ts");
+    const ok = (slug) => ({ addon: "manager", slug, state: "ok" });
+    mock.module("./cli/inject.ts", () => ({ ...inject, purgeTwigCache() {}, reconcile: (list) => ({
+      statuses: list.map(({ target }, index) => index ? ok(target.slug) : { ...ok(target.slug), state: "template-absent" }), changed: true, rebaselined: [] }) }));
+    console.warn = console.log;
+    (await import("./cli/reconcile.ts")).reconcileAnchors("count");`, {}).trim().split("\n");
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toContain("template not found");
+  expect(lines[1]).toMatch(/\d+ additions to CloudPanel's pages are in place/);
+});

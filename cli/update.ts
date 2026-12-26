@@ -1,78 +1,69 @@
 import { errorMessage } from "../lib/errors";
-import { rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { enabledAddons, phpGuardOptedOut } from "../addons/catalog";
 import { migrateOldAddonNames, revertAddonRenames } from "./addons";
 import {
   artifactNames, currentArtifactsMatch, installArtifacts, keepPreviousArtifacts, replaceArtifacts,
   rollbackUpdate,
 } from "./artifacts";
-import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks, versionReaderFrom } from "./reconcile";
+import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard } from "../lib/php-guard";
-import { type AddonSpec } from "../lib/addon-definition";
 import { keepNewsSince, recordNewsSince } from "../manager/action";
 import { operationLockEnv, withOperationLock } from "../lib/operation-lock";
 import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, packedName, RECONCILE_SERVICE } from "../lib/paths";
 import {
-  ensureAuthHelperReady, ensureDirs, ensureServiceUser, installUnits, reconcilePanelIdentity, removeLegacyUnits,
-  startUnits, writeConfig,
+  ensureAuthHelperReady, ensureDirs, ensureServiceUser, installUnits, managerState, reconcilePanelIdentity,
+  removeLegacyUnits, startUnits, writeConfig,
 } from "./provision";
 import { unitActive } from "../lib/systemd";
 import { CLI_VERSION } from "../lib/version";
-import {
-  type FetchedArtifact, fetchVerified, preloadVerification, resolveRelease, unpackArtifacts, verifyAttestation,
-} from "./release";
-import type { OnProgress } from "../lib/log";
-import { fatal, log, requireRoot } from "../lib/log";
+import { type FetchedArtifact, fetchRelease, resolveRelease } from "./release";
+import { collectWarnings, fatal, log, noteWarning, type OnProgress, requireRoot } from "../lib/log";
 import { parseFlags } from "./flags";
-import { run, tryRun } from "../lib/command";
+import { CommandError, run, tryRun } from "../lib/command";
 import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
 import { prepareStepUp } from "../manager/step-up";
 import {
-  CLOUDPANEL_RANGE_ASSET, describeRange, panelVersion, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
+  CLOUDPANEL_RANGE_ASSET, describeRange, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
 } from "../lib/cloudpanel-version";
 
-const UPDATE_STARTED_ENV = "CLP_ADDONS_UPDATE_STARTED_MS";
-
-async function finalizeUpdate(
-  updatedFrom: string,
-  beforeManagerRestart?: () => void,
-  verbose = false,
-): Promise<AddonSpec[]> {
+async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManagerRestart?: () => void): Promise<void> {
   // A failure from here on makes the binary that started this update restore
   // itself, and an earlier binary knows the renamed addons only by their old
   // names, so they go back first.
-  const renames = migrateOldAddonNames(!verbose);
+  const renames = migrateOldAddonNames();
   try {
     const specs = enabledAddons();
-    ensureServiceUser(!verbose);
-    removeLegacyUnits(!verbose);
+    ensureServiceUser();
     ensureDirs(specs);
     ensureAuthHelperReady();
     for (const spec of specs) writeConfig(spec, true);
     reconcilePanelIdentity(!verbose);
+    removeLegacyUnits(true);
     rmSync(LEGACY_GH, { force: true });
-    const unitChanges = installUnits(specs);
-    const version = panelVersion();
-    reconcileAnchors(false, undefined, true, false, versionReaderFrom(version), !verbose);
-    if (!reconcilePanelBlocks(false)) log.warn("A change to CloudPanel's Nginx settings needs manual repair");
-    if (!reconcileNginx(false, true, false, versionReaderFrom(version))) log.warn("Nginx proxy needs manual repair");
+    const changes = installUnits(specs);
+    ensureDirs(specs);
+    reconcileAnchors(verbose ? false : "count");
+    if (!reconcilePanelBlocks(false)) log.warn("CloudPanel's Nginx settings could not all be updated; fix the problem above, then run clp-addons repair");
+    if (!reconcileNginx(false)) log.warn("The Nginx rule for the Addons page could not be updated; fix the problem above, then run clp-addons repair");
     reconcilePhpGuard(true, false, { optedOut: phpGuardOptedOut() });
     const grants = prepareStepUp(log.warn, updatedFrom);
     if (grants) renames.push({ from: "terminal", to: "terminal", config: null, stateMoved: false, undo: grants });
-    log.step("Restarting");
-    startUnits({ beforeManagerRestart, unitChanges });
+    log.step("Restarting the Addons services");
+    startUnits({ beforeManagerRestart, changes });
     // Last, just before the parent makes the same check: with the manager down
     // it rolls back, and a repair of this version left waiting for the lock
-    // would migrate state again under the restored one. The queued reconcile
-    // also runs dailyCheck() asynchronously once this update releases the lock.
-    if (unitActive(MANAGER_UNIT) === "active") {
-      tryRun("systemctl", ["start", "--no-block", RECONCILE_SERVICE]);
-    } else {
-      tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
-      if (renames.length > 0) revertAddonRenames(renames);
-    }
-    return specs;
+    // would migrate state again under the restored one. The parent can be a
+    // release that does not stop it itself.
+    const state = await managerState();
+    if (state !== "active") fatal(`the Addons manager did not start (${MANAGER_UNIT} is ${state})`);
+    // Addon upkeep, such as a changed guard System Tweaks installs, and the
+    // daily update check would otherwise wait for the next quarter-hour; they
+    // run once this update lets go of the lock.
+    tryRun("systemctl", ["start", "--no-block", RECONCILE_SERVICE]);
   } catch (error) {
     // startUnits may have rearmed a timer that was due.
     tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
@@ -84,17 +75,15 @@ async function finalizeUpdate(
 /**
  * Warns when the installed CloudPanel is outside the release's range, and
  * never refuses: the release's fixes are wanted on any CloudPanel, and the
- * template checks hold back any page that changed.
+ * template checks hold back any page that changed. A malformed range only
+ * warns too, and a release from before ranges has none to check.
  */
-function warnPanelRange(tag: string, target: string, fetched: FetchedArtifact[]): void {
-  if (!fetched.length) return;
+function checkPanelRange(target: string, text: string | null): void {
+  if (text === null) return;
   const reading = readPanelVersion();
   const installed = reading.version;
-  const range = parseRange(fetched[0]!.bytes.toString("utf-8"));
-  if (!range) {
-    log.warn(`${CLOUDPANEL_RANGE_ASSET} in release ${tag} is not a CloudPanel version range; updating without checking it`);
-    return;
-  }
+  const range = parseRange(text);
+  if (!range) return log.warn(`${CLOUDPANEL_RANGE_ASSET} in release v${target} is not a CloudPanel version range; updating without checking it`);
   const fit = rangeFit(installed, range);
   if (fit === "below") log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; updating CloudPanel with clp-update is recommended`);
   if (fit === "above") log.warn(`clp-addons ${target} was checked against CloudPanel ${describeRange(range)}; this server runs ${installed}, so a CloudPanel page that changed in a way the addons no longer fit stays paused until a release supports it`);
@@ -107,10 +96,56 @@ type UpdateOptions = {
   onProgress?: OnProgress;
 };
 
-/** If the binary moves, the installed copy re-runs this command and only that process provisions. */
-export async function cmdUpdate(argv: string[], options: UpdateOptions = {}): Promise<void> {
+/** Set for the installed copy: when the update began, and where to leave what the outgoing process should know. */
+const STARTED_ENV = "CLP_ADDONS_UPDATE_STARTED";
+const REPORT_ENV = "CLP_ADDONS_UPDATE_REPORT";
+interface HandoffReport { warnings: string[]; error?: string }
+
+/**
+ * If the binary moves, the installed copy re-runs this command and only that
+ * process provisions. Resolves to how it ended, in one line.
+ */
+export async function cmdUpdate(argv: string[], options: UpdateOptions = {}): Promise<string> {
   requireRoot("update");
-  return withOperationLock("update", () => applyUpdate(argv, options));
+  const reportFile = process.env[REPORT_ENV];
+  const update = () => withOperationLock("update", () => applyUpdate(argv, options));
+  if (!reportFile) return update();
+  const report: HandoffReport = { warnings: [] };
+  try {
+    return await collectWarnings(update, (warnings) => { report.warnings = warnings; });
+  } catch (error) {
+    report.error = errorMessage(error);
+    // Its message has the command and what it said; the stack only hides them.
+    if (error instanceof CommandError) fatal(report.error);
+    throw error;
+  } finally {
+    try { writeFileSync(reportFile, JSON.stringify(report)); } catch {}
+  }
+}
+
+/** Runs the installed copy. Its warnings count as this process's, and what stopped it is what this throws. */
+function handOff(argv: string[], started: number): void {
+  const dir = mkdtempSync(join(tmpdir(), "clp-addons-update-"));
+  const file = join(dir, "report.json");
+  const report = (): HandoffReport => {
+    try { return JSON.parse(readFileSync(file, "utf-8")) as HandoffReport; } catch { return { warnings: [] }; }
+  };
+  try {
+    run(CLI_BIN, argv, { inherit: true, env: { ...operationLockEnv(), [REPORT_ENV]: file, [STARTED_ENV]: String(started) } });
+    report().warnings.forEach(noteWarning);
+  } catch (error) {
+    const { warnings, error: reason } = report();
+    warnings.forEach(noteWarning);
+    // A release from before the report only says that it failed.
+    throw new Error(reason ?? (error instanceof CommandError && error.status !== null ? "its own setup failed" : errorMessage(error)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function updatedLine(from: string, to: string, started: number): string {
+  const seconds = Math.max(1, Math.round((Date.now() - started) / 1000));
+  return `${from === to ? `Installed v${to} again` : `Updated from v${from} to v${to}`}${started > 0 ? ` in ${seconds} s` : ""}`;
 }
 
 /**
@@ -130,13 +165,6 @@ function suggestLock(): void {
     const hint = lockHint(enabled.includes(addon), undefined, undefined, addon);
     if (hint) log.plain(hint);
   }
-}
-
-function updateElapsed(): string {
-  const raw = Number(process.env[UPDATE_STARTED_ENV]);
-  if (!Number.isFinite(raw) || raw <= 0) return "";
-  const ms = Math.max(0, Date.now() - raw);
-  return ms < 1000 ? ` in ${(ms / 1000).toFixed(1)} s` : ` in ${Math.round(ms / 1000)} s`;
 }
 
 /** The release Resource Limits came in, as PHP Resources renamed. */
@@ -162,69 +190,58 @@ export function downgradeRefusal(current: string, target: string, enabled: strin
   return `clp-addons ${target} cannot read what ${current} saved for DNS, Firewall and Redirects; run clp-addons disable ${split.join(" ")} first, and leave DNS off until you update again`;
 }
 
-async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void> {
+/** For what fails before anything is replaced. */
+async function beforeInstalling<T>(current: string, work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    fatal(`${errorMessage(error).replace(/\.$/, "")}.\nNothing was changed: v${current} is still installed`);
+  }
+}
+
+async function applyUpdate(argv: string[], options: UpdateOptions): Promise<string> {
   const { flags } = parseFlags(argv);
-  const verbose = flags.verbose === true;
-  const skipAttestation = flags["skip-attestation"] === true;
   const requested = typeof flags.version === "string" ? flags.version : "latest";
-  const startedAt = Date.now();
-  const step = options.onStep ?? log.step;
-  const progress = options.onProgress ?? log.progress;
+  const started = Date.now();
+  const current = CLI_VERSION.replace(/^v/, "");
   // A box running a pre-release keeps following them; a release takes it back to releases.
   let resolved: Awaited<ReturnType<typeof resolveRelease>> | null = null;
-  const resolve = async () => resolved ??= await resolveRelease(
-    requested, flags["allow-prerelease"] === true || isPrerelease(CLI_VERSION), verbose,
-  );
+  const resolve = async () => resolved ??= await beforeInstalling(current, () => resolveRelease(
+    requested, flags["allow-prerelease"] === true || isPrerelease(CLI_VERSION),
+  ));
   // The handoff: the parent resolved and verified this release and installed
   // its files, so asking GitHub again could only fail the update, and roll it
   // back, on a rate limit or a network blip. Files that do not match still ask.
   const handedOff = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && VERSION_TAG_RE.test(requested)
     && currentArtifactsMatch(requested.replace(/^v/, ""));
-  const current = CLI_VERSION.replace(/^v/, "");
-  if (!handedOff) step(requested === "latest" ? "Checking for updates" : `Checking ${requested}`);
+  const step = options.onStep ?? log.step;
+  if (!handedOff && requested === "latest") step("Looking for the latest release");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
+  const unchanged = (line: string) => {
+    log.ok(line);
+    suggestLock();
+    return line;
+  };
 
   // Without a named version an update only moves forward, whatever GitHub lists.
   if (requested === "latest" && compareSemver(target, current) < 0) {
-    log.ok(`Already up to date (v${current}; latest published is v${target})`);
-    suggestLock();
-    return;
+    return unchanged(`clp-addons ${current} is up to date; the newest published release is ${target}`);
   }
   const refusal = handedOff ? null : downgradeRefusal(current, target, enabledAddons().map((spec) => spec.name));
   if (refusal) fatal(refusal);
   const upToDate = current === target;
   const artifactsCurrent = upToDate && (handedOff || currentArtifactsMatch(target));
   // Nothing to install, and repair is the command that re-applies the panel side.
-  if (artifactsCurrent && flags["no-self-update"] !== true) {
-    log.ok(`Already up to date (v${current})`);
-    suggestLock();
-    return;
-  }
+  if (artifactsCurrent && flags["no-self-update"] !== true) return unchanged(`clp-addons ${current} is up to date`);
   let artifacts: FetchedArtifact[] | undefined;
   if (!artifactsCurrent) {
     const release = await resolve();
-    const sums = new Map<string, string>();
-    const names = artifactNames();
-    const wanted = names.map((name) => release.assets.has(packedName(name)) ? packedName(name) : name);
-    try {
-      preloadVerification(release, skipAttestation, undefined, verbose);
-      const [range, fetched] = await Promise.all([
-        release.assets.has(CLOUDPANEL_RANGE_ASSET)
-          ? fetchVerified(release, [CLOUDPANEL_RANGE_ASSET], progress, { quiet: true, sums, verbose })
-          : Promise.resolve([] as FetchedArtifact[]),
-        fetchVerified(release, wanted, progress, { sums, verbose }),
-      ]);
-      warnPanelRange(release.tag, target, range);
-      if (!skipAttestation) progress("Checking release signature", false);
-      await verifyAttestation(release, [...range, ...fetched], skipAttestation, undefined, undefined, { verbose });
-      step(`Installing ${release.tag}`);
-      artifacts = unpackArtifacts(release, fetched, names, sums);
-    } catch (error) {
-      fatal(
-        `${errorMessage(error)}. ` +
-        `Nothing was installed; v${current} is still running. Try again or run 'clp-addons update --verbose' for details.`,
-      );
-    }
+    step(upToDate ? `Installing v${target} again` : `Updating v${current} to v${target}`);
+    const verified = await beforeInstalling(current, () => fetchRelease(release, artifactNames(), {
+      skipAttestation: flags["skip-attestation"] === true, onProgress: options.onProgress,
+    }));
+    checkPanelRange(target, verified.range);
+    artifacts = verified.artifacts;
   }
 
   if (artifacts) {
@@ -244,27 +261,24 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
       try {
         keepPreviousArtifacts();
       } catch (error) {
-        fatal(`could not keep the running binary aside, so the update was not started: ${errorMessage(error)}`);
+        fatal(`could not keep a copy of v${current} to go back to, so the update was not started: ${errorMessage(error)}`);
       }
       let failure: string | null = null;
       const restoreNewsSince = keepNewsSince();
       try {
         replaceArtifacts(artifacts, target);
         options.beforeManagerRestart?.();
-        run(CLI_BIN, handoff, {
-          inherit: true,
-          env: { ...operationLockEnv(), [UPDATE_STARTED_ENV]: String(startedAt) },
-        });
+        handOff(handoff, started);
         const state = unitActive(MANAGER_UNIT);
-        if (state !== "active") failure = `${MANAGER_UNIT} is ${state} after the update`;
+        if (state !== "active") failure = `the Addons manager did not start (${MANAGER_UNIT} is ${state})`;
       } catch (error) {
         failure = errorMessage(error);
       }
       if (failure) {
         restoreNewsSince();
-        rollbackUpdate(current, failure);
+        rollbackUpdate(current, target, failure);
       }
-      return;
+      return updatedLine(current, target, started);
     }
     installArtifacts(artifacts, target);
   }
@@ -276,11 +290,9 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<void
     : current;
   const versionChanged = updatedFrom !== target;
   if (versionChanged) recordNewsSince(updatedFrom);
-  const specs = await finalizeUpdate(updatedFrom, options.beforeManagerRestart, verbose);
-  const elapsed = updateElapsed();
-  const suffix = specs.length === 0 ? " (no addons enabled)" : "";
-  log.ok(versionChanged
-    ? `Updated from v${updatedFrom} to v${target}${elapsed}${suffix}`
-    : `Reinstalled v${current}${elapsed}${suffix}`);
+  await finalizeUpdate(updatedFrom, flags.verbose === true, options.beforeManagerRestart);
+  const line = updatedLine(updatedFrom, target, Number(process.env[STARTED_ENV]) || 0);
+  log.ok(line);
   suggestLock();
+  return line;
 }

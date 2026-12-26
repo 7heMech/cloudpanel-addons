@@ -1,5 +1,5 @@
 import { writeFileAtomic } from "../lib/atomic-write";
-import { sha256 } from "../lib/baseline";
+import { digestOf, sha256 } from "../lib/baseline";
 import {
   ARTIFACT_MANIFEST_PATH, AUTH_SERVICE_UNIT, AUTH_SOCKET_UNIT, CLI_ARTIFACT, CLI_BIN, LIBEXEC_DIR,
   MANAGER_UNIT, RECONCILE_SERVICE,
@@ -14,14 +14,10 @@ export function artifactNames(): string[] {
   return [CLI_ARTIFACT];
 }
 
-function artifactEntry(artifacts: FetchedArtifact[], name: string): FetchedArtifact {
+function artifact(artifacts: FetchedArtifact[], name: string): Buffer {
   const found = artifacts.find((item) => item.name === name);
   if (!found) fatal(`release did not contain ${name}`);
-  return found;
-}
-
-function artifact(artifacts: FetchedArtifact[], name: string): Buffer {
-  return artifactEntry(artifacts, name).bytes;
+  return found.bytes;
 }
 
 function artifactPaths(): Map<string, string> {
@@ -74,21 +70,11 @@ export function currentArtifactsMatch(tag: string): boolean {
   return true;
 }
 
-function rootOwner(): { uid: number; gid: number } | undefined {
-  return process.getuid?.() === 0 ? { uid: 0, gid: 0 } : undefined;
-}
-
 function writeArtifactManifest(tag: string, artifacts: FetchedArtifact[]): void {
   const checksums: Record<string, string> = {};
-  for (const name of artifactPaths().keys()) {
-    const entry = artifactEntry(artifacts, name);
-    checksums[name] = entry.digest ?? sha256(entry.bytes);
-  }
-  writeFileAtomic(ARTIFACT_MANIFEST_PATH, JSON.stringify({ version: 1, tag, artifacts: checksums }) + "\n", {
-    mode: 0o600,
-    owner: rootOwner(),
-    createParent: true,
-  });
+  for (const name of artifactPaths().keys()) checksums[name] = digestOf(artifact(artifacts, name));
+  writeFileAtomic(ARTIFACT_MANIFEST_PATH, JSON.stringify({ version: 1, tag, artifacts: checksums }) + "\n", { mode: 0o600, createParent: true });
+  tryRun("chown", ["root:root", ARTIFACT_MANIFEST_PATH]);
 }
 
 const PREVIOUS_BIN = `${LIBEXEC_DIR}/clp-addons.previous`;
@@ -162,11 +148,8 @@ function restorePreviousArtifacts(): boolean {
 }
 
 export function replaceArtifacts(artifacts: FetchedArtifact[], tag: string): void {
-  writeFileAtomic(CLI_BIN, artifact(artifacts, CLI_ARTIFACT), {
-    mode: 0o755,
-    owner: rootOwner(),
-    createParent: true,
-  });
+  writeFileAtomic(CLI_BIN, artifact(artifacts, CLI_ARTIFACT), { mode: 0o755, createParent: true });
+  tryRun("chown", ["root:root", CLI_BIN]);
   writeArtifactManifest(tag, artifacts);
 }
 
@@ -180,21 +163,22 @@ export function installArtifacts(artifacts: FetchedArtifact[], tag: string): voi
  * it is the only process still able to act when the new one will not start,
  * fails part-way through provisioning, or leaves the services down.
  */
-export function rollbackUpdate(previousVersion: string, reason: string): never {
+export function rollbackUpdate(previousVersion: string, target: string, reason: string): never {
+  const failed = `v${target} could not be installed: ${reason.trim().replace(/\.$/, "")}.`;
+  log.step(`Putting v${previousVersion} back`);
   // Started by the update or its timer, a repair of the new version waits for
   // this process's lock and would move state forward again under the old one.
   const stopped = tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
   if (!stopped.ok) log.warn(`${RECONCILE_SERVICE} could not be stopped: ${stopped.out}`);
   if (!restorePreviousArtifacts()) {
     fatal(
-      `${reason}. No usable earlier binary was kept, so the updated binary is still installed. ` +
-      `Run 'clp-addons repair' and check 'systemctl status ${MANAGER_UNIT}'.`,
+      `${failed} There is no usable copy of v${previousVersion} to put back, so this server is still on v${target}. ` +
+      `Run clp-addons repair on the server and check systemctl status ${MANAGER_UNIT}`,
     );
   }
   const restart = tryRun("systemctl", ["restart", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT]);
-  if (!restart.ok) log.err(`Could not restart background services: ${restart.out}`);
   fatal(
-    `${reason}. Restored v${previousVersion} (previous binary and manifest). ` +
-    `Run 'clp-addons repair' to reconcile anything the update already wrote, and check 'journalctl -u ${MANAGER_UNIT}' for details.`,
+    `${failed} v${previousVersion} is back${restart.ok ? "" : `, but its services did not restart (${restart.out})`}. ` +
+    `Run clp-addons repair on the server to undo what the update already changed, then try again`,
   );
 }

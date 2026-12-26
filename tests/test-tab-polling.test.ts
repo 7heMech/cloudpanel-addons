@@ -138,6 +138,21 @@ describe("following a job without a stream", () => {
     expect(signedOut.reloads).toEqual(["reload"]);
   });
 
+  test("after the restart cut the stream, the job is asked for twice a second", async () => {
+    const watch = `function (id, done) {
+      EventSource = function () { const es = this; es.addEventListener = function () {}; es.close = function () {}; setTimeout(function () { es.onerror(); }, 0); };
+      watchJob(id, null, done);
+    }`;
+    let state = "running";
+    const jobs = page(JOB_WATCH_JS, watch, () => ({ body: { ok: true, data: { job: { state }, log: "" } } }));
+    const done: unknown[] = [];
+    jobs.api("a", (job: unknown) => { done.push(job); });
+    await jobs.pass(900);
+    state = "done";
+    await jobs.pass(500);
+    expect(done).toEqual([{ state: "done" }]);
+  });
+
   test("a progress bar backs off and ends with its job", async () => {
     let reply: Answer = { status: 500 };
     const jobs = page(JOB_PROGRESS_JS, "function (id, update, end) { EventSource = undefined; followJobStream(id, update, end); }", () => reply);

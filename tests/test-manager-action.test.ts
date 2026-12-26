@@ -200,7 +200,7 @@ describe("the manager's job record", () => {
         },
       }, jobsDir);
       expect(code).toBe(0);
-      expect(markerSeen).toBe("Restarting");
+      expect(markerSeen).toBe("Restarting the Addons services");
       expect(eventSeen).toBe("restarting");
       expect(readManagerJob(id, jobsDir)?.job.state).toBe("done");
       expect(readManagerJob(id, jobsDir)?.job.event).toBe("");
@@ -221,50 +221,51 @@ describe("the manager's job record", () => {
       const code = await runManagerJob(id, {
         ...NOOP_OPS,
         update: async (_beforeManagerRestart, onStep, onProgress) => {
-          onStep?.("installing clp-addons v2.5.0");
-          onStep?.("fetching checksums for v2.5.0");
-          onProgress?.("downloading clp-addons-linux-arm64", false);
+          onStep?.("Updating v2.1.3 to v2.5.0");
+          onProgress?.("Downloading v2.5.0", false);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
-          onProgress?.("downloading clp-addons-linux-arm64: 42% (25.1 of 59.4 MB)", false);
+          onProgress?.("Downloading v2.5.0: 9.1 of 21.7 MB", false);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
-          onProgress?.("downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)", true);
+          onProgress?.("Downloaded v2.5.0 (21.7 MB)", true);
           stepsSeen.push(readManagerJob(id, jobsDir)?.job.step ?? "");
         },
       }, jobsDir);
       expect(code).toBe(0);
       expect(stepsSeen).toEqual([
-        "downloading clp-addons-linux-arm64",
-        "downloading clp-addons-linux-arm64: 42% (25.1 of 59.4 MB)",
-        "downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)",
+        "Downloading v2.5.0",
+        "Downloading v2.5.0: 9.1 of 21.7 MB",
+        "Downloaded v2.5.0 (21.7 MB)",
       ]);
-      expect(logged.filter((line) => line.includes("downloading clp-addons-linux-arm64"))).toHaveLength(1);
-      expect(logged.some((line) => line.includes("downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)"))).toBe(true);
+      expect(logged.filter((line) => line.includes("Downloading v2.5.0"))).toHaveLength(0);
+      expect(logged.some((line) => line.includes("Downloaded v2.5.0 (21.7 MB)"))).toBe(true);
     } finally {
       console.log = originalLog;
       rmSync(jobsDir, { recursive: true, force: true });
     }
   });
 
-  test("records warnings logged during an update in job.warnings", async () => {
+  test("an update's outcome and warnings reach the page, and its failure is one line there and whole in the output", async () => {
     const jobsDir = makeJobsDir();
-    const originalWarn = console.warn;
-    console.warn = () => {};
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    const warns = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const id = "20260908T120001Z-ffffff";
+      const id = "20260908T120000Z-abcdef";
       writeJob(jobsDir, id, { kind: "update", state: "queued" });
-      const { log } = await import("../lib/log");
-      const code = await runManagerJob(id, {
-        ...NOOP_OPS,
-        update: async () => {
-          log.warn("GitHub did not answer; using clp.7he.dev instead");
-        },
-      }, jobsDir);
-      expect(code).toBe(0);
-      const read = readManagerJob(id, jobsDir);
-      expect(read?.job.step).toBe("Updated");
-      expect(read?.job.warnings).toEqual(["GitHub did not answer; using clp.7he.dev instead"]);
+      await runManagerJob(id, { ...NOOP_OPS, update: async () => { log.warn("stager/site-tab: template not found"); return "Updated from v2.1.3 to v2.5.0 in 9 s"; } }, jobsDir);
+      const done = readManagerJob(id, jobsDir)!.job;
+      expect(done).toMatchObject({ state: "done", step: "Updated from v2.1.3 to v2.5.0 in 9 s", warnings: ["stager/site-tab: template not found"] });
+      const html = await updatePage(null, "2.5.0", { job: done }).text();
+      expect(html).toContain("Updated from v2.1.3 to v2.5.0 in 9 s, but check this:");
+      expect(html).toContain("<li>stager/site-tab: template not found</li>");
+
+      const failing = "20260908T120001Z-abcdef";
+      writeJob(jobsDir, failing, { kind: "update", state: "queued" });
+      await runManagerJob(failing, { ...NOOP_OPS, update: async () => { throw new Error("no answer.\nNothing was changed"); } }, jobsDir);
+      expect(readManagerJob(failing, jobsDir)!.job.error).toBe("no answer. Nothing was changed");
+      expect(errors.mock.calls.flat().join()).toContain("no answer.\nNothing was changed");
     } finally {
-      console.warn = originalWarn;
+      errors.mockRestore();
+      warns.mockRestore();
       rmSync(jobsDir, { recursive: true, force: true });
     }
   });
@@ -877,7 +878,7 @@ describe("the manager index", () => {
     // An update has no addon card to live in, so it takes a block of its own
     // rather than going unreported until the page reloads.
     const updating = await render(["instatic"], null, {
-      job: { ...job, kind: "update", addon: "", step: "installing the latest release" },
+      job: { ...job, kind: "update", addon: "", step: "Looking for the latest release" },
     });
     expect(updating).toContain('data-manager-job-card="update"');
     expect(updating).toContain("Updating clp-addons");
@@ -910,9 +911,6 @@ describe("the manager index", () => {
     expect(html).toContain("<li>The tunnel for &lt;panel&gt; keeps running.</li>");
     expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
     expect(await render(["instatic"], null, { job: { ...job, warnings: [] } })).not.toContain('id="job-failure"');
-
-    const updated = await render(["instatic"], null, { job: { ...job, kind: "update", addons: [], warnings: ["Nginx needs a look."] } });
-    expect(updated).toContain("<strong>Updated, but check this:</strong>");
 
     // Under a failure's reason too.
     const failed = await render(["instatic", "firewall"], null, { job: { ...job, state: "failed", error: "Nginx refused it",

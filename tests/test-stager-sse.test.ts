@@ -288,42 +288,6 @@ describe("Stager SSE job monitoring", () => {
     expect(elements["#job-state"]).toMatchObject({ textContent: "Done", className: "badge state-done" });
   });
 
-  it("waitForManager polls /health quickly at first and hands off to fast post-restart job polling", async () => {
-    const healthDelays: number[] = [];
-    const pollIntervals: number[] = [];
-    let healthAttempt = 0;
-    const fetchStub = async () => {
-      healthAttempt++;
-      return healthAttempt < 2
-        ? { ok: false, redirected: false, json: async () => null }
-        : { ok: true, redirected: false, json: async () => ({ ok: true }) };
-    };
-    const callStub = async () => ({ data: { job: { state: "done", step: "Updated" }, log: "" } });
-    const scheduled: (() => void)[] = [];
-    const setTimeoutStub = (fn: () => void, ms: number) => {
-      healthDelays.push(ms);
-      scheduled.push(fn);
-      return 0;
-    };
-    const pollUntilStub = (ask: () => unknown, interval: number) => {
-      pollIntervals.push(interval);
-      return ask();
-    };
-    const { waitForManager } = new Function(
-      "fetch", "call", "pollUntil", "location", "setTimeout", "CLP_BASE", "CLP_ROOT", "busy", "notify",
-      `${JOB_WATCH_JS}\nreturn { waitForManager };`,
-    )(fetchStub, callStub, pollUntilStub, { reload: () => {} }, setTimeoutStub, "/addons", null, () => {}, () => {});
-
-    let finished = false;
-    waitForManager("20260910T093000Z-a1b2c3", () => { finished = true; return true; }, () => true);
-    await new Promise((r) => setTimeout(r, 0));
-    expect(healthDelays).toEqual([150]);
-    scheduled.shift()!();
-    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
-    expect(pollIntervals).toEqual([200]);
-    expect(finished).toBe(true);
-  });
-
   it("updateJobUI goes on whatever classes the badge has", () => {
     const { updateJobUI } = new Function(`${JOB_WATCH_JS}\nreturn { updateJobUI };`)();
     const paint = (className: string, state: string) => {
