@@ -289,8 +289,7 @@ export function dashboardView(state: ResourceLimitsState): string {
 
   return `<div class="page-heading">
     <div><h1>Resource Limits</h1>
-      <p>Set PHP worker limits and share this server’s memory between PHP, MySQL and Redis.</p>
-      <p class="hint">PHP’s <code>memory_limit</code> and <code>upload_max_filesize</code> stay in CloudPanel’s PHP Settings tab.</p></div>
+      <p>Limits for PHP workers, MySQL and Redis. PHP’s <code>memory_limit</code> and <code>upload_max_filesize</code> are in each site’s Settings tab in CloudPanel.</p></div>
   </div>
   ${sectionShellHtml("resource-limits", "Resource Limits sections", tabs, "memory")}
   <dialog id="category-dialog" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">
