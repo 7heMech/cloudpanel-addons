@@ -3,6 +3,8 @@
    fixed size. */
 body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { border-top-width: 4px;
   border-right-width: 4px; border-left-width: 4px; margin-left: 4px; }
+/* One row is as tall as CloudPanel draws it, its cells over the border. */
+@media (min-width: 961px) { body .header:not(.clp-addons-has-update) { height: 75px; } }
 @media (max-width: 960px) {
   body .header .header-instance-information-container { order: 2; flex-basis: 100%;
     border-top: 1px solid #e2e2e2; }
@@ -48,6 +50,9 @@ body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { bo
   body .header .logo,
   html.dark body .header .logo { display: flex; align-items: center; min-width: 0; min-height: 64px;
     padding: 0 20px; margin: 0; border: 0; }
+  /* It gives way to the tools, or a 375px phone moves them to a row of their own. */
+  body .header .logo { flex: 1 1 0; }
+  body .header .logo > a { min-width: 0; }
   body .header .logo img { max-width: 100%; height: auto; }
   body .header .navbar-right { height: auto; padding: 0; }
   body .header .navbar-right > ul > li { height: 64px; line-height: 1; }

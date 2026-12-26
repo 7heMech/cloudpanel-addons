@@ -469,6 +469,11 @@ Key layout patterns:
   runs this menu and the account's, and `busy` leaves both usable while a job
   has the page's other buttons switched off. At 400px and below the Root link in
   that row is its mark alone, which leaves the badge room from 345px up.
+- **A page that does not move sideways.** `app-ui.css` reserves the scrollbar's
+  room on every page and draws all scrollbars thin and in the theme's colours;
+  Panel Tweaks does the same on CloudPanel's pages. A tool window has no page
+  scrollbar and keeps no room for one. `main` and `.form-page` have the widths
+  of CloudPanel's content and of its new-site forms.
 - **Notices with something to do.** `taskNotice` in `lib/notices.ts` puts the
   problem in a bold amber line, then what to do as plain text, then the root
   command as a block with Copy or the button that does it. `commandHtml` sets a
