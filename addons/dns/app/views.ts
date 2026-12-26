@@ -109,8 +109,9 @@ export function siteStatus(site: SiteView, automatic: boolean): { label: string;
   }
   if (!plan) return { label: "Not checked yet", tone: "muted", hint: "" };
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
-  const waiting = plan.changes.filter((change) => change.waits).length;
-  if (waiting) return { label: "Waits for review", tone: "warn", hint: `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
+  const waits = plan.changes.filter((change) => change.waits);
+  const waiting = waits.length;
+  if (waiting) return { label: "Waits for review", tone: "warn", hint: (!plan.held && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone && plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };
   if (!plan.zone && pending) return { label: "Zone to create", tone: "warn", hint: "" };
@@ -161,7 +162,7 @@ function siteRow(
     : "";
   // A DNS-only domain is removed from its Details, so it always has them.
   const details = managed || site.type === "domain";
-  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held ? " data-held" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held || site.plan?.changes.some((change) => change.waits) ? " data-waits" : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domainEsc}"></td>
     <td class="site-cell"><strong>${domainEsc}</strong>${redirected}</td>
     <td class="type-cell">${runTypeEsc}</td>
@@ -689,6 +690,7 @@ const DIALOGS = `
     <div class="dns-rows-wrap"><table class="dns-rows" id="dns-rows-table"><thead><tr><th>Type</th><th>Name</th><th>Content</th><th class="dns-adv">TTL</th><th class="dns-adv">Apex only</th><th class="dns-proxy-col" id="dns-proxy-head">Proxy</th><th><span class="visually-hidden">Remove</span></th></tr></thead>
       <tbody id="dns-rows"></tbody></table></div>
     <p class="hint dns-empty-rows" id="dns-empty-rows" hidden></p>
+    <p class="hint dns-mixed-note tone-warn" id="dns-dmarc-misplaced" role="status" hidden></p>
     <p class="hint dns-mixed-note" id="dns-dmarc-note" hidden>An HTTP profile adds DMARC only where a domain has none, and never changes one already published. A subdomain without its own follows its parent domain; tick Apex only to leave it so.</p>
     <p class="hint dns-mixed-note" id="dns-mixed-note" hidden>Proxy applies to Cloudflare zones only. PowerDNS zones use unproxied records and their connection's default TTL when a row is set to Auto.</p>
     <div class="dns-placeholders"><span class="hint">Placeholders, inserted where the cursor is:</span>

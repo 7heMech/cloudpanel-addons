@@ -53,7 +53,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    also when you change the profile. Turn on **Also replace DMARC that domains
    already have** to have DNS set it on every domain of the profile and put back
    later edits. Before Automatic writes it, the review lists first each domain
-   whose DMARC gets weaker or leaves its host. **Edit as a record** shows the
+   whose DMARC gets weaker or leaves its host; one found later shows **Waits for
+   review** until you open its **Details** and choose **Review changes**. **Edit as a record** shows the
    rest, such as `sp=`, **TTL** and **Apex only**. When no
    Cloudflare connection is configured, the Proxy column stays hidden; when both
    Cloudflare and PowerDNS are connected, proxy settings apply only to

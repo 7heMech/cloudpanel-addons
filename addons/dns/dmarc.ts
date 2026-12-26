@@ -8,18 +8,28 @@ export const DMARC_POLICIES = ["none", "quarantine", "reject"] as const;
 export type DmarcPolicy = (typeof DMARC_POLICIES)[number];
 
 const DMARC_RE = /^v\s*=\s*DMARC1(?:;|\s|$)/i;
-const DMARC_NAME_RE = /(?:^|\.)_dmarc\./i;
+const DMARC_NAME_RE = /^_dmarc\./i;
+/** `v=DMARC1` here lets another domain's reports come to this one, and is no policy. */
+const REPORT_NAME_RE = /\._report\._dmarc\./i;
 
 export const isDmarcValue = (content: string): boolean => DMARC_RE.test(content.trim());
 
+/** Whether a name is one mail servers read a DMARC policy at. The only names whose NS records DNS may ever replace. */
+export const isDmarcName = (name: string): boolean => DMARC_NAME_RE.test(name);
+
 /** Whether a row gives its name a DMARC policy: as TXT, or as a CNAME to a service that hosts it. */
 export function isDmarcRow(row: { type: string; name: string; content: string }): boolean {
-  return row.type === "TXT" ? isDmarcValue(row.content) : row.type === "CNAME" && DMARC_NAME_RE.test(row.name);
+  return isDmarcName(row.name) && (row.type === "TXT" ? isDmarcValue(row.content) : row.type === "CNAME");
+}
+
+/** Whether a row holds a DMARC policy at a name nobody reads one at, such as {domain}. */
+export function isMisplacedDmarc(row: { type: string; name: string; content: string }): boolean {
+  return row.type === "TXT" && isDmarcValue(row.content) && !isDmarcName(row.name) && !REPORT_NAME_RE.test(row.name);
 }
 
 /** Whether a published record is its name's DMARC, NS records that hand the name to a service included. */
 export function isPublishedDmarc(record: Pick<DnsRecord, "type" | "name" | "content">): boolean {
-  return isDmarcRow(record) || (record.type === "NS" && DMARC_NAME_RE.test(record.name));
+  return isDmarcRow(record) || (record.type === "NS" && isDmarcName(record.name));
 }
 
 /** A value's tags in order, each with its text as written. */
@@ -81,7 +91,7 @@ export function editDmarc(content: string, policy: DmarcPolicy, reports: string)
     const target = reports ? `mailto:${reports.replace(/[%!?]/g, (char) => `%${char.charCodeAt(0).toString(16)}`)}` : "";
     const holder = tags.find((tag) => tag.key === "rua" && (!before || tag.value.split(",").some((entry) => mailtoAddress(entry) === before)));
     if (holder) {
-      const targets = holder.value.split(",");
+      const targets = holder.value.split(",").filter((entry) => entry.trim());
       const at = before ? targets.findIndex((entry) => mailtoAddress(entry) === before) : 0;
       targets.splice(at, before ? 1 : 0, ...target ? [target] : []);
       if (targets.length) holder.text = holder.text.replace(/=.*$/s, `=${targets.join(",")}`);
@@ -126,6 +136,15 @@ export function dmarcLoss(current: Pick<DnsRecord, "type" | "content">, wanted: 
   const now = strength(wanted.content);
   if (now.policy < was.policy) return `Weaker DMARC: ${DMARC_POLICIES[was.policy]} to ${DMARC_POLICIES[now.policy]}`;
   if (now.subdomains < was.subdomains) return `Weaker DMARC for subdomains: ${DMARC_POLICIES[was.subdomains]} to ${DMARC_POLICIES[now.subdomains]}`;
-  if (now.policy && now.percent < was.percent) return `Weaker DMARC: for ${now.percent}% of mail instead of ${was.percent}%`;
+  if (now.policy && now.policy === was.policy && now.percent < was.percent) return `Weaker DMARC: for ${now.percent}% of mail instead of ${was.percent}%`;
   return null;
+}
+
+/** What a name with no DMARC of its own loses when `wanted` takes the place of the level `zone` sets for its subdomains. */
+export function dmarcParentLoss(zone: string, parent: Pick<DnsRecord, "content">, wanted: Pick<DnsRecord, "type" | "content">): string | null {
+  const was = strength(parent.content).subdomains;
+  if (!was) return null;
+  if (wanted.type !== "TXT") return `Replaces ${DMARC_POLICIES[was]}, which ${zone} sets for its subdomains, with DMARC hosted at ${wanted.content}, whose level DNS cannot read`;
+  const now = strength(wanted.content).policy;
+  return now < was ? `Weaker DMARC than ${zone} sets for its subdomains: ${DMARC_POLICIES[was]} to ${DMARC_POLICIES[now]}` : null;
 }

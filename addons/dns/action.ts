@@ -33,7 +33,7 @@ import {
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
-import { dmarcSection } from "./dmarc";
+import { dmarcSection, isMisplacedDmarc } from "./dmarc";
 import { MailcowApi } from "./mailcow";
 import {
   composeProfiles, connectionId, hostname, isMailcowLinked, legacyProfileZones, parseAccountRef, parseMailcow, parsePolicy, parsePowerDnsConnection, parseProfile,
@@ -582,13 +582,15 @@ class Action {
     return custom?.name === policy.panelHost && custom.issued;
   }
 
-  run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean }): DnsRun {
+  run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean; review?: boolean }): DnsRun {
     const status = this.files.status();
     const run = new DnsRun({
       policy, secrets, sites: this.sites(), addresses: this.addresses(), fetch: this.options.fetch,
       backoff: status.backoff,
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
+      review: overrides?.review,
+      managed: this.files.managed(),
       panelDomain: this.customDomain()?.name,
       tokens: Object.fromEntries(status.connections.filter((report) => report?.token).map((report) => [report.id, report.token])),
     });
@@ -1885,9 +1887,9 @@ class Action {
   }
 
   /** Saves `next`, and a new Mailcow key with it, straight away, or answers with the review it needs first. */
-  async change(next: Policy, notice: string, refresh: string[] | "all" = [], mailcowKey?: string): Promise<DnsReply> {
+  async change(next: Policy, notice: string, refresh: string[] | "all" = [], mailcowKey?: string, waiting: string[] = []): Promise<DnsReply> {
     const before = this.files.policy();
-    const domains = this.affected(before, next);
+    const domains = [...new Set([...this.affected(before, next), ...waiting])];
     if (!domains.length) {
       this.savePolicy(next);
       if (mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(mailcowKey));
@@ -1896,6 +1898,12 @@ class Action {
       return this.reply({ notice });
     }
     return this.review(before, next, domains, undefined, mailcowKey);
+  }
+
+  /** Those of `domains` with changes that wait for a review of their own. */
+  waitingForReview(policy: Policy, domains: string[]): string[] {
+    const { plans } = this.files.status();
+    return policy.automatic ? domains.filter((domain) => policy.assignments[domain] && plans[domain]?.changes.some((change) => change.waits)) : [];
   }
 
   private async tryRefresh(domains: string[] | "all"): Promise<void> {
@@ -1907,7 +1915,7 @@ class Action {
   }
 
   private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string): Promise<DnsReply> {
-    const run = this.run(next, this.secretsWith(mailcowKey));
+    const run = this.run(next, this.secretsWith(mailcowKey), { review: true });
     await run.discover();
     await run.load(domains);
     const plans = run.planAll(domains).filter((plan) => domains.includes(plan.domain));
@@ -2006,7 +2014,7 @@ class Action {
     if (pending.removal) return this.confirmRemoval(pending);
     const next = parsePolicy(pending.policy);
     const panelOnly = pending.panelOnly === true;
-    const run = this.run(next, this.secretsWith(pending.mailcowKey), panelOnly ? { panelProxied: false, panelOnly: true } : undefined);
+    const run = this.run(next, this.secretsWith(pending.mailcowKey), panelOnly ? { panelProxied: false, panelOnly: true } : { review: true });
     await run.discover();
     const plans = panelOnly
       ? await this.planPanelHost(run, current, next, pending.domains[0]!)
@@ -2019,6 +2027,7 @@ class Action {
     if (pending.mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(pending.mailcowKey));
     this.files.savePending(null);
     this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
+    run.confirm(plans);
     await run.enforce(pending.domains);
     const afterPlans = run.planAll(pending.domains, true);
     await this.record(run, afterPlans, pending.domains);
@@ -2440,6 +2449,8 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const records = body.dmarcFields == null ? body.records : withDmarcFields(body.records, body.dmarcFields);
     const profile = parseProfile({ ...body, records, id, ...(role !== undefined ? { role } : {}) });
     action.checkProfile(profile);
+    const misplaced = profile.records.findIndex((row) => isMisplacedDmarc(row) && !existing?.records.some((had) => had.name === row.name && isMisplacedDmarc(had)));
+    if (misplaced >= 0) failAction(`Record ${misplaced + 1} is DMARC at ${profile.records[misplaced]!.name}, where no mail server looks for it; name it _dmarc.{domain}`);
     if (existing) next.profiles = next.profiles.map((candidate) => candidate.id === id ? profile : candidate);
     else next.profiles.push(profile);
     return action.change(next, existing ? `Saved ${profile.name}.` : `Created ${profile.name}.`, domainsUsing(next, profile));
@@ -2498,7 +2509,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const summary = hasHttp && hasMail
       ? (!httpId && !mailId ? "not managed" : `HTTP ${httpName}, Mail ${mailName}`)
       : hasHttp ? `HTTP ${httpName}` : `Mail ${mailName}`;
-    return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains);
+    return action.change(next, `Updated ${domains.length} ${domains.length === 1 ? "domain" : "domains"} (${summary}).`, domains, undefined, action.waitingForReview(next, domains));
   }
   if (verb === "set-default") {
     const { hasHttp, hasMail, httpId, mailId } = resolveRoleSelection(policy, body);

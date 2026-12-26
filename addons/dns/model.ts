@@ -159,17 +159,23 @@ export function isMailcowLinked(mailcow: Pick<MailcowSettings, "url">, secrets: 
   return Boolean(mailcow.url && secrets.mailcowKey);
 }
 
+/** One template from a site's two roles. */
+export interface ComposedProfile extends Profile {
+  /** How many of the records, first in the list, are the HTTP profile's. */
+  httpRows?: number;
+}
+
 /** Combines an optional HTTP profile and an optional Mail profile into one effective template for rendering and planning. */
-export function composeProfiles(http: Profile | null, mail: Profile | null): Profile | null {
+export function composeProfiles(http: Profile | null, mail: Profile | null): ComposedProfile | null {
   if (!http && !mail) return null;
   if (http && !mail) return http;
   if (!http && mail) return mail;
-  const dmarcNames = new Set(mail!.replaceDmarc ? mail!.records.filter(isDmarcRow).map((row) => row.name) : []);
   return {
     id: `${http!.id}+${mail!.id}`,
     name: `${http!.name} + ${mail!.name}`,
     role: "http",
-    records: [...http!.records.filter((row) => !dmarcNames.has(row.name) || !isDmarcRow(row)), ...mail!.records],
+    records: [...http!.records, ...mail!.records],
+    httpRows: http!.records.length,
     mailcow: mail!.mailcow,
     ...mail!.replaceDmarc && { replaceDmarc: true as const },
   };
@@ -277,12 +283,14 @@ export function withDmarcFields(rows: unknown, value: unknown): RecordTemplate[]
   const raw = value as Record<string, unknown>;
   const records = rows.map((row, index) => parseRecord(row, index + 1));
   const policy = DMARC_POLICIES.find((candidate) => candidate === raw.policy) ?? failAction("choose what happens to mail that fails DMARC");
-  const reports = reportAddress(raw.reports);
   const from = raw.row == null
     ? parseRecord({ type: "TXT", name: "_dmarc.{domain}", content: `v=DMARC1; p=${policy}`, apexOnly: true }, records.length + 1)
     : parseRecord(raw.row, records.length + 1);
   if (from.type !== "TXT" || !readDmarc(from.content)) failAction("the DMARC settings are malformed");
   if (records.some((row) => isDmarcRow(row))) failAction("set DMARC under DMARC or as a record, not both");
+  // One it already had is kept as it is, also where it would not pass as a new one.
+  const before = readDmarc(from.content)!.reports;
+  const reports = raw.row != null && raw.reports === before ? before : reportAddress(raw.reports);
   const index = typeof raw.index === "number" && Number.isInteger(raw.index) && raw.index >= 0 ? raw.index : records.length;
   records.splice(index, 0, { ...from, content: editDmarc(from.content, policy, reports) });
   return records;

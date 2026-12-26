@@ -7,9 +7,11 @@ import { CloudflareApi } from "../../lib/cloudflare/api";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { discoverCloudflareApi } from "../../lib/cloudflare/store";
 import type { ApiFetch } from "../../lib/provider-http";
+import { errorMessage } from "../../lib/errors";
 import type {
   CloudflareEdgeClient, DnsProvider, DnsRecord, DnsZone, ProviderCapabilities, ProviderCheckResult, RecordOp,
 } from "./provider";
+import { describeRecord } from "./records";
 
 export const CLOUDFLARE_CAPABILITIES: ProviderCapabilities = {
   proxy: true,
@@ -64,18 +66,43 @@ export class CloudflareDnsProvider implements DnsProvider {
   ): Promise<DnsRecord[]> {
     let records = [...currentRecords];
     const comment = options.comment ?? "";
-    for (const op of ops) {
+    /** Deleted to make room for a record that is still to be created. */
+    let replaced: DnsRecord[] = [];
+    const write = async (op: RecordOp) => {
       if (op.action === "delete") {
         await this.api.deleteRecord(zone.id, op.current!.id);
         records = records.filter((record) => record.id !== op.current!.id);
+        replaced.push(op.current!);
       } else if (op.action === "update") {
         const updated = await this.api.updateRecord(zone.id, op.current!.id, op.record);
         records = records.map((current) => current.id === updated.id ? updated : current);
       } else {
         const created = await this.api.createRecord(zone.id, op.record, comment);
         records = [...records, created];
+        replaced = replaced.filter((record) => record.name !== op.record.name);
       }
       options.onApplied?.(op, records);
+    };
+    for (const [index, op] of ops.entries()) {
+      try {
+        await write(op);
+      } catch (error) {
+        const outcomes: string[] = [];
+        for (const record of replaced.filter((entry) => ops.slice(index).some((later) => later.action === "create" && later.record.name === entry.name))) {
+          const what = `The ${record.type} ${record.name}`;
+          try {
+            const { id: _, comment: note, ...rest } = record;
+            const restored = await this.api.createRecord(zone.id, rest, note ?? "");
+            records = [...records, restored];
+            options.onApplied?.({ action: "create", record: restored }, records);
+            outcomes.push(`${what} it was to replace is back in place`);
+          } catch (failure) {
+            outcomes.push(`${what} (${describeRecord(record)}) it was to replace is gone, and could not be put back: ${errorMessage(failure)}`);
+          }
+        }
+        if (error instanceof Error && outcomes.length) error.message = [error.message, ...outcomes].map((text) => text.replace(/[.\s]+$/, "")).join(". ");
+        throw error;
+      }
     }
     return records;
   }

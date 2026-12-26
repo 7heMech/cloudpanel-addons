@@ -3,6 +3,7 @@ let dnsRowsState = [];
 /** The profile's DMARC row while its section shows it as fields, and where it goes back. */
 let dnsDmarcRow = null;
 let dnsDmarcIndex = null;
+let dnsDmarcReports = '';
 let dnsLastField = null;
 let dnsReviewToken = '';
 let dnsSiteShown = '';
@@ -104,11 +105,13 @@ function dnsRenderRows() {
   dnsPaintDmarc();
 }
 
-/** The same test as `isDmarcRow` in dmarc.ts, for rows still being typed. */
+/** The same tests as `isDmarcRow` and `isMisplacedDmarc` in dmarc.ts, for rows still being typed. */
+function dnsIsDmarcTxt(row) {
+  return row.type === 'TXT' && /^\s*v\s*=\s*DMARC1(?:;|\s|$)/i.test(row.content);
+}
+
 function dnsHasDmarcRow() {
-  return dnsRowsState.some(function (row) {
-    return row.type === 'TXT' ? /^\s*v\s*=\s*DMARC1(?:;|\s|$)/i.test(row.content) : row.type === 'CNAME' && /(?:^|\.)_dmarc\./i.test(row.name);
-  });
+  return dnsRowsState.some(function (row) { return /^\s*_dmarc\./i.test(row.name) && (row.type === 'CNAME' || dnsIsDmarcTxt(row)); });
 }
 
 function dnsPaintDmarc() {
@@ -123,14 +126,43 @@ function dnsPaintDmarc() {
   CLP_ROOT.getElementById('dns-dmarc-grid').hidden = !on;
   CLP_ROOT.getElementById('dns-dmarc-kept').hidden = !on || !dnsDmarcRow;
   CLP_ROOT.getElementById('dns-dmarc-replace').hidden = !typed && !on;
+  const misplaced = dnsRowsState.findIndex(function (row) { return dnsIsDmarcTxt(row) && !/^\s*_dmarc\.|\._report\._dmarc\./i.test(row.name); });
+  const note = CLP_ROOT.getElementById('dns-dmarc-misplaced');
+  note.hidden = misplaced < 0;
+  note.textContent = misplaced < 0 ? '' : 'Record ' + (misplaced + 1) + ' is DMARC at ' + (dnsRowsState[misplaced].name || 'no name') + ', where no mail server looks for it. Name it _dmarc.{domain}.';
   const empty = CLP_ROOT.getElementById('dns-empty-rows');
   empty.hidden = dnsRowsState.length > 0;
   empty.textContent = mail && on ? 'Only DMARC, set below.' : 'No records yet. Add one, or start from a preset.';
 }
 
+/** The same edit as `editDmarc` in dmarc.ts, which the server makes when the fields are saved. */
+function dnsEditDmarc(content, policy, was, reports) {
+  const tags = content.split(';');
+  const find = function (key) { return tags.findIndex(function (tag) { return tag.split('=')[0].trim().toLowerCase() === key; }); };
+  const level = find('p');
+  if (tags[level].slice(tags[level].indexOf('=') + 1).trim().toLowerCase() !== policy) tags[level] = tags[level].replace(/=[^]*$/, '=' + policy);
+  if (reports.toLowerCase() === was) return tags.join(';');
+  const targets = [];
+  let first = 0;
+  const rua = find('rua');
+  if (rua >= 0) tags[rua].slice(tags[rua].indexOf('=') + 1).split(',').forEach(function (target) {
+    if (!target.trim()) return;
+    if (was && targets.length === first && /^\s*mailto:/i.test(target)) { was = ''; return; }
+    if (was) first++;
+    targets.push(target);
+  });
+  if (reports) targets.splice(first, 0, 'mailto:' + reports.replace(/[%!?]/g, function (char) { return '%' + char.charCodeAt(0).toString(16); }));
+  if (rua >= 0 && targets.length) tags[rua] = tags[rua].replace(/=[^]*$/, '=' + targets.join(','));
+  else if (rua >= 0) tags.splice(rua, 1);
+  else tags.splice(level + 1, 0, ' rua=' + targets[0]);
+  return tags.join(';');
+}
+
 /** Puts the row among the records, for what its fields do not show. */
 function dnsDmarcAsRecord() {
   const index = Math.min(dnsDmarcIndex, dnsRowsState.length);
+  const form = CLP_ROOT.getElementById('dns-profile-form').elements;
+  dnsDmarcRow.content = dnsEditDmarc(dnsDmarcRow.content, form.namedItem('dmarcPolicy').value, dnsDmarcReports, form.namedItem('dmarcReports').value.trim());
   dnsRowsState.splice(index, 0, dnsDmarcRow);
   dnsDmarcRow = null;
   dnsRenderRows();
@@ -219,6 +251,7 @@ function dnsEditProfile(id, role) {
   const dmarc = profile && profile.dmarc;
   dnsDmarcIndex = dmarc ? dmarc.index : null;
   dnsDmarcRow = dmarc ? dnsRowsState.splice(dmarc.index, 1)[0] : null;
+  dnsDmarcReports = dmarc ? dmarc.reports : '';
   form.elements.namedItem('dmarc').checked = Boolean(dmarc);
   form.elements.namedItem('replaceDmarc').checked = Boolean(profile && profile.replaceDmarc);
   if (dmarc) {
@@ -317,7 +350,7 @@ async function dnsAssignSelected() {
   const moving = rows.filter(function (row) {
     const httpDiff = changeHttp && (row.dataset.httpProfileId || '') !== (httpId || '');
     const mailDiff = changeMail && (row.dataset.mailProfileId || '') !== (mailId || '');
-    const heldReview = Boolean(row.dataset.held) && (Boolean(httpId) || Boolean(mailId));
+    const heldReview = 'waits' in row.dataset && (Boolean(httpId) || Boolean(mailId));
     return httpDiff || mailDiff || heldReview;
   });
   if (!moving.length) return notify('Those sites already have those roles; nothing to change.', 'ok');
@@ -387,6 +420,10 @@ function dnsConfirm() {
   dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog'));
 }
 
+function dnsWaits(plan) {
+  return plan.held || plan.changes.some(function (change) { return change.waits; });
+}
+
 // The site's state and what it needs first, then what will change, then the
 // facts that only describe it.
 function dnsShowSite(domain) {
@@ -416,6 +453,9 @@ function dnsShowSite(domain) {
       zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
     if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
+    }
+    else if (dnsWaits(plan) && !plan.problems.length) {
+      html += '<div class="notice">This would lower the domain\'s DMARC or take it from the service that hosts it. DNS leaves it as it is until you review it.</div>';
     }
     if (!plan.problems.length && plan.changes.length) {
       html += '<h3 class="dns-section">' + (dnsState.automatic ? 'To change' : 'Differences, not changed until DNS is Automatic') + '</h3>'
@@ -449,14 +489,14 @@ function dnsShowSite(domain) {
   const pending = plan && !plan.problems.length && plan.changes.some(function (change) { return change.action !== 'note'; });
   const apply = CLP_ROOT.getElementById('dns-site-apply');
   apply.hidden = !(dnsState.automatic && pending && (httpProfile || mailProfile));
-  apply.textContent = plan && plan.held ? 'Review changes' : 'Apply now';
+  apply.textContent = plan && dnsWaits(plan) ? 'Review changes' : 'Apply now';
   dnsOpen('dns-site-dialog');
 }
 
 async function dnsApplySite() {
   const dialog = CLP_ROOT.getElementById('dns-site-dialog');
   const site = dnsState.sites.find(function (candidate) { return candidate.domain === dnsSiteShown; });
-  if (site.plan && site.plan.held) {
+  if (site.plan && dnsWaits(site.plan)) {
     return dnsPost('/api/assign', { domains: [site.domain], httpProfileId: site.httpProfileId, mailProfileId: site.mailProfileId }, dialog);
   }
   const reply = await dnsPost('/api/provision', { domain: dnsSiteShown });

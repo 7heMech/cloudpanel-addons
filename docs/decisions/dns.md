@@ -150,13 +150,26 @@ never is.
 A Mail profile with `replaceDmarc` makes DNS the authority: its row owns every
 DMARC record at its name, hosted `CNAME` and `NS` records included, and later
 edits are put back like any other managed record's. A value that differs only in
-spacing or tag order is left as written. The planner compares the levels (`p`,
-then `sp`, then `pct`) and puts a warning on each change that weakens one or
-takes it from a host, whose level cannot be read. The change shows it in Details
-and in the review that saving, assigning and turning on Automatic already need,
-which lists those sites first; a new site with DMARC of its own is held for
-review. An HTTP profile has no such option, and its DMARC row gives way to a
-replacing Mail profile's.
+spacing or tag order is left as written. Only names whose first label is
+`_dmarc` count, checked again where the deletions are listed, so no row can take
+a zone's or a delegated subdomain's `NS` records. A `v=DMARC1` row at any other
+name is refused, except the `_report._dmarc` ones that accept another domain's
+reports and one a stored profile already has. Two rows for one filled-in name
+are a problem, as with SPF; between a site's roles the Mail profile's row stands
+for the HTTP profile's, which never replaces anything.
+
+The planner compares the levels (`p`, then `sp`, then `pct` at the same `p`)
+and puts a warning on each change that weakens one or takes it from a host, whose
+level cannot be read, and on a subdomain's new record below what its zone sets
+for subdomains. The review that saving, assigning and turning on Automatic
+already need lists those sites first. A warned change outside a review that
+showed it, such as in a zone that could not be read at the time, waits for one;
+the site's other records go on. Where `managed.json` tracks a DMARC record at
+the name it is DNS's own, and an edit to it is put back at once.
+
+Cloudflare has no transaction, so when the record that takes the place of deleted
+ones cannot be created, those are created again and the site shows the error,
+and says so if that fails too.
 
 The editor shows a Mail profile's one DMARC `TXT` row as a level and a report
 address, not among the records. The server edits that row in place, so other

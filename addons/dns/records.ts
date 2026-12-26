@@ -13,8 +13,8 @@ import { isIP } from "node:net";
 import {
   dnsName, wildcardBlockerLayered, wildcardSource, wildcardSourceLayered, ZoneRecordIndex, type RecordLayer,
 } from "../../lib/dns-name";
-import { isDmarcRow, isDmarcValue, isPublishedDmarc, sameDmarc } from "./dmarc";
-import { PROXIABLE, type Profile, type RecordTemplate } from "./model";
+import { isDmarcName, isDmarcRow, isDmarcValue, isPublishedDmarc, sameDmarc } from "./dmarc";
+import { PROXIABLE, type ComposedProfile, type Profile, type RecordTemplate } from "./model";
 import {
   normalizeRecordForProvider, type DnsRecord, type ProviderCapabilities, type RecordOp, type RecordWrite,
 } from "./provider";
@@ -53,8 +53,8 @@ export interface Rendered {
   /** Names intentionally left untouched, such as a panel hostname behind a Cloudflare Tunnel, still protected from orphan cleanup. */
   skippedNames: string[];
   problems: string[];
-  /** The profile's DMARC also takes the place of what a name already has. */
-  replaceDmarc?: true;
+  /** The names whose published DMARC the Mail profile's rows take the place of. */
+  replacesDmarcAt: string[];
 }
 
 const DKIM_RE = /^v=DKIM1(?:;|\s|$)/i;
@@ -165,13 +165,17 @@ function rowClaims(type: string, name: string, content: string): Claim {
  * The records `profile` wants for one site. SPF rows are returned as written
  * here and merged with what is published once the zone has been read.
  */
-export function renderProfile(profile: Profile, vars: SiteVars, skipNames?: ReadonlySet<string>): Rendered {
-  const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], skippedNames: [], problems: [], ...profile.replaceDmarc && { replaceDmarc: true as const } };
+export function renderProfile(profile: ComposedProfile, vars: SiteVars, skipNames?: ReadonlySet<string>): Rendered {
+  const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], skippedNames: [], problems: [], replacesDmarcAt: [] };
+  const mailFrom = profile.httpRows ?? 0;
+  let httpRecords: number | null = null;
+  let httpClaims = 0;
   const sub = subdomainPart(vars.domain, vars.zone);
   const zoneSuffix = `.${vars.zone}`;
   const rows = profile.records;
   for (let index = 0; index < rows.length; index++) {
     const row: RecordTemplate = rows[index]!;
+    if (index === mailFrom) { httpRecords = rendered.records.length; httpClaims = rendered.claims.length; }
     if (row.apexOnly && vars.domain !== vars.zone) continue;
     const name = recordName(row.name, vars, sub);
     if (name === null) {
@@ -223,6 +227,15 @@ export function renderProfile(profile: Profile, vars: SiteVars, skipNames?: Read
       priority: row.priority,
     });
   }
+  const mailRecordsFrom = httpRecords ?? rendered.records.length;
+  const mailDmarc = new Set(rendered.records.slice(mailRecordsFrom).filter(isDmarcRow).map((record) => record.name));
+  if (mailDmarc.size) {
+    // At one name the Mail profile's DMARC stands for the HTTP profile's, and only it may replace what is published.
+    rendered.records = rendered.records.filter((record, index) => index >= mailRecordsFrom || !mailDmarc.has(record.name) || !isDmarcRow(record));
+    rendered.claims = rendered.claims.filter((claim, index) => index >= httpClaims || !mailDmarc.has(claim.name) || (claim.type !== "CNAME" && claim.kind !== "dmarc"));
+    if (profile.replaceDmarc) rendered.replacesDmarcAt = [...mailDmarc];
+  }
+  const dmarcTxt = new Set<string>();
   const unique = new Set<string>();
   let cnameNames: Set<string> | null = null;
   let firstSpfName: string | null = null;
@@ -237,6 +250,9 @@ export function renderProfile(profile: Profile, vars: SiteVars, skipNames?: Read
       cnameNames ??= new Set();
       if (cnameNames.has(record.name)) rendered.problems.push(`${record.name}: only one CNAME row may write to a name`);
       cnameNames.add(record.name);
+    } else if (isDmarcRow(record)) {
+      if (dmarcTxt.has(record.name)) rendered.problems.push(`${record.name}: only one DMARC row may write to a name`);
+      dmarcTxt.add(record.name);
     } else if (record.type === "TXT" && isSpf(record.content)) {
       if (firstSpfName === null) {
         firstSpfName = record.name;
@@ -448,9 +464,11 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   const dmarcRows = rendered.records.filter(isDmarcRow);
   const kept: DnsRecord[] = [];
   const keptNames = new Set<string>();
-  const dmarcNames = new Set(dmarcRows.map((row) => row.name));
-  const replacedDmarc = rendered.replaceDmarc ? dmarcNames : new Set<string>();
-  if (!rendered.replaceDmarc) for (const name of dmarcNames) {
+  const replacedDmarc = new Set(rendered.replacesDmarcAt);
+  /** NS and SOA stay whatever the rows say, but for a `_dmarc` name handed to a host, which the Mail profile takes back. */
+  const mayDelete = (record: DnsRecord) => !PROTECTED.has(record.type) || (record.type === "NS" && isDmarcName(record.name) && replacedDmarc.has(record.name));
+  for (const name of new Set(dmarcRows.map((row) => row.name))) {
+    if (replacedDmarc.has(name)) continue;
     const existing = (publishedByName.get(name) ?? []).filter(isPublishedDmarc);
     if (!existing.length) continue;
     keptNames.add(name);
@@ -574,7 +592,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     const claimsAtName = claimsByName.get(name)!;
     for (let j = 0; j < atName.length; j++) {
       const current = atName[j]!;
-      const handedOff = current.type === "NS" && replacedDmarc.has(name);
+      const handedOff = current.type === "NS" && mayDelete(current);
       if (!handedOff && !claimedBy(current, claimsAtName)) continue;
       if (current.type === "CNAME" && !replacedDmarc.has(name) && isPublishedDmarc(current)) {
         diff.problems.push(`${name} has a CNAME to a hosted DMARC service, which cannot share its name with other records`);
@@ -589,7 +607,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   const used = new Set<DnsRecord>();
   for (let i = 0; i < pool.length; i++) {
     const current = pool[i]!;
-    if (PROTECTED.has(current.type) && !replacedDmarc.has(current.name)) {
+    if (!mayDelete(current)) {
       used.add(current);
       diff.problems.push(`${current.name} has ${current.type} records, which this addon does not replace`);
     }
@@ -658,7 +676,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
   const coveredDeletes: RecordOp[] = [];
   for (let i = 0; i < pool.length; i++) {
     const current = pool[i]!;
-    if (used.has(current)) continue;
+    if (used.has(current) || !mayDelete(current)) continue;
     const op: RecordOp = { action: "delete", record: current, current };
     if (diff.covered[current.name]) coveredDeletes.push(op);
     else conflictDeletes.push(op);
