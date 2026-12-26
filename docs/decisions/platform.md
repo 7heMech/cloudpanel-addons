@@ -42,9 +42,9 @@ Maintenance, and Staging appear as site tabs inside CloudPanel's
 ### Release notices
 
 An addon's `added` release and `changed` entries name the stable release they
-ship in, such as `2.2.0`, never an rc. A notice is pending when its release is
+ship in, such as `2.5.0`, never an rc. A notice is pending when its release is
 newer than tracking start and at most the installed release's stable line, so
-`2.2.0-rc.3` shows `2.2.0` notices. Unread `added` marks an addon New and
+`2.5.0-rc.3` shows `2.5.0` notices. Unread `added` marks an addon New and
 covers `changed`; unread `changed` entries list one operator-facing line each,
 newest first. Only System Tweaks sets `recommended`, shown while it is
 disabled.

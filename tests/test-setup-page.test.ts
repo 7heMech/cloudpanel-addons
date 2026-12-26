@@ -127,7 +127,7 @@ describe("the keyboard focus on Setup", () => {
   });
 
   test("goes from the usage-sharing question to the switch that takes its place", async () => {
-    const usage = (answered: boolean) => view({ usageSharing: { answered, enabled: answered, lastSentAt: null, payload: { version: "2.2.0", channel: "stable", arch: "x64" } } });
+    const usage = (answered: boolean) => view({ usageSharing: { answered, enabled: answered, lastSentAt: null, payload: { version: "2.5.0", channel: "stable", arch: "x64" } } });
     const tab = open(usage(false));
     await tab.click('[data-setup-share="on"]', usage(true));
     expect(tab.page.active.attrs.get("aria-label")).toBe("Share addon usage");
