@@ -566,7 +566,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     : "";
 
   const headerStatus = edge.approved
-    ? `<p class="hint fw-edge-status-hint">Applies to every zone, new ones too. Destructive changes and conflicts ask first.</p>`
+    ? `<p class="hint fw-edge-status-hint">${edge.approvedAt ? `Approved ${esc(formatUtcShort(edge.approvedAt))}. ` : ""}Applies to every zone, new ones too. Destructive changes and conflicts ask first.</p>`
     : `<p class="hint fw-edge-status-hint">Firewall writes nothing to Cloudflare until you approve these defaults once. After that it keeps every zone your tokens reach at them, new ones included, even when a setting is changed in Cloudflare. SSL downgrades, disabling HTTPS, rule removals and conflicts still ask first.</p>`;
 
   const headerActions = edge.approved
@@ -584,7 +584,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   const defaultsCard = `
     <div class="card hz-card" id="fw-edge-card">
       <div class="card-header">
-        <div><div class="fw-edge-title-row"><h2>Cloudflare edge defaults</h2>${edge.approved ? `<span class="hint">Approved${edge.approvedAt ? ` ${esc(formatUtcShort(edge.approvedAt))}` : ""}</span>` : badgeHtml("Not approved", "warn")}</div>${headerStatus}</div>
+        <div><div class="fw-edge-title-row"><h2>Cloudflare edge defaults</h2>${edge.approved ? "" : badgeHtml("Not approved", "warn")}</div>${headerStatus}</div>
         ${headerActions}
       </div>
       ${migrationBanner}
