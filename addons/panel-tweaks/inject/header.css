@@ -4,16 +4,32 @@
 body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { border-top-width: 4px;
   border-right-width: 4px; border-left-width: 4px; margin-left: 4px; }
 @media (max-width: 960px) {
-  body .header .nav-link-container,
   body .header .header-instance-information-container { order: 2; flex-basis: 100%;
     border-top: 1px solid #e2e2e2; }
-  html.dark body .header .nav-link-container,
   html.dark body .header .header-instance-information-container { border-top-color: var(--clp-border-color); }
-  /* The links become their own row, and scroll it rather than the page when a
-     translation makes them wider than the phone they are on. */
-  body .header .nav-link-container { display: flex; overflow-x: auto; scrollbar-width: none; }
-  body .header .nav-link-container::-webkit-scrollbar { display: none; }
-  body .header .nav-link-container > a { flex: 0 0 auto; margin-left: 0; line-height: 48px; }
+}
+/* One row down to a phone: the tools drop their labels, as on the addon pages.
+   The doubled class outranks the update notice's own rules for the links. */
+@media (min-width: 761px) and (max-width: 1199px) {
+  /* The panel's longer languages scroll here rather than run under the tools. */
+  body .header.header .nav-link-container { display: block; order: 0; flex: 1 1 0; min-width: 0; border-top: 0;
+    overflow-x: auto; overflow-y: hidden; white-space: nowrap; scrollbar-width: none; }
+  body .header.header .nav-link-container::-webkit-scrollbar { display: none; }
+  body .header.header .nav-link-container > a { margin-left: 10px; line-height: 75px; }
+  body .header .navbar-right > ul > li > a { padding: 0 16px; }
+  body .header .navbar-right > ul > li.admin-area > a { font-size: 0; }
+  body .header .navbar-right > ul > li.admin-area > a svg { margin: -3px 0 0; }
+  body .header .clp-root-shell-label { display: none; }
+  body .header .navbar-right > ul > li.clp-root-shell > a > .clp-root-shell-mark { margin: 0; }
+}
+@media (min-width: 761px) and (max-width: 945px) {
+  body .header.header .nav-link-container > a { margin-left: 4px; padding: 0 8px; }
+}
+@media (min-width: 761px) and (max-width: 900px) {
+  body .header.header .navbar-right > ul > li > a { padding: 0 8px; }
+}
+@media (min-width: 761px) and (max-width: 860px) {
+  body .header:has(.nav-link-container) .logo { min-width: 195px; margin-right: 0; }
 }
 /* Below this the header is the shape the addon's own pages use: one 64px row of
    the logo and the tools, in equal cells with the panel's own divider between
@@ -21,6 +37,11 @@ body .header .navbar-right > ul > li.user-avatar > a.dropdown-toggle::after { bo
    25px cell padding are drawn for a desktop and only crowd a phone. */
 @media (max-width: 760px) {
   body .header { min-height: 0; }
+  /* The links become their own row, and scroll it rather than the page when a
+     translation makes them wider than the phone they are on. */
+  body .header .nav-link-container { order: 2; flex-basis: 100%; display: flex; overflow-x: auto; scrollbar-width: none; }
+  body .header .nav-link-container::-webkit-scrollbar { display: none; }
+  body .header .nav-link-container > a { flex: 0 0 auto; margin-left: 0; line-height: 48px; }
   /* The divider belongs to the first tool, not to the logo, or a phone gets two
      of them next to each other. html.dark body sets it as well, and outranks a
      rule scoped to the header alone. */

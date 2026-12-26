@@ -612,6 +612,7 @@
       var disk = site && site.disk;
       if (!disk) {
         td.textContent = "—";
+        td.className += " clp-tweaks-muted";
         td.title = "Not measured yet. Use Measure now, or wait for the next scheduled sweep.";
         td.setAttribute("data-value", "-1");
         return td;

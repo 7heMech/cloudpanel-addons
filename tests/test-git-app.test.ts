@@ -112,7 +112,7 @@ describe("Git pages", () => {
     expect(card).toContain('<span class="badge state-failed" id="job-state" data-running="Deploying" data-done="Deployed">Failed</span>');
     expect(card).toMatch(/4 minutes ago<\/time> · push/);
     expect(card).toContain('id="git-deploy"');
-    expect(card).toContain('<pre id="job-log">log</pre>');
+    expect(card).toContain('<pre id="job-log" data-empty="(no output yet)">log</pre>');
     expect(html).not.toContain("Deployment mode");
     expect(html).not.toContain("Latest deployment");
   });

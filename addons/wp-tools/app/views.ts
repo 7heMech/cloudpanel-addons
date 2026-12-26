@@ -198,7 +198,7 @@ function sitesCard(data: WpDashboard): string {
         summary: `${sites.length} sites`,
       })}
       <div class="table-scroll">
-        <table class="fleet-table wp-site-table${selectable ? " wp-selectable" : ""}">
+        <table class="fleet-table wp-site-table">
           <thead>
             <tr>${selectable ? `
               <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"${data.jobs.mainwp ? " disabled" : ""}></th>` : ""}
