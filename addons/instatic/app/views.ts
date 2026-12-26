@@ -6,7 +6,7 @@ import { esc, escJs } from "../../../lib/app-http";
 import { compareAscii } from "../../../lib/compare";
 import {
   ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
-  whenText,
+  plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 
@@ -52,12 +52,9 @@ const RUNNING_LABELS = { create: "Creating", update: "Updating", snapshot: "Taki
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };
 
 /** How a site's Instatic sends mail through this server's Postfix, and so through SMTP Relay. */
-function mailHint(instances: InstanceView[]): string {
-  const behind = instances.filter((i) => i.mail === false).map((i) => i.domain);
-  return `<p class="hint mail-hint">Instatic sends mail through this server, so SMTP Relay's choice for the site applies. A site without mail settings gets an SMTP
-  connector once, when it is created, updated or recreated. To add one yourself: host <span class="mono">${MAIL_HOST}</span>, port
-  <span class="mono">${MAIL_PORT}</span>, no login.${behind.length ? ` ${behind.length === 1 ? "This site needs" : "These sites need"} an update or recreate before mail can work: ${behind.map(esc).join(", ")}.` : ""}</p>`;
-}
+const MAIL_HINT = `<p class="hint mail-hint">Instatic sends mail through this server, so SMTP Relay's choice for the site applies. A site without mail settings gets an
+  SMTP connector once, when it is created, updated or recreated. To add one yourself: host <span class="mono">${MAIL_HOST}</span>, port
+  <span class="mono">${MAIL_PORT}</span>, no login.</p>`;
 
 export interface InstaticDashboardOptions {
   canWrite?: boolean;
@@ -144,13 +141,15 @@ export function dashboardView(
     ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
+      const noMail = i.mail === false && !missing;
+      const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
         ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span><div class="hint">${esc(running.step)} · <a href="${BASE}/jobs/${esc(running.id)}">Log</a></div>`
         : missing
           ? `<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>${failures}`
-          : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>${failures}`;
+          : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>${failures}${mailLine}`;
       const tone = missing || failures ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
-      const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
+      const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", noMail ? "no-mail" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
       return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
   ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || running ? " disabled" : ""}></td>` : ""}
   <td class="site-cell">${esc(i.domain)}</td>
@@ -174,18 +173,16 @@ export function dashboardView(
         ? `<div class="notice">ghcr.io is unreachable right now; version information is from the
            last successful check and may be out of date.</div>`
         : "";
-  const updatesLine = outdated > 0
-    ? `<div class="notice" role="status">${outdated} update${outdated === 1 ? "" : "s"} available (latest ${esc(latest)})</div>`
-    : "";
+  const updatesCount = outdated > 0 ? `<span class="toolbar-note">${plural(outdated, "update")} available</span>` : "";
 
-  return `<div class="page-heading"><div><h1>Instatic sites</h1><p>Host and manage static sites on CloudPanel.</p></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New site</a></div>` : ""}</div>${versionNotice}${updatesLine}
+  return `<div class="page-heading"><div><h1>Instatic sites</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New site</a></div>` : ""}</div>${versionNotice}
 
 <div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
   ${
     instances.length === 0 && creations.length === 0
       ? `<div class="empty">No Instatic sites yet.${canCreate ? ` <a href="${BASE}/new">Create one</a>.` : ""}</div>`
       : `<div class="card-header toolbar">
-    <h2>Sites</h2>
+    <div class="sites-title"><h2>Sites</h2>${updatesCount}</div>
     ${canWrite ? `${FLEET_SELECTION_HTML}
     <div class="toolbar-end actions bulk-actions">
       ${latest === null ? "" : `<button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('update', '${escJs(latest)}')" title="Update the selected sites to ${esc(latest)}">Update to ${esc(latest)}</button>`}
@@ -196,6 +193,7 @@ export function dashboardView(
     count: instances.length,
     filters: [
       { value: "behind", label: "Update available" }, { value: "stopped", label: "Not running" },
+      ...instances.some((i) => i.mail === false && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
       ...valueFilters("Version", "version", instances.map((i) => i.tag)),
     ],
     summary: `${instances.length} sites`,
@@ -207,7 +205,7 @@ export function dashboardView(
   ${FLEET_FOOTER_HTML}`
   }
 </div>
-${instances.length === 0 ? "" : mailHint(instances)}
+${instances.length === 0 ? "" : MAIL_HINT}
 
 <dialog id="logs-dialog" aria-labelledby="logs-title">
   <div class="dialog-header"><h2 id="logs-title"></h2></div>

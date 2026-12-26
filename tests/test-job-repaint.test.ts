@@ -31,7 +31,7 @@ function client(options: { redirected?: boolean; failed?: boolean } = {}) {
   return { ...api, streams, result };
 }
 
-test("a repaint brings the Access tab or takes it away, as the page now has it", async () => {
+test("a repaint brings Access to the menu or takes it away, as the page now has it", async () => {
   for (const [before, after] of [[true, false], [false, true]]) {
     const { page, document } = newPage();
     const html = (hidden: boolean) => `<nav><a id="clp-access-tab"${hidden ? " hidden" : ""}>Access</a></nav><div id="clp-content">x</div>`;

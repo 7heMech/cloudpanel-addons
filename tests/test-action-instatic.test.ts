@@ -198,7 +198,7 @@ describe("version awareness", () => {
   test("an out-of-date instance is badged, counted and offered Update", () => {
     const html = dashboardView([instance("0.0.17")], live("0.0.18"));
     expect(html).toInclude("0.0.18 available");
-    expect(html).toInclude("1 update available (latest 0.0.18)");
+    expect(html).toInclude("1 update available");
     expect(html).toInclude("askUpdate(");
   });
 
@@ -206,6 +206,14 @@ describe("version awareness", () => {
     const html = dashboardView([instance("0.0.18")], live("0.0.18"));
     expect(html).not.toInclude("available");
     expect(html).not.toInclude("askUpdate(");
+  });
+
+  test("a site off the mail network says on its row what gives it mail", () => {
+    const site = { ...instance("0.0.17"), mail: false };
+    expect(dashboardView([site], live("0.0.18"))).toInclude("Can't send mail until updated or recreated");
+    expect(dashboardView([site], live("0.0.17"))).toInclude("Can't send mail until recreated");
+    expect(dashboardView([{ ...site, mail: true }], live("0.0.18"))).not.toInclude("Can't send mail");
+    expect(dashboardView([{ ...site, panelSite: false }], live("0.0.18"))).not.toInclude("Can't send mail");
   });
 
   // The offline list is one hardcoded version. Badging against it would invent
