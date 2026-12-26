@@ -30,6 +30,9 @@ let managerUnitState = "active";
 /** The release's cloudpanel.json, or null for a release from before ranges. */
 let releaseRange: string | null = null;
 let installedPanel: string | null = "2.5.4-3+clp-bookworm";
+let verifyFailure: string | null = null;
+let reconcileAllOk = false;
+let reconcileChanged = false;
 
 /** The operation the lock file names while it is held, if it is held. */
 function lockedOperation(): string | null {
@@ -69,6 +72,9 @@ function resetState(): void {
   managerUnitState = "active";
   releaseRange = null;
   installedPanel = "2.5.4-3+clp-bookworm";
+  verifyFailure = null;
+  reconcileAllOk = false;
+  reconcileChanged = false;
   installedOnBox(true);
 }
 beforeEach(resetState);
@@ -218,7 +224,9 @@ mock.module("../cli/release", () => ({
   verifyAttestation: async (_release: unknown, artifacts: { name: string }[]) => {
     calls.push(`verifyAttestation:${artifacts.map((artifact) => artifact.name).join(",")}`);
     calls.push("verifyAttestation");
+    if (verifyFailure) throw new Error(verifyFailure);
   },
+  preloadVerification: () => { calls.push("preloadVerification"); },
   unpackArtifacts,
   loadLocal: (_dir: string, names: string[]) => {
     calls.push("loadLocal");
@@ -261,9 +269,10 @@ mock.module("../cli/inject", () => ({
   inspectNginxProxy: () => ({ state: "missing" }),
   masterVhostHost: () => null,
   purgeTwigCache: record("purgeInjectCache"),
-  reconcile: () => {
+  reconcile: (injections: { addon: string; target: { slug: string } }[] = []) => {
     calls.push("reconcile");
-    return { statuses: [], changed: false, rebaselined: [] };
+    const statuses = reconcileAllOk ? injections.map((i) => ({ addon: i.addon, slug: i.target.slug, state: "ok" })) : [];
+    return { statuses, changed: reconcileChanged, rebaselined: [] };
   },
   reconcileNginxProxy: () => {
     calls.push("reconcileNginxProxy");
@@ -285,7 +294,14 @@ mock.module("../lib/log", () => ({
   ...__realLog,
   Fatal: TestFatal,
   fatal: (message: string): never => { throw new Error(message); },
-  log: { step: (msg: string) => { calls.push(`log.step:${msg}`); }, ok: (msg: string) => { calls.push(`log.ok:${msg}`); }, warn: (msg: string) => { calls.push(`log.warn:${msg}`); }, err: () => {}, plain: () => {} },
+  log: {
+    step: (msg: string) => { calls.push(`log.step:${msg}`); },
+    ok: (msg: string) => { calls.push(`log.ok:${msg}`); },
+    warn: (msg: string) => { calls.push(`log.warn:${msg}`); },
+    err: (msg: string) => { calls.push(`log.err:${msg}`); },
+    plain: () => {},
+    progress: (msg: string, done: boolean) => { calls.push(`log.progress:${msg}${done ? ":done" : ""}`); },
+  },
   requireRoot: () => {},
 }));
 const __realCommand = await import("../lib/command");
@@ -424,7 +440,7 @@ test("an update names the release tag it installs", async () => {
 
   await cmdUpdate([], { onStep: (step) => steps.push(step) });
 
-  expect(steps).toContain("installing clp-addons v1.3.0");
+  expect(steps).toEqual(["Checking for updates", "Installing v1.3.0"]);
 });
 
 test("the update handoff pins a latest release to the version it installed", async () => {
@@ -442,7 +458,7 @@ test("a failed target-binary handoff rolls back without outgoing-process provisi
   handoffFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back; the box is running clp-addons 1.2.3");
+    await expect(cmdUpdate([])).rejects.toThrow("Update to v1.3.0 failed: target handoff failed. Restored v1.2.3 (previous binary and manifest).");
   } finally {
     handoffFailure = false;
   }
@@ -474,7 +490,7 @@ test("the operation lock is released when the update fails", async () => {
   handoffFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back");
+    await expect(cmdUpdate([])).rejects.toThrow("Restored v1.2.3 (previous binary and manifest)");
   } finally {
     handoffFailure = false;
   }
@@ -500,7 +516,7 @@ test("an update with no earlier binary says so rather than pretending to roll ba
   installedOnBox(false);
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("no usable earlier binary was kept");
+    await expect(cmdUpdate([])).rejects.toThrow("No usable earlier binary was kept");
   } finally {
     handoffFailure = false;
   }
@@ -513,7 +529,7 @@ test("a replacement that fails part-way rolls back as far as the handoff does", 
   manifestWriteFailure = true;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back; the box is running clp-addons 1.2.3");
+    await expect(cmdUpdate([])).rejects.toThrow("Update to v1.3.0 failed: manifest write failed. Restored v1.2.3 (previous binary and manifest).");
   } finally {
     manifestWriteFailure = false;
   }
@@ -531,7 +547,7 @@ test("a kept-aside binary that is not root-owned and unwritable is not restored"
   previousIsSecure = false;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("no usable earlier binary was kept");
+    await expect(cmdUpdate([])).rejects.toThrow("No usable earlier binary was kept");
   } finally {
     handoffFailure = false;
     previousIsSecure = true;
@@ -549,7 +565,7 @@ test.each([
   previousChecksum = checksum;
 
   try {
-    await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back");
+    await expect(cmdUpdate([])).rejects.toThrow("Restored v1.2.3 (previous binary and manifest)");
   } finally {
     handoffFailure = false;
     previousChecksum = null;
@@ -582,7 +598,7 @@ test("a handoff that leaves the manager down rolls back too", async () => {
   resolvedReleaseTag = "v1.3.0";
   managerUnitState = "failed";
 
-  await expect(cmdUpdate([])).rejects.toThrow("rolled the binary and its manifest back; the box is running clp-addons 1.2.3");
+  await expect(cmdUpdate([])).rejects.toThrow("Restored v1.2.3 (previous binary and manifest)");
 
   expect(calls).toContain(handoffCall("v1.3.0"));
   expect(calls).toContain(`rename:${CLI_BIN}.rollback->${CLI_BIN}`);
@@ -666,7 +682,7 @@ test("the handed-off target binary finalizes all provisioning before restarting 
   expect(calls).toContain("writeConfig:instatic");
   expect(calls).toContain("writeConfig:stager");
   expect(calls.some((call) => call.startsWith(`run:${CLI_BIN} update`))).toBe(false);
-  expect(calls).toContain("log.ok:clp-addons updated from 1.1.0 to 1.2.3");
+  expect(calls).toContain("log.ok:Updated from v1.1.0 to v1.2.3");
   // The Addons page badges start after the release this update replaced.
   expect(calls).toContain(`writeAtomic:${NEWS_SINCE_FILE}`);
   expect(calls.indexOf("startUnits")).toBeGreaterThan(calls.indexOf("reconcile"));
@@ -726,7 +742,7 @@ test("an up-to-date update says so and changes nothing, with or without addons",
     expect(calls).not.toContain("reconcile");
     expect(calls).not.toContain("startUnits");
     expect(calls.filter((c) => c.startsWith("writeConfig:"))).toHaveLength(0);
-    expect(calls).toContain("log.ok:clp-addons 1.2.3 is up to date");
+    expect(calls).toContain("log.ok:Already up to date (v1.2.3)");
   }
 });
 
@@ -740,7 +756,7 @@ test("updating from a fully disabled state still hands off to the target binary"
   expect(calls).toContain("verifyAttestation");
   expect(calls).toContain(handoffCall("v1.3.0", "--version=v1.3.0"));
   expect(calls.filter((c) => c.startsWith("writeConfig:"))).toHaveLength(0);
-  expect(calls.some((call) => call.startsWith("log.ok:clp-addons updated"))).toBe(false);
+  expect(calls.some((call) => call.startsWith("log.ok:Updated from"))).toBe(false);
 });
 
 test("a same-version update repairs a changed installed artifact", async () => {
@@ -762,7 +778,7 @@ test("without --version an update never moves to an older version than the one i
 
   expect(calls).not.toContain("fetchVerified");
   expect(calls.some((call) => call.startsWith(`run:${CLI_BIN} update`))).toBe(false);
-  expect(calls).toContain("log.ok:clp-addons 1.2.3 is up to date; the newest published release is 1.2.2");
+  expect(calls).toContain("log.ok:Already up to date (v1.2.3; latest published is v1.2.2)");
 });
 
 test("an update to a release whose minimum CloudPanel is newer than the installed one warns and installs", async () => {
@@ -841,9 +857,67 @@ test("an update takes the packed binary, attests it and installs what it holds",
     expect(calls).toContain(handoffCall("v1.3.0"));
     calls.length = 0;
     releasePacked = "0".repeat(64);
-    await expect(cmdUpdate([])).rejects.toThrow();
+    await expect(cmdUpdate([])).rejects.toThrow("Nothing was installed; v1.2.3 is still running");
     expect(calls.some((call) => call.startsWith("link:"))).toBe(false);
+    expect(calls).not.toContain(`writeAtomic:${CLI_BIN}`);
   } finally {
     releasePacked = null;
+  }
+});
+
+test("a failed verification never writes the binary or starts a handoff", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  verifyFailure = "provenance verification failed for clp-addons-linux-x64: forged signature";
+  await expect(cmdUpdate([])).rejects.toThrow(
+    "Update to v1.3.0 failed: provenance verification failed for clp-addons-linux-x64: forged signature. Nothing was installed; v1.2.3 is still running.",
+  );
+  expect(calls.some((call) => call.startsWith("link:"))).toBe(false);
+  expect(calls).not.toContain(`writeAtomic:${CLI_BIN}`);
+  expect(calls.some((call) => call.startsWith(`run:${CLI_BIN} update`))).toBe(false);
+});
+
+test("normal update summarizes repeated template patches into one line and --verbose prints each one", async () => {
+  artifactsAvailable = true;
+  reconcileAllOk = true;
+  reconcileChanged = true;
+  const before = process.env.CLP_ADDONS_UPDATE_STARTED_MS;
+  process.env.CLP_ADDONS_UPDATE_STARTED_MS = String(Date.now() - 4_000);
+  try {
+    await cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"]);
+    const logs = calls.filter((call) => call.startsWith("log."));
+    expect(logs.some((line) => /^log\.ok:Panel templates updated \(\d+, cache cleared\)$/.test(line))).toBe(true);
+    expect(logs).toContain("log.step:Restarting");
+    expect(logs.some((line) => /^log\.ok:Updated from v1\.1\.0 to v1\.2\.3 in \d+ s$/.test(line))).toBe(true);
+    expect(logs.some((line) => line.includes("patched"))).toBe(false);
+    expect(logs.some((line) => line.includes("\u2014"))).toBe(false);
+
+    calls.length = 0;
+    await cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0", "--verbose"]);
+    const verboseLogs = calls.filter((call) => call.startsWith("log."));
+    expect(verboseLogs.filter((line) => line.endsWith(" patched")).length).toBeGreaterThan(10);
+    expect(verboseLogs).toContain("log.ok:Twig cache purged");
+  } finally {
+    if (before === undefined) delete process.env.CLP_ADDONS_UPDATE_STARTED_MS;
+    else process.env.CLP_ADDONS_UPDATE_STARTED_MS = before;
+  }
+});
+
+test("rollback message names what failed, confirms the old version is back, and says what to do", async () => {
+  resolvedReleaseTag = "v1.3.0";
+  handoffFailure = true;
+  try {
+    let message = "";
+    try {
+      await cmdUpdate([]);
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toContain("Update to v1.3.0 failed: target handoff failed.");
+    expect(message).toContain("Restored v1.2.3 (previous binary and manifest).");
+    expect(message).toContain("Run 'clp-addons repair'");
+    expect(message).toContain("journalctl -u clp-addons.service");
+    expect(message).not.toContain("\u2014");
+  } finally {
+    handoffFailure = false;
   }
 });

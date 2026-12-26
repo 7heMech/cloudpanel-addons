@@ -236,10 +236,11 @@ page that changed
 
 `tools/build.ts` writes the same range to `dist/cloudpanel.json`, which the tag
 workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with it.
-`install` reads the range from the binary itself; `update` reads the asset
-before downloading the binary, so it can warn about the release it is about to
-install rather than the one running. The asset is checksummed when it is read
-and its provenance is checked with the binary's before anything is installed.
+`install` reads the range from the binary itself; `update` downloads the asset
+in parallel with `SHA256SUMS`, the binary, `attestations.jsonl` and Sigstore's
+trusted root, so it can warn about the release it is about to install rather
+than the one running without adding a round trip. The asset is checksummed and
+its provenance is checked with the binary's before anything is installed.
 A malformed range and a release from before the asset skip the warning. A
 CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
 own warning naming why: dpkg has not finished installing it, does not list it,
@@ -293,12 +294,15 @@ is not retried.
   answered or does not match; a `404` stops it. For `latest` it reads the tag from `/releases/latest`.
 - `resolveRelease` in `cli/release.ts` falls back when GitHub's API cannot
   answer. It takes the tag from `/releases/latest` (with
-  `?channel=prerelease` when pre-releases are allowed) or `--version`, and
-  takes the release's files from what its `SHA256SUMS` lists, plus
-  `attestations.jsonl` and `SHA256SUMS.sig` where the Worker has them, so a
-  release signed with the offline key and never on GitHub can still install.
-- Each download from a GitHub release URL that cannot be answered is fetched
-  again from the Worker.
+  `?channel=prerelease` when pre-releases are allowed) or `--version`, fetches
+  `SHA256SUMS` and proof availability in parallel, caches `SHA256SUMS` for the
+  rest of the update, and takes the release's files from what `SHA256SUMS`
+  lists plus `attestations.jsonl` and `SHA256SUMS.sig` where the Worker has
+  them, so a release signed with the offline key and never on GitHub can still
+  install.
+- When a download from a GitHub release URL cannot be answered, it is fetched
+  from the Worker instead and the rest of that update skips GitHub and goes
+  straight to the Worker.
 - The daily check asks `/releases/latest` when both `/check` and GitHub's API
   fail.
 
@@ -339,9 +343,10 @@ there.
 
 Each server asks once per UTC day. `clp-addons repair --quiet`, which
 `clp-addons-reconcile.timer` runs as root every fifteen minutes, calls
-`runDailyCheck` in `lib/update-check.ts`; so do `install` and the updated
-binary's half of `update`, which ask at once because the saved answer is for
-another version. The answer goes to `/var/lib/clp-addons/update-check.json`,
+`runDailyCheck` in `lib/update-check.ts`; so does `install`, while `update`
+queues `clp-addons-reconcile.service` right after restarting services instead
+of waiting on the network (`savedUpdate` already clears the notice once the
+running version reaches `latest`). The answer goes to `/var/lib/clp-addons/update-check.json`,
 root-owned `0644`, which the manager (user `clp-addons`) reads through the state
 directory's group and the menu reads as root. Neither touches the network, so
 a page view never waits on it and each server makes one counted request a day.
@@ -468,11 +473,12 @@ disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
-a new release. The manager job records `restarting background services`
+a new release. The manager job records `Restarting`
 immediately before the manager service is restarted. The browser treats the
-expected SSE disconnect as a reconnecting state, waits for `/addons/health` to
-recover (a Stager, Instatic or Git job page waits for its addon's own
-`/health`, the only addon pages that follow a job this way), and then resumes from the on-disk job record. That probe is behind the
+expected SSE disconnect as a reconnecting state, polls `/addons/health` (every
+150 ms at first, then every second; a Stager, Instatic or Git job page waits
+for its addon's own `/health`, the only addon pages that follow a job this
+way), and then polls the on-disk job record every 200 ms until it finishes. That probe is behind the
 session gate like every other route, so the browser waits for the manager's own
 JSON reply rather than for any 200 -- the login page a lapsed session is sent to
 is also one. The job log therefore remains available across the restart instead

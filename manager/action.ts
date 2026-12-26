@@ -615,7 +615,7 @@ export async function createJob(
           ...(names.length ? { addons: storedAddons(names.map((name) => ({ name, title: "", state: "queued", error: "" }))) } : {}),
           kind, addon: names.length === 1 ? names[0]! : "",
         },
-        kind === "update" ? "queued" : `queued: ${operation}`,
+        kind === "update" ? "Queued" : `queued: ${operation}`,
       );
       const logPath = join(dir, "log");
 
@@ -720,9 +720,9 @@ export async function runManagerJob(
       jobSet(dir, "state", state);
       return state === "done" ? 0 : 1;
     } else if (kind === "update") {
-      jobSet(dir, "step", "installing the latest release");
-      await ops.update(() => {
-        jobSet(dir, "step", "restarting background services");
+      jobSet(dir, "step", "Starting update");
+      await collectWarnings(() => ops.update(() => {
+        jobSet(dir, "step", "Restarting");
         jobSet(dir, "event", "restarting");
       }, (step) => {
         log.step(step);
@@ -730,7 +730,7 @@ export async function runManagerJob(
       }, (progress, done) => {
         if (done) log.step(progress);
         jobSet(dir, "step", progress);
-      });
+      }), keepWarnings);
     } else {
       throw new Fatal(`job '${id}' has no kind this binary knows how to run`);
     }
@@ -743,7 +743,7 @@ export async function runManagerJob(
     return 1;
   }
   jobSet(dir, "event", "");
-  jobSet(dir, "step", "updated");
+  jobSet(dir, "step", "Updated");
   markJobDone(dir);
   return 0;
 }

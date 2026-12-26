@@ -14,10 +14,14 @@ export function artifactNames(): string[] {
   return [CLI_ARTIFACT];
 }
 
-function artifact(artifacts: FetchedArtifact[], name: string): Buffer {
+function artifactEntry(artifacts: FetchedArtifact[], name: string): FetchedArtifact {
   const found = artifacts.find((item) => item.name === name);
   if (!found) fatal(`release did not contain ${name}`);
-  return found.bytes;
+  return found;
+}
+
+function artifact(artifacts: FetchedArtifact[], name: string): Buffer {
+  return artifactEntry(artifacts, name).bytes;
 }
 
 function artifactPaths(): Map<string, string> {
@@ -70,11 +74,21 @@ export function currentArtifactsMatch(tag: string): boolean {
   return true;
 }
 
+function rootOwner(): { uid: number; gid: number } | undefined {
+  return process.getuid?.() === 0 ? { uid: 0, gid: 0 } : undefined;
+}
+
 function writeArtifactManifest(tag: string, artifacts: FetchedArtifact[]): void {
   const checksums: Record<string, string> = {};
-  for (const name of artifactPaths().keys()) checksums[name] = sha256(artifact(artifacts, name));
-  writeFileAtomic(ARTIFACT_MANIFEST_PATH, JSON.stringify({ version: 1, tag, artifacts: checksums }) + "\n", { mode: 0o600, createParent: true });
-  tryRun("chown", ["root:root", ARTIFACT_MANIFEST_PATH]);
+  for (const name of artifactPaths().keys()) {
+    const entry = artifactEntry(artifacts, name);
+    checksums[name] = entry.digest ?? sha256(entry.bytes);
+  }
+  writeFileAtomic(ARTIFACT_MANIFEST_PATH, JSON.stringify({ version: 1, tag, artifacts: checksums }) + "\n", {
+    mode: 0o600,
+    owner: rootOwner(),
+    createParent: true,
+  });
 }
 
 const PREVIOUS_BIN = `${LIBEXEC_DIR}/clp-addons.previous`;
@@ -148,8 +162,11 @@ function restorePreviousArtifacts(): boolean {
 }
 
 export function replaceArtifacts(artifacts: FetchedArtifact[], tag: string): void {
-  writeFileAtomic(CLI_BIN, artifact(artifacts, CLI_ARTIFACT), { mode: 0o755, createParent: true });
-  tryRun("chown", ["root:root", CLI_BIN]);
+  writeFileAtomic(CLI_BIN, artifact(artifacts, CLI_ARTIFACT), {
+    mode: 0o755,
+    owner: rootOwner(),
+    createParent: true,
+  });
   writeArtifactManifest(tag, artifacts);
 }
 
@@ -163,22 +180,22 @@ export function installArtifacts(artifacts: FetchedArtifact[], tag: string): voi
  * it is the only process still able to act when the new one will not start,
  * fails part-way through provisioning, or leaves the services down.
  */
-export function rollbackUpdate(previousVersion: string, reason: string): never {
-  log.err(`the updated binary failed: ${reason}`);
+export function rollbackUpdate(previousVersion: string, reason: string, targetVersion?: string): never {
+  const label = targetVersion ? `Update to v${targetVersion} failed` : "Update failed";
   // Started by the update or its timer, a repair of the new version waits for
   // this process's lock and would move state forward again under the old one.
   const stopped = tryRun("systemctl", ["stop", RECONCILE_SERVICE]);
   if (!stopped.ok) log.warn(`${RECONCILE_SERVICE} could not be stopped: ${stopped.out}`);
   if (!restorePreviousArtifacts()) {
     fatal(
-      `no usable earlier binary was kept, so the box is still running the update; ` +
-      `run 'clp-addons repair' and check 'systemctl status ${MANAGER_UNIT}'`,
+      `${label}: ${reason}. No usable earlier binary was kept, so the updated binary is still installed. ` +
+      `Run 'clp-addons repair' and check 'systemctl status ${MANAGER_UNIT}'.`,
     );
   }
   const restart = tryRun("systemctl", ["restart", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT]);
-  if (!restart.ok) log.err(`the background services did not restart: ${restart.out}`);
+  if (!restart.ok) log.err(`Could not restart background services: ${restart.out}`);
   fatal(
-    `rolled the binary and its manifest back; the box is running clp-addons ${previousVersion}. ` +
-    `Run 'clp-addons repair' to reconcile anything the update had already written`,
+    `${label}: ${reason}. Restored v${previousVersion} (previous binary and manifest). ` +
+    `Run 'clp-addons repair' to reconcile anything the update already wrote, and check 'journalctl -u ${MANAGER_UNIT}' for details.`,
   );
 }

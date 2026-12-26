@@ -61,19 +61,28 @@ function logRebaselined(rebaselined: Rebaselined[]): void {
 }
 
 /** `accept` is `repair --rebaseline`: a changed template that still fits is taken although CloudPanel was not upgraded. */
-export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = true, accept = false, version?: () => string | null): boolean {
+export function reconcileAnchors(
+  quiet: boolean,
+  exclude?: string,
+  managerNav = true,
+  accept = false,
+  version?: () => string | null,
+  summary = false,
+): boolean {
   const injections = installedInjections(exclude, managerNav);
   const wanted = new Map(injections.map((injection) => [`${injection.addon}:${injection.target.slug}`, injection]));
   const result = reconcile(injections, { accept, ...(version ? { panelVersion: version } : {}) });
   logRebaselined(result.rebaselined);
   let blocked = false;
+  let okCount = 0;
   // One line per template, not per addon block in it.
   const reported = new Set<string>();
   for (const status of result.statuses) {
     const injection = wanted.get(`${status.addon}:${status.slug}`);
     if (!injection) continue;
     if (status.state === "ok") {
-      if (!quiet) log.ok(`${status.addon}/${status.slug} patched`);
+      okCount++;
+      if (!quiet && !summary) log.ok(`${status.addon}/${status.slug} patched`);
       continue;
     }
     if (status.state === "template-absent") {
@@ -100,7 +109,10 @@ export function reconcileAnchors(quiet: boolean, exclude?: string, managerNav = 
   }
   if (result.changed) {
     purgeInjectCache();
-    if (!quiet) log.ok("Twig cache purged");
+    if (!quiet && !summary) log.ok("Twig cache purged");
+  }
+  if (!quiet && summary && okCount > 0) {
+    log.ok(result.changed ? `Panel templates updated (${okCount}, cache cleared)` : `Panel templates checked (${okCount})`);
   }
   return !blocked;
 }

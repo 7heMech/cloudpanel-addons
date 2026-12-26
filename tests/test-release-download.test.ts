@@ -1,6 +1,9 @@
 import { afterEach, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { fetchVerified, formatBytes } from "../cli/release";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { TrustedRoot } from "@sigstore/protobuf-specs";
+import { fetchVerified, formatBytes, preloadVerification, verifyAttestation } from "../cli/release";
 import { Fatal, fatal, log } from "../lib/log";
 import { stdio } from "../lib/stdio";
 
@@ -42,7 +45,7 @@ async function download(gapsMs: number[], sized = true) {
   const [artifact] = await fetchVerified(release, ["clp-addons-linux-x64"], (step) => steps.push(step),
     (line, done) => progress.push(`${line}${done ? " (done)" : ""}`));
   expect(artifact!.bytes.equals(Buffer.from(bytes))).toBe(true);
-  expect(steps).toEqual(["fetching checksums for v2.0.0"]);
+  expect(steps).toEqual([]);
   return progress;
 }
 
@@ -59,24 +62,25 @@ test("formatBytes picks B, KB, or MB so tiny files never format as 0.0 MB", () =
 
 test("a download reports its start, progress about once a second, and final size once", async () => {
   expect(await download([0, 1500, 400, 500])).toEqual([
-    "downloading clp-addons-linux-x64",
-    "downloading clp-addons-linux-x64: 50% (2.0 of 4.0 MB)",
-    "downloading clp-addons-linux-x64: 100% (4.0 of 4.0 MB) (done)",
+    "Downloading v2.0.0",
+    "Downloading v2.0.0 (4.0 MB)",
+    "Downloading v2.0.0: 50% (2.0 of 4.0 MB)",
+    "Downloaded v2.0.0 (4.0 MB) (done)",
   ]);
 });
 
 test("a download of unknown size reports what has arrived", async () => {
   expect(await download([1000, 0, 0, 0], false)).toEqual([
-    "downloading clp-addons-linux-x64",
-    "downloading clp-addons-linux-x64: 1.0 MB",
-    "downloading clp-addons-linux-x64: 4.0 MB (done)",
+    "Downloading v2.0.0",
+    "Downloading v2.0.0: 1.0 MB",
+    "Downloaded v2.0.0 (4.0 MB) (done)",
   ]);
 });
 
 test("a small download formats progress in B or KB instead of 0.0 of 0.0 MB", async () => {
-  for (const [size, expected] of [
-    [35, "downloading clp-addons-linux-x64: 100% (35 of 35 B) (done)"],
-    [1_500, "downloading clp-addons-linux-x64: 100% (1.5 of 1.5 KB) (done)"],
+  for (const [size, sized, expected] of [
+    [35, "Downloading v2.0.0 (35 B)", "Downloaded v2.0.0 (35 B) (done)"],
+    [1_500, "Downloading v2.0.0 (1.5 KB)", "Downloaded v2.0.0 (1.5 KB) (done)"],
   ] as const) {
     const bytes = new Uint8Array(size).fill(3);
     const sum = createHash("sha256").update(bytes).digest("hex");
@@ -87,7 +91,7 @@ test("a small download formats progress in B or KB instead of 0.0 of 0.0 MB", as
     const progress: string[] = [];
     await fetchVerified(release, ["clp-addons-linux-x64"], () => {},
       (line, done) => progress.push(`${line}${done ? " (done)" : ""}`));
-    expect(progress).toEqual(["downloading clp-addons-linux-x64", expected]);
+    expect(progress).toEqual(["Downloading v2.0.0", sized, expected]);
     expect(progress.some((line) => line.includes("0.0 of 0.0 MB"))).toBe(false);
   }
 });
@@ -130,10 +134,11 @@ test("sharing a checksum cache fetches SHA256SUMS once and quiet metadata skips 
     "https://example.invalid/cloudpanel.json",
     "https://example.invalid/bin",
   ]);
-  expect(steps).toEqual(["fetching checksums for v2.0.0"]);
+  expect(steps).toEqual([]);
   expect(progress).toEqual([
-    "downloading clp-addons-linux-x64",
-    `downloading clp-addons-linux-x64: 100% (${binBytes.length} of ${binBytes.length} B) (done)`,
+    "Downloading v2.0.0",
+    `Downloading v2.0.0 (${binBytes.length} B)`,
+    `Downloaded v2.0.0 (${binBytes.length} B) (done)`,
   ]);
 });
 
@@ -220,4 +225,68 @@ test("endRedraw cleanly ends an active progress line before log.warn or fatal", 
       console.error = originalError;
     }
   });
+});
+
+test("parallel fetchVerified and preloadVerification start SHA256SUMS, range, binary, bundles, and TUF concurrently", async () => {
+  const fixtures = join(import.meta.dir, "fixtures/sigstore");
+  const installSh = readFileSync(join(fixtures, "install-v1.5.2.sh"));
+  const bundlesText = readFileSync(join(fixtures, "attestations-v1.5.2.jsonl"), "utf-8");
+  const rangeBytes = Buffer.from('{"min":"2.5.4","max":"2.5.4"}\n');
+  const installSum = createHash("sha256").update(installSh).digest("hex");
+  const rangeSum = createHash("sha256").update(rangeBytes).digest("hex");
+  const sumsText = `${installSum}  install.sh\n${rangeSum}  cloudpanel.json\n`;
+
+  const rel = {
+    tag: "v1.5.2",
+    assets: new Map([
+      ["SHA256SUMS", "https://example.invalid/SHA256SUMS"],
+      ["cloudpanel.json", "https://example.invalid/cloudpanel.json"],
+      ["install.sh", "https://example.invalid/install.sh"],
+      ["attestations.jsonl", "https://example.invalid/attestations.jsonl"],
+    ]),
+  };
+
+  // Every one of the 5 operations must start before any of them is allowed to resolve.
+  const started = new Set<string>();
+  const gate = Promise.withResolvers<void>();
+  const mark = (name: string) => {
+    started.add(name);
+    if (started.size === 5) gate.resolve();
+  };
+
+  let sumsRequests = 0;
+  let rootCalls = 0;
+  globalThis.fetch = (async (url: string) => {
+    const name = String(url).split("/").pop()!;
+    if (name === "SHA256SUMS") sumsRequests++;
+    mark(name);
+    await gate.promise;
+    if (name === "SHA256SUMS") return new Response(sumsText);
+    if (name === "cloudpanel.json") return new Response(rangeBytes);
+    if (name === "install.sh") return new Response(installSh, { headers: { "content-length": String(installSh.length) } });
+    if (name === "attestations.jsonl") return new Response(bundlesText);
+    return new Response("", { status: 404 });
+  }) as unknown as typeof fetch;
+
+  const loadRoot = async () => {
+    rootCalls++;
+    mark("tuf");
+    await gate.promise;
+    return TrustedRoot.fromJSON(JSON.parse(readFileSync(join(fixtures, "trusted_root.json"), "utf-8")));
+  };
+
+  const sums = new Map<string, string>();
+  preloadVerification(rel, false, loadRoot);
+  const [range, bin] = await Promise.all([
+    fetchVerified(rel, ["cloudpanel.json"], () => {}, () => {}, { quiet: true, sums }),
+    fetchVerified(rel, ["install.sh"], () => {}, () => {}, { sums }),
+  ]);
+  await verifyAttestation(rel, bin, false, loadRoot);
+
+  expect([...started].sort()).toEqual(["SHA256SUMS", "attestations.jsonl", "cloudpanel.json", "install.sh", "tuf"]);
+  expect(sumsRequests).toBe(1);
+  expect(rootCalls).toBe(1);
+  expect(range[0]!.bytes.equals(rangeBytes)).toBe(true);
+  expect(bin[0]!.bytes.equals(installSh)).toBe(true);
+  expect(bin[0]!.digest).toBe(installSum);
 });

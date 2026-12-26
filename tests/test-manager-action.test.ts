@@ -200,7 +200,7 @@ describe("the manager's job record", () => {
         },
       }, jobsDir);
       expect(code).toBe(0);
-      expect(markerSeen).toBe("restarting background services");
+      expect(markerSeen).toBe("Restarting");
       expect(eventSeen).toBe("restarting");
       expect(readManagerJob(id, jobsDir)?.job.state).toBe("done");
       expect(readManagerJob(id, jobsDir)?.job.event).toBe("");
@@ -241,6 +241,30 @@ describe("the manager's job record", () => {
       expect(logged.some((line) => line.includes("downloading clp-addons-linux-arm64: 100% (59.4 of 59.4 MB)"))).toBe(true);
     } finally {
       console.log = originalLog;
+      rmSync(jobsDir, { recursive: true, force: true });
+    }
+  });
+
+  test("records warnings logged during an update in job.warnings", async () => {
+    const jobsDir = makeJobsDir();
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+      const id = "20260908T120001Z-ffffff";
+      writeJob(jobsDir, id, { kind: "update", state: "queued" });
+      const { log } = await import("../lib/log");
+      const code = await runManagerJob(id, {
+        ...NOOP_OPS,
+        update: async () => {
+          log.warn("GitHub did not answer; using clp.7he.dev instead");
+        },
+      }, jobsDir);
+      expect(code).toBe(0);
+      const read = readManagerJob(id, jobsDir);
+      expect(read?.job.step).toBe("Updated");
+      expect(read?.job.warnings).toEqual(["GitHub did not answer; using clp.7he.dev instead"]);
+    } finally {
+      console.warn = originalWarn;
       rmSync(jobsDir, { recursive: true, force: true });
     }
   });

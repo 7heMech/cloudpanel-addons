@@ -761,7 +761,7 @@ function reconcileWatchPaths(): string[] {
  * nothing, and one that only added the new-site watcher should start that
  * watcher and leave the armed reconcile timer and the auth socket alone.
  */
-interface UnitChanges {
+export interface UnitChanges {
   /** The manager unit's own text differs, so its next start will differ. */
   manager: boolean;
   /** Any shared reconcile/anchor definition was written differently. */
@@ -923,18 +923,48 @@ export function platformProvisioned(commands: ProvisionCommandRunner = { run, tr
 
 interface StartUnitsOptions {
   beforeManagerRestart?: () => void;
+  unitChanges?: UnitChanges;
 }
 
 export function startUnits(options: StartUnitsOptions = {}): void {
   const watchers = [NEW_SITES_PATH, CERTIFICATES_PATH, FIREWALL_PATH].filter((path) => existsSync(`${SYSTEMD_DIR}/${path}`));
-  // In one call, as each one reloads systemd.
-  run("systemctl", ["enable", AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers]);
-  // Before the manager: without it every authenticated request fails closed.
-  run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
+  const allUnits = [AUTH_SOCKET_UNIT, AUTH_SERVICE_UNIT, MANAGER_UNIT, RECONCILE_TIMER, RECONCILE_PATH, ...watchers];
+  const changes = options.unitChanges;
+
+  if (!changes) {
+    // In one call, as each one reloads systemd.
+    run("systemctl", ["enable", ...allUnits]);
+    // Before the manager: without it every authenticated request fails closed.
+    run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
+    run("systemctl", ["restart", AUTH_SERVICE_UNIT]);
+    options.beforeManagerRestart?.();
+    run("systemctl", ["restart", MANAGER_UNIT]);
+    for (const unit of [RECONCILE_TIMER, RECONCILE_PATH, ...watchers]) run("systemctl", ["restart", unit]);
+    ensureTimerArmed(RECONCILE_TIMER);
+    return;
+  }
+
+  // Skip systemctl enable (which triggers a full daemon-reload) when unit files did not change and all are enabled.
+  if (changes.systemd || !tryRun("systemctl", ["is-enabled", ...allUnits]).ok) {
+    run("systemctl", ["enable", ...allUnits]);
+  }
+  if (changes.auth || unitActive(AUTH_SOCKET_UNIT) !== "active") {
+    run("systemctl", ["restart", AUTH_SOCKET_UNIT]);
+  }
   run("systemctl", ["restart", AUTH_SERVICE_UNIT]);
   options.beforeManagerRestart?.();
   run("systemctl", ["restart", MANAGER_UNIT]);
-  for (const unit of [RECONCILE_TIMER, RECONCILE_PATH, ...watchers]) run("systemctl", ["restart", unit]);
+
+  const passive = [RECONCILE_TIMER, RECONCILE_PATH, ...watchers];
+  const activeLines = tryRun("systemctl", ["is-active", ...passive]).out.trim().split(/\r?\n/);
+  const changedPassive = new Set<string>([
+    ...(changes.reconcile ? [RECONCILE_TIMER, RECONCILE_PATH] : []),
+    ...(changes.newSites === "added" ? [NEW_SITES_PATH] : []),
+    ...(changes.certificates === "added" ? [CERTIFICATES_PATH] : []),
+    ...(changes.firewall === "added" ? [FIREWALL_PATH] : []),
+  ]);
+  const toRestart = passive.filter((unit, index) => changedPassive.has(unit) || activeLines[index]?.trim() !== "active");
+  if (toRestart.length > 0) run("systemctl", ["restart", ...toRestart]);
   ensureTimerArmed(RECONCILE_TIMER);
 }
 

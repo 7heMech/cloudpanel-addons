@@ -82,7 +82,54 @@ test("a GitHub download that fails comes from the Worker, checked against the sa
   expect(requests).toEqual([`${GITHUB}/v2.2.0/SHA256SUMS`, `${GITHUB}/v2.2.0/clp-addons-linux-x64`, `${WORKER}/v2.2.0/clp-addons-linux-x64`]);
 
   serve((url) => url.startsWith(GITHUB) ? (url.endsWith("SHA256SUMS") ? new Response(SUMS) : new Response("", { status: 503 })) : new Response("tampered"));
-  await expect(fetchVerified(release, ["clp-addons-linux-x64"], () => {}, () => {})).rejects.toThrow("checksum mismatch");
+  await expect(fetchVerified({ ...release }, ["clp-addons-linux-x64"], () => {}, () => {})).rejects.toThrow("checksum mismatch");
+});
+
+test("once GitHub fails to answer, the rest of the update skips GitHub and warns once", async () => {
+  const cp = Buffer.from('{"min":"2.5.4","max":"2.5.4"}\n');
+  const cpSum = Bun.CryptoHasher.hash("sha256", cp, "hex");
+  const binSum = Bun.CryptoHasher.hash("sha256", binary, "hex");
+  const sumsText = `${binSum}  clp-addons-linux-x64\n${cpSum}  cloudpanel.json\n`;
+  const requests = serve((url) => {
+    if (url.startsWith(GITHUB)) return new Response("", { status: 503 });
+    if (url.endsWith("/SHA256SUMS")) return new Response(sumsText);
+    if (url.endsWith("/cloudpanel.json")) return new Response(cp);
+    return new Response(binary);
+  });
+  const warnings: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args.join(" "));
+  try {
+    const rel = {
+      tag: "v2.2.0",
+      assets: new Map([
+        ["SHA256SUMS", `${GITHUB}/v2.2.0/SHA256SUMS`],
+        ["cloudpanel.json", `${GITHUB}/v2.2.0/cloudpanel.json`],
+        ["clp-addons-linux-x64", `${GITHUB}/v2.2.0/clp-addons-linux-x64`],
+      ]),
+    };
+    const sums = new Map<string, string>();
+    // First call triggers fallback on GitHub.
+    const [range] = await fetchVerified(rel, ["cloudpanel.json"], () => {}, () => {}, { quiet: true, sums });
+    expect(range!.bytes.equals(cp)).toBe(true);
+    // Second call on the same release must go straight to the Worker without touching GitHub.
+    const [bin] = await fetchVerified(rel, ["clp-addons-linux-x64"], () => {}, () => {}, { sums });
+    expect(bin!.bytes.equals(binary)).toBe(true);
+    expect(requests.filter((u) => u === `${GITHUB}/v2.2.0/clp-addons-linux-x64`)).toEqual([]);
+    expect(requests).toContain(`${WORKER}/v2.2.0/clp-addons-linux-x64`);
+    expect(warnings.filter((w) => w.includes("GitHub did not answer"))).toHaveLength(1);
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test("fallback resolveRelease caches SHA256SUMS so fetchVerified never downloads it twice", async () => {
+  const requests = serve((url) => url.startsWith(API) ? unreachable() : worker(url));
+  const rel = await resolveRelease();
+  const sums = new Map<string, string>();
+  const [bin] = await fetchVerified(rel, ["clp-addons-linux-x64"], () => {}, () => {}, { sums });
+  expect(bin!.bytes.equals(binary)).toBe(true);
+  expect(requests.filter((u) => u.endsWith("/SHA256SUMS"))).toHaveLength(1);
 });
 
 const broken = (): Response => new Response(new ReadableStream({

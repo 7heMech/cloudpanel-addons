@@ -93,7 +93,10 @@ mock.module("./lib/command.ts", () => ({
   tryRun: (cmd, args) => {
     calls.push([cmd, args]);
     const line = [cmd, ...args].join(" ");
-    return { ok: !failing.some((needle) => line.includes(needle)), out: args[0] === "is-enabled" ? "enabled" : args.includes("NextElapseUSecRealtime") ? "1" : "" };
+    const out = args[0] === "is-enabled" ? "enabled"
+      : args[0] === "is-active" ? args.slice(1).map(() => "active").join("\n")
+      : args.includes("NextElapseUSecRealtime") ? "1" : "";
+    return { ok: !failing.some((needle) => line.includes(needle)), out };
   },
 }));
 
@@ -177,7 +180,7 @@ try {
       await runManagerJob(id, { enable: cli.applyEnable, disable: cli.applyDisable }, root + "/jobs", undefined, root + "/setup-checks.json");
       ({ job } = readManagerJob(id, root + "/jobs"));
     }
-    else if (step.verb === "start") realStartUnits({ beforeManagerRestart: () => calls.push(["beforeManagerRestart", []]) });
+    else if (step.verb === "start") realStartUnits({ beforeManagerRestart: () => calls.push(["beforeManagerRestart", []]), ...(step.unitChanges ? { unitChanges: step.unitChanges } : {}) });
     else if (step.verb === "uninstall") (await import("./cli/uninstall.ts")).cmdSelfUninstall(["--yes"]);
     // A between-steps nudge, so a test can spoil a unit file the way something
     // outside this binary would and watch the next toggle put it back.
@@ -237,7 +240,7 @@ type Step =
   | { verb: "enable" | "disable"; addon: string; refuse?: string }
   | { verb: "job"; kind: "enable" | "disable"; addons: string[] }
   | { verb: "uninstall" }
-  | { verb: "start" }
+  | { verb: "start"; unitChanges?: { manager: boolean; reconcile: boolean; newSites: "added" | "removed" | null; certificates: "added" | "removed" | null; firewall: "added" | "removed" | null; auth: boolean; cron: boolean; systemd: boolean } }
   | { verb: "chmod"; addon: string; mode: number };
 
 function toggle(
@@ -443,6 +446,19 @@ test("starting the platform enables every unit in one call, then restarts them w
     ...units.slice(0, 2).map((unit) => `restart ${unit}`), "beforeManagerRestart", ...units.slice(2).map((unit) => `restart ${unit}`),
   ]);
   expect(calls.slice(10).some((call) => /^(enable|restart)/.test(call))).toBe(false);
+});
+
+test("update startUnits skips systemctl enable and active watcher restarts when unit files did not change", () => {
+  const unchanged = { manager: false, reconcile: false, newSites: null, certificates: null, firewall: null, auth: false, cron: false, systemd: false };
+  const run = toggle([{ verb: "start", unitChanges: unchanged }], { enabled: ["firewall", "wp-tools"] });
+  expect(run.error).toBeUndefined();
+  const cmds = run.calls.map(([cmd, args]) => [cmd === "systemctl" ? "" : cmd, ...args].join(" ").trim());
+  expect(cmds.some((cmd) => cmd.startsWith("enable "))).toBe(false);
+  expect(cmds.filter((cmd) => cmd.startsWith("restart "))).toEqual([
+    "restart clp-addons-auth.service",
+    "restart clp-addons.service",
+  ]);
+  expect(cmds.indexOf("beforeManagerRestart")).toBeLessThan(cmds.indexOf("restart clp-addons.service"));
 });
 
 test("WP Tools brings the certificate watcher with it, and takes it away again", () => {
