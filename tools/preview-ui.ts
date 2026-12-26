@@ -3161,7 +3161,10 @@ const server = Bun.serve({
     if (path.startsWith("/addons/git/api/jobs/")) {
       const deployment = Array.from(previewDeployments.entries()).find(([id]) => path.includes(id))?.[1];
       if (deployment?.lastJob) {
-        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => { deployment.lastJob!.finishedAt = new Date().toISOString(); });
+        return finishedPreviewStream(deployment.lastJob, gitPreviewLog(deployment), () => {
+          deployment.lastJob!.finishedAt = new Date().toISOString();
+          deployment.commit ??= gitPreviewSites(new URL("http://preview/"))[0]!.commit;
+        });
       }
       const gitSite = gitPreviewSites(refererUrl(req, url)).find((s) => s.lastJob && path.includes(s.lastJob.id));
       if (!gitSite?.lastJob) return Response.json({ ok: false, error: "No preview job" }, { status: 404 });
