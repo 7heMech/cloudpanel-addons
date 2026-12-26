@@ -155,14 +155,18 @@ test("without attestations on the Worker, the release signature decides", async 
   expect((await load(true)).artifacts[0]!.bytes.equals(binary)).toBe(true);
 });
 
-test("a GitHub that never begins to answer is given up on after five seconds", async () => {
+test("a GitHub that never begins to answer is given up on after fifteen seconds", async () => {
   jest.useFakeTimers();
   try {
+    let fallback = 0;
     globalThis.fetch = ((url: string, init: RequestInit) => url.startsWith(GITHUB)
       ? new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("aborted"))))
-      : Promise.resolve(file(url))) as unknown as typeof fetch;
+      : (fallback++, Promise.resolve(file(url)))) as unknown as typeof fetch;
     const fetched = fetchVerified(githubRelease(), [CLI_ARTIFACT]);
-    jest.advanceTimersByTime(5_000);
+    jest.advanceTimersByTime(14_000);
+    await Promise.resolve();
+    expect(fallback).toBe(0);
+    jest.advanceTimersByTime(1_000);
     expect((await fetched)[0]!.bytes.equals(binary)).toBe(true);
   } finally {
     jest.useRealTimers();

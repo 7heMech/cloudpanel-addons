@@ -286,7 +286,7 @@ stay whole. When GitHub cannot answer, they use the clp.7he.dev Worker's copy
 at `https://clp.7he.dev/releases/<tag>/<file>` (`RELEASE_FALLBACK` in
 `lib/paths.ts`): when it is unreachable, as from an IPv6-only server since
 GitHub has no IPv6, or answers `403`, `429` or `5xx`. An update also gives up on a
-GitHub whose API has not answered, or whose download has not begun, after five seconds. A `404` is an answer and
+GitHub whose API has not answered, or whose download has not begun, after fifteen seconds. A `404` is an answer and
 is not retried.
 
 - `install.sh` falls back when the checksum or binary download cannot be
