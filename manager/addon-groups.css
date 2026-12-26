@@ -12,6 +12,7 @@
 .addon-picked { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .addon-basket .addon-quiet:not(:hover, :focus-visible), html.dark .addon-basket .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
 .addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet:not([data-read-all]) { margin-right: calc(-1px - var(--pad)); }
+.addon-basket [data-read-all]:not(:hover, :focus-visible) { color: var(--muted); }
 .addon-group:has([data-manager-job-status]) .addon-basket { display: none; }
 .is-away.has-picked .addon-basket { position: fixed; right: 16px; bottom: calc(var(--addons-bottom, 0px) + 16px); z-index: 980;
   padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
@@ -73,6 +74,10 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
   .addon-notes { grid-column: 1 / -1; }
 }
 /* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
+@media (min-width: 576px) {
+  .addon-basket { flex: 1; justify-content: flex-end; }
+  .addon-basket [data-read-all] { --pad: 8px; margin: 0 auto 0 -4px; }
+}
 @media (max-width: 575px) {
   .addon-head, .addon-item { padding-left: 16px; padding-right: 16px; }
   .addon-item .addon-text { grid-column: 1 / -1; }
