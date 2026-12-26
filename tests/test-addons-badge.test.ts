@@ -66,7 +66,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
 }
 
 const index = (over: Parameters<typeof indexPage>[2] = {}, enabled = ["dns", "git"]) =>
-  indexPage(enabled, null, { available: ["stager"], version: "2.2.0", since: "2.2.0", user: "ops", locks: () => "unlocked", unitInstalled: () => true, setupOff: () => false, ...over });
+  indexPage(enabled, null, { available: ["stager"], version: "2.5.0", since: "2.5.0", user: "ops", locks: () => "unlocked", unitInstalled: () => true, setupOff: () => false, ...over });
 const reply = (state: ViewerBadge) => ({ ok: true, badge: state });
 
 describe("the header of an addon page", () => {
@@ -151,7 +151,7 @@ describe("Setup in the menu", () => {
   test("has it from the first paint on an addon's page and on each of our own, one that knows nothing yet included", async () => {
     const pages: Record<string, () => Response> = {
       addon: () => new Response(renderLayout("DNS", "<h1>DNS</h1>", { base: "/addons/dns", script: "", user: "ops" })),
-      updates: () => updatePage(null, "2.2.0", { user: "ops" }),
+      updates: () => updatePage(null, "2.5.0", { user: "ops" }),
       missing: () => notFoundPage(null, { user: "ops" }),
       setup: () => setupPage({ off: false, actions: [], steps: [], guides: [] }, null, { user: "ops" }),
     };
@@ -227,8 +227,8 @@ describe("the badge without a reload", () => {
 
   test("stays for unread notes when a job ends on a page without the addons' rows", async () => {
     const news = badge({ news: true });
-    const tab = await open(updatePage(null, "2.2.0", { user: "ops" }), { kept: news, answer: reply(news), script: MANAGER_INDEX_JS });
-    await tab.repaint(updatePage(null, "2.2.0", { user: "ops" }));
+    const tab = await open(updatePage(null, "2.5.0", { user: "ops" }), { kept: news, answer: reply(news), script: MANAGER_INDEX_JS });
+    await tab.repaint(updatePage(null, "2.5.0", { user: "ops" }));
     await tab.api.managerJobFinished!({ kind: "enable", addon: "git", state: "done" });
     expect(tab.state()).toMatchObject({ link: "dot", label: "Updates, Addons menu: unread changes" });
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(news);
@@ -236,7 +236,7 @@ describe("the badge without a reload", () => {
 
   const step = (id: string, state: SetupItem["state"] = "todo"): SetupItem => ({ id, title: id, href: "/x/", addon: null, state, reason: "r" });
   const view = (steps: SetupItem[], over: Partial<SetupView> = {}): SetupView => ({ off: false, actions: [], guides: ["secure"], steps, ...over });
-  const onSetup = (first: SetupView) => open(setupPage(first, null, { user: "ops", version: "2.2.0" }), { script: SETUP_PAGE_JS });
+  const onSetup = (first: SetupView) => open(setupPage(first, null, { user: "ops", version: "2.5.0" }), { script: SETUP_PAGE_JS });
 
   test("follows each change made on Setup, which asks nothing of its own", async () => {
     const tab = await onSetup(view([step("login-jails"), step("updates")]));
@@ -244,7 +244,7 @@ describe("the badge without a reload", () => {
     expect(tab.state().link).toBe("dot");
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge({ steps: 2 }));
     const change = async (body: unknown, then: SetupView) => {
-      tab.answer({ ok: true, data: { html: setupPanelHtml(then, "2.2.0", "ops") } });
+      tab.answer({ ok: true, data: { html: setupPanelHtml(then, "2.5.0", "ops") } });
       await tab.api.setupRefresh!(body, false);
       return [tab.state().link?.replace(" is-entering", "") ?? null, (JSON.parse(tab.storage[KEY]!) as ViewerBadge).steps];
     };
@@ -257,19 +257,19 @@ describe("the badge without a reload", () => {
   test("and Setup with its buttons stays in place when a job that ran as it opened ends", async () => {
     const before = view([step("login-jails"), step("updates")]);
     const job: ManagerJobView = { id: "20261021T120000Z-000001", kind: "enable", addon: "system-tweaks", state: "running", step: "Installing", error: "", createdAt: "", startedAt: "", finishedAt: "" };
-    const tab = await open(setupPage(before, null, { user: "ops", version: "2.2.0", job }), { script: MANAGER_INDEX_JS + SETUP_PAGE_JS });
+    const tab = await open(setupPage(before, null, { user: "ops", version: "2.5.0", job }), { script: MANAGER_INDEX_JS + SETUP_PAGE_JS });
     const root = tab.page.body.querySelector("#setup-page-root")!;
     // What runs is said, and stays through a refresh in between.
     const running = () => tab.page.body.querySelector('[data-manager-job-card="system-tweaks"]');
-    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.2.0", "ops") } });
+    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.5.0", "ops") } });
     await tab.api.setupRefresh!(null, true);
     expect(running()!.textContent).toContain("Enabling system-tweaks");
     // A failed one keeps its card, whose log says why.
-    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.2.0", "ops") } });
+    tab.answer({ ok: true, data: { badge: badge({ steps: 2 }), html: setupPanelHtml(before, "2.5.0", "ops") } });
     await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "failed", error: "no space left" });
     expect(running()).not.toBeNull();
     const after = view([step("login-jails", "done"), step("updates")]);
-    tab.answer({ ok: true, data: { badge: badge({ steps: 1 }), html: setupPanelHtml(after, "2.2.0", "ops") } });
+    tab.answer({ ok: true, data: { badge: badge({ steps: 1 }), html: setupPanelHtml(after, "2.5.0", "ops") } });
     await tab.api.managerJobFinished!({ kind: "enable", addon: "system-tweaks", state: "done" });
     expect(tab.requests.some((url) => url.includes("/api/setup?fresh=1"))).toBe(true);
     expect(running()).toBeNull();
@@ -281,7 +281,7 @@ describe("the badge without a reload", () => {
 
   test("goes when a refresh of Setup answers for another administrator", async () => {
     const tab = await onSetup(view([step("login-jails")]));
-    tab.answer({ ok: true, data: { html: setupPanelHtml(view([step("login-jails"), step("updates")]), "2.2.0", "second") } });
+    tab.answer({ ok: true, data: { html: setupPanelHtml(view([step("login-jails"), step("updates")]), "2.5.0", "second") } });
     await tab.api.setupRefresh!(null, true);
     expect(tab.state().link).toBeNull();
     expect(tab.storage).toEqual({});

@@ -18,7 +18,7 @@ beforeAll(async () => {
   page = await indexPage(["instatic"]).text();
   empty = await indexPage([]).text();
   setup = await setupPage({ off: false, actions: [], steps: [], guides: [] }).text();
-  updates = await updatePage(null, "2.2.0").text();
+  updates = await updatePage(null, "2.5.0").text();
 });
 
 /** A client function's declaration as the page ships it, to run on its own. */
@@ -258,21 +258,21 @@ test("an unknown address is a page with a way back", async () => {
 
 describe("what the installed release changed", () => {
   test("comes from the newest release up to the installed one that has notices", () => {
-    const changes = releaseChanges("2.2.0-rc.5")!;
-    expect(changes.release).toBe("2.2.0");
+    const changes = releaseChanges("2.5.0-rc.5")!;
+    expect(changes.release).toBe("2.5.0");
     expect(changes.addons.find((addon) => addon.name === "redirects")).toMatchObject({ isNew: true });
     expect(changes.addons.find((addon) => addon.name === "firewall")!.notes.length).toBeGreaterThan(0);
     // A patch release without notices still shows the last ones.
-    expect(releaseChanges("2.2.1")!.release).toBe("2.2.0");
-    expect(releaseChanges("2.1.0")?.release).not.toBe("2.2.0");
+    expect(releaseChanges("2.5.1")!.release).toBe("2.5.0");
+    expect(releaseChanges("2.1.0")?.release).not.toBe("2.5.0");
     expect(releaseChanges("0.0.1")).toBeNull();
   });
 
   test("the Updates page lists every note, read or not", async () => {
-    const html = await updatePage(null, "2.2.0").text();
+    const html = await updatePage(null, "2.5.0").text();
     expect(html).toInclude('id="release-changes"');
-    expect(html).toInclude("What changed in v2.2.0");
-    for (const { name, notes } of releaseChanges("2.2.0")!.addons) {
+    expect(html).toInclude("What changed in v2.5.0");
+    for (const { name, notes } of releaseChanges("2.5.0")!.addons) {
       expect(html).toInclude(`id="release-changes-${name}"`);
       for (const note of notes) expect(html).toInclude(Bun.escapeHTML(note));
     }
