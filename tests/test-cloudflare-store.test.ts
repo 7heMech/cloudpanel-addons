@@ -428,6 +428,27 @@ test("cloudflareAccessDetailsHtml puts dns-access-cols on headers only so narrow
   expect(fwCss).toContain(".dns-access-cols:not(.dns-access-section) { display: none; }");
 });
 
+test("a token that cannot read itself opens no table of unknowns, only what Cloudflare refused it", () => {
+  const access = (refused: boolean) => cloudflareAccessDetailsHtml("cf-1", {
+    reach: null,
+    note: "Add API Tokens: Read to this token to see its permissions here",
+    editUrl: "https://dash.cloudflare.com/profile/api-tokens",
+    rows: [
+      { label: "DNS: Edit", usedFor: "Records", held: "unknown" },
+      { label: "Zone WAF: Edit", usedFor: "WAF skip", held: refused ? "no" : "unknown", detail: "Refused by Cloudflare", optional: true },
+    ],
+  }, "84 zones · Active");
+  const unread = access(false);
+  expect(unread).not.toContain("<details");
+  expect(unread).not.toContain("Permissions</span>");
+  expect(unread).toContain('to see its permissions here. <a href="https://dash.cloudflare.com/profile/api-tokens"');
+  const refused = access(true);
+  expect(refused).toContain("<details");
+  expect(refused).toContain("Refused by Cloudflare");
+  expect(refused).not.toContain("Unknown");
+  expect(refused).not.toContain("DNS: Edit");
+});
+
 test("migrateCloudflareFromDns imports a legacy report only when its token wins the merge", () => {
   const dir = mkdtempSync(join(tmpdir(), "clp-cf-mig-rep-"));
   dirs.push(dir);

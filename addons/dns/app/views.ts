@@ -11,7 +11,7 @@ import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
-import {
+import { accessDisclosureHtml,
   CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
@@ -220,19 +220,6 @@ function accessRow(row: Access["rows"][number]): string {
       <span class="dns-access-held" role="cell">${heldCell(row)}</span></div>`;
 }
 
-/** The connection's status line opens the table of what its token holds; optional permissions follow under their own heading. */
-function accessDetails(id: string, access: Access, status: string): string {
-  const optional = access.rows.filter((row) => row.optional);
-  const rows = access.rows.filter((row) => !row.optional).map(accessRow).join("") + (optional.length
-    ? `<div class="dns-access-row dns-access-cols dns-access-section" role="row"><span role="columnheader">Optional</span><span role="columnheader">Enables</span><span></span></div>${optional.map(accessRow).join("")}`
-    : "");
-  const problems = accessProblems(access);
-  return `<details class="dns-access-details" id="dns-access-${esc(id)}"><summary><span class="hint">${status} · <span class="dns-access-toggle">Permissions</span></span>${problems ? `<span class="dns-access-problems">${problems}</span>` : ""}</summary>
-    <div class="dns-access"><div class="dns-access-grid" role="table" aria-label="Token permissions">
-      <div class="dns-access-row dns-access-cols" role="row"><span role="columnheader">Permission</span><span role="columnheader">Used for</span><span role="columnheader">This token</span></div>${rows}</div>
-      <p class="dns-access-foot hint"><a href="${esc(access.editUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Edit in Cloudflare ↗</a></p></div></details>`;
-}
-
 function connectionRow(connection: DnsState["connections"][number]): string {
   const provider = connection.provider ?? "cloudflare";
   const badge = `<span class="badge dns-provider-badge">${esc(PROVIDER_LABELS[provider])}</span>`;
@@ -263,7 +250,7 @@ function connectionRow(connection: DnsState["connections"][number]): string {
     onEdit: "dnsEditConnection",
     onRemove: "dnsRemoveConnection",
     titleHtml,
-    renderAccess: accessDetails,
+    renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblems(access), accessRow),
   });
 }
 
