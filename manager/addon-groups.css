@@ -5,16 +5,13 @@
   height: 56px; padding: 0 24px; border-bottom: 1px solid var(--border); border-radius: 4px 4px 0 0; background: var(--panel); }
 .addon-head h2 { margin: 0; font-size: 16px; white-space: nowrap; }
 #job-failure:focus, .addon-head h2:focus { outline: 0; }
-.addon-read-all { margin-right: 20px; padding: 6px 0; white-space: nowrap; border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
-.addon-read-all:hover { color: var(--text); }
-[data-group="disable"] .addon-read-all { margin-right: 4px; }
-:is(.is-disabling, .has-picked) > .addon-head .addon-read-all { display: none; }
+:is(.is-disabling, .has-picked) > .addon-head [data-read-all] { display: none; }
 .addon-group:is(.has-picked, .is-disabling, :has([data-manager-job-status])) > .addon-head { position: sticky; top: 0; z-index: 5; }
 .addon-basket { --pad: 16px; display: flex; align-items: center; gap: 4px; }
 .addon-basket .btn { padding: 6px var(--pad); white-space: nowrap; }
 .addon-picked { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .addon-basket .addon-quiet:not(:hover, :focus-visible), html.dark .addon-basket .addon-quiet:not(:hover, :focus-visible) { background: none; border-color: transparent; }
-.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet { margin-right: calc(-1px - var(--pad)); }
+.addon-basket .addon-quiet:last-of-type, .addon-basket:not(:has([data-apply]:not([hidden]))) .addon-quiet:not([data-read-all]) { margin-right: calc(-1px - var(--pad)); }
 .addon-group:has([data-manager-job-status]) .addon-basket { display: none; }
 .is-away.has-picked .addon-basket { position: fixed; right: 16px; bottom: calc(var(--addons-bottom, 0px) + 16px); z-index: 980;
   padding: 10px; border: 1px solid var(--border); border-radius: 4px; background: var(--panel); }
@@ -81,14 +78,14 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
   .addon-item .addon-text { grid-column: 1 / -1; }
   .is-on .addon-text { display: none; }
   /* No room for both. */
-  [data-group="enable"] .addon-read-all { margin-right: 0; }
-  .addon-group:not(.has-picked, .is-disabling) > .addon-head:has(.addon-read-all) .addon-picked { display: none; }
+  [data-group="enable"] [data-read-all] { margin-right: calc(-1px - var(--pad)); }
+  .addon-group:not(.has-picked, .is-disabling) > .addon-head:has([data-read-all]) .addon-picked { display: none; }
   .addon-basket { --pad: 12px; }
   .is-away.has-picked .addon-basket { left: 12px; right: 12px; justify-content: flex-end; }
 }
 @media (max-width: 350px) {
   .addon-head { gap: 8px; }
-  [data-group="disable"] .addon-read-all { margin-right: 0; }
   .addon-basket { --pad: 8px; gap: 0; }
+  .addon-group:not(.has-picked, .is-disabling) > .addon-head:has([data-read-all]) { gap: 4px; .addon-basket { --pad: 5px; } }
   .addon-picked { margin-right: 2px; }
 }

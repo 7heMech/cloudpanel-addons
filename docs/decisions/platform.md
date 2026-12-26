@@ -511,7 +511,7 @@ Key layout patterns:
   keyboard and screen readers working, and the highlight and a bright name show
   it. The heading says to select while nothing is picked, then counts, with Clear
   and Enable, and stays in view, or its buttons move to the bottom of the screen
-  when its group is out of sight. **Disable addons** in the Enabled heading makes
+  when its group is out of sight. **Disable mode** in the Enabled heading makes
   those rows pickable in the same way, except one that root has locked, which says
   how to unlock it. Nothing changes its place while a job runs: each row shows its
   own state, and the heading how far the job is, with the output folded away. One

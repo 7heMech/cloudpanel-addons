@@ -797,7 +797,7 @@ describe("the manager index", () => {
     const html = await render(["dns"], null, { available: ["stager"] });
     expect(html).toContain('<div id="clp-content"><h1 class="visually-hidden">Addons</h1>');
     expect(html).toContain('data-hint="Select the ones you want">Select the ones you want</span>');
-    // Only once Disable addons is pressed.
+    // Only once Disable mode is pressed.
     expect(html).toContain('data-hint="Select to disable"></span>');
   });
 

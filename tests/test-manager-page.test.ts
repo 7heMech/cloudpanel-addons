@@ -300,7 +300,7 @@ describe("acting on a card", () => {
     expect(tab.item("smtp").querySelector(".addon-state")!.textContent).toBe("Failed");
   });
 
-  test("Disable addons keeps each name without its link, and works when root has locked them all", async () => {
+  test("Disable mode keeps each name without its link, and works when root has locked them all", async () => {
     const tab = addonsPage(await listed(true, () => "locked", {}, ["system-tweaks"]));
     const name = tab.item("system-tweaks").querySelector(".addon-name")!.querySelector("a")!;
     tab.disableMode(true);
@@ -311,7 +311,7 @@ describe("acting on a card", () => {
     expect(name.getAttribute("href")).toBe("/addons/system-tweaks/");
   });
 
-  test("Disable addons goes to the first row the search shows", async () => {
+  test("Disable mode goes to the first row the search shows", async () => {
     const tab = addonsPage(await listed(true, undefined, {}, ["maintenance", "stager"]));
     tab.item("maintenance").hidden = true;
     tab.disableMode(true);
