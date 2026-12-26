@@ -273,10 +273,10 @@ describe("version awareness", () => {
       job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
       job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
     ]);
-    expect(html).toMatch(/>Creating<\/span> <span class="hint">downloading 0\.0\.19<\/span> <a class="state-log" href="[^"]+job-new\.example\.com">Log<\/a>/);
+    expect(html).toMatch(/>Creating<\/span> <a class="state-log" href="[^"]+job-new\.example\.com" title="Open the log">downloading 0\.0\.19<\/a>/);
     expect(html).toInclude(">starting the site<");
-    expect(html).toMatch(/>Creation failed<\/span> <span class="hint">health check failed<\/span> <a [^>]+>Log<\/a>/);
-    expect(html).toMatch(/<span class="hint tone-bad">Snapshot failed<\/span> <span class="hint tone-bad">Update to 0\.0\.19 failed<\/span> <a [^>]+jobs\/s">Snapshot log<\/a> <a [^>]+jobs\/u">Update log</);
+    expect(html).toMatch(/>Creation failed<\/span> <a class="state-log tone-bad" [^>]+>health check failed<\/a>/);
+    expect(html).toMatch(/<a [^>]+jobs\/s" [^>]+>Snapshot failed<\/a> <a [^>]+jobs\/u" [^>]+>Update to 0\.0\.19 failed</);
   });
 });
 
