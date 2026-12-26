@@ -14,7 +14,7 @@ export const DNS_ADDON = defineAddon({
   disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider."],
   added: "2.0.0",
   changed: [
-    { in: "2.5.0", note: "Separate web and mail profiles, DMARC settings, and PowerDNS." },
+    { in: "2.5.0", note: "PowerDNS is a new provider, web and mail have separate profiles, and DMARC is a setting." },
   ],
   targets: DNS_TARGETS,
   setup: DNS_SETUP,
