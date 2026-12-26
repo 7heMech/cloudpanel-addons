@@ -369,6 +369,29 @@ describe("the panel hostname", () => {
     expect(await dialogText(false, { httpProfileId: "web", mailProfileId: "google" })).toBe("Existing DNS records are left as they are.");
   });
 
+  test("assigning a waiting site the role it already has asks for its review", async () => {
+    const clientSource = readFileSync(join(import.meta.dir, "../addons/dns/app/views.client.js"), "utf8");
+    const block = clientSource.slice(clientSource.indexOf("async function dnsAssignSelected()"), clientSource.indexOf("async function dnsSetDefault("));
+    const env = setup();
+    await env.act("save-connection", { token: TOKEN });
+    await env.act("assign", { domains: ["shop.example.com"], httpProfileId: "web" });
+    const state = await env.act("list");
+    const assign = async (held: boolean) => {
+      const site = { ...state.sites.find((entry) => entry.domain === "shop.example.com")! };
+      if (held) site.plan = { ...site.plan!, held: true };
+      const row = dashboardContent({ ...state, sites: [site] }).match(/<tr data-domain="shop\.example\.com"[^>]*>/)![0];
+      // As the browser reads the row: a bare attribute is there, and empty.
+      const dataset = Object.fromEntries([...row.matchAll(/ data-([a-z-]+)(?:="([^"]*)")?/g)].map(([, name, value]) => [name!.replace(/-(.)/g, (_all, letter: string) => letter.toUpperCase()), value ?? ""]));
+      const posted: unknown[] = [], said: string[] = [];
+      await new Function("dnsState", "selectedRows", "CLP_ROOT", "notify", "confirmAction", "dnsPost", "dnsProfile", "plural", `${block}\nreturn dnsAssignSelected();`)(
+        { automatic: true }, () => [{ dataset }], { getElementById: (id: string) => ({ value: id === "bulk-http" ? "web" : "" }) },
+        (text: string) => said.push(text), async () => true, (...call: unknown[]) => posted.push(call), (id: string) => ({ name: id }), String);
+      return { posted, said };
+    };
+    expect(await assign(true)).toEqual({ posted: [["/api/assign", { domains: ["shop.example.com"], httpProfileId: "web" }]], said: [] });
+    expect(await assign(false)).toEqual({ posted: [], said: ["Those sites already have those roles; nothing to change."] });
+  });
+
   test("panel-host-helper answers from local state alone without calling Cloudflare", async () => {
     const env = setup();
     const before = await env.act<PanelHostHelper>("panel-host-helper");

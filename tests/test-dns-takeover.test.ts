@@ -198,6 +198,7 @@ describe("sites that already match when a provider is connected", () => {
     ["a read without it, once connected", true, (env: Env) => env.sites.splice(0, 1), false],
     ["a read without it, never connected", false, (env: Env) => env.sites.splice(0, 1), false],
     ["a new name, once connected", true, (env: Env) => { env.sites[0] = { ...env.sites[0]!, domain: "renamed.example" }; }, true],
+    ["a new name, never connected", false, (env: Env) => { env.sites[0] = { ...env.sites[0]!, domain: "renamed.example" }; }, true],
   ])("a site left unmanaged is not taken over on connecting after %s", async (_name, before, change, asked) => {
     const env = setup(["alder.example", "birch.example"]);
     for (const zone of ["alder.example", "birch.example", "renamed.example"]) env.web(zone);

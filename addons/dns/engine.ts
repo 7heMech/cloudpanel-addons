@@ -1267,13 +1267,13 @@ export class DnsRun {
    */
   async enforce(
     domains: string[],
-    options: { allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
+    options: { createZones?: boolean; allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
   ): Promise<void> {
     const scope = new Set(domains);
     const ready = () => this.planAll(domains)
       .filter((plan) => plan.mode === "enforce" && !plan.problems.length && scope.has(plan.domain));
 
-    await this.createZones(ready());
+    if (options.createZones !== false) await this.createZones(ready());
     const targets = ready().filter((plan) => plan.zone);
     if (!targets.length) return;
 
@@ -1346,6 +1346,12 @@ export class DnsRun {
       for (const op of ops) given.add(key(op.record));
       await this.applyRecords(state, ops, plan.domain, diff);
     }
+  }
+
+  /** The zone `domain` needs, when no connection has it. */
+  missingZone(domain: string): string | null {
+    const resolved = this.resolve(domain);
+    return resolved.kind === "missing" ? resolved.name : null;
   }
 
   private async createZones(plans: SitePlan[]): Promise<void> {

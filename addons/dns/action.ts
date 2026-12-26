@@ -682,9 +682,9 @@ class Action {
     const same = (domain: string) => domain in sites && (!saved || saved.sites[domain] === sites[domain]);
     // One read may lack a site for a moment, so a site left unmanaged is remembered with its ID.
     const unmanaged = decisions.unmanaged.filter((domain) => !(domain in sites) || same(domain));
-    // Until a provider is connected, every site there is one to compare on connecting, unless its name was decided on.
-    const decided = new Set([...decisions.unmanaged, ...decisions.offered]);
-    const later = Object.keys(sites).filter((domain) => !same(domain) && (connected || decided.has(domain)));
+    // Until a provider is connected, every site there is one to compare on connecting, unless its name or ID was decided on.
+    const decided = new Set([...decisions.unmanaged, ...decisions.offered].flatMap((domain) => [domain, decisions.sites[domain]]));
+    const later = Object.keys(sites).filter((domain) => !same(domain) && (connected || decided.has(domain) || decided.has(sites[domain])));
     const taken = Object.entries(decisions.taken?.sites ?? {}).filter(([domain]) => same(domain));
     const next: Decisions = {
       connected, sites: { ...Object.fromEntries(unmanaged.map((domain) => [domain, decisions.sites[domain]!])), ...sites },
@@ -1383,6 +1383,7 @@ class Action {
     // A site owner's call reaches the DNS provider only for a site made in the last
     // few minutes, the moment it is for; for any other the last check answers.
     // A new site was brought in line just above; one that is not ready yet is tried once more.
+    let missingZone: string | null = null;
     let plan = synced.joined.includes(domain) ? synced.plans.find((candidate) => candidate.domain === domain) : undefined;
     const settled = readiness(plan).ready;
     const createdInCall = new Set(synced.createdZones);
@@ -1399,11 +1400,12 @@ class Action {
         const run = this.run(policy);
         await run.discover();
         await run.load(domains);
-        await run.enforce(domains);
+        await run.enforce(domains, { createZones: !asUser });
         for (const key of run.newlyCreatedZones().keys()) createdInCall.add(key);
         const plans = run.planAll(domains, true);
         await this.record(run, plans, domains);
         plan = plans.find((candidate) => candidate.domain === domain);
+        if (asUser) missingZone = run.missingZone(domain);
       }
     }
     const ready = readiness(plan);
@@ -1411,6 +1413,7 @@ class Action {
     // or Mailcow errors, which are an administrator's to read. The rest, such
     // as the nameservers a pending zone needs, are the site owner's to act on.
     if (asUser && plan?.problems.length) ready.reason = "an administrator can see why on the DNS page";
+    else if (missingZone) ready.reason = zoneIsMissing(missingZone);
     const zone = plan?.zone ?? null;
     const provider = zone?.provider;
     let zoneCreated = false;
@@ -1727,7 +1730,8 @@ class Action {
    * Enforces only `domain`'s own assigned DNS roles, leaving zone-wide settings
    * and other sites untouched. When its new records would end the wildcard that
    * gives another site its address, an administrator's sync gives that site one
-   * of its own, and a delegated one is refused.
+   * of its own, and a delegated one is refused. A missing zone is a whole-zone
+   * change, so only an administrator's sync creates it.
    */
   async siteSync(domain: string, delegated: boolean): Promise<{ detail: SiteDnsDetail; notice: string }> {
     const site = this.site(domain);
@@ -1743,6 +1747,8 @@ class Action {
       const run = this.run(policy);
       await run.discover(false);
       await run.load([domain]);
+      const missingZone = delegated ? run.missingZone(domain) : null;
+      if (missingZone) failAction(zoneIsMissing(missingZone));
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
@@ -1752,6 +1758,7 @@ class Action {
       if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       const beforeLog = run.log.length;
       await run.enforce([domain], allowRecordName ? {
+        createZones: false,
         allowRecordName,
         onSkippedRecord: () => { skippedOutside++; },
       } : undefined);
@@ -2663,6 +2670,8 @@ function profileById(policy: Policy, id: unknown, role?: ProfileRole): Profile {
   if (role && profile.role !== role) failAction(`"${profile.name}" is a ${profile.role === "http" ? "HTTP" : "Mail"} profile, not a ${role === "http" ? "HTTP" : "Mail"} profile`);
   return profile;
 }
+
+const zoneIsMissing = (zone: string): string => `The DNS zone ${zone} does not exist yet; ask an administrator to add it`;
 
 function hasRole(policy: Policy, domain: string): boolean {
   const assigned = policy.assignments[domain];

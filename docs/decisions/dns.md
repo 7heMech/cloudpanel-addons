@@ -466,7 +466,7 @@ names from HTTP profile addresses or unobstructed wildcards only. Non-admin
 calls hit providers only for sites created within 15 minutes and reuse cached
 checks for older sites to protect `dns.lock` and rate limits. The pass that
 gives a new site its roles also answers for it, unless its DNS is not ready
-yet, which is tried once more. Newly created
+yet, which is tried once more, without creating a zone for a non-admin. Newly created
 zones record `connectionId:zoneId`, timestamp, and nameservers in `status.json`
 for `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance
 even on PowerDNS Native zones that immediately report `status: "active"`. With
@@ -499,21 +499,23 @@ need `Read` or `Site Write` in `/addons/access`, defaulting to `Off`.
   DNS-only domains, or the panel hostname are excluded. Live reads cache 60
   seconds per viewer and drop on writes; during provider backoff `site-detail`
   falls back to stored plans and records 429s under `dns.lock`.
-- **`Site Write`.** Adds `site-sync` for already-assigned roles under
-  Automatic, `site-retry-ssl` on ready self-signed sites, and verification TXT
-  create and delete via `site-txt-add` and `site-txt-delete`. Neither writes
-  for another site: when the planned record changes (additions, updates,
-  wildcard deletes, and Mailcow's DKIM included) would end an address or CNAME
-  wildcard serving another site (including Redirects stand-ins), a DNS-only
-  domain, a name of the panel, or any name another role writes in the zone, a
-  delegated caller is refused without naming it and without loading Mailcow for
-  other sites. A Mail-only site's own name is exempt only when no panel name or
-  other role in the zone relies on it. For an administrator both write the
-  replacement address records those same-zone roles want first (forcing explicit
-  records while the wildcard is still live), propagate provider errors to abort
-  the blocking write, and refuse when no role in the zone gives such a name an
-  address. Provider write failures return a generic error to delegated callers
-  and log details to the journal; validation errors return as-is.
+- **`Site Write`.** Adds `site-sync` for already-assigned roles under Automatic,
+  `site-retry-ssl` on ready self-signed sites, and verification TXT create and
+  delete via `site-txt-add` and `site-txt-delete`. No panel user's own call
+  creates a missing zone; checks, new sites and administrators do. Neither TXT
+  nor sync writes for another site: when the planned record changes (additions,
+  updates, wildcard deletes, and Mailcow's DKIM included) would end an address
+  or CNAME wildcard serving another site (including Redirects stand-ins), a
+  DNS-only domain, a name of the panel, or any name another role writes in the
+  zone, a delegated caller is refused without naming it and without loading
+  Mailcow for other sites. A Mail-only site's own name is exempt only when no
+  panel name or other role in the zone relies on it. For an administrator both
+  write the replacement address records those same-zone roles want first
+  (forcing explicit records while the wildcard is still live), propagate
+  provider errors to abort the blocking write, and refuse when no role in the
+  zone gives such a name an address. Provider write failures return a generic
+  error to delegated callers and log details to the journal; validation errors
+  return as-is.
 - **Manual SSL retry.** Limited to once per site per five minutes, from the
   start of the last one, via `manualAttemptAt` in `ssl.json`. `dns.lock` is held only to check and record
   state while `clpctl` runs under a per-site lock so slow runs never block
