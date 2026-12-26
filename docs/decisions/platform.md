@@ -610,7 +610,9 @@ this server ends with Remote backups, the only step there that needs an account
 elsewhere, and Test changes before they go live leaves DNS out, as Stager works
 without it. Put your sites behind Cloudflare has the edge defaults before the
 refusal, because they keep certificate renewals working, and Block forged
-visitor IPs, because a forged address gets around the refusal.
+visitor IPs, because a forged address gets around the refusal. The step for
+Cloudflare only on each site is done once the Hetzner or netcup step above it is,
+which refuses direct visitors for all of them.
 
 - **Starting** a guide adds it to that administrator's `guides` and enables
   nothing. Several can be started.

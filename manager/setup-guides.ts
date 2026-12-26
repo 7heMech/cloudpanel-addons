@@ -13,6 +13,8 @@ export interface ManualStep {
   addon: string;
   href: string;
   linkLabel: string;
+  /** Checked steps that do the same for every site, so one of them done does this one too. */
+  coveredBy?: string[];
 }
 
 export interface SetupGuide {
@@ -89,14 +91,15 @@ export const SETUP_GUIDES: SetupGuide[] = [
       },
       "cloudflare-edge",
       "real-ip",
+      "hetzner-firewall",
+      "netcup-firewall",
       {
         id: "sites-cloudflare-only",
         title: "Refuse visitors who go around Cloudflare",
         detail: "Turn on Cloudflare only for each site that goes through Cloudflare. It then answers no one who comes to this server directly.",
         addon: "firewall", href: "/addons/firewall/#sites", linkLabel: "Open Firewall",
+        coveredBy: ["hetzner-firewall", "netcup-firewall"],
       },
-      "hetzner-firewall",
-      "netcup-firewall",
     ],
   },
   {
@@ -155,10 +158,13 @@ const prerequisites = (step: Pick<SetupItem, "requires" | "blockedBy">): string[
 function manualItem(step: ManualStep, view: SetupView): GuideItem {
   const title = ADDONS[step.addon]!.title;
   const enabled = view.enabledAddons?.includes(step.addon) ?? false;
+  const base = { id: step.id, title: step.title, href: step.href, why: step.detail, addon: { name: step.addon, title, enabled } };
+  const cover = enabled && view.steps.find((other) => step.coveredBy?.includes(other.id) && other.state === "done");
+  if (cover) return { ...base, state: "done", reason: `The ${cover.title} does this for every site` };
   // A mark waits while the addon is off, as a checked step's result does.
   const [state, reason] = enabled && view.markedIds?.includes(step.id) ? ["done", "Marked as done by you"] as const
     : [view.skippedIds?.includes(step.id) ? "skipped" : "todo", enabled ? "Setup cannot check this, so mark it when it is done" : `${title} is off`] as const;
-  return { id: step.id, title: step.title, href: step.href, why: step.detail, addon: { name: step.addon, title, enabled }, state, reason, manual: { linkLabel: step.linkLabel } };
+  return { ...base, state, reason, manual: { linkLabel: step.linkLabel } };
 }
 
 /** A guide's steps as this administrator has them, with every prerequisite, so a locked step's way out is always in the same guide. */

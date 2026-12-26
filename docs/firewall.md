@@ -246,8 +246,9 @@ then open `https://127.0.0.1:8443`. With SSH closed too, use the server's web
 console in Hetzner's console, or remove the firewalls from the server under
 **Firewalls** there.
 
-Setup's guide **Put your sites behind Cloudflare** ends with a step for the
-switch, here and on a netcup server, and Setup shows **Action needed** when
+Setup's guide **Put your sites behind Cloudflare** has a step for the switch,
+here and on a netcup server. With it on, turning on Cloudflare only for each site
+counts as done too. Setup shows **Action needed** when
 Firewall has not been able to read Hetzner with the saved token for an hour.
 
 ## netcup firewall

@@ -260,12 +260,22 @@ describe("collecting the checklist", () => {
       ["domain", "Give CloudPanel its own domain", ["dns-connection", "panel-hostname", "panel-gate", "passkeys"]],
       ["new-sites", "Set up new sites automatically", ["dns-connection", "dns-automatic", "auto-ssl", "php-limits", "wordpress-plugins"]],
       ["mail", "Send site email through a mail service", ["smtp-relay", "smtp-new-sites", "smtp-sites"]],
-      ["cloudflare", "Put your sites behind Cloudflare", ["dns-connection", "sites-proxied", "cloudflare-edge", "real-ip", "sites-cloudflare-only", "hetzner-firewall", "netcup-firewall"]],
+      ["cloudflare", "Put your sites behind Cloudflare", ["dns-connection", "sites-proxied", "cloudflare-edge", "real-ip", "hetzner-firewall", "netcup-firewall", "sites-cloudflare-only"]],
       ["staging", "Test changes before they go live", ["staging-copy", "staging-promote"]],
     ]);
     // Elsewhere than at Hetzner or netcup, their firewalls are not in it.
     const elsewhere = everyStep.filter((item) => !/^(hetzner|netcup)-/.test(item.id));
     expect(guideItems({ off: false, actions: [], steps: elsewhere }, setupGuide("cloudflare")!).at(-1)!.id).toBe("sites-cloudflare-only");
+  });
+
+  test("Cloudflare only on each site needs no mark once the provider's firewall does it for all, while Firewall is on", () => {
+    const last = (state: SetupItem["state"], enabledAddons: string[]) => guideItems({
+      off: false, actions: [], enabledAddons, steps: everyStep.map((item) => item.id === "hetzner-firewall" ? { ...item, title: "Hetzner Cloud Firewall", state } : item),
+    }, setupGuide("cloudflare")!).at(-1)!;
+    expect(last("done", ["firewall"])).toMatchObject({ id: "sites-cloudflare-only", state: "done", reason: "The Hetzner Cloud Firewall does this for every site" });
+    expect(last("done", ["firewall"]).manual).toBeUndefined();
+    expect(last("todo", ["firewall"])).toMatchObject({ state: "todo", manual: { linkLabel: "Open Firewall" } });
+    expect(last("done", [])).toMatchObject({ state: "todo", reason: "Firewall is off" });
   });
 
   test("every checked step is in a guide, under the id a release candidate may have saved a skip by", () => {
