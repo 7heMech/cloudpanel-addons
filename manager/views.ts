@@ -230,11 +230,11 @@ export function updatePage(
     <div class="update-head">
       <h2><span class="update-name">CloudPanel Addons</span>
         <span class="visually-hidden">installed</span> <span${update ? ' class="update-from"' : ""}>v${esc(installed)}</span>${update
-          ? ` ${UPDATE_ARROW} <span class="visually-hidden">latest release</span> <span>v${esc(update.latest)}</span>` : ""}
+          ? ` <span class="update-to">${UPDATE_ARROW} <span class="visually-hidden">latest release, changelog of</span> ${changelogLink(update.latest, `v${esc(update.latest)}`)}</span>` : ""}
         ${state ? `<span class="update-state ${state[1]}">${state[0]}</span>` : ""}</h2>
       <div class="update-do">
-        ${one ? changelogLink(installed, "Full changelog") : changelogLink(update ? update.latest : installed, "Changelog")}
-        ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>` : ""}
+        ${update ? `<button class="btn btn-primary" type="button" onclick="updateNow(this)"${live ? " disabled" : ""}>Install update</button>`
+          : changelogLink(installed, one ? "Full changelog" : "Changelog")}
       </div>
     </div>${update || updating ? `
     <div class="update-progress" data-manager-job-status aria-live="polite"${updating ? "" : " hidden"}>

@@ -1021,7 +1021,7 @@ describe("the dedicated update page", () => {
 
   test("links the changelog of the offered release, a pre-release included", async () => {
     const changelog = async (info: typeof release | null, version: string) =>
-      (await updatePage(info, version).text()).match(/href="([^"]+)"[^>]*>(?:Changelog|Full changelog)</)?.[1];
+      (await updatePage(info, version).text()).match(/href="([^"]+)"[^>]*>(?:Changelog|Full changelog|v2\.0\.0-rc\.2)</)?.[1];
     const releases = "https://github.com/7heMech/cloudpanel-addons/releases";
     expect(await changelog({ current: "2.0.0-rc.1", latest: "2.0.0-rc.2", hasUpdate: true }, "2.0.0-rc.1"))
       .toBe(`${releases}/tag/v2.0.0-rc.2`);
