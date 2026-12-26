@@ -1,7 +1,11 @@
 @import "../../../lib/assets/job.css";
 @import "../../../lib/assets/fleet-row-selection.css";
 
-.behind { color: var(--warn); border-color: var(--warn); margin-left: 0.35rem; }
+.instatic-table td[data-label] > :is(.badge, a):has(+ :is(.badge, a)) { margin-right: 4px; }
+.instatic-table .state-log { font-size: 14px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+.instatic-table .state-log.tone-bad { color: var(--bad); }
+.instatic-table .state-log:hover { color: var(--text); }
+.state-reason { margin-top: 5px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .btn-update { border-color: var(--warn); color: var(--warn); }
 .instatic-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
 .instatic-row-actions .btn-update { padding: 5px 12px; }
@@ -9,6 +13,8 @@
 .sites-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 @media (max-width: 940px) {
   .instatic-table td.site-cell { flex-basis: 100%; }
+  /* Two columns leave no room beside the badge, so what it says stands below. */
+  .instatic-table td[data-label="State"] > a.state-log { display: block; margin-top: 6px; }
   .instatic-row-actions { display: none; }
   .instatic-phone-actions { display: flex; }
   .instatic-phone-actions .btn { flex: 1 1 auto; }
