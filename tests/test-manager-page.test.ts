@@ -333,15 +333,15 @@ describe("acting on a card", () => {
   });
 
   test("a link to an addon's notes opens them, and only those are read", async () => {
-    const html = await indexPage(["dns", "git"], null, { version: "2.5.0", since: "2.1.3" }).text();
+    const html = await indexPage(["dns", "maintenance"], null, { version: "2.5.0", since: "2.1.3" }).text();
     const tab = addonsPage(html);
     expect(tab.read).toEqual([]);
     const pressed: (string | null)[] = [];
     const click = spyOn(El.prototype, "click").mockImplementation(function (this: El) { pressed.push(this.getAttribute("aria-controls")); });
-    addonsPage(html, { hash: "#addon-git" });
+    addonsPage(html, { hash: "#addon-maintenance" });
     expect(pressed).toEqual([]);
-    addonsPage(html, { hash: "#addon-notes-git" });
-    expect(pressed).toEqual(["notes-of-git"]);
+    addonsPage(html, { hash: "#addon-notes-maintenance" });
+    expect(pressed).toEqual(["notes-of-maintenance"]);
     // The browser would jump to it once the script has placed the row.
     expect(html).not.toContain('id="addon-notes-');
     click.mockRestore();

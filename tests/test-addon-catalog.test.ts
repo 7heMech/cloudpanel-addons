@@ -196,13 +196,11 @@ test("notices name the stable release they ship in, never an rc", () => {
   }
 });
 
-test("an addon has one short sentence for a whole release, and for 2.5.0 the only one", () => {
+test("an addon has one short sentence for each release, newest first", () => {
   for (const name of ADDON_NAMES) {
-    const recent = ADDONS[name]!.changed ?? [];
-    // Who comes from 2.0 reads one sentence too, not one for each release between.
-    for (const change of recent) expect(compareSemver(change.in, "2.5.0"), name).toBeGreaterThanOrEqual(0);
-    expect(new Set(recent.map((change) => change.in)).size, name).toBe(recent.length);
-    for (const { note } of recent) expect(note.length, `${name}: ${note}`).toBeLessThanOrEqual(130);
+    const changed = ADDONS[name]!.changed ?? [];
+    changed.slice(1).forEach((change, at) => expect(compareSemver(changed[at]!.in, change.in), name).toBeGreaterThan(0));
+    for (const { note } of changed) expect(note.length, `${name}: ${note}`).toBeLessThanOrEqual(130);
   }
 });
 

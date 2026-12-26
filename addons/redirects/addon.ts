@@ -13,7 +13,7 @@ export const REDIRECTS_ADDON = defineAddon({
   docs: "docs/redirects.md",
   disabling: ["Redirects keep working: their Cloudflare rules, DNS records and stand-in sites stay. To remove them, delete the redirects in Redirects first."],
   added: "2.5.0",
-  changed: [{ in: "2.5.0", note: "Now an addon of its own instead of a part of DNS." }],
+  changed: [{ in: "2.5.0", note: "Now an addon of its own, no longer part of DNS." }],
   targets: CREATE_SITE_TARGETS,
   actionNeeded: REDIRECTS_ACTIONS,
   handler: handle,

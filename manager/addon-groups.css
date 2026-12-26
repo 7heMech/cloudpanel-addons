@@ -37,14 +37,23 @@ button.addon-badge { position: relative; z-index: 2; cursor: pointer; }
 /* As large as a finger needs. */
 button.addon-badge::before { content: ""; position: absolute; inset: -13px -8px; }
 button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--muted); color: var(--text); }
-.addon-notes { position: relative; z-index: 1; grid-column: 2 / -1; font-size: 14px; line-height: 22px; }
-.addon-notes p { margin: 4px 0 0; }
+.addon-notes { position: relative; z-index: 1; font-size: 14px; line-height: 22px; }
+.addon-item :is(.addon-text, .addon-notes) { grid-area: 1 / 2 / 2 / 3; }
+/* Open, one edge crosses the row: the news behind it, the description still ahead. */
+.addon-text:has(+ .addon-notes) { pointer-events: none; }
+.addon-text:has(+ .addon-notes), .addon-notes { clip-path: inset(0); }
+.addon-notes[hidden] { clip-path: inset(0 100% 0 0); }
+@starting-style { .addon-notes { clip-path: inset(0 100% 0 0); } }
+.addon-text:has(+ .addon-notes:not([hidden])) { position: absolute; inset: 0; clip-path: inset(0 0 0 100%); }
+@media (prefers-reduced-motion: no-preference) {
+  .addon-text, .addon-notes { transition: 300ms cubic-bezier(.4, 0, .2, 1); transition-property: clip-path, display; transition-behavior: allow-discrete; }
+}
 /* The link or the checkbox lies over the whole row. */
 .addon-item .addon-name a::after { content: ""; position: absolute; inset: 0; }
 .addon-item .addon-pick { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .addon-lock { position: relative; z-index: 2; }
 
-.addon-item .addon-text { grid-column: 2; grid-row: 1; margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
+.addon-item .addon-text { margin: 0; color: var(--muted); font-size: 14px; line-height: 22px; }
 .addon-slot { grid-area: 1 / -2; display: flex; align-items: center; justify-content: flex-end; min-width: 18px; height: 22px; }
 .addon-go { flex: none; margin-right: -4px; color: var(--muted); }
 .is-disabling .addon-go { display: none; }
@@ -70,8 +79,7 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
 
 @media (max-width: 900px) {
   .addon-item { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; }
-  .addon-item .addon-text { grid-column: 1; grid-row: 2; }
-  .addon-notes { grid-column: 1 / -1; }
+  .addon-item :is(.addon-text, .addon-notes) { grid-area: 2 / 1 / 3 / 2; }
 }
 @media (min-width: 576px) {
   .addon-basket { flex: 1; justify-content: flex-end; }
@@ -80,7 +88,7 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
 /* On a phone an addon in use is found by its name; the ones to choose from keep what they do. */
 @media (max-width: 575px) {
   .addon-head, .addon-item { padding-left: 16px; padding-right: 16px; }
-  .addon-item .addon-text { grid-column: 1 / -1; }
+  .addon-item :is(.addon-text, .addon-notes) { grid-column: 1 / -1; }
   .is-on .addon-text { display: none; }
   /* No room for both. */
   [data-group="enable"] [data-read-all] { margin-right: calc(-1px - var(--pad)); }

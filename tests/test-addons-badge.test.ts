@@ -74,7 +74,7 @@ async function open(response: Response, options: { kept?: ViewerBadge; answer?: 
   };
 }
 
-const index = (over: Parameters<typeof indexPage>[2] = {}, enabled = ["dns", "git"]) =>
+const index = (over: Parameters<typeof indexPage>[2] = {}, enabled = ["dns", "maintenance"]) =>
   indexPage(enabled, null, { available: ["stager"], version: "2.5.0", since: "2.5.0", user: "ops", locks: () => "unlocked", unitInstalled: () => true, setupOff: () => false, ...over });
 const reply = (state: ViewerBadge) => ({ ok: true, badge: state });
 
@@ -197,9 +197,9 @@ describe("the badge without a reload", () => {
     expect(marked(tab)).toEqual([]);
     const notes = (name: string) => tab.page.body.querySelector(`#notes-of-${name}`)!;
     // Its notes were not seen, so opening the addon leaves them unread.
-    await press(tab, "git");
+    await press(tab, "maintenance");
     expect(marked(tab)).toEqual([]);
-    for (const [name, link] of [["dns", "dot"], ["git", null]] as const) {
+    for (const [name, link] of [["dns", "dot"], ["maintenance", null]] as const) {
       const button = tab.page.body.querySelector(`#addon-${name}`)!.querySelector("[data-notes]")!;
       tab.api.toggleNotes!(button);
       await settle();
@@ -209,7 +209,7 @@ describe("the badge without a reload", () => {
       expect(notes(name).hidden).toBe(true);
       expect(tab.page.body.querySelector(`#addon-${name}`)!.querySelector("[data-notes]")).toBeNull();
     }
-    expect(marked(tab)).toEqual([["dns"], ["git"]]);
+    expect(marked(tab)).toEqual([["dns"], ["maintenance"]]);
     expect(tab.sent.at(-1)!.headers["X-CLP-Addons-CSRF"]).toBe("tok");
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(badge());
   });
@@ -220,40 +220,40 @@ describe("the badge without a reload", () => {
     expect(tab.page.body.querySelectorAll("[data-read-all]")).toHaveLength(1);
     tab.api.readAll!(all()!.closest(".addon-group"));
     await settle();
-    expect(marked(tab)).toEqual([["dns", "git"]]);
+    expect(marked(tab)).toEqual([["dns", "maintenance"]]);
     expect(tab.page.body.querySelector("[data-notes]")).toBeNull();
     expect([all(), tab.state().link]).toEqual([null, null]);
     const groups = async (enabled: string[], available: string[]) =>
       (await indexPage(enabled, null, { available, version: "2.5.0", since: "2.1.3" }).text()).split('<form class="card addon-group" data-group="').slice(1).map((group) => [group.split('"')[0], group.includes(" data-read-all ")]);
     // An addon that is off has only New.
-    expect(await groups(["git"], ["redirects", "stager"])).toEqual([["disable", true], ["enable", true]]);
-    expect(await groups(["git"], ["stager"])).toEqual([["disable", true], ["enable", false]]);
+    expect(await groups(["maintenance"], ["redirects", "stager"])).toEqual([["disable", true], ["enable", true]]);
+    expect(await groups(["maintenance"], ["stager"])).toEqual([["disable", true], ["enable", false]]);
   });
 
   test("stays when the server did not take it", async () => {
     const tab = await openAddons();
     tab.refuse();
-    tab.api.toggleNotes!(tab.page.body.querySelector("#addon-git")!.querySelector("[data-notes]")!);
+    tab.api.toggleNotes!(tab.page.body.querySelector("#addon-maintenance")!.querySelector("[data-notes]")!);
     await settle();
-    expect(tab.page.body.querySelector("#addon-git")!.hasAttribute("data-news")).toBe(true);
+    expect(tab.page.body.querySelector("#addon-maintenance")!.hasAttribute("data-news")).toBe(true);
     expect(tab.state().link).toBe("dot");
   });
 
   test("is drawn again when an addon was switched and the list painted anew", async () => {
     const tab = await open(index(unread), { kept: badge({ news: true, steps: 2 }), answer: reply(badge({ news: true, steps: 2 })), script: MANAGER_INDEX_JS });
-    await tab.repaint(index(unread, ["git"]));
+    await tab.repaint(index(unread, ["maintenance"]));
     await tab.api.managerJobFinished!({ kind: "disable", addon: "dns", state: "done" });
     expect(tab.state()).toMatchObject({ link: "dot", label: "Addons menu: unread changes and open Setup steps", setup: "Setup: 2 steps left", mark: "dot" });
     // The one addon with unread notes is off now, and with it the reason.
     await tab.repaint(index(unread, ["security-keys"]));
-    await tab.api.managerJobFinished!({ kind: "disable", addon: "git", state: "done" });
+    await tab.api.managerJobFinished!({ kind: "disable", addon: "maintenance", state: "done" });
     expect(tab.state().label).toBe("Addons menu: open Setup steps");
   });
 
   test("drops what needed action in an addon that was switched off, once the server says so", async () => {
     const before = badge({ actions: 1 });
     const tab = await open(index({}), { kept: before, answer: reply(before), script: MANAGER_INDEX_JS });
-    await tab.repaint(index({}, ["git"]));
+    await tab.repaint(index({}, ["maintenance"]));
     tab.answer(reply(badge()));
     await tab.api.managerJobFinished!({ kind: "disable", addon: "dns", state: "done" });
     await settle();
@@ -266,7 +266,7 @@ describe("the badge without a reload", () => {
     const news = badge({ news: true });
     const tab = await open(updatePage(null, "2.5.0", { user: "ops" }), { kept: news, answer: reply(news), script: MANAGER_INDEX_JS });
     await tab.repaint(updatePage(null, "2.5.0", { user: "ops" }));
-    await tab.api.managerJobFinished!({ kind: "enable", addon: "git", state: "done" });
+    await tab.api.managerJobFinished!({ kind: "enable", addon: "maintenance", state: "done" });
     expect(tab.state()).toMatchObject({ link: "dot", label: "Updates, Addons menu: unread changes" });
     expect(JSON.parse(tab.storage[KEY]!)).toEqual(news);
   });

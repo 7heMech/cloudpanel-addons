@@ -26,7 +26,8 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
   recommended: true,
   added: "2.0.0",
   changed: [
-    { in: "2.5.0", note: "Better security and reliability, a clearer page, and a choice of how often updates run." },
+    { in: "2.5.0", note: "Choose how often automatic updates run." },
+    { in: "2.1.0", note: "Settings is now Hardening, and root can lock every protection on." },
   ],
   targets: [],
   setup: SYSTEM_TWEAKS_SETUP,

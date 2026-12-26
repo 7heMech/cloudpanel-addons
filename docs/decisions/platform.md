@@ -46,9 +46,8 @@ ship in, such as `2.5.0`, never an rc. A notice is pending when its release is
 newer than tracking start and at most the installed release's stable line, so
 `2.5.0-rc.3` shows `2.5.0` notices. Unread `added` marks an addon New and
 covers `changed`; unread `changed` entries are listed newest first. An addon has
-one short sentence for a whole release, its key parts only, and none for a
-release before 2.5.0, so an update from any older one shows one sentence.
-Details and steps are in the release notes and the addon's guide. Only System
+one short sentence for a whole release, its key parts only, and older ones stay,
+so an update that skips releases shows one sentence for each. Details and steps are in the release notes and the addon's guide. Only System
 Tweaks sets `recommended`, shown while it is disabled.
 
 Tracking starts at `manager/news-since` in the state directory, written once on
@@ -62,8 +61,8 @@ Read state is shared per server in `manager/news-seen.json` via the
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. On the Addons page an enabled addon with unread notes has a small
-Updated badge beside its name, or New, and pressing it opens them under the row;
-pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
+Updated badge beside its name, or New, and pressing it puts them in
+the description's place, or under the name on a phone; pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
 POST that names the addon; opening the page or the addon does not, a link to the
 notes themselves, as in an update's pop-up, does. **Mark all
 read** at the right of Enabled or Available marks everything unread in that group, which

@@ -3057,7 +3057,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     skippedIds: [...setupPreviewPrefs.skipped].sort(),
     markedIds: [...setupPreviewPrefs.marked].sort(),
     ...(scenario === "off" ? {} : { usageSharing }),
-    news: { since: page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE, seen: [] },
+    news: { since: page.get("since") ?? (page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE), seen: [] },
     context: {
       customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : null,
       dnsConnected: !fresh,
@@ -3524,7 +3524,7 @@ const server = Bun.serve({
         available: catalogNames.filter((name) => !enabledSet.has(name)), job: stillJob ?? previewManagerJob, csrf: "preview-csrf-token",
         // ?news=2.5.0 has new addons too.
         version: url.searchParams.has("news") ? url.searchParams.get("news") || "2.1.0-rc.4" : "2.0.0",
-        since: url.searchParams.get("news") ? "2.1.3" : url.searchParams.has("news") ? "2.0.0" : undefined,
+        since: url.searchParams.get("since") ?? (url.searchParams.get("news") ? "2.1.3" : url.searchParams.has("news") ? "2.0.0" : undefined),
         locks: (addon) => (addon === "system-tweaks" ? previewLock(url) : "unlocked"),
         unitInstalled: () => url.searchParams.has("docker"),
         setupOff: () => url.searchParams.get("setup") === "off",

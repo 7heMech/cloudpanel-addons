@@ -81,8 +81,8 @@ describe("when the pop-up is due", () => {
 
   test("an update is due while an enabled addon has notices, and then lists new addons that are off too", () => {
     expect(firstRunPending(updated(), "2.5.0")).toBe(true);
-    expect(updateEntries(updated({ enabledAddons: ["git", "dns"] }), "2.5.0").map((entry) => [entry.name, entry.kind, entry.enabled]))
-      .toEqual([["dns", "changed", true], ["git", "changed", true], ["redirects", "new", false]]);
+    expect(updateEntries(updated({ enabledAddons: ["maintenance", "dns"] }), "2.5.0").map((entry) => [entry.name, entry.kind, entry.enabled]))
+      .toEqual([["dns", "changed", true], ["maintenance", "changed", true], ["redirects", "new", false]]);
     // An addon that is off and only changed is news on the Addons page alone.
     expect(updateEntries(updated(), "2.5.0").map((entry) => entry.name)).toEqual(["dns", "redirects"]);
     expect(firstRunPending(updated({ news: undefined }), "2.5.0")).toBe(false);
@@ -104,10 +104,10 @@ describe("when the pop-up is due", () => {
     expect(firstRunPending(seen, "2.5.0")).toBe(false);
     expect(firstRunPending(seen, "2.5.1")).toBe(false);
     expect(firstRunPending({ ...seen, steps: [stepItem("c")], actions: [actionItem("x")] }, "2.5.1")).toBe(false);
-    const newer = { ...seen, enabledAddons: ["dns", "git"] };
+    const newer = { ...seen, enabledAddons: ["dns", "maintenance"] };
     expect(firstRunPending(newer, "2.5.0")).toBe(false);
     expect(firstRunPending(newer, "2.5.1")).toBe(true);
-    expect(updateEntries(newer, "2.5.1").map((entry) => entry.name)).toEqual(["git"]);
+    expect(updateEntries(newer, "2.5.1").map((entry) => entry.name)).toEqual(["maintenance"]);
     // Dealt with is not read: it can still be shown again.
     expect(updateEntries(seen, "2.5.0", true).map((entry) => entry.name)).toEqual(["dns", "redirects"]);
     expect(firstRunHasItems(seen, "2.5.0")).toBe(true);
@@ -294,15 +294,15 @@ describe("what the pop-up shows", () => {
   });
 
   test("an update: what changed, new addons last, and Got it", () => {
-    const html = firstRunHtml(updated({ enabledAddons: ["dns", "git"] }), "2.5.0");
+    const html = firstRunHtml(updated({ enabledAddons: ["dns", "maintenance"] }), "2.5.0");
     expect(html).toInclude(">What&#x27;s new in v2.5.0</h2>");
     expect(html).not.toInclude("Step ");
     expect(html).not.toInclude('data-guide-page="consent"');
-    const order = ["<strong>DNS</strong>", "<strong>Git Deploy</strong>", "<strong>Redirects</strong>"].map((title) => html.indexOf(title));
+    const order = ["<strong>DNS</strong>", "<strong>Maintenance Mode</strong>", "<strong>Redirects</strong>"].map((title) => html.indexOf(title));
     expect(order).not.toContain(-1);
     expect(order).toEqual([...order].sort((a, b) => a - b));
     // An enabled one opens its notes on the Addons page; one that is off has none there.
-    for (const name of ["notes-dns", "notes-git", "redirects"]) expect(html).toInclude(`href="/addons/#addon-${name}"`);
+    for (const name of ["notes-dns", "notes-maintenance", "redirects"]) expect(html).toInclude(`href="/addons/#addon-${name}"`);
     expect(html).toInclude('href="/addons/update#release-changes"');
     expect(footOf(html, "update")).toInclude("data-guide-finish>Got it</button>");
     // Closing it is reading it.
