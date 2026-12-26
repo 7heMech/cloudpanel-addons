@@ -456,6 +456,8 @@ export function rootCommandFor(addon: string, verb: string, args: readonly strin
 /** A Setup notice about one administrator's account, which that administrator reads in their own words. */
 export interface StepUpNotice extends ActionNeeded {
   account?: string;
+  /** Only that administrator gets it. */
+  private?: true;
   /** The same notice as the account's own administrator reads it. */
   own?: ActionNeeded;
 }
@@ -463,9 +465,9 @@ export interface StepUpNotice extends ActionNeeded {
 const WHAT_2FA_CONFIRMS = "switching a protection off or raising delegated access";
 
 /**
- * Setup's notice to every administrator while an account or its 2FA is under
- * a day old, so the owner sees a change they did not make, or while nothing
- * counts until root acts.
+ * Setup's notices: to every administrator of an account under a day old, to an
+ * account's own of 2FA that new, so either sees what they did not add, and to
+ * all while nothing counts until root acts.
  */
 export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): StepUpNotice[] {
   let ledger: Ledger;
@@ -497,22 +499,12 @@ export function stepUpNotices(paths = DEFAULT_STEP_UP_PATHS, now = Date.now()): 
     }
     const changed = [seen.totp?.since ?? 0, ...Object.values(seen.keys)].filter(recent);
     if (!changed.length) return [];
-    const at = Math.max(...changed);
-    const from = time(at + NEW_FACTOR_MS);
-    const keysOn = existsSync(paths.factors.securityKeys);
-    const older = (seen.totp !== null && !recent(seen.totp.since)) || (keysOn && Object.values(seen.keys).some((since) => !recent(since)));
     return [{
       account: user,
-      title: `2FA changed for ${user}`,
-      reason: `The new 2FA cannot confirm ${WHAT_2FA_CONFIRMS} until ${from}. If ${user} added it, root can check it with clp-addons step-up and make it count now with clp-addons step-up trust ${user}; if not, remove the account or its 2FA.`,
-      ...users,
-      own: {
-        title: "New 2FA was added to your account",
-        reason: older
-          ? `If that was you, ignore this: it goes away at ${from}, when the new 2FA can confirm ${WHAT_2FA_CONFIRMS}. Until then your older 2FA does. If it was not you, remove it in Account → Security.`
-          : `If that was you, wait: this goes away at ${from}, when the new 2FA can confirm ${WHAT_2FA_CONFIRMS}. To use it now, root can check it with clp-addons step-up and make it count with clp-addons step-up trust ${user}. If it was not you, remove it in Account → Security.`,
-        ...security,
-      },
+      private: true,
+      title: "New 2FA was added to your account",
+      reason: `If it was not you, remove it in Account → Security. If it was, there is nothing to do: this goes away at ${time(Math.max(...changed) + NEW_FACTOR_MS)}.`,
+      ...security,
     }];
   });
 }

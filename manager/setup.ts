@@ -57,6 +57,7 @@ export interface ActionItem extends ActionNeeded {
   addon: { name: string; title: string } | null;
   /** The administrator a notice is about, who reads it as `own` instead. */
   account?: string;
+  private?: true;
   own?: ActionNeeded;
   /** Nothing is broken: the Setup page lists it, but nothing leads there because of it. */
   quiet?: true;
@@ -438,7 +439,7 @@ export async function setupView(
   const steps = checked.steps.map((step) => (step.state === "todo" || step.state === "blocked") && skipped.has(step.id) ? { ...step, state: "skipped" as const } : step);
   const usageSharing = source ? null : readUsageSharingView();
   const personal = source ? null : personalAction(user);
-  const actions = checked.actions.map((item) => forViewer(item, user));
+  const actions = checked.actions.flatMap((item) => forViewer(item, user));
   return {
     off: false, actions: personal ? [personal, ...actions] : actions, steps,
     ...(checked.context ? { context: checked.context } : {}),
@@ -543,10 +544,11 @@ export function viewerBadge(view: SetupView, release: string, user: string): Vie
   return { ...headerBadge(view, release), user };
 }
 
-/** A notice about the viewer's own account in their words; anyone else's without them. */
-function forViewer(item: ActionItem, user: string): ActionItem {
-  const { account, own, ...shared } = item;
-  return account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared;
+/** A notice about the viewer's own account in their words; anyone else's without them, or not at all when it is private. */
+function forViewer(item: ActionItem, user: string): ActionItem[] {
+  const { account, own, private: mine, ...shared } = item;
+  if (mine && account !== user) return [];
+  return [account === user && own ? { id: shared.id, addon: shared.addon, ...own } : shared];
 }
 
 /** This administrator's own: 2FA to set up before step-up can be confirmed, which the step-up prompt also says when it matters. Outside the shared cache, since it is theirs. */

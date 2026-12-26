@@ -355,14 +355,12 @@ administrator's factors, with when each was first seen and each passkey's name
 and registration time, so root sees what `trust` would approve, and a passkey
 as not counting while Security Keys is off; `trust` lists what it trusted.
 
-An administrator with no TOTP and no passkey that counts is refused, with the
-command that makes the same change from a root shell. Setup's Action needed
-asks that administrator to set up 2FA, or to enable Security Keys or set up a
-2FA code when its only factor is a passkey while that addon is off, and tells every administrator of an
-administrator or 2FA first seen in the last day, so the real owner notices one
-they did not add. The administrator it is about reads when their new 2FA
-counts and that Account → Security removes it; the others are pointed at
-Admin Area → Users.
+An administrator with no TOTP and no passkey that counts is refused, with the command that makes the
+same change from a root shell. Setup's Action needed asks that administrator to set up 2FA, or to
+enable Security Keys or set up a 2FA code when its only factor is a passkey while that addon is off,
+tells every administrator of an administrator first seen in the last day, and tells an administrator,
+and nobody else, of 2FA on their own account first seen in the last day, so the owner notices what they
+did not add. When new 2FA counts is said where it matters, in the refusal.
 
 ## CloudPanel authentication
 

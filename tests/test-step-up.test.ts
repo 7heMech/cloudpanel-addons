@@ -274,7 +274,7 @@ test("2FA set up again does not count for a day, unless root trusts it", async (
   expect(refused?.error).toContain(`${USER}'s 2FA changed less than 24 hours ago`);
   expect(refused?.error).toContain(`clp-addons step-up trust ${USER}`);
   expect(() => stepUpAuth("options", USER, { ...hold("live"), seen: 1 }, {}, paths, now)).toThrow("2FA changed less than 24 hours ago");
-  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual([`2FA changed for ${USER}`]);
+  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual(["New 2FA was added to your account"]);
   expect(stepUpRefusal(USER, hold("live"), "x", paths, now + NEW_FACTOR_MS)?.data).toEqual({ stepUp: true });
   expect(stepUpNotices(paths, now + NEW_FACTOR_MS)).toEqual([]);
   trustStepUp(USER, paths, now);
@@ -304,7 +304,7 @@ test("a passkey added less than a day ago is not offered, and counts only while 
   expect(offered()).toEqual([]);
   writeFileSync(paths.factors.securityKeys, "");
   expect(offered()).toEqual(["old"]);
-  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual([`2FA changed for ${USER}`]);
+  expect(stepUpNotices(paths, now).map((notice) => notice.title)).toEqual(["New 2FA was added to your account"]);
 });
 
 test("the listing names each passkey and when it was registered, and says one does not count while Security Keys is off", () => {
@@ -593,25 +593,13 @@ test("Setup asks an administrator with no 2FA to set it up, and tells every admi
   expect(items).toEqual([expect.objectContaining({ id: "step-up", title: "New admin intruder", href: "/admin/users", addon: null })]);
 });
 
-test("Setup tells the administrator whose 2FA is new when it counts, and the others whose it is", async () => {
+test("Setup tells only the administrator whose 2FA is new, and says to do something only if it was not them", async () => {
   const now = Date.now();
   stepUpRefusal(USER, hold("live"), "x", paths, now);
   change("UPDATE user SET mfa_secret = 'KRSXG5CTMVRXEZLU'");
   const source = { addons: [], core: [], coreActions: [{ id: "step-up", check: () => stepUpNotices(paths, now) }] };
   const seenBy = async (viewer: string) => (await setupView(viewer, `${base}/setup.json`, source, {}, `${base}/setup-off`)).actions;
-  const own = await seenBy(USER);
-  expect(own).toEqual([{ id: "step-up", addon: null, title: "New 2FA was added to your account",
-    reason: expect.stringMatching(/^If that was you, wait: this goes away at \d{4}-\d\d-\d\d \d\d:\d\d UTC, when .* can confirm .*\. To use it now, .*step-up trust .* If it was not you, remove it in Account → Security\.$/), href: "/security", label: "Open Account → Security" }]);
-  const other = await seenBy("someone-else");
-  expect(other).toEqual([expect.objectContaining({ title: `2FA changed for ${USER}`, href: "/admin/users", label: "Open Users" })]);
-  expect(other[0]).not.toHaveProperty("own");
-});
-
-test("an administrator whose older 2FA still counts is told that a new passkey needs nothing", () => {
-  const now = Date.now();
-  writeFileSync(paths.factors.securityKeys, "");
-  stepUpRefusal(USER, hold("live"), "x", paths, now);
-  passkeys(["new"]);
-  const [notice] = stepUpNotices(paths, now);
-  expect(notice!.own!.reason).toMatch(/^If that was you, ignore this: it goes away at \d{4}-\d\d-\d\d \d\d:\d\d UTC, when .* can confirm .*\. Until then your older 2FA does\. If it was not you, remove it in Account → Security\.$/);
+  expect(await seenBy(USER)).toEqual([{ id: "step-up", addon: null, title: "New 2FA was added to your account",
+    reason: expect.stringMatching(/^If it was not you, remove it in Account → Security\. If it was, there is nothing to do: this goes away at \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/), href: "/security", label: "Open Account → Security" }]);
+  expect(await seenBy("someone-else")).toEqual([]);
 });
