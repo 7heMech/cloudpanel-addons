@@ -871,7 +871,7 @@ describe("the manager index", () => {
         step: "", error: "checksum mismatch", createdAt: "", startedAt: "", finishedAt: "",
       },
     });
-    expect(html).toContain("Updating clp-addons failed.");
+    expect(html).toContain("The update failed.");
     expect(html).toContain("checksum mismatch");
     expect(html).toContain("dismissFailure('20260908T120000Z-aaaaaa')");
   });
@@ -1021,7 +1021,7 @@ describe("the dedicated update page", () => {
 
   test("links the changelog of the offered release, a pre-release included", async () => {
     const changelog = async (info: typeof release | null, version: string) =>
-      (await updatePage(info, version).text()).match(/href="([^"]+)"[^>]*>Changelog</)?.[1];
+      (await updatePage(info, version).text()).match(/href="([^"]+)"[^>]*>(?:Changelog|Full changelog|v2\.0\.0-rc\.2)</)?.[1];
     const releases = "https://github.com/7heMech/cloudpanel-addons/releases";
     expect(await changelog({ current: "2.0.0-rc.1", latest: "2.0.0-rc.2", hasUpdate: true }, "2.0.0-rc.1"))
       .toBe(`${releases}/tag/v2.0.0-rc.2`);
@@ -1038,7 +1038,7 @@ describe("the dedicated update page", () => {
     const html = await updatePage(release, "1.0.0", { job }).text();
     expect(html).toContain("watchJob('20260908T120000Z-aaaaaa', managerJobTarget");
     expect(html).toContain('onclick="updateNow(this)" disabled');
-    expect(html).toContain('data-manager-job-status');
+    expect(html).toContain('<div class="update-progress" data-manager-job-status aria-live="polite">\n      <p class="step" id="job-step">Downloading release</p>');
     expect(html).not.toContain('id="job-card"');
     expect(html.indexOf('data-manager-job-status')).toBeGreaterThan(html.indexOf('onclick="updateNow(this)" disabled'));
 
@@ -1049,6 +1049,7 @@ describe("the dedicated update page", () => {
     }).text();
     expect(enabling).toContain('data-manager-job-card="stager"');
     expect(enabling).toContain("Waiting for another addon operation to finish.");
+    expect(enabling).toContain('<div class="update-progress" data-manager-job-status aria-live="polite" hidden>');
     expect(enabling.indexOf('data-manager-job-status')).toBeLessThan(enabling.indexOf('onclick="updateNow(this)" disabled'));
     const failure = await updatePage(release, "1.0.0", { job: { ...job, state: "failed", error: "checksum mismatch" } }).text();
     expect(failure).toContain("checksum mismatch");
@@ -1057,8 +1058,7 @@ describe("the dedicated update page", () => {
 
   test("highlights an urgent release on the update page, without the header notice that leads there", async () => {
     const html = await updatePage({ ...release, urgent: true }, "1.0.0").text();
-    expect(html).toContain('class="badge tone-warn">Urgent update</span>');
-    expect(html).toContain('class="notice">This release is marked urgent. Review the changelog and update soon.</p>');
+    expect(html).toContain('<span class="update-state is-urgent">Urgent release</span>');
     expect(html).not.toContain('id="clp-addons-update-notice"');
   });
 });
