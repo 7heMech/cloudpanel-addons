@@ -136,7 +136,8 @@ function smtpEditGrants(domain) {
   const form = CLP_ROOT.getElementById('smtp-grants-form');
   form.elements.namedItem('domain').value = domain;
   form.elements.namedItem('domains').value = (smtpSite(domain) || { grants: [] }).grants.join('\n');
-  CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Extra sending domains for ' + domain;
+  form.elements.namedItem('fromName').value = (smtpSite(domain) || {}).fromName || '';
+  CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Sender for ' + domain;
   CLP_ROOT.getElementById('smtp-grants-dialog').showModal();
 }
 
@@ -144,9 +145,82 @@ function smtpSaveGrants(event) {
   event.preventDefault();
   const fields = smtpFields(event.currentTarget);
   const domains = smtpList(fields.domains);
-  smtpPost('/api/grants', { domain: fields.domain, domains: domains }, domains.length
-    ? fields.domain + ' can now also send as ' + domains.join(', ') + '.'
-    : fields.domain + ' now sends only as its own domain.');
+  smtpPost('/api/grants', { domain: fields.domain, domains: domains, fromName: fields.fromName },
+    'Saved the sender for ' + fields.domain + '.');
+}
+
+// --- import from WordPress plugins ------------------------------------------
+
+async function smtpFindPlugins() {
+  const body = CLP_ROOT.getElementById('smtp-import-body');
+  body.textContent = 'Looking for SMTP plugins in your WordPress sites\u2026';
+  smtpPaintImport();
+  openDialog('smtp-import-dialog');
+  busy(true);
+  try {
+    smtpShowPlugins((await sendJson('/api/plugins/find', {})).data.sites);
+  } catch (error) {
+    body.textContent = error.message;
+  } finally {
+    busy(false);
+  }
+}
+
+/** One line for what a site sends through now and what it will. */
+function smtpPluginLine(site) {
+  if (site.profile) return site.plugin + ' is turned off, and mail goes through ' + site.profile + '.';
+  return [site.plugin, site.account && site.account.username + ' at ' + site.account.host, site.from && 'From ' + site.from].filter(Boolean).join(' \u00b7 ');
+}
+
+function smtpShowPlugins(sites) {
+  const body = CLP_ROOT.getElementById('smtp-import-body');
+  if (!sites.length) body.textContent = 'No WordPress site here has an active SMTP plugin that can be imported: WP Mail SMTP, Easy WP SMTP, FluentSMTP or Post SMTP.';
+  else {
+    // What can be imported first, already picked.
+    const ordered = sites.filter(function (site) { return !site.problem; }).concat(sites.filter(function (site) { return site.problem; }));
+    body.innerHTML = '<ul class="smtp-import-list">' + ordered.map(function (site) {
+      return '<li><label><input class="visually-hidden" type="checkbox" name="site" value="' + escHtml(site.domain) + '" onchange="smtpPaintImport()"' +
+        (site.problem ? ' disabled' : ' checked') + '><strong>' + escHtml(site.domain) + '</strong><span class="hint">' +
+        escHtml(smtpPluginLine(site)) + '</span>' + (site.note ? '<span class="hint">' + escHtml(site.note) + '</span>' : '') +
+        (site.problem ? '<span class="hint smtp-problem">' + escHtml(site.problem) + '</span>' : '') + '</label></li>';
+    }).join('') + '</ul>';
+  }
+  smtpPaintImport();
+}
+
+function smtpPicked() {
+  return Array.from(CLP_ROOT.querySelectorAll('#smtp-import-body input[name="site"]:checked'), function (box) { return box.value; });
+}
+
+function smtpPaintImport() {
+  const submit = CLP_ROOT.getElementById('smtp-import-submit');
+  const count = smtpPicked().length;
+  submit.hidden = !CLP_ROOT.querySelector('#smtp-import-body input[name="site"]:not(:disabled)');
+  setDisabled(submit, count === 0);
+  submit.textContent = count ? 'Import ' + plural(count, 'site') : 'Import';
+}
+
+async function smtpImport(event) {
+  event.preventDefault();
+  const domains = smtpPicked();
+  if (!domains.length) return;
+  const dialog = openDialog('smtp-import-dialog');
+  busy(true);
+  try {
+    const reply = await sendJson('/api/plugins/import', { domains: domains });
+    repaintView(CLP_ROOT.getElementById('smtp-root'), reply.html);
+    smtpState = reply.data.state;
+    const failed = reply.data.sites.filter(function (site) { return site.error; });
+    const done = domains.length - failed.length;
+    if (done) notify('Imported ' + plural(done, 'site') + '. Send a test from one of them.', 'ok');
+    if (!failed.length) return;
+    smtpShowPlugins(failed.map(function (site) { return { domain: site.domain, plugin: '', problem: site.error }; }));
+    openDialog('smtp-import-dialog');
+  } catch (error) {
+    showDialogError(dialog, error.message);
+  } finally {
+    busy(false);
+  }
 }
 
 // --- test -------------------------------------------------------------------

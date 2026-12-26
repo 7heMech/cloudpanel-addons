@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
-import type { JobSiteProgress } from "../../lib/job-store";
+import { join } from "node:path";
+import type { JobSiteProgress } from "./job-store";
 
 export interface WpSite {
   domain: string; user: string; root: string; home: string; phpVersion: string;
@@ -25,6 +26,27 @@ export interface WpCommand {
 }
 
 const OUTPUT_LIMIT = 64 * 1024;
+
+/**
+ * The directory CloudPanel serves a site from: a name it stores under the
+ * account's htdocs, or the domain when that is empty. Null for anything but a
+ * plain name.
+ */
+export function siteRoot(home: string, domain: string, rootDirectory: string | null): string | null {
+  const directory = (rootDirectory ?? "").trim() || domain;
+  return directory.includes("/") || directory.includes("..") ? null : join(home, "htdocs", directory);
+}
+
+/**
+ * Whether a site root holds a WordPress an addon can work on.
+ *
+ * The files decide, not the application CloudPanel recorded: a WordPress
+ * installed under the Generic template is still a WordPress, and a site whose
+ * template says WordPress but whose files have been replaced is not.
+ */
+export function isWordPress(root: string): boolean {
+  return existsSync(join(root, "wp-includes")) && existsSync(join(root, "wp-content"));
+}
 
 /**
  * Runs one site-user command with a deadline root enforces itself. The `timeout`

@@ -26,6 +26,8 @@ export interface SmtpSubmissionRule {
   sender: string | null;
   /** Domains a requested From may keep. */
   allowed: string[];
+  /** The display name for mail whose app chose none. */
+  name?: string;
 }
 export type SmtpRewriteRule = SmtpSubmissionRule & { sender: string };
 
@@ -101,8 +103,8 @@ export function siteName(domain: string, otherSites: ReadonlySet<string>): strin
   return bare.includes(".") && !otherSites.has(bare) ? bare : domain;
 }
 
-export function submissionRule(domain: string, site: string, sender: string, grants: readonly string[]): SmtpRewriteRule {
-  return { version: 1, site, sender, allowed: [...new Set([site, domain, ...grants])] };
+export function submissionRule(domain: string, site: string, sender: string, grants: readonly string[], name = ""): SmtpRewriteRule {
+  return { version: 1, site, sender, allowed: [...new Set([site, domain, ...grants])], ...(name ? { name } : {}) };
 }
 
 /** Envelope senders a site may use, as Postfix sender patterns: `@domain` or an exact address. */

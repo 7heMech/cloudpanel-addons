@@ -26,7 +26,8 @@ test("a fixed From keeps the display name and the original address as Reply-To",
   const fixed = rule("noreply@{site}");
   const wordpress = submit(fixed, "From: WordPress <wordpress@example.com>");
   expect(wordpress.sender).toBe("noreply@example.com");
-  expect(wordpress.text).toContain("From: WordPress <noreply@example.com>\nReply-To: WordPress <wordpress@example.com>\n");
+  // WordPress's own From is no mailbox, so replies are not sent to it.
+  expect(wordpress.text).toContain("From: WordPress <noreply@example.com>\nTo:");
   const shop = submit(fixed, "From: My Shop <orders@example.com>");
   expect(shop.text).toContain("Reply-To: My Shop <orders@example.com>");
   const visitor = submit(fixed, "From: Jane Visitor <jane@gmail.com>");

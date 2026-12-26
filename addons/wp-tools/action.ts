@@ -72,6 +72,7 @@ import {
 import { basicAuthBlocks, basicAuthRewritable, withBasicAuthBypass, type reloadNginx } from "./basic-auth";
 import { readWpCronState, saveWpCronState, syncWpCron, wpCronActive, type WpCronResult, type WpCronRun, type WpCronState } from "./wp-cron";
 import { queueAddonPass } from "../../lib/job-store";
+import { isWordPress, siteRoot } from "../../lib/wp-cli";
 import { stdio } from "../../lib/stdio";
 
 type WpToolsVerb =
@@ -373,27 +374,6 @@ function readAccounts(passwd: string): Map<string, UnixAccount> {
   }
 }
 
-function siteRoot(account: SiteAccount, row: PanelSiteRow): string {
-  // CloudPanel stores the root as a name under the account's htdocs, and falls
-  // back to the domain when the column is empty.
-  const directory = (row.root_directory ?? "").trim() || row.domain_name;
-  if (directory.includes("/") || directory.includes("..")) {
-    failAction(`the site root recorded for ${row.domain_name} is not a plain directory name`);
-  }
-  return join(account.home, "htdocs", directory);
-}
-
-/**
- * Whether a site root holds a WordPress this addon can sign in to.
- *
- * The files decide, not the application CloudPanel recorded: a WordPress
- * installed under the Generic template is still a WordPress, and a site whose
- * template says WordPress but whose files have been replaced is not.
- */
-function isWordPress(root: string): boolean {
-  return existsSync(join(root, "wp-includes")) && existsSync(join(root, "wp-content"));
-}
-
 /**
  * Every site, with the root the addon would act on, skipping what it cannot:
  * an account that is missing, belongs to the box, or shares its uid with
@@ -411,12 +391,9 @@ function resolvedSites(
   const resolved: { row: PanelSiteRow; account: SiteAccount; root: string; uid: number }[] = [];
   for (const { row, uid, gid, home } of splitSharedUids(rows).unique) {
     if (siteAccountProblem({ user: row.user, uid, gid }) || !home.startsWith("/")) continue;
-    const account = { name: row.user, home };
-    try {
-      resolved.push({ row, account, root: siteRoot(account, row), uid });
-    } catch {
-      // A site whose recorded root is not a plain directory name is left alone.
-    }
+    const root = siteRoot(home, row.domain_name, row.root_directory);
+    // A site whose recorded root is not a plain directory name is left alone.
+    if (root) resolved.push({ row, account: { name: row.user, home }, root, uid });
   }
   return resolved;
 }

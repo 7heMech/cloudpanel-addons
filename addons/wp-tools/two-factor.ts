@@ -8,7 +8,7 @@
 
 import { randomBytes } from "node:crypto";
 import { qrRows } from "./qr";
-import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
+import { runWp, wpReply, type WpOptions, type WpSite } from "../../lib/wp-cli";
 
 export const TWO_FACTOR_PLUGIN = "two-factor";
 /** 160 bits, the plugin's own key size, in base32. */

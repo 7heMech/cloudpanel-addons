@@ -75,8 +75,11 @@ Bypassed, and the test refuses it.
 The wrapper reads `/etc/clp-addons/smtp/<uid>.json`, root-owned and readable
 only by that site's group. It keeps the requested From when the template uses it
 and its domain is the site's own or granted, otherwise applies the template. It
-keeps the display name, moves the requested address to `Reply-To` whenever the
-address changes and the message has none, and replaces `-f` with the result. A
+keeps the display name, or uses the site's From name where there is none or it is
+WordPress's default "WordPress". It moves the requested address to `Reply-To`
+whenever the address changes and the message has none, except `wordpress@` a
+domain of the site's, WordPress's default for a mailbox nobody has, and replaces
+`-f` with the result. A
 site in no profile, or a blocked one, has a rule with no From: the wrapper
 leaves its message alone and only drops an `-f` outside its domains, which
 Postfix would refuse, so the mail still goes out under its login. When it cannot
@@ -118,6 +121,43 @@ them reloads. If any step fails, the previous policy is applied again, and a
 step that fails there does not stop the rest. Disabling withdraws everything and
 keeps the policy; enabling applies it again.
 
+## Import from WordPress plugins
+
+`find-plugins` lists the sites whose WP Mail SMTP, Easy WP SMTP, FluentSMTP or
+Post SMTP is active; `import-plugins` moves the named ones to a profile. WordPress
+starts only where one of the plugin folders is on disk, eight sites at a time.
+
+The settings are read by our own PHP through WP-CLI as the site's user, with
+plugins skipped, so no plugin code runs. The formats it knows:
+
+| Plugin | Option | Password |
+|---|---|---|
+| WP Mail SMTP | `wp_mail_smtp` | libsodium secretbox, key in `wp_mail_smtp_mail_key` or `WPMS_CRYPTO_KEY` |
+| Easy WP SMTP 2 | `easy_wp_smtp` | the same, with its own names |
+| FluentSMTP | `fluentmail-settings`, the default connection | AES-256-CTR, key and salt from `LOGGED_IN_*` or `FLUENTMAIL_ENCRYPT_*` |
+| Post SMTP | `postman_options` | base64 |
+
+Constants in `wp-config.php` win where the plugin lets them. The reply is the
+site's word and is held to that: a host or address is checked like one typed
+into the form, the password stays in root's process, and a site is put in an
+existing profile only when it knows that profile's password. A From on another
+site's routed domain fails the same check as any save.
+
+An import signs in to each account over STARTTLS as Postfix will, without
+sending anything, then saves one policy for all sites, then turns each plugin
+off and reads it back. So a site always has a way to send, and what stops one
+site leaves it as it was and does not stop the others. If WordPress keeps the
+plugin on, the site keeps sending through it, and importing again only turns it
+off. That is also what importing does to a site that is already in a relay
+profile, which is how a plugin with an API mailer is retired.
+
+Left alone, with the reason shown: a site on Discard, since a staging copy of a
+live site holds the live account; a plugin set not to send; two active plugins; a
+WordPress network, whose settings can differ per blog; and a site that is
+Blocked or Bypassed. The From becomes the plugin's one address, as `{site}` where
+that is the site's domain, because a template cannot say "this address unless
+the app chose another".
+
 ## The page
 
 Until a profile has an SMTP server, a checklist shows the three steps to a
@@ -126,12 +166,14 @@ the whole page and holds the New sites choice, so Discard needs no relay. Otherw
 page into Sites (the default tab) and Profiles, and `#smtp-profiles` opens
 Profiles. In Sites, from six sites, a search and filters for Not handled,
 Discarded, Blocked and site type sit above the list, and the headings sort.
+Import from WordPress is offered once there is a PHP site.
 Each site's Mail choice reads as what happens to its mail: Relay through a
 profile, Don't handle, or Discard (never delivered). Profiles lists the
 profiles that have an SMTP server, with where new sites' mail goes in its
 header. A `dont-send` default is called out above the tabs, since new sites'
 mail would be discarded. A site's extra sending domains
-show under its name, and its row opens the domains dialog and the test. Why a
+show under its name, and its row opens the test and the Sender dialog, which holds those domains
+and the From name. Why a
 site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
 by Mail puts those first. From says in words what the app decides, as in Any
 name at example.com, and is empty for a site that is Not handled, Discarded,

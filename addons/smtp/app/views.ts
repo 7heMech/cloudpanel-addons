@@ -92,10 +92,14 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
     <td data-label="From" class="wide-cell">${from}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="smtpOpenTest('${esc(site.domain)}')"${relayed(site, profiles) ? "" : " disabled"}>Test</button>
-      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')">Domains</button>
+      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')">Sender</button>
     </div></td>
   </tr>`;
 }
+
+const hasPhp = (state: SmtpState): boolean => state.sites.some((site) => site.phpVersion !== null);
+const importButton = (state: SmtpState): string =>
+  hasPhp(state) ? '<button class="btn" type="button" onclick="smtpFindPlugins()">Import from WordPress</button>' : "";
 
 /** Until a profile has an SMTP server: the three steps that relay a site. Alone on the page, it holds the new-site default, so Discard needs no relay. */
 function setupCard(state: SmtpState, alone: boolean): string {
@@ -103,8 +107,8 @@ function setupCard(state: SmtpState, alone: boolean): string {
   const step = (title: string, hint: string, control: string): string =>
     `<li><div><strong>${title}</strong><span class="hint">${hint}</span></div><div class="smtp-step-control">${control}</div></li>`;
   return `<div class="card smtp-setup"><h2>Set up SMTP Relay</h2><ol class="smtp-checklist">
-    ${step("Create a profile", "One SMTP account: its server, login and the From its sites send with.",
-      '<button class="btn btn-primary" type="button" onclick="smtpEditProfile(\'\')">New profile</button>')}
+    ${step("Create a profile", `One SMTP account: its server, login and the From its sites send with.${hasPhp(state) ? " Import makes one from each account your WordPress SMTP plugins use." : ""}`,
+      `<button class="btn btn-primary" type="button" onclick="smtpEditProfile('')">New profile</button>${importButton(state)}`)}
     ${alone ? step("Choose where new sites' mail goes", "Each new site starts with this. You can change it per site.", defaultField(state))
       : step("Assign sites, or choose the profile new sites join", state.sites.length ? "Pick it in a site's Mail column, in bulk, or under Profiles." : "Pick it under Profiles.", '<span class="hint">After step 1</span>')}
     ${step("Send a test", "Test on a site's row sends one and shows what the SMTP server answered.", '<span class="hint">After step 2</span>')}
@@ -164,6 +168,7 @@ export function dashboardContent(state: SmtpState): string {
       <p class="hint">A profile is one SMTP account. Its provider must accept the From addresses its sites send as.</p></div>
       <div class="smtp-profile-tools">
         ${defaultField(state)}
+        ${importButton(state)}
         <button class="btn btn-primary" type="button" onclick="smtpEditProfile('')">New profile</button></div></div>
       ${profiles ? `<div class="table-scroll"><table class="fleet-table smtp-profile-table"><thead><tr><th>Profile</th><th>Sends through</th><th>From</th><th class="numeric">Sites</th><th class="action-cell">Actions</th></tr></thead><tbody>${profiles}</tbody></table></div>`
         : '<div class="empty">No profiles yet. Create one for each SMTP account.</div>'}
@@ -192,13 +197,20 @@ export function dashboardContent(state: SmtpState): string {
       ${dialogActions("Save profile")}
     </form></dialog>
     <dialog id="smtp-grants-dialog" aria-labelledby="smtp-grants-heading"><form id="smtp-grants-form" onsubmit="smtpSaveGrants(event)">
-      <div class="dialog-header"><h2 id="smtp-grants-heading">Extra sending domains</h2></div><input type="hidden" name="domain">
-      <p class="hint">A site always sends as its own domain. Add any other domain its apps send as, such as example.com for app.example.com. Its mail goes through the site's profile, and no site in another profile can send as it.</p>
+      <div class="dialog-header"><h2 id="smtp-grants-heading">Sender</h2></div><input type="hidden" name="domain">
       <div class="form-grid">
+        ${field("smtp-grants-name", "From name", '<input id="smtp-grants-name" name="fromName" maxlength="100" autocomplete="off" placeholder="WordPress">',
+          "For mail whose app sets no name, which WordPress otherwise sends as WordPress.", true)}
         ${field("smtp-grants-domains", "Also sends as", '<textarea id="smtp-grants-domains" name="domains" rows="4" placeholder="example.com"></textarea>',
-          "One domain per line.", true)}
+          "One domain per line. A site always sends as its own domain; add any other its apps send as, such as example.com for app.example.com. No site in another profile can send as it.", true)}
       </div>
-      ${dialogActions("Save domains")}
+      ${dialogActions("Save")}
+    </form></dialog>
+    <dialog id="smtp-import-dialog" aria-labelledby="smtp-import-heading"><form id="smtp-import-form" onsubmit="smtpImport(event)">
+      <div class="dialog-header"><h2 id="smtp-import-heading">Import from WordPress</h2></div>
+      <p class="hint">Each site's SMTP account becomes a profile, and its plugin is turned off. The plugin keeps its settings, so turning it back on in WordPress undoes this.</p>
+      <div id="smtp-import-body" role="status"></div>
+      <div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Close</button><button class="btn btn-primary" id="smtp-import-submit" type="submit" hidden>Import</button></div>
     </form></dialog>
     <dialog id="smtp-test-dialog" aria-labelledby="smtp-test-heading"><form id="smtp-test-form" onsubmit="smtpSendTest(event)">
       <div class="dialog-header"><h2 id="smtp-test-heading">Send a test</h2></div><input type="hidden" name="domain">

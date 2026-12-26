@@ -17,12 +17,24 @@
 .smtp-tokens { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0 0 12px; }
 .smtp-tokens dd { margin:0; }
 .smtp-from-help p.hint { margin:0; }
+/* Rows picked with a click, as in lib/assets/row-picking.css. */
+#smtp-import-dialog { max-width:640px; }
+.smtp-import-list { list-style:none; margin:0 -12px; padding:0; display:grid; gap:4px; }
+.smtp-import-list label { display:block; margin:0; padding:9px 12px; border-radius:4px; cursor:pointer; overflow-wrap:anywhere; }
+.smtp-import-list label:has(:disabled) { cursor:default; }
+.smtp-import-list label:has(:checked) { --muted:color-mix(in srgb, var(--text) 45%, gray); background:rgb(38 125 221 / 10%); }
+.smtp-import-list label:has(:focus-visible) { outline:2px solid var(--accent); outline-offset:-2px; }
+@media (forced-colors:active) { .smtp-import-list label:has(:checked) { outline:3px solid Highlight; outline-offset:-3px; } }
+.smtp-import-list strong { font-weight:600; }
+.smtp-import-list .hint { display:block; }
+.smtp-import-list .smtp-problem { color:var(--warn); }
+.smtp-step-control .btn + .btn { margin-top:8px; }
 .smtp-test-result { margin-top:20px; }
 .smtp-test-result strong { display:block; font-weight:600; }
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }
 #smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
-#smtp-grants-dialog > form > p.hint, #smtp-test-dialog > form > p.hint { margin:0 0 20px; }
+#smtp-test-dialog > form > p.hint, #smtp-import-dialog > form > p.hint { margin:0 0 20px; }
 :is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
 .smtp-site-table .smtp-problem { color:var(--warn); }
 .smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }

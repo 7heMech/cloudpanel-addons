@@ -163,6 +163,8 @@ security-keys:sign-in              pre-gate
 security-keys:users                admin
 smtp:assign                        admin
 smtp:delete-profile                admin
+smtp:find-plugins                  admin
+smtp:import-plugins                admin
 smtp:list                          admin
 smtp:save-grants                   admin
 smtp:save-profile                  admin

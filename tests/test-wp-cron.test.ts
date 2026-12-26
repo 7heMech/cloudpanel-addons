@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeWpToolsAction, reconcileWpCron, wpPoliciesActive, type WpToolsActionOptions } from "../addons/wp-tools/action";
 import { readWpCronState, requireWpCronSettled, wpCronCommand, wpCronMinute, type WpCronResult, type WpCronSite, type WpCronState } from "../addons/wp-tools/wp-cron";
-import type { WpCommand } from "../addons/wp-tools/wp-cli";
+import type { WpCommand } from "../lib/wp-cli";
 import { dashboardBody } from "../addons/wp-tools/app/views";
 import { emptyMainwpState, mainwpView } from "../addons/wp-tools/mainwp";
 import { webVerb } from "../lib/gateway-protocol";

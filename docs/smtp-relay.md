@@ -16,7 +16,7 @@ plugin: their `mail()` goes through the relay as it is.
    never delivers it, and which Stager puts new staging copies in. Under **Profiles**,
    choose where new sites' mail goes. A site marked **Blocked** could send as a
    domain another site sends through a different profile; put both in one
-   profile or remove the domain with **Domains** on its row. A site marked
+   profile or remove the domain with **Sender** on its row. A site marked
    **Bypassed** has a PHP-FPM pool that sets its own `sendmail_path`; remove it.
 4. Press **Test** on a site's row and send to an inbox you control. It runs as
    the site's own user, through PHP's `mail()` for a PHP site and sendmail for
@@ -27,6 +27,32 @@ plugin: their `mail()` goes through the relay as it is.
 
 The provider must accept the addresses a profile's sites send as. The addon does
 not create mailboxes, verify domains at the provider, or set DNS records.
+
+## Import from WordPress plugins
+
+**Import from WordPress**, under **Profiles** and in the first-run card, finds
+the sites that send through WP Mail SMTP, Easy WP SMTP, FluentSMTP or Post SMTP
+and lists the account each one uses. Pick the sites and press **Import**:
+
+- The relay signs in to each account first. A site whose account it cannot
+  sign in to keeps its plugin and is listed with the reason.
+- Each account and From address becomes a profile, shared by the sites that use
+  the same ones, and the site is assigned to it. The plugin's From name is kept
+  under **Sender** on the site's row.
+- The plugin is turned off, not deleted. Turning it back on in WordPress sends
+  the site's mail through the plugin again.
+
+All mail then goes out from the plugin's From address, also where the plugin let
+an app choose its own. A plugin on port 465 is moved to 587, which its server
+must offer. Only a plugin's main connection is imported, not backup or
+per-sender ones.
+
+A plugin that sends through a provider's API has no SMTP account to import.
+Create a profile with the provider's SMTP login, choose it in the site's
+**Mail** column, then import the site: that only turns the plugin off. A
+WordPress network is set up by hand the same way.
+
+Send a **Test** afterwards.
 
 ## The From address
 
@@ -41,8 +67,11 @@ domain contains a dot and is not another CloudPanel site. For example, `www.exam
 `example.com` unless `example.com` is a separate site, in which case it keeps
 `www.example.com`. `{from.local}` and
 `{from.domain}` keep the app's From only on the site's own domain or one of its
-extra sending domains (**Domains** on its row). Whenever the address changes, the original moves to
-`Reply-To` unless the message already has one, and the display name is kept.
+extra sending domains (**Sender** on its row). Whenever the address changes, the original moves to
+`Reply-To` unless the message already has one or the original is WordPress's
+own `wordpress@` address, which is no mailbox. The display name is kept. A
+**From name** under **Sender** is used where an app sets none, or WordPress's
+own "WordPress".
 
 ## Other apps
 

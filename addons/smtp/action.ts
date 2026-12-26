@@ -20,7 +20,7 @@ import {
 import { join } from "node:path";
 import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToAction } from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
-import { nameSlug, oneLine } from "../../lib/validate";
+import { HOSTNAME_RE, nameSlug, oneLine } from "../../lib/validate";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { withRecoveryFailures } from "../../lib/nginx-transaction";
 import { withFileLock } from "../../lib/file-lock";
@@ -34,11 +34,16 @@ import {
   DEFAULT_SENDER, envelopeGrants, FALLBACK_LOCAL, parseRelay, parseSenderTemplate, senderFor, siteName, smtpAddress, smtpDomain,
   submissionRule, type SmtpProfile, type SmtpRelay, type SmtpRewriteRule, type SmtpSubmissionRule,
 } from "./config";
+import { checkSmtpLogin } from "./login-check";
+import {
+  hasSmtpPlugin, importedSender, inParallel, readSmtpPlugins, SMTP_PLUGINS, turnOffPlugin, type PluginAccount, type PluginReading,
+} from "./plugins";
+import { isWordPress, siteRoot, type WpOptions, type WpSite } from "../../lib/wp-cli";
 import { prepareSubmission, RULE_DIR, rulePathFor, SENDMAIL } from "./submit";
 
 type SmtpVerb = keyof typeof SMTP_VERBS;
 const VERBS = Object.keys(SMTP_VERBS) as SmtpVerb[];
-const BODY_VERBS: SmtpVerb[] = ["save-profile", "delete-profile", "assign", "set-default", "save-grants", "test"];
+const BODY_VERBS: SmtpVerb[] = ["save-profile", "delete-profile", "assign", "set-default", "save-grants", "test", "import-plugins"];
 const reply = createVerbEmitter<SmtpVerbResults>();
 
 const POSTFIX_KEYS = [
@@ -54,10 +59,15 @@ const PHP_INI = `; Managed by clp-addons SMTP Relay\nsendmail_path = ${CLI_BIN} 
 const DONT_SEND: SmtpProfile = { id: "dont-send", name: "Don't send", relay: null, sender: DEFAULT_SENDER };
 /** How long a test waits for Postfix's first delivery attempt. */
 const DELIVERY_WAIT_MS = 8_000;
-const MAX_PROFILES = 24;
+const MAX_PROFILES = 200;
 const NAME_MAX = 40;
+const FROM_NAME_MAX = 100;
 const MAX_GRANTS = 30;
 const MAX_ASSIGN = 2_000;
+/** The page waits for these, and a proxy in front of the panel gives up after 100 seconds. */
+const FIND_PLUGINS_MS = 45_000;
+const TURN_OFF_PLUGINS_MS = 30_000;
+const WORDPRESS_AT_ONCE = 8;
 
 export interface SmtpSiteRow {
   id: number;
@@ -78,6 +88,8 @@ interface SmtpPolicy {
   assignments: Record<string, string>;
   /** Extra domains an administrator let a site send as. */
   grants: Record<string, string[]>;
+  /** Domain to the display name for mail whose app chose none. */
+  names: Record<string, string>;
   knownSiteIds: number[];
 }
 
@@ -101,6 +113,7 @@ export interface SmtpSiteView {
   /** Its PHP-FPM pool sets its own sendmail_path, so its web requests go around the relay. */
   bypass: boolean;
   grants: string[];
+  fromName: string;
 }
 export interface SmtpState {
   profiles: SmtpProfileView[];
@@ -124,6 +137,26 @@ export interface SmtpTestResult {
   delivery: SmtpDelivery | null;
 }
 
+/** A WordPress site with an active SMTP plugin, and what importing it would do. Never holds the password. */
+export interface SmtpPluginSite {
+  domain: string;
+  /** Empty when WordPress could not be asked. */
+  plugin: string;
+  /** The account a profile is made from, or null when the site keeps the one it is in. */
+  account: { host: string; username: string } | null;
+  /** The address the plugin sends from. */
+  from: string;
+  /** The relay profile the site is already in: only the plugin is turned off then. */
+  profile: string | null;
+  note: string;
+  /** Why it cannot be imported. */
+  problem: string | null;
+}
+export interface SmtpImportResult {
+  state: SmtpState;
+  sites: { domain: string; error: string | null }[];
+}
+
 export interface SmtpPaths {
   panelDb: string;
   passwd: string;
@@ -141,7 +174,7 @@ export interface SmtpPaths {
   runuser: string;
   rootUid: number;
 }
-export interface SmtpActionOptions {
+export interface SmtpActionOptions extends Pick<WpOptions, "runWpCommand"> {
   paths?: Partial<SmtpPaths>;
   input?: string;
   emitReply?: boolean;
@@ -149,6 +182,9 @@ export interface SmtpActionOptions {
   processUid?: number;
   /** Test fixtures may provide sites without a CloudPanel database. */
   sites?: SmtpSiteRow[];
+  /** And where their WordPress is. */
+  wordpress?: WpSite[];
+  checkLogin?: (relay: SmtpRelay) => Promise<void>;
   deliveryWaitMs?: number;
 }
 export const DEFAULT_SMTP_PATHS: SmtpPaths = {
@@ -192,7 +228,7 @@ function trustedRead(path: string, uid: number): string | null {
 
 /** Produced on read, so a read never writes. */
 function seededPolicy(): SmtpPolicy {
-  return { version: 2, profiles: [{ ...DONT_SEND }], defaultProfileId: null, assignments: {}, grants: {}, knownSiteIds: [] };
+  return { version: 2, profiles: [{ ...DONT_SEND }], defaultProfileId: null, assignments: {}, grants: {}, names: {}, knownSiteIds: [] };
 }
 
 function parseProfileId(value: unknown): string {
@@ -218,6 +254,8 @@ function parseGrants(value: unknown): string[] {
   return [...new Set(domains)].sort();
 }
 
+const fromName = (value: unknown): string => oneLine(value, "a From name", FROM_NAME_MAX, false);
+
 function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
   const ids = new Set(policy.profiles.map((profile) => profile.id));
   return {
@@ -228,6 +266,8 @@ function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
       .filter(([, id]) => ids.has(id)).sort(([a], [b]) => compareAscii(a, b))),
     grants: Object.fromEntries(Object.entries(policy.grants)
       .filter(([, domains]) => domains.length > 0).sort(([a], [b]) => compareAscii(a, b))),
+    names: Object.fromEntries(Object.entries(policy.names)
+      .filter(([, name]) => name).sort(([a], [b]) => compareAscii(a, b))),
     knownSiteIds: [...new Set(policy.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
   };
 }
@@ -258,6 +298,7 @@ function readPolicy(paths: SmtpPaths): SmtpPolicy {
       defaultProfileId: source.defaultProfileId == null ? null : parseProfileId(source.defaultProfileId),
       assignments: Object.fromEntries(Object.entries(source.assignments).map(([domain, id]) => [smtpDomain(domain), parseProfileId(id)])),
       grants: Object.fromEntries(Object.entries(source.grants).map(([domain, list]) => [smtpDomain(domain), parseGrants(list)])),
+      names: Object.fromEntries(Object.entries(source.names ?? {}).map(([domain, name]) => [smtpDomain(domain), fromName(name)])),
       knownSiteIds: source.knownSiteIds,
     });
   } catch (error) {
@@ -327,7 +368,10 @@ function withDontSend(policy: SmtpPolicy): SmtpPolicy {
   return stablePolicy(next);
 }
 
-const policyText = (policy: SmtpPolicy): string => JSON.stringify(stablePolicy(policy), null, 2) + "\n";
+function policyText(policy: SmtpPolicy): string {
+  const { names, ...rest } = stablePolicy(policy);
+  return JSON.stringify(Object.keys(names).length ? { ...rest, names } : rest, null, 2) + "\n";
+}
 
 function writePolicy(paths: SmtpPaths, policy: SmtpPolicy): void {
   if (existsSync(paths.stateFile)) trustedStat(paths.stateFile, paths.rootUid);
@@ -436,7 +480,7 @@ function routesFor(policy: SmtpPolicy, sites: SmtpSiteRow[]): Route[] {
   const routes = sites.map((site): Route => {
     const profile = profiles.get(policy.assignments[site.domain] ?? "") ?? null;
     const rule = submissionRule(site.domain, siteName(site.domain, names), profile?.sender ?? DEFAULT_SENDER,
-      policy.grants[site.domain] ?? []);
+      policy.grants[site.domain] ?? [], policy.names[site.domain]);
     try {
       return { site, profile, rule, envelopes: envelopeGrants(rule), blocked: null };
     } catch {
@@ -929,6 +973,7 @@ function stateOf(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteS
         blocked: route.blocked && `${route.blocked.owner} sends as ${route.blocked.as} through ${route.blocked.profile}`,
         bypass: route.profile !== null && poolSetsSendmail(paths, site) !== null,
         grants: policy.grants[site.domain] ?? [],
+        fromName: policy.names[site.domain] ?? "",
       };
     }),
     skipped: skipped.map(({ domain, reason }) => ({ domain, reason })),
@@ -989,11 +1034,15 @@ function saveProfile(policy: SmtpPolicy, request: ProfileRequest): SmtpPolicy {
   return next;
 }
 
-function assignRequest(body: Record<string, unknown>): { domains: string[]; profileId: string | null } {
+function namedDomains(body: Record<string, unknown>): string[] {
   if (!Array.isArray(body.domains) || body.domains.length === 0) failAction("no sites were named");
   if (body.domains.length > MAX_ASSIGN) failAction("too many sites were named at once");
+  return [...new Set(body.domains.map(smtpDomain))];
+}
+
+function assignRequest(body: Record<string, unknown>): { domains: string[]; profileId: string | null } {
   return {
-    domains: [...new Set(body.domains.map(smtpDomain))],
+    domains: namedDomains(body),
     profileId: body.profileId == null ? null : parseProfileId(body.profileId),
   };
 }
@@ -1076,6 +1125,7 @@ function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: Sit
   const live = new Set([...sites, ...skipped].map((site) => site.domain));
   for (const domain of Object.keys(next.assignments)) if (!live.has(domain)) delete next.assignments[domain];
   for (const domain of Object.keys(next.grants)) if (!live.has(domain)) delete next.grants[domain];
+  for (const domain of Object.keys(next.names)) if (!live.has(domain)) delete next.names[domain];
   const known = new Set(policy.knownSiteIds);
   let joined = 0;
   for (const site of sites) {
@@ -1104,6 +1154,189 @@ function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: Sit
   return { repaired: repair ? applyConfiguration(paths, next, sites, run) : 0, joined };
 }
 
+/** The saved policy, the panel's sites, and the policy as it stands for them now. */
+function currentPolicy(paths: SmtpPaths, options: SmtpActionOptions, run: Run) {
+  const saved = readPolicy(paths);
+  const siteSet = panelSites(paths, options.sites);
+  const copies = readCopyHolds(holdStore(paths, run));
+  return { saved, siteSet, copies, policy: withRefusedCopies(saved, copies, siteSet.sites) };
+}
+
+// ---------------------------------------------------------------------------
+// Import from WordPress plugins: the account a site's SMTP plugin holds becomes
+// its profile, and the plugin is turned off
+// ---------------------------------------------------------------------------
+
+const DISCARDED = "Its mail is discarded. Change that under Mail first.";
+
+interface PluginImport {
+  view: SmtpPluginSite;
+  wp: WpSite;
+  folder: string;
+  relay: SmtpRelay | null;
+  sender: string;
+  name: string;
+}
+
+/** The PHP sites whose files hold a WordPress and one of the plugins. */
+function pluginSites(paths: SmtpPaths, sites: SmtpSiteRow[], fixture?: WpSite[]): WpSite[] {
+  const php = new Map(sites.filter((site) => site.phpVersion !== null).map((site) => [site.domain, site]));
+  if (fixture) return fixture.filter((site) => php.has(site.domain));
+  const accounts = readUnixAccounts(paths.passwd);
+  const roots = withPanelDb(paths.panelDb, (db) => new Map(db.query<{ domain_name: string; root_directory: string | null }, []>(
+    "SELECT domain_name, root_directory FROM site",
+  ).all().map((row) => [String(row.domain_name).toLowerCase(), row.root_directory])));
+  return [...php.values()].flatMap(({ domain, user, phpVersion }) => {
+    const home = accounts.get(user)?.home ?? "";
+    const root = home.startsWith("/") ? siteRoot(home, domain, roots.get(domain) ?? null) : null;
+    return root && isWordPress(root) && hasSmtpPlugin(root) ? [{ domain, user, root, home, phpVersion: phpVersion! }] : [];
+  });
+}
+
+/** The relay a plugin's account makes. Throws what the relay cannot use about it. */
+function pluginRelay(plugin: PluginAccount): SmtpRelay {
+  if (!plugin.auth || !plugin.user) throw new Error("it signs in without a login, and the relay needs one");
+  if (!plugin.pass) throw new Error("its password cannot be read");
+  const host = plugin.host.replace(/^(?:ssl|tls):\/\//i, "");
+  // Google shows an app password in groups and takes it with or without the spaces.
+  const password = /^smtp\.g(?:oogle)?mail\.com$/i.test(host) ? plugin.pass.replace(/\s/g, "") : plugin.pass;
+  if (!HOSTNAME_RE.test(host.toLowerCase())) throw new Error(`its server ${host || "(none)"} is not a full hostname`);
+  return parseRelay({ host, port: plugin.port === 465 ? 587 : plugin.port, username: plugin.user, password });
+}
+
+function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: SmtpPolicy, paths: SmtpPaths): PluginImport | null {
+  const [plugin, second] = reading.plugins;
+  if (!plugin && !reading.multisite) return null;
+  const title = plugin ? SMTP_PLUGINS[plugin.folder]! : "";
+  const assigned = policy.profiles.find((profile) => profile.id === policy.assignments[wp.domain]);
+  const kept = assigned?.relay ? assigned.name : null;
+  const notes: string[] = [];
+  let relay: SmtpRelay | null = null;
+  let problem: string | null = null;
+  if (!plugin) problem = "It is a WordPress network. Set it up by hand.";
+  else if (second) problem = `${title} and ${SMTP_PLUGINS[second.folder]} are both active. Turn one off in WordPress first.`;
+  else if (plugin.muted) problem = `${title} is set not to send mail.`;
+  else if (assigned && !assigned.relay) problem = DISCARDED;
+  else if (route.blocked) problem = `Blocked: ${blockReason(route)}.`;
+  else if (poolSetsSendmail(paths, route.site)) problem = "Its PHP-FPM pool sets its own sendmail_path.";
+  else if (!kept && plugin.mailer !== "smtp") {
+    problem = `${title} sends through ${plugin.mailer || "no mailer"}, not SMTP. Choose a profile under Mail; importing then only turns the plugin off.`;
+  } else if (!kept) {
+    try {
+      relay = pluginRelay(plugin);
+      if (plugin.port === 465) notes.push("Port 465 becomes 587.");
+      if (plugin.connections > 1) notes.push(`Only the default of its ${plugin.connections} connections.`);
+    } catch (error) {
+      problem = `Its account cannot be used: ${errorMessage(error)}.`;
+    }
+  }
+  return {
+    wp, relay, folder: plugin?.folder ?? "", sender: importedSender(plugin?.from ?? null, route.rule.site),
+    name: plugin && plugin.name !== "WordPress" ? plugin.name : "",
+    view: {
+      domain: wp.domain, plugin: title, account: relay && { host: relay.host, username: relay.username },
+      from: plugin?.from ?? "", profile: kept, note: notes.join(" "), problem,
+    },
+  };
+}
+
+/** Every site with an active SMTP plugin, or those of `only`. A site WordPress cannot answer for is listed with why. */
+async function pluginImports(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], options: SmtpActionOptions, only?: string[]): Promise<PluginImport[]> {
+  const candidates = pluginSites(paths, sites, options.wordpress).filter((site) => !only || only.includes(site.domain));
+  const run = { runuser: paths.runuser, deadline: Date.now() + FIND_PLUGINS_MS, runWpCommand: options.runWpCommand };
+  const readings = await inParallel(candidates, WORDPRESS_AT_ONCE, (site) => readSmtpPlugins(run, site));
+  const routes = new Map(routesFor(policy, sites).map((route) => [route.site.domain, route]));
+  return candidates.flatMap((wp, index): PluginImport[] => {
+    const reading = readings[index]!;
+    if (reading.ok) {
+      const found = pluginImport(wp, reading.value, routes.get(wp.domain)!, policy, paths);
+      return found ? [found] : [];
+    }
+    return [{
+      wp, folder: "", relay: null, sender: "", name: "",
+      view: { domain: wp.domain, plugin: "", account: null, from: "", profile: null, note: "", problem: `WordPress could not be asked: ${reading.error}.` },
+    }];
+  });
+}
+
+/** The profile with exactly this account and From, or a new one. Knowing the password is what lets a site into an existing profile. */
+function importedProfile(policy: SmtpPolicy, relay: SmtpRelay, sender: string): string {
+  const same = policy.profiles.find((profile) => profile.sender === sender && profile.relay?.host === relay.host &&
+    profile.relay.username === relay.username && profile.relay.password === relay.password);
+  if (same) return same.id;
+  if (policy.profiles.length >= MAX_PROFILES) failAction(`a server can hold at most ${MAX_PROFILES} profiles`);
+  const base = (relay.username.includes("@") ? relay.username : relay.host).slice(0, NAME_MAX);
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? base : `${base.slice(0, NAME_MAX - 4)} ${n}`;
+    const id = nameSlug(name, "a profile name");
+    if (policy.profiles.some((profile) => profile.id === id || profile.name.toLowerCase() === name.toLowerCase())) continue;
+    policy.profiles.push({ id, name, relay, sender: parseSenderTemplate(sender) });
+    return id;
+  }
+}
+
+/**
+ * Moves sites from their SMTP plugin to a relay profile. Each account is
+ * signed in to first, the relay is in place before a plugin is turned off, and
+ * one site's problem leaves the others alone.
+ */
+async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpActionOptions, run: Run): Promise<SmtpImportResult> {
+  const errors = new Map<string, string>();
+  const first = currentPolicy(paths, options, run);
+  const imports = await pluginImports(paths, first.policy, first.siteSet.sites, options, domains);
+  for (const { view } of imports) if (view.problem) errors.set(view.domain, view.problem);
+  for (const domain of domains) if (!imports.some(({ view }) => view.domain === domain)) errors.set(domain, "It has no active SMTP plugin.");
+  const logins = new Map<string, Promise<void>>();
+  const signIn = (relay: SmtpRelay): Promise<void> => {
+    const key = JSON.stringify(relay);
+    if (!logins.has(key)) logins.set(key, (options.checkLogin ?? checkSmtpLogin)(relay));
+    return logins.get(key)!;
+  };
+  const checked = imports.filter(({ relay, view }) => relay && !view.problem);
+  (await inParallel(checked, WORDPRESS_AT_ONCE, ({ relay }) => signIn(relay!))).forEach((result, index) => {
+    if (!result.ok) errors.set(checked[index]!.view.domain, `The relay could not sign in to ${result.error}.`);
+  });
+  const ready = await withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
+    const { saved, siteSet: { sites }, copies, policy } = currentPolicy(paths, options, run);
+    let next = structuredClone(policy);
+    const moved = imports.filter(({ view: { domain }, relay, sender, name }) => {
+      if (errors.has(domain)) return false;
+      const candidate = structuredClone(next);
+      try {
+        const site = requireSite(sites, domain);
+        const assigned = candidate.profiles.find((profile) => profile.id === candidate.assignments[domain]);
+        if (assigned && !assigned.relay) failAction(DISCARDED);
+        if (!assigned) {
+          if (!relay) failAction("It is no longer in a profile.");
+          candidate.assignments[domain] = importedProfile(candidate, relay, sender);
+        }
+        if (name && !candidate.names[domain]) candidate.names[domain] = name;
+        candidate.knownSiteIds.push(site.id);
+        const blocked = newBlock(next, candidate, sites);
+        if (blocked) failAction(`${blocked}.`);
+      } catch (error) {
+        if (!(error instanceof ActionFailure)) throw error;
+        errors.set(domain, errorMessage(error));
+        return false;
+      }
+      next = candidate;
+      return true;
+    });
+    if (moved.length) {
+      commit(paths, policy, next, sites, run, saved);
+      takeOverCopies(paths, copies, sites, run, policy, moved.map(({ view }) => view.domain));
+    }
+    return moved;
+  });
+  const wpRun = { runuser: paths.runuser, deadline: Date.now() + TURN_OFF_PLUGINS_MS, runWpCommand: options.runWpCommand };
+  (await inParallel(ready, WORDPRESS_AT_ONCE, ({ wp, folder }) => turnOffPlugin(wpRun, wp, folder))).forEach((result, index) => {
+    const { domain, plugin } = ready[index]!.view;
+    if (!result.ok) errors.set(domain, `Its profile is set, but ${plugin} is still on and sends by itself. Turn it off in WordPress. (${result.error})`);
+  });
+  const { policy, siteSet } = currentPolicy(paths, options, run);
+  return { state: stateOf(paths, policy, siteSet), sites: domains.map((domain) => ({ domain, error: errors.get(domain) ?? null })) };
+}
+
 function inputBody(options: SmtpActionOptions): Promise<Record<string, unknown>> {
   return readJsonRequest(options.input, 256 * 1024);
 }
@@ -1119,7 +1352,13 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   // current policy or sites is checked under it.
   const profile = verb === "save-profile" ? profileRequest(body) : null;
   const assignment = verb === "assign" ? assignRequest(body) : null;
-  const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: parseGrants(body.domains ?? []) } : null;
+  const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: parseGrants(body.domains ?? []), name: body.fromName === undefined ? null : fromName(body.fromName) } : null;
+  if (verb === "find-plugins") {
+    const { policy, siteSet } = currentPolicy(paths, options, run);
+    const imports = await pluginImports(paths, policy, siteSet.sites, options);
+    return reply.result(verb, { sites: imports.map(({ view }) => view) });
+  }
+  if (verb === "import-plugins") return reply.result(verb, await importPlugins(paths, namedDomains(body), options, run));
   const target = verb === "delete-profile" ? parseProfileId(body.id)
     : verb === "set-default" ? (body.profileId == null ? null : parseProfileId(body.profileId)) : null;
   if (verb === "test") { smtpDomain(body.domain); smtpAddress(body.recipient); if (body.from) smtpAddress(body.from); }
@@ -1130,11 +1369,8 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
       withdrawAll(paths, run);
       return reply.result("deactivate", { deactivated: true });
     }
-    const saved = readPolicy(paths);
-    const siteSet = panelSites(paths, options.sites);
+    const { saved, siteSet, copies, policy } = currentPolicy(paths, options, run);
     const { sites } = siteSet;
-    const copies = readCopyHolds(holdStore(paths, run));
-    const policy = withRefusedCopies(saved, copies, sites);
     if (verb === "list") return reply.result("list", stateOf(paths, policy, siteSet));
     if (verb === "test") return reply.result("test", sendTest(paths, policy, sites, body, run, options.deliveryWaitMs ?? DELIVERY_WAIT_MS));
     if (verb === "reconcile" || verb === "sync-sites") {
@@ -1170,6 +1406,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
     if (grants) {
       requireSite(sites, grants.domain);
       next.grants[grants.domain] = grants.domains;
+      if (grants.name !== null) next.names[grants.domain] = grants.name;
     }
     commit(paths, policy, next, sites, run, saved);
     takeOverCopies(paths, copies, sites, run, policy, assignment?.domains);

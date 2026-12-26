@@ -17,7 +17,7 @@ import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirS
 import { join } from "node:path";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { readBoundedBytes, readBoundedText } from "../../lib/app-http";
-import { commandOutput, runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
+import { commandOutput, runWp, wpReply, type WpOptions, type WpSite } from "../../lib/wp-cli";
 import { TWO_FACTOR_PLUGIN, enableTwoFactor, type TwoFactorOutcome, type TwoFactorPlan } from "./two-factor";
 import {
   DIRECTORY_SLUG_RE, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, PluginZipError, cleanLabel, inspectPluginZip, type PluginZip,

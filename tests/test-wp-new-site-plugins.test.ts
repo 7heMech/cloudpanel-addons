@@ -21,7 +21,7 @@ import {
 import { emptyMainwpState } from "../addons/wp-tools/mainwp";
 import type { DefaultPlugin } from "../addons/wp-tools/new-site-defaults";
 import { inspectPluginZip } from "../addons/wp-tools/plugin-zip";
-import type { WpCommand } from "../addons/wp-tools/wp-cli";
+import type { WpCommand } from "../lib/wp-cli";
 import { webVerb } from "../lib/gateway-protocol";
 
 // --- a zip writer, so every refusal is about one thing ---------------------

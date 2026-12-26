@@ -7,7 +7,7 @@ import { errorMessage } from "../../lib/errors";
 import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
 import { HOSTNAME_RE, matchesEntire } from "../../lib/validate";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
-import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
+import { runWp, wpReply, type WpOptions, type WpSite } from "../../lib/wp-cli";
 
 /**
  * `server`: the site runs WordPress Tools' cron job. `own-job`: it has a

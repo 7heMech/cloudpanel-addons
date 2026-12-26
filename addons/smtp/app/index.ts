@@ -39,6 +39,15 @@ export const handle = createAddonApp({
       maxBodyBytes: MAX_SMTP_BODY,
       handle: async (_ctx, body) => actionReply(await smtpService.test(body)),
     },
+    "/api/plugins/find": { handle: async () => actionReply(await smtpService.findPlugins()) },
+    "/api/plugins/import": {
+      maxBodyBytes: MAX_SMTP_BODY,
+      handle: async (_ctx, body) => {
+        const result = await smtpService.importPlugins(body);
+        if (result.ok && result.data) return jsonResponse({ ...result, html: dashboardContent(result.data.state) });
+        return jsonResponse(result, { status: 400 });
+      },
+    },
     ...changeRoutes,
   },
 });

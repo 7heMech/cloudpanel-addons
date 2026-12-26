@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
-import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
+import { runWp, wpReply, type WpOptions, type WpSite } from "../../lib/wp-cli";
 import PHP from "./mainwp.php" with { type: "text" };
 import GUARD from "./mainwp-guard.php" with { type: "text" };
 import { GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LOADER_FILE } from "./hosting-tools";

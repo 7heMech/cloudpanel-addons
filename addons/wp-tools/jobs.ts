@@ -9,7 +9,7 @@ import {
 import type { MainwpResult } from "./mainwp";
 import type { NewSitePlugin, NewSiteResult } from "./new-site-plugins";
 import type { VarnishSyncResult } from "./varnish";
-import type { WpProgress } from "./wp-cli";
+import type { WpProgress } from "../../lib/wp-cli";
 
 /**
  * The tasks `start` takes. `new-site-plugins` is not one: only the `new-site`

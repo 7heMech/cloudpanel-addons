@@ -4,11 +4,11 @@ import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, sym
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { configureMainwp, emptyMainwpState, mainwpAction, mainwpNeedsRepair, mainwpView, readMainwpState, requireMainwpSettled, saveMainwpState, syncMainwp, syncMainwpAll, type MainwpRun } from "../addons/wp-tools/mainwp";
-import type { WpCommand } from "../addons/wp-tools/wp-cli";
+import type { WpCommand } from "../lib/wp-cli";
 import {
   GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LEGACY_GUARD, LEGACY_SIGN_IN, LOADER_FILE, MODULE_DIR, SIGN_IN_FILE,
 } from "../addons/wp-tools/hosting-tools";
-import { commandOutput } from "../addons/wp-tools/wp-cli";
+import { commandOutput } from "../lib/wp-cli";
 import { handle } from "../addons/wp-tools/app/index";
 import { dashboardView } from "../addons/wp-tools/app/views";
 

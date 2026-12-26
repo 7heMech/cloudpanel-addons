@@ -42,7 +42,7 @@ import {
   dashboardView as resourceLimitsDashboardView, layout as resourceLimitsLayout,
 } from "../addons/resource-limits/app/views";
 import { dashboardView as smtpDashboardView, layout as smtpLayout } from "../addons/smtp/app/views";
-import type { SmtpState } from "../addons/smtp/action";
+import type { SmtpPluginSite, SmtpState } from "../addons/smtp/action";
 import { dashboardView as dnsDashboardView, layout as dnsLayout } from "../addons/dns/app/views";
 import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
@@ -614,7 +614,7 @@ function smtpPreviewState(url: URL): SmtpState {
   ];
   const site = (domain: string, user: string, type: string, phpVersion: string | null, profileId: string | null, sender: string | null,
     grants: string[] = [], blocked: string | null = null, bypass = false) =>
-    ({ domain, user, type, phpVersion, profileId: setup ? null : profileId, sender: setup ? null : sender, grants: setup ? [] : grants,
+    ({ domain, user, type, phpVersion, profileId: setup ? null : profileId, sender: setup ? null : sender, grants: setup ? [] : grants, fromName: "",
       blocked: setup ? null : blocked, bypass: setup ? false : bypass });
   const more = url.searchParams.has("many") ? [
     site("events.example.com", "events", "php", "8.3", "postmark", "{from.local}@events.example.com", [], null, true),
@@ -637,6 +637,14 @@ function smtpPreviewState(url: URL): SmtpState {
     skipped: setup || url.searchParams.has("empty") ? [] : [{ domain: "old.example.com", reason: "it has no Unix account" }],
   };
 }
+
+const SMTP_PREVIEW_PLUGINS: SmtpPluginSite[] = [
+  { domain: "app.client.org", plugin: "WP Mail SMTP", account: { host: "mail.example.net", username: "relay@example.net" }, from: "info@app.client.org", profile: null, note: "", problem: null },
+  { domain: "news.shop.example.com", plugin: "FluentSMTP", account: { host: "smtp.gmail.com", username: "news@example.com" }, from: "news@example.com", profile: null, note: "Port 465 becomes 587. Only the default of its 2 connections.", problem: null },
+  { domain: "shop.example.com", plugin: "Easy WP SMTP", account: null, from: "shop@shop.example.com", profile: "Postmark", note: "", problem: null },
+  { domain: "www.client.org", plugin: "WP Mail SMTP", account: null, from: "hello@client.org", profile: null, note: "", problem: "WP Mail SMTP sends through mailgun, not SMTP. Choose a profile under Mail; importing then only turns the plugin off." },
+  { domain: "staging.example.com", plugin: "Post SMTP", account: null, from: "office@example.com", profile: null, note: "", problem: "Its mail is discarded. Change that under Mail first." },
+];
 
 function gitPreviewLog(site: GitSiteStatus): string {
   if (!site.lastJob || !site.config || site.lastJob.state === "queued") return "";
@@ -3635,7 +3643,8 @@ const server = Bun.serve({
       const arg = (name: string) => JSON.stringify(url.searchParams.get(name));
       const opener = url.searchParams.has("profile") ? `smtpEditProfile(${arg("profile")})`
         : url.searchParams.has("domains") ? `smtpEditGrants(${arg("domains")})`
-        : url.searchParams.has("test") ? `smtpOpenTest(${arg("test")})` : "";
+        : url.searchParams.has("test") ? `smtpOpenTest(${arg("test")})`
+        : url.searchParams.has("import") ? `openDialog('smtp-import-dialog');smtpShowPlugins(${JSON.stringify(url.searchParams.get("import") === "none" ? [] : SMTP_PREVIEW_PLUGINS)})` : "";
       html = onDomReady(smtpLayout("SMTP Relay", smtpDashboardView(smtpPreviewState(url)), { notice, admin: true }), opener);
     } else if (path === "/addons/security-keys/" || path === "/addons/security-keys") {
       html = securityKeysLayout("Security Keys", securityKeysDashboardView({

@@ -1,7 +1,7 @@
 import { errorMessage } from "../../lib/errors";
 import { existsSync, readFileSync } from "node:fs";
-import { runWp as wp, type WpCommand, type WpProgress } from "./wp-cli";
-export { commandOutput, type WpCommand } from "./wp-cli";
+import { runWp as wp, type WpCommand, type WpProgress } from "../../lib/wp-cli";
+export { commandOutput, type WpCommand } from "../../lib/wp-cli";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
 
