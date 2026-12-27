@@ -4,6 +4,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readCopyHolds } from "../lib/mail-hold";
 import { executeSmtpAction, type SmtpActionOptions, type SmtpImportResult, type SmtpPluginSite, type SmtpSiteRow, type SmtpState } from "../addons/smtp/action";
 import type { SmtpRelay, SmtpRewriteRule } from "../addons/smtp/config";
 import { checkSmtpLogin } from "../addons/smtp/login-check";
@@ -34,6 +35,7 @@ function fleet(plugins: Record<string, Plugin[] | "multisite" | "broken">, extra
   const active = structuredClone(plugins);
   const log: string[] = [];
   const logins: SmtpRelay[] = [];
+  const hooks: { onOff?: () => Promise<unknown> } = {};
   const domains = Object.keys(plugins);
   const sites: SmtpSiteRow[] = domains.map((domain, index) => ({
     id: index + 1, domain, user: `site${index}`, uid: 3000 + index, gid: process.getgid!(), type: "php", phpVersion: "8.3",
@@ -62,6 +64,7 @@ function fleet(plugins: Record<string, Plugin[] | "multisite" | "broken">, extra
       if (own === "broken") throw new Error("WP-CLI timed out");
       if (argv.includes("deactivate")) {
         log.push(`off ${domain} ${argv.at(-1)}`);
+        if (hooks.onOff) { await hooks.onOff(); log.push("off done"); }
         if (own !== "multisite") active[domain] = own.filter((plugin) => plugin.folder !== argv.at(-1) || plugin.name === "stubborn");
         return "";
       }
@@ -74,15 +77,15 @@ function fleet(plugins: Record<string, Plugin[] | "multisite" | "broken">, extra
     ...extra,
   };
   const act = async (verb: string, body?: unknown) => executeSmtpAction([verb], { ...options, input: body === undefined ? undefined : JSON.stringify(body) });
-  return {
-    log, logins, act, dir, sites,
+  return Object.assign(hooks, {
+    log, logins, act, dir, sites, wordpress: options.wordpress!,
     find: async () => Object.fromEntries(((await act("find-plugins")) as { sites: SmtpPluginSite[] }).sites.map((site) => [site.domain, site])),
     bring: async (...names: string[]) => {
       const result = await act("import-plugins", { domains: names }) as SmtpImportResult;
       return { state: result.state, errors: Object.fromEntries(result.sites.map(({ domain, error }) => [domain, error])) };
     },
     profileOf: (state: SmtpState, domain: string) => state.profiles.find((profile) => profile.id === state.sites.find((site) => site.domain === domain)!.profileId),
-  };
+  });
 }
 
 test("sites on one account share a profile, and each plugin is turned off after the relay is in place", async () => {
@@ -135,6 +138,52 @@ test("a site whose profile or PHP changes while its account is checked keeps its
   expect(errors).toEqual({ "one.example": "Its profile changed meanwhile. Import it again.", "two.example": "Its PHP-FPM pool sets its own sendmail_path.", "three.example": null });
   expect(f.log.filter((line) => line.startsWith("off"))).toEqual(["off three.example wp-mail-smtp"]);
   expect(f.profileOf(state, "one.example")!.name).toBe("Other");
+});
+
+test("a site whose root directory changes while its account is checked keeps its plugin", async () => {
+  const f = fleet({ "one.example": [MAILCOW] }, { checkLogin: async () => { f.wordpress[0] = { ...f.wordpress[0]!, root: "/home/site0/htdocs/new" }; } });
+  const { state, errors } = await f.bring("one.example");
+  expect(errors["one.example"]).toBe("Its WordPress moved meanwhile. Import it again.");
+  expect(f.profileOf(state, "one.example")).toBeUndefined();
+  expect(f.log).toEqual([]);
+});
+
+test("nobody can change a site's profile between the relay being in place and the plugin being off", async () => {
+  const f = fleet({ "one.example": [MAILCOW] });
+  let change: Promise<unknown> | undefined;
+  f.onOff = () => {
+    change ??= f.act("assign", { domains: ["one.example"], profileId: null }).then(() => f.log.push("unassigned"));
+    return Bun.sleep(300);
+  };
+  await f.bring("one.example");
+  await change;
+  expect(f.log.filter((line) => !line.startsWith("reload"))).toEqual(["off one.example wp-mail-smtp", "off done", "unassigned"]);
+});
+
+test("a staging copy whose mail Postfix refuses is not released by an import, one held while it signs in included", async () => {
+  const live = { ...MAILCOW, from: "info@agency.example" };
+  const copy = { id: 2, domain: "copy.example", user: "site1", refused: true };
+  const held = "It is a staging copy whose mail is held. Change that under Mail first.";
+  let hold = () => {};
+  const f = fleet({ "live.example": [live], "copy.example": [live] }, { checkLogin: async () => hold() });
+  await f.bring("live.example");
+  const holdsFile = join(f.dir, "holds.json");
+  hold = () => {
+    // Allowed to send as the live site, it cannot be put in Discard, so it is in no profile.
+    const policyFile = join(f.dir, "state.json");
+    const policy = JSON.parse(readFileSync(policyFile, "utf8"));
+    policy.grants = { "copy.example": ["live.example"] };
+    writeFileSync(policyFile, JSON.stringify(policy), { mode: 0o600 });
+    writeFileSync(holdsFile, JSON.stringify({ copies: [copy] }), { mode: 0o600 });
+  };
+  for (let round = 0; round < 2; round++) {
+    const { state, errors } = await f.bring("copy.example");
+    expect(errors["copy.example"]).toBe(held);
+    expect(f.profileOf(state, "copy.example")).toBeUndefined();
+    expect(readCopyHolds({ file: holdsFile, rootUid: process.getuid!() })).toEqual([copy]);
+  }
+  expect((await f.find())["copy.example"]).toMatchObject({ profile: null, problem: held });
+  expect(f.log.filter((line) => line.startsWith("off copy"))).toEqual([]);
 });
 
 test("one site's odd address or username does not stop the others", async () => {

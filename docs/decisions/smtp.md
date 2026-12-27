@@ -145,7 +145,8 @@ site's routed domain fails the same check as any save.
 
 An import signs in to each account over STARTTLS as Postfix will, without
 sending anything, then saves one policy for all sites, then turns each plugin
-off and reads it back. So a site always has a way to send, and what stops one
+off and reads it back, holding the SMTP lock from the save on so that no other
+change can take the new route away in between. So a site always has a way to send, and what stops one
 site leaves it as it was and does not stop the others. If WordPress keeps the
 plugin on, the site keeps sending through it, and importing again only turns it
 off. That is also what importing does to a site that is already in a relay
@@ -163,8 +164,8 @@ shows only the provider's hostname for a key, since Postmark's username is the
 key; the profile then shows it as it does one typed in, and DNS is not offered
 an account whose username is its password.
 
-Left alone, with the reason shown: a site on Discard, since a staging copy of a
-live site holds the live account; a plugin set not to send; two active plugins; a
+Left alone, with the reason shown: a site on Discard or a staging copy Postfix
+refuses, since a copy of a live site holds the live account; a plugin set not to send; two active plugins; a
 WordPress network, whose settings can differ per blog; and a site that is
 Blocked or Bypassed. The From becomes the plugin's one address, as `{site}` where
 that is the site's domain, because a template cannot say "this address unless

@@ -66,10 +66,10 @@ const MAX_GRANTS = 30;
 const MAX_ASSIGN = 2_000;
 /** The page waits for these, and a proxy in front of the panel gives up after 100 seconds. */
 const FIND_PLUGINS_MS = 45_000;
-/** An import's: reading the plugins, then signing in, each until this long after its start; and turning them off after that. */
+/** An import's: reading the plugins, then signing in, each until this long after its start; and turning them off after that, less than others wait for the lock it holds. */
 const IMPORT_READ_MS = 30_000;
 const IMPORT_SIGN_IN_MS = 50_000;
-const TURN_OFF_PLUGINS_MS = 30_000;
+const TURN_OFF_PLUGINS_MS = 25_000;
 const WORDPRESS_AT_ONCE = 8;
 
 export interface SmtpSiteRow {
@@ -1172,6 +1172,7 @@ function currentPolicy(paths: SmtpPaths, options: SmtpActionOptions, run: Run) {
 // ---------------------------------------------------------------------------
 
 const DISCARDED = "Its mail is discarded. Change that under Mail first.";
+const HELD_COPY = "It is a staging copy whose mail is held. Change that under Mail first.";
 const OWN_SENDMAIL = "Its PHP-FPM pool sets its own sendmail_path.";
 
 interface PluginImport {
@@ -1209,7 +1210,7 @@ function pluginRelay(plugin: PluginAccount): SmtpRelay {
   return parseRelay({ host, port: plugin.port === 465 ? 587 : plugin.port, username: plugin.user, password });
 }
 
-function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: SmtpPolicy, paths: SmtpPaths): PluginImport | null {
+function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: SmtpPolicy, held: boolean, paths: SmtpPaths): PluginImport | null {
   const [plugin, second] = reading.plugins;
   if (!plugin && !reading.multisite) return null;
   const title = plugin ? SMTP_PLUGINS[plugin.folder]! : "";
@@ -1224,6 +1225,7 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
   else if (second) problem = `${title} and ${SMTP_PLUGINS[second.folder]} are both active. Turn one off in WordPress first.`;
   else if (plugin.muted) problem = `${title} is set not to send mail.`;
   else if (assigned && !assigned.relay) problem = DISCARDED;
+  else if (held) problem = HELD_COPY;
   else if (route.blocked) problem = `Blocked: ${blockReason(route)}.`;
   else if (poolSetsSendmail(paths, route.site)) problem = OWN_SENDMAIL;
   else if (!kept) {
@@ -1251,15 +1253,16 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
 }
 
 /** Every site with an active SMTP plugin, or those of `only`. A site WordPress cannot answer for is listed with why. */
-async function pluginImports(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], options: SmtpActionOptions, budgetMs = FIND_PLUGINS_MS, only?: string[]): Promise<PluginImport[]> {
+async function pluginImports(paths: SmtpPaths, { policy, copies, siteSet: { sites } }: ReturnType<typeof currentPolicy>, options: SmtpActionOptions, budgetMs = FIND_PLUGINS_MS, only?: string[]): Promise<PluginImport[]> {
   const candidates = pluginSites(paths, sites, options.wordpress).filter((site) => !only || only.includes(site.domain));
   const run = { runuser: paths.runuser, deadline: Date.now() + budgetMs, runWpCommand: options.runWpCommand };
   const readings = await inParallel(candidates, WORDPRESS_AT_ONCE, (site) => readSmtpPlugins(run, site));
   const routes = new Map(routesFor(policy, sites).map((route) => [route.site.domain, route]));
+  const held = new Set(refusedSites(copies, sites).map((site) => site.domain));
   return candidates.flatMap((wp, index): PluginImport[] => {
     const reading = readings[index]!;
     if (reading.ok) {
-      const found = pluginImport(wp, reading.value, routes.get(wp.domain)!, policy, paths);
+      const found = pluginImport(wp, reading.value, routes.get(wp.domain)!, policy, held.has(wp.domain), paths);
       return found ? [found] : [];
     }
     return [{
@@ -1289,14 +1292,14 @@ function importedProfile(policy: SmtpPolicy, relay: SmtpRelay, sender: string): 
 
 /**
  * Moves sites from their SMTP plugin to a relay profile. Each account is
- * signed in to first, the relay is in place before a plugin is turned off, and
- * one site's problem leaves the others alone.
+ * signed in to first, the relay is in place before a plugin is turned off and
+ * cannot be changed until it is, and one site's problem leaves the others alone.
  */
 async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpActionOptions, run: Run): Promise<SmtpImportResult> {
   const errors = new Map<string, string>();
   const signInUntil = Date.now() + IMPORT_SIGN_IN_MS;
   const first = currentPolicy(paths, options, run);
-  const imports = await pluginImports(paths, first.policy, first.siteSet.sites, options, IMPORT_READ_MS, domains);
+  const imports = await pluginImports(paths, first, options, IMPORT_READ_MS, domains);
   for (const { view } of imports) if (view.problem) errors.set(view.domain, view.problem);
   for (const domain of domains) if (!imports.some(({ view }) => view.domain === domain)) errors.set(domain, "It has no active SMTP plugin.");
   const logins = new Map<string, Promise<void>>();
@@ -1309,16 +1312,20 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
   (await inParallel(checked, WORDPRESS_AT_ONCE, ({ relay }) => signIn(relay!))).forEach((result, index) => {
     if (!result.ok) errors.set(checked[index]!.view.domain, `The relay could not sign in to ${result.error}.`);
   });
-  const ready = await withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
+  await withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
     const { saved, siteSet: { sites }, copies, policy } = currentPolicy(paths, options, run);
+    const held = new Set(refusedSites(copies, sites).map((site) => site.domain));
+    const roots = new Map(pluginSites(paths, sites.filter((site) => domains.includes(site.domain)), options.wordpress).map((site) => [site.domain, site.root]));
     let next = structuredClone(policy);
-    const moved = imports.filter(({ view: { domain }, relay, sender, name }) => {
+    const moved = imports.filter(({ wp, view: { domain }, relay, sender, name }) => {
       if (errors.has(domain)) return false;
       const candidate = structuredClone(next);
       try {
         const site = requireSite(sites, domain);
         const read = first.siteSet.sites.find((known) => known.domain === domain);
         if (read?.id !== site.id || read.user !== site.user) failAction("CloudPanel replaced this site meanwhile. Import it again.");
+        if (roots.get(domain) !== wp.root) failAction("Its WordPress moved meanwhile. Import it again.");
+        if (held.has(domain)) failAction(HELD_COPY);
         // What was read and signed in to holds only for the profile, or none, that the site was in then.
         if (candidate.assignments[domain] !== first.policy.assignments[domain]) failAction("Its profile changed meanwhile. Import it again.");
         if (poolSetsSendmail(paths, site)) failAction(OWN_SENDMAIL);
@@ -1335,19 +1342,14 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
       next = candidate;
       return true;
     });
-    if (moved.length) {
-      commit(paths, policy, next, sites, run, saved);
-      takeOverCopies(paths, copies, sites, run, policy, moved.map(({ view }) => view.domain));
-    }
-    return moved.map((item) => ({ ...item, profileId: next.assignments[item.view.domain] }));
-  });
-  const wpRun = { runuser: paths.runuser, deadline: Date.now() + TURN_OFF_PLUGINS_MS, runWpCommand: options.runWpCommand };
-  (await inParallel(ready, WORDPRESS_AT_ONCE, async ({ wp, folder, profileId }) => {
-    if (readPolicy(paths).assignments[wp.domain] !== profileId) throw new Error("its profile changed meanwhile, so the plugin was left on");
-    await turnOffPlugin(wpRun, wp, folder);
-  })).forEach((result, index) => {
-    const { domain, plugin } = ready[index]!.view;
-    if (!result.ok) errors.set(domain, `WordPress did not confirm that ${plugin} is off: ${result.error}. Check there; while it is on, it sends by itself instead of through the profile.`);
+    if (!moved.length) return;
+    commit(paths, policy, next, sites, run, saved);
+    takeOverCopies(paths, copies, sites, run, policy);
+    const wpRun = { runuser: paths.runuser, deadline: Date.now() + TURN_OFF_PLUGINS_MS, runWpCommand: options.runWpCommand };
+    (await inParallel(moved, WORDPRESS_AT_ONCE, ({ wp, folder }) => turnOffPlugin(wpRun, wp, folder))).forEach((result, index) => {
+      const { domain, plugin } = moved[index]!.view;
+      if (!result.ok) errors.set(domain, `WordPress did not confirm that ${plugin} is off: ${result.error}. Check there; while it is on, it sends by itself instead of through the profile.`);
+    });
   });
   const { policy, siteSet } = currentPolicy(paths, options, run);
   return { state: stateOf(paths, policy, siteSet), sites: domains.map((domain) => ({ domain, error: errors.get(domain) ?? null })) };
@@ -1370,8 +1372,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   const assignment = verb === "assign" ? assignRequest(body) : null;
   const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: parseGrants(body.domains ?? []), name: body.fromName === undefined ? null : fromName(body.fromName) } : null;
   if (verb === "find-plugins") {
-    const { policy, siteSet } = currentPolicy(paths, options, run);
-    const imports = await pluginImports(paths, policy, siteSet.sites, options);
+    const imports = await pluginImports(paths, currentPolicy(paths, options, run), options);
     return reply.result(verb, { sites: imports.map(({ view }) => view) });
   }
   if (verb === "import-plugins") return reply.result(verb, await importPlugins(paths, namedDomains(body), options, run));
