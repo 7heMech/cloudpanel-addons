@@ -443,6 +443,14 @@ describe("collecting the checklist", () => {
     expect(quiet).not.toContain("Enable in Addons");
     expect(quiet).not.toContain("data-setup-refresh");
 
+    const tile = setupPanelHtml({ ...base, steps: everyStep.map((step) => step.id === "updates" ? { ...step, state: "done" as const } : { ...step, state: "todo" as const }) })
+      .match(/<li class="setup-pick" data-setup-pick="secure">[^]*?<\/li>/)![0];
+    // The dashes are for the eye only; a screen reader hears the steps by name.
+    expect(tile.match(/<div class="setup-pick-dashes" aria-hidden="true">(.*?)<\/div>/)![1]!.split("</i>").slice(0, -1)).toEqual(
+      SETUP_GUIDES[0]!.steps.map((id) => id === "updates" ? '<i class="is-done">' : "<i>"));
+    expect(tile).toMatch(/<p class="sr-only" id="setup-pick-steps-secure">[^<]*updates \(done\)/);
+    expect(tile).not.toContain("Block repeated failed logins");
+
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
     expect(open).toContain('data-setup-stop="secure"');
@@ -455,7 +463,7 @@ describe("collecting the checklist", () => {
 
     const skipped = setupPanelHtml({ ...base, guides: ["secure"], steps: [{ ...item, state: "skipped" }, base.steps[1]!] });
     expect(skipped).not.toContain("data-setup-guide=");
-    expect(skipped).toMatch(/data-setup-pick="secure"[^>]*>[\s\S]*?Already set up/);
+    expect(skipped).toMatch(/Already set up<[\s\S]*data-setup-pick="secure" data-setup-ended="finished"/);
     expect(skipped).toContain('aria-label="Start again: Secure this server"');
     const done = setupPanelHtml({ ...base, steps: [base.steps[1]!] });
     expect(done).toContain("Already set up");
@@ -481,7 +489,7 @@ describe("collecting the checklist", () => {
     const item = (id: string, state: SetupItem["state"]): SetupItem => ({ id, title: id, href: "/", addon: null, state, reason: "r" });
     const html = setupPanelHtml({ off: false, actions: [], steps: [item("login-jails", "done"), item("smtp-relay", "todo"), item("php-limits", "skipped")] });
     expect([...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(["mail", "secure", "new-sites"]);
-    expect(html).toMatch(/data-setup-pick="new-sites"[\s\S]*?Skipped/);
+    expect(html).toContain('<h3>Skipped</h3><ul><li class="setup-had" data-setup-pick="new-sites"');
   });
 
   test("the marks 2.5.0 kept, and its staging guide, count for nothing", () => {

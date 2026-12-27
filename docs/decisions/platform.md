@@ -598,15 +598,16 @@ started, Action needed, unread release notices of enabled addons, and, until
 root has an answer, the question about usage sharing, which the pop-up and the
 Setup page ask.
 
-`/addons/setup` asks what the administrator wants to do and lists five guides
+`/addons/setup` asks what the administrator wants to do and offers five guides
 from `manager/setup-guides.ts`, Secure this server first, because hardening
-needs no domain or account elsewhere. The list is a menu, not a checklist: each
-guide has its title, one line on what it does and Start, with no count of steps
-and none in the primary color, since not picking one leaves nothing undone. One
-with nothing left to do goes last, as Already set up. A started guide's card
+needs no domain or account elsewhere. They are a menu, not a checklist: each is a
+tile that starts the guide, with its title and a dash for each step, green once
+done, and no count of steps, since not picking one leaves nothing undone. Those with
+nothing left to do are below the tiles, under Already set up or Skipped. The
+descriptions are for the first-run pop-up only. A started guide's card
 counts nothing either; each step has its own mark. Setup lists only what is set
 up once, so using an addon day to day, such as making a staging copy, is no
-step. Steps show only once their guide is started, one card per started
+step. Step names show only once their guide is started, one card per started
 guide. A guide names its steps in order by id; a test refuses a step that no
 guide names. A step that several
 guides need, such as Connect DNS, is in each. Each guide stands alone: Secure

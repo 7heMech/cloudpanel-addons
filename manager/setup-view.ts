@@ -351,7 +351,6 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
   <div class="setup-guide-head">
     <div class="setup-guide-about">
       <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
-      <p>${esc(guide.description)}</p>
     </div>
     <button class="btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
   </div>
@@ -359,21 +358,45 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
 </section>`;
 }
 
-/** A guide to pick: what it does, and whether nothing is left to do in it. An offer, so it counts no steps. */
-function guideRowHtml(guide: SetupGuide, items: SetupItem[]): string {
-  const open = hasOpenStep(items);
-  const ended = open ? null : items.some((step) => step.state === "done") || !items.some((step) => step.state === "skipped") ? "finished" : "skipped";
-  // Nothing to start where every step is done already; a skip can be taken back.
-  const button = open || items.some((step) => step.state === "skipped")
-    ? `<button class="btn" type="button" data-setup-start="${esc(guide.id)}" aria-label="${open ? "Start" : "Start again:"} ${esc(guide.title)}">${open ? "Start" : "Start again"}</button>`
-    : "";
-  return `<li class="setup-pick" data-setup-pick="${esc(guide.id)}"${ended ? ` data-setup-ended="${ended}"` : ""}>
-    <div class="setup-pick-about">
-      <h3>${esc(guide.title)}</h3>
-      <p>${esc(guide.description)}</p>
-    </div>
-    ${ended ? `<span class="setup-pick-ended"><span class="setup-mark" aria-hidden="true">${ended === "skipped" ? MARK.skipped : MARK.done}</span>${ended === "skipped" ? "Skipped" : "Already set up"}</span>` : ""}${button}
-  </li>`;
+/** How a guide with no open step ended; null while it has one. */
+function guideEnd(items: SetupItem[]): "finished" | "skipped" | null {
+  if (hasOpenStep(items)) return null;
+  return items.some((step) => step.state === "done") || !items.some((step) => step.state === "skipped") ? "finished" : "skipped";
+}
+
+/** A guide to pick, all of it one button, with a dash for each step, green once done. */
+function guideTileHtml(guide: SetupGuide, items: SetupItem[]): string {
+  const id = esc(guide.id);
+  return `<li class="setup-pick" data-setup-pick="${id}">
+      <h3><button type="button" data-setup-start="${id}" aria-label="Start ${esc(guide.title)}" aria-describedby="setup-pick-steps-${id}">${esc(guide.title)}</button></h3>
+      <div class="setup-pick-dashes" aria-hidden="true">${items.map((step) => `<i${step.state === "done" ? ' class="is-done"' : ""}></i>`).join("")}</div>
+      <p class="sr-only" id="setup-pick-steps-${id}">${esc(items.map((step) => step.state === "done" ? `${step.title} (done)` : step.title).join(", "))}</p>
+    </li>`;
+}
+
+/** A guide with nothing left to do. A skip can be taken back, so one with a skipped step can start again. */
+function guideEndedHtml(guide: SetupGuide, items: SetupItem[], ended: "finished" | "skipped"): string {
+  const again = items.some((step) => step.state === "skipped")
+    ? `<button class="btn" type="button" data-setup-start="${esc(guide.id)}" aria-label="Start again: ${esc(guide.title)}">Start again</button>` : "";
+  return `<li class="setup-had" data-setup-pick="${esc(guide.id)}" data-setup-ended="${ended}">
+      <span class="setup-mark" aria-hidden="true">${ended === "skipped" ? MARK.skipped : MARK.done}</span><span>${esc(guide.title)}</span>${again}
+    </li>`;
+}
+
+/** The guides that can be started as tiles, and below them those that ended. */
+function guidePickerHtml(guides: { guide: SetupGuide; items: SetupItem[] }[], started: boolean): string {
+  if (!guides.length) return "";
+  const ended = (how: "finished" | "skipped") => guides.filter(({ items }) => guideEnd(items) === how);
+  const open = guides.filter(({ items }) => guideEnd(items) === null);
+  const [finished, skipped] = [ended("finished"), ended("skipped")];
+  // With nothing but finished guides, the card's own heading says so.
+  const allDone = !started && finished.length === guides.length;
+  const past = (label: string, list: typeof guides, how: "finished" | "skipped") => list.length
+    ? `\n  <div class="setup-past">${allDone ? "" : `<h3>${label}</h3>`}<ul>${list.map(({ guide, items }) => guideEndedHtml(guide, items, how)).join("")}</ul></div>` : "";
+  return `<section class="setup-sheet setup-picker" aria-labelledby="setup-picker-title">
+  <h2 id="setup-picker-title">${started ? "Other guides" : open.length ? "What do you want to do?" : allDone ? "Already set up" : "Guides"}</h2>${open.length
+    ? `\n  <ul class="setup-offers">${open.map(({ guide, items }) => guideTileHtml(guide, items)).join("")}</ul>` : ""}${past("Already set up", finished, "finished")}${past("Skipped", skipped, "skipped")}
+</section>`;
 }
 
 type UsageSharing = NonNullable<SetupView["usageSharing"]>;
@@ -434,25 +457,13 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
 
   const started = openGuides(view);
   const rest = SETUP_GUIDES.filter((guide) => !started.includes(guide)).map((guide) => ({ guide, items: guideItems(view, guide) })).filter(({ items }) => items.length);
-  const rows = [...rest.filter(({ items }) => hasOpenStep(items)), ...rest.filter(({ items }) => !hasOpenStep(items))]
-    .map(({ guide, items }) => guideRowHtml(guide, items)).join("");
-  const lead = started.length
-    ? "Skip any step that does not fit. A dot on Addons reminds you until every started guide is finished or stopped."
-    : "Pick a guide to see its steps. Nothing changes on this server until you act on one.";
-  const picker = rows
-    ? `<section class="setup-sheet setup-picker" aria-labelledby="setup-picker-title">
-  <h2 id="setup-picker-title">${started.length ? "Other guides" : "What do you want to do?"}</h2>
-  <ul>${rows}</ul>
-</section>`
-    : "";
-
   return `${script}<h1 class="visually-hidden">Setup</h1>
-<div class="page-lead"><p>${lead}</p>${started.length || view.actions.length
-    ? '<button class="btn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
+${started.length || view.actions.length ? `<div class="page-lead">${started.length
+    ? "<p>A dot on Addons reminds you until every started guide is finished or stopped.</p>" : ""}<button class="btn" type="button" data-setup-refresh>Check again</button></div>` : ""}
 ${usageShareAskHtml(view.usageSharing)}
 ${actionBandHtml(view.actions)}
 ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
-${picker}
+${guidePickerHtml(rest, started.length > 0)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${usageShareLineHtml(view.usageSharing)}
 ${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;

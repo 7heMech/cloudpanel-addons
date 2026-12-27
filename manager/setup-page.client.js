@@ -299,12 +299,12 @@ function setupPlaceOf(control) {
 
 /** What takes the focus once the page is drawn anew: the same control, else the nearest thing to it that is left. */
 function setupNextFocus(root, place, body) {
-  const heading = root.querySelector('.page-lead p') || root.querySelector('h1');
+  const heading = root.querySelector('.page-lead p') || root.querySelector('.setup-picker h2') || root.querySelector('h1');
   if (place.share) return root.querySelector('.setup-share-line input') || heading;
   const guide = place.guide && setupGuides().find(function (each) { return each.dataset.setupGuide === place.guide; });
   if (place.guide && !guide) {
     const row = root.querySelector('[data-setup-pick="' + CSS.escape(place.guide) + '"]');
-    return (row && row.querySelector('.btn')) || row || heading;
+    return (row && row.querySelector('button')) || row || heading;
   }
   const row = guide && place.step && setupRow(guide, place.step);
   const same = place.control && (row || guide || root).querySelector(place.control);
