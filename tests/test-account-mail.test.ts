@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserName, compareAccounts, type AccountMailSwitches, type KnownAccounts, type Notice } from "../addons/system-tweaks/account-changes";
-import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
+import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, tellsOwners, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
 import { accountMessage, plain } from "../addons/system-tweaks/account-message";
 import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
 import { accountMailCards } from "../addons/system-tweaks/app/views";
@@ -328,7 +328,7 @@ test("the first test that is accepted sets it up, with three of the four on", as
   b.world.verdict = "sent";
   await expect(act(b, "set-account-mail-sender", { ...sender, user: "mia" })).rejects.toThrow("the administrator who asks");
   const state = await act(b, "set-account-mail-sender", sender);
-  expect(state).toMatchObject({ from: "security@example.com", password: true, twoFactor: true, admins: true, signIns: false, running: true, mail: [{ title: "Test", to: "anna@example.com", state: "sent" }] });
+  expect(state).toMatchObject({ from: "security@example.com", password: true, twoFactor: true, admins: true, signIns: false, running: true, testTo: { anna: "anna@example.com", leo: "leo@example.com" }, mail: [{ title: "Test", to: "anna@example.com", state: "sent" }] });
   expect(readFileSync(join(b.units, "clp-addons-account-mail.service"), "utf8")).toContain("ExecStart=/usr/local/bin/clp-addons account-mail\n");
   // What changed before it was on stays untold.
   b.look();
@@ -420,6 +420,13 @@ test("another sender needs step-up, tells the administrators through the old one
   expect(b.saved().signIns).toBe(true);
 });
 
+test("an owner is told once there is a sender and one of their two emails is on", () => {
+  const on = { password: true, twoFactor: false, admins: true, signIns: true, from: "security@example.com" };
+  expect(tellsOwners(on)).toBe(true);
+  expect(tellsOwners({ ...on, password: false })).toBe(false);
+  expect(tellsOwners({ ...on, from: "" })).toBe(false);
+});
+
 test("disabling System Tweaks tells the administrators and takes the timer away; enabling starts from the accounts as they are then", () => {
   const b = box();
   b.look();
@@ -444,9 +451,16 @@ test("disabling System Tweaks tells the administrators and takes the timer away;
 
 test("the page is one card until a test was accepted, then says what does not work", () => {
   const card = (state: Partial<SystemTweaksState["accountMail"]>) => accountMailCards({ ...NO_ACCOUNT_MAIL, ...state }, false, NOW);
-  expect(card({})).toContain("Save and send me a test");
+  expect(card({})).toContain("Send me a test and turn on");
+  expect(card({})).toContain("An example email");
+  expect(card({})).toContain("The test goes to your CloudPanel email address.");
+  const own = accountMailCards({ ...NO_ACCOUNT_MAIL, testTo: { anna: "<anna>@example.com" } }, false, NOW, "anna");
+  expect(own).toContain("The test goes to &lt;anna&gt;@example.com.");
+  expect(accountMailCards(NO_ACCOUNT_MAIL, false, NOW, "constructor")).toContain("your CloudPanel email address");
   expect(card({})).not.toContain("setAccountMail(this)");
   const on = { from: "security@example.com", running: true };
+  expect(card(on)).toContain("Save and send me a test");
+  expect(card(on)).not.toContain("An example email");
   expect(card(on)).not.toContain("st-status");
   expect(card({ ...on, running: false })).toContain("Not applied");
   expect(card({ ...on, problem: "no such table: user" })).toContain("no change is noticed");

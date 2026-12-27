@@ -123,6 +123,8 @@ export interface AccountMailState extends AccountMailSettings {
   profiles: { id: string; name: string }[];
   /** The profile chosen while SMTP Relay is off, so not in use. */
   relayOff?: true;
+  /** Where each administrator's test goes, by user name. */
+  testTo: Record<string, string>;
   running: boolean;
   leftover: boolean;
   problem: string;
@@ -441,11 +443,17 @@ function accountMailState(settings: AccountMailSettings, options?: AccountMailOp
   let sender: ReturnType<typeof serverSenderState> = { enabled: false, profiles: [], server: null };
   try { sender = serverSenderState(ctx.smtp); } catch (error) { problem ||= errorMessage(error); }
   const wanted = active(settings);
+  let testTo: Record<string, string> = {};
+  try {
+    testTo = Object.fromEntries(readPanelAccounts(ctx.paths.panelDb, Number.MAX_SAFE_INTEGER).accounts
+      .filter((account) => account.active && account.role === "ROLE_ADMIN").map((account) => [account.user, account.email]));
+  } catch { /* the page names none, and the test itself says why */ }
   return {
     ...settings,
     profileId: sender.enabled ? sender.server?.profileId ?? null : null,
     profiles: sender.profiles,
     ...!sender.enabled && sender.server && settings.from ? { relayOff: true as const } : {},
+    testTo,
     running: wanted && unitsInPlace(ctx) && timerRuns(ctx),
     leftover: !wanted && unitsLeft(ctx),
     problem,
@@ -459,6 +467,9 @@ export function undelivered(mail: readonly SentMail[], now: number): SentMail[] 
   for (const each of mail) if (!newest.has(each.to.toLowerCase())) newest.set(each.to.toLowerCase(), each);
   return [...newest.values()].filter((each) => now - each.at < FAILED_SHOWN_MS && (each.state === "failed" || (each.state === "waiting" && now - each.at > HOUR)));
 }
+
+/** Whether people are told of changes to their own account. */
+export const tellsOwners = (settings: AccountMailSettings) => settings.from !== "" && (settings.password || settings.twoFactor);
 
 export function accountMailNeeds(settings: AccountMailSettings, options?: AccountMailOptions): ActionNeeded[] {
   if (!active(settings)) return [];

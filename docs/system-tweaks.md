@@ -405,15 +405,16 @@ undone again before then sends none.
    Without one the emails leave straight from this server, and many land in spam.
 2. Open **System Tweaks → Account emails**, choose what to send through, and
    enter a **From** address your mail service lets you use.
-3. Choose **Save and send me a test**. It goes to your own CloudPanel email
-   address. Once another server accepts it, the emails are on.
+3. Choose **Send me a test and turn on**. The page names the address it goes to,
+   your own in CloudPanel. Once another server accepts it, the emails are on.
 
 **Tell people about a sign-in from a new browser** is off by default. CloudPanel
 records a sign-in before the 2FA code, so this email can also mean someone only
 had the password. Signing in with a passkey sends none.
 
 When an email address changes, the old one is told too and keeps getting that
-account's emails for seven days. Switching an email off or changing the sender
+account's emails for seven days. With Security Keys enabled, everyone sees on
+CloudPanel's **Account → Security** page where theirs go. Switching an email off or changing the sender
 asks for your 2FA code or a passkey, and every administrator gets a last email.
 Nothing changes when that email cannot be sent. Disabling SMTP Relay asks too
 while the emails go through it.

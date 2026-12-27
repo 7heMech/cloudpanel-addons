@@ -1,6 +1,7 @@
 import { addonStateDir, LOCK_DIR, PANEL_DB, PANEL_VAR_DIR } from "../../lib/paths";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile, OWNER_ONLY } from "../../lib/trusted-file";
+import { accountEmailsOn } from "../system-tweaks/action";
 import { SECURITY_KEYS_VERBS } from "./verbs";
 import { TOKEN_TTL_SECONDS, accountPasskeys, mfaMark, passkeyPin, recordSignIn } from "./sign-ins";
 import { createHmac, randomBytes } from "node:crypto";
@@ -13,7 +14,7 @@ import { ActionFailure, emitActionOk, failAction, parseJsonRequest, reportAction
 import { oneLine } from "../../lib/validate";
 import { withFileLockSync } from "../../lib/file-lock";
 import { errorMessage } from "../../lib/errors";
-import { openPanelDatabase } from "../../lib/panel-db";
+import { openPanelDatabase, withPanelDb } from "../../lib/panel-db";
 import { PANEL_USER_NAME_RE } from "../../lib/panel-users";
 import {
   ALGORITHMS, fromB64url, normalizeOrigin, verifyAssertion, verifyRegistration, type StoredPublicKey,
@@ -63,6 +64,8 @@ interface SecurityKeysActionOptions {
   input?: string;
   emitReply?: boolean;
   now?: () => number;
+  /** Test-only; production asks System Tweaks. */
+  accountEmails?: () => boolean;
 }
 
 interface StoredKey {
@@ -547,9 +550,18 @@ function removeKey(paths: SecurityKeysPaths, user: string, id: unknown, by = use
   });
 }
 
-function ownView(paths: SecurityKeysPaths, user: string, account: PanelAccount) {
+/** Null where it cannot be read, since the keys beside it matter more. */
+function accountAddress(paths: SecurityKeysPaths, id: number): string | null {
+  try {
+    return withPanelDb(paths.panelDb, (db) => db.query<{ email: string | null }, [number]>("SELECT email FROM user WHERE id = ?").get(id)?.email || null);
+  } catch {
+    return null;
+  }
+}
+
+function ownView(paths: SecurityKeysPaths, user: string, account: PanelAccount, accountEmails: () => boolean = accountEmailsOn) {
   const settings = readSettings(paths);
-  return { keys: ownKeys(readStore(paths), user, account), canAdd: allowedRole(settings, account), syncedPasskeys: settings.syncedPasskeys };
+  return { keys: ownKeys(readStore(paths), user, account), canAdd: allowedRole(settings, account), syncedPasskeys: settings.syncedPasskeys, emailsTo: accountEmails() ? accountAddress(paths, account.id) : null };
 }
 
 function saveSettings(paths: SecurityKeysPaths, input: Record<string, unknown>): void {
@@ -581,15 +593,15 @@ export async function runSecurityKeysAction(argv: string[], options: SecurityKey
     let data: unknown;
     if (verb === "login-options") data = issueChallenge(paths, now, "login");
     else if (verb === "sign-in") data = signIn(paths, readInput(options), now);
-    else if (verb === "keys") data = ownView(paths, panelUser!, activeAccount(paths, panelUser!));
+    else if (verb === "keys") data = ownView(paths, panelUser!, activeAccount(paths, panelUser!), options.accountEmails);
     else if (verb === "register-options") data = registerOptions(paths, panelUser!, now);
     else if (verb === "register") {
       register(paths, panelUser!, readInput(options), now);
-      data = ownView(paths, panelUser!, activeAccount(paths, panelUser!));
+      data = ownView(paths, panelUser!, activeAccount(paths, panelUser!), options.accountEmails);
     } else if (verb === "remove") {
       const account = activeAccount(paths, panelUser!);
       removeKey(paths, panelUser!, readInput(options).id);
-      data = ownView(paths, panelUser!, account);
+      data = ownView(paths, panelUser!, account, options.accountEmails);
     } else if (verb === "users") data = allUsers(paths);
     else if (verb === "settings") {
       saveSettings(paths, readInput(options));

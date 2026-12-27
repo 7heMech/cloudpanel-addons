@@ -564,6 +564,11 @@ email for seven days, and changing it again does not push the first one out. For
 an administrator that includes the emails about other administrators, since those
 tell the owner of a taken account what is done with it.
 
+Nobody chooses for themselves whether they get them: whoever has their account
+could then switch them off first. Their address shows in Security Keys' card on
+Account → Security. The emails' words are fixed for the same reason, and because
+HTML that every mail program shows well is hard to write.
+
 Switching one off needs [step-up](security.md#step-up) and root's lock refuses
 it. First the changes not told yet go out, then a last email to every
 administrator. Another sender needs step-up too and is announced through the old

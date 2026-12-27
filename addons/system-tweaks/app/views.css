@@ -63,6 +63,24 @@
   .st-fold .st-kv dt:not(:first-child) { margin-top: 8px; }
 }
 .st-lead { margin: 0 0 20px; }
-.st-sender { margin: 0; }
+.st-sender { display: grid; gap: 16px; margin: 0; }
+.st-sender .form-field { margin: 0; }
+.st-sender .btn { height: 42px; margin: 0; }
+.st-sender-line { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; }
+.st-mail-setup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 36px; }
+.st-mail-setup .st-suggest { margin-bottom: 0; }
+.st-example { display: flex; flex-direction: column; justify-content: center; padding: 24px; border-radius: 6px; background: var(--bg); }
+.st-example > .hint { margin: 0 0 12px; font-size: 13px; }
+.st-example-mail { padding: 18px 20px; border: 1px solid var(--row-border); border-radius: 6px; background: var(--panel); font-size: 14px; }
+.st-example-mail strong { font-size: 17px; }
+.st-example-mail dl { display: grid; grid-template-columns: 86px minmax(0, 1fr); margin: 12px 0 0; }
+.st-example-mail dt, .st-example-mail dd { margin: 0; padding: 8px 0; border-top: 1px solid var(--row-border); font-weight: 400; }
+.st-example-mail dt { color: var(--muted); }
+.st-example-mail p { margin: 0; padding-top: 10px; border-top: 1px solid var(--row-border); }
+@media (max-width: 760px) {
+  .st-sender-line, .st-mail-setup { grid-template-columns: minmax(0, 1fr); }
+  .st-mail-setup { gap: 24px; }
+  .st-example { padding: 16px 14px; }
+}
 .card > .st-status + .st-sender { margin-top: 18px; }
 .st-title-state { color: var(--muted); font-size: 14px; font-weight: 400; }

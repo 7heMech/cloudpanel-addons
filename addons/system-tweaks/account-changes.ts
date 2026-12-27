@@ -66,7 +66,7 @@ const CHANGES: Record<Change, { of: "password" | "twoFactor"; what: string; happ
   "passkey-gone": { of: "twoFactor", what: "account", happened: "had a passkey removed", short: "Passkey removed" },
 };
 
-const OWNER_ADVICE = "If this was not you, tell your administrator now.";
+export const OWNER_ADVICE = "If this was not you, tell your administrator now.";
 const ADMIN_OWNER_ADVICE = "If this was not you, set a new password, then check your 2FA, your passkeys and the users in the Admin Area. If you cannot sign in, root can set a password with clpctl user:reset:password.";
 const ADMIN_ADVICE = "If nobody you know did this, set new passwords for the administrators and check the users in the Admin Area.";
 const NEW_ADMIN_ADVICE = "If nobody you know did this, delete the account in CloudPanel under Admin Area, Users, and set new passwords for the other administrators.";

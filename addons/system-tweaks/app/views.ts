@@ -9,7 +9,7 @@ import { MAX_BACKUP_LEVEL } from "../backup-compression";
 import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from "../login-jails";
 import { MOTD_TWEAK } from "../motd";
 import { undelivered, type AccountMailState, type SentMail } from "../account-mail";
-import type { AccountMailSwitches } from "../account-changes";
+import { OWNER_ADVICE, type AccountMailSwitches } from "../account-changes";
 import { badge, fold, listing, lockableRow, mismatchLine, settingRow, stateRow, statusLine, unknown, type Status } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -374,22 +374,36 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
     </div>`;
 }
 
-function accountMailForm(state: AccountMailState): string {
+function accountMailForm(state: AccountMailState, viewer: string): string {
+  const first = !state.from;
   // Before the first test, a mail service is the better start.
-  const chosen = state.from ? state.profileId : state.profiles[0]?.id ?? null;
+  const chosen = first ? state.profiles[0]?.id ?? null : state.profileId;
   const option = (id: string, name: string, selected: boolean) => `<option value="${esc(id)}"${selected ? " selected" : ""}>${esc(name)}</option>`;
+  const to = Object.hasOwn(state.testTo, viewer) && state.testTo[viewer] || "your CloudPanel email address";
   return `
-      <form class="st-sender" onsubmit="setAccountMailSender(event)">
-        <div class="form-grid">
-          <div class="form-field"><label for="account-mail-through">Send through</label>
-            <select id="account-mail-through" name="profileId">${option("", "This server", !chosen)}${
+      <form class="st-sender${first ? "" : " st-sender-line"}" onsubmit="setAccountMailSender(event)">
+        <div class="form-field"><label for="account-mail-through">Send through</label>
+          <select id="account-mail-through" name="profileId">${option("", "This server", !chosen)}${
   state.profiles.map((profile) => option(profile.id, `${profile.name} (SMTP Relay)`, profile.id === chosen)).join("")}</select></div>
-          <div class="form-field"><label for="account-mail-from">From</label>
-            <input id="account-mail-from" name="from" type="email" required maxlength="254" autocomplete="off" placeholder="security@example.com" value="${esc(state.from)}"></div>
+        <div class="form-field"><label for="account-mail-from">From</label>
+          <input id="account-mail-from" name="from" type="email" required maxlength="254" autocomplete="off" placeholder="security@example.com" value="${esc(state.from)}"></div>
+        <button class="btn btn-primary" type="submit">${first ? "Send me a test and turn on" : "Save and send me a test"}</button>
+      </form>
+      <p class="hint st-suggest">The test goes to ${esc(to)}.${state.profiles.length ? "" : ` Mail sent straight from a server often lands in spam; a profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.`}</p>`;
+}
+
+/** What an email looks like, before there is one. */
+function accountMailExample(now: number): string {
+  const when = new Date(now).toUTCString();
+  return `
+      <div class="st-example">
+        <p class="hint">An example email</p>
+        <div class="st-example-mail">
+          <strong>Your password was changed</strong>
+          <dl><dt>Account</dt><dd>leo</dd><dt>When</dt><dd>${when.slice(5, 16)}, ${when.slice(17, 22)}</dd></dl>
+          <p>${esc(OWNER_ADVICE)}</p>
         </div>
-        <div class="st-install"><button class="btn btn-primary" type="submit">Save and send me a test</button></div>
-      </form>${state.profiles.length ? "" : `
-      <p class="hint st-suggest">Mail sent straight from a server often lands in spam. A profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.</p>`}`;
+      </div>`;
 }
 
 const MAIL_STATES: Record<SentMail["state"], string> = { sent: "Sent", waiting: badge("Waiting", "info"), failed: badge("Not delivered", "bad") };
@@ -410,12 +424,16 @@ function accountMailAttention(state: AccountMailState, now: number): "warn" | un
   return state.leftover || (on && (!state.running || state.problem || undelivered(state.mail, now).length)) ? "warn" : undefined;
 }
 
-export function accountMailCards(state: AccountMailState, locked: boolean, now: number): string {
+export function accountMailCards(state: AccountMailState, locked: boolean, now: number, viewer = ""): string {
   if (!state.from) {
     return `
     <div class="card" id="account-emails">
       <div class="card-header"><h2>Account emails</h2></div>
-      <p class="st-lead">Emails people when their password, email address, 2FA or passkeys change, and administrators when somebody becomes one.</p>${accountMailForm(state)}
+      <div class="st-mail-setup">
+        <div>
+      <p class="st-lead">Warns people when something changes on their CloudPanel account.</p>${accountMailForm(state, viewer)}
+        </div>${accountMailExample(now)}
+      </div>
     </div>`;
   }
   const row = (key: keyof AccountMailSwitches, title: string, description: string) => lockableRow("set-account-mail", {
@@ -436,7 +454,7 @@ export function accountMailCards(state: AccountMailState, locked: boolean, now: 
     </div>
     <div class="card" id="account-mail-sending">
       <div class="card-header"><h2>Sending${last ? `<span class="st-title-state"> · Last one sent ${esc(sinceText(new Date(last.at).toISOString()))}</span>` : ""}</h2></div>${
-  state.relayOff ? statusLine(`${badge("SMTP Relay is off", "warn")} <span>These emails go straight from this server until it is on again.</span>`) : ""}${accountMailForm(state)}${mailList(state.mail)}
+  state.relayOff ? statusLine(`${badge("SMTP Relay is off", "warn")} <span>These emails go straight from this server until it is on again.</span>`) : ""}${accountMailForm(state, viewer)}${mailList(state.mail)}
     </div>`;
 }
 
@@ -495,7 +513,7 @@ function jailsAttention(jails: LoginJails): "bad" | "warn" | undefined {
   return undefined;
 }
 
-export function dashboardView(state: SystemTweaksState, now = Date.now(), lock: LockState = "unlocked"): string {
+export function dashboardView(state: SystemTweaksState, now = Date.now(), lock: LockState = "unlocked", viewer = ""): string {
   const locked = lock !== "unlocked";
   const updatesPanel = `
     <div class="card" id="st-updates">
@@ -509,7 +527,7 @@ export function dashboardView(state: SystemTweaksState, now = Date.now(), lock: 
     { id: "updates", label: "Updates", attention: updatesAttention(state.updates, now), content: updatesPanel },
     { id: "hardening", label: "Hardening", attention: hardeningAttention(state, lock), content: hardeningCard(state, lock) },
     { id: "failed-logins", label: "Failed logins", count: bans || undefined, attention: jailsAttention(state.loginJails), content: loginJailsCard(state.loginJails, locked) },
-    { id: "account-emails", label: "Account emails", attention: accountMailAttention(state.accountMail, now), content: accountMailCards(state.accountMail, locked, now) },
+    { id: "account-emails", label: "Account emails", attention: accountMailAttention(state.accountMail, now), content: accountMailCards(state.accountMail, locked, now, viewer) },
     { id: "backups", label: "Remote backups", attention: backupAttention, content: backupCompressionCard(state.backupCompression) },
     { id: "ssh-login", label: "SSH login", content: motdCard(state, locked) },
   ];
