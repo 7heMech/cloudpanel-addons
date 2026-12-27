@@ -123,6 +123,8 @@ test("whoever waited for an answer from before a change gets the one after it", 
     if (!app) await old.promise;
     return { ok: true, data: { logos: null, app, icons: [] } };
   });
+  await Promise.resolve();
+  expect(asked).toBe(1);
   forgetPanelLogos();
   old.resolve();
   await first;
