@@ -26,8 +26,8 @@ Locking keeps hardening protections on so a compromised panel administrator
 account cannot switch them off from the browser.
 
 A locked System Tweaks lets the panel switch the Hardening and Failed logins
-protections on, but never off, and move the panel's PHP only to a newer
-version, even from an administrator's account. A new install locks
+protections and the account emails on, but never off, and move the panel's PHP
+only to a newer version, even from an administrator's account. A new install locks
 `system-tweaks` before enabling any addon. That initial lock does not enable
 System Tweaks or switch on opt-in settings such as **MySQL on this server
 only** or **Block SSH login guessing**.
@@ -37,7 +37,8 @@ only** or **Block SSH login guessing**.
   server only (MySQL restarts; apps on other machines lose access) and SSH
   login guessing, then locks. fail2ban must be installed first (**Install
   fail2ban** under Failed logins). If one cannot be switched on, nothing is
-  locked.
+  locked. Account emails, once set up, are switched on too, except the one
+  about sign-ins.
 - From a root shell or the panel's root terminal: `clp-addons lock
   system-tweaks` locks the switches as they are; off ones can still be switched
   on from the page.
