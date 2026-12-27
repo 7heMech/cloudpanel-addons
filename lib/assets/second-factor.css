@@ -18,6 +18,11 @@ input.factor-code:not([type="checkbox"]) { position: absolute; inset: 0 auto 0 0
   border: 0; background: none; box-shadow: none; font-family: var(--mono); font-size: 22px; letter-spacing: calc(var(--step) - 1ch); }
 /* A browser paints a field it filled, which would cover the boxes. */
 .factor-code:autofill { transition: background-color 99999s; -webkit-text-fill-color: var(--text); }
+/* High contrast drops the shadow and backs text with a strip that would cut the boxes. */
+@media (forced-colors: active) {
+  input.factor-code:not([type="checkbox"]) { forced-color-adjust: none; color: CanvasText; }
+  .factor-boxes:focus-within .on { outline: 2px solid Highlight; }
+}
 /* Below the buttons, as at login, so showing it never moves them. */
 .factor-row > .factor-error { margin: 12px 0 0; color: var(--bad); font-size: 14px; line-height: 20px; }
 .factor-error:empty { display: none; }

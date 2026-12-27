@@ -594,6 +594,9 @@ test("the login page offers the passkey under User Name, and the button takes ov
   await Bun.sleep(1);
   listeners.tick!();
   await Bun.sleep(1);
+  listeners.tick!();
+  await Bun.sleep(1);
+  expect(asked[4]!.signal!.aborted).toBe(false);
   // Without storage nothing says whether another window asked, so back in this one it asks again.
   listeners.focus!();
   await Bun.sleep(1);

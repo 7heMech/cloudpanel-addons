@@ -99,13 +99,13 @@ if (box && keysUsable()) {
       offer();
       // Renewed before root's five minutes are up, and once back from a window that asked for its
       // own. Never without focus: another window, or the browser's passkey prompt, may have it.
-      var renew = function () {
+      var renew = function (back) {
         if (!document.hasFocus()) return;
-        if (!stamp || parseInt(stamp, 10) < Date.now() - 240000 || askedElsewhere()) offer();
+        if (!stamp || parseInt(stamp, 10) < Date.now() - 240000 || (back && askedElsewhere())) offer();
       };
-      setInterval(renew, 30000);
+      setInterval(function () { renew(false); }, 30000);
       // A moment later, so a passkey just confirmed in that prompt is taken first.
-      window.addEventListener("focus", function () { setTimeout(renew, 500); });
+      window.addEventListener("focus", function () { setTimeout(function () { renew(true); }, 500); });
     }).catch(function () {});
   }
 
