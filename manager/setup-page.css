@@ -198,12 +198,7 @@ html.dark #setup-page-root {
 .setup-picker ul { list-style: none; margin: 0; padding: 0; }
 .setup-offers { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
 .setup-picker .setup-offers { padding: 14px 24px 24px; }
-.setup-pick { position: relative; display: block; grid-column: span 2; padding: 16px 18px; border: 1px solid var(--button-border); border-radius: 4px; }
-/* Three to a row, and every row filled: one, two and four guides share it evenly, five go three and two. */
-.setup-pick:first-child:last-child { grid-column: 1 / -1; }
-.setup-pick:first-child:nth-last-child(2), .setup-pick:first-child:nth-last-child(2) ~ .setup-pick,
-.setup-pick:first-child:nth-last-child(4), .setup-pick:first-child:nth-last-child(4) ~ .setup-pick,
-.setup-pick:nth-child(4):nth-last-child(2), .setup-pick:nth-child(5):last-child { grid-column: span 3; }
+.setup-pick { position: relative; display: block; padding: 16px 18px; border: 1px solid var(--button-border); border-radius: 4px; }
 .setup-pick h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.4; }
 .setup-pick-dashes { display: flex; gap: 4px; margin-top: 12px; }
 .setup-pick-dashes i { flex: 0 1 22px; height: 3px; border-radius: 2px; background: var(--setup-rail); }
@@ -224,7 +219,19 @@ html.dark #setup-page-root {
 .setup-had { display: flex; align-items: center; gap: 8px; }
 .setup-had .setup-mark { flex: none; width: 16px; height: 16px; margin: 0; }
 .setup-had .setup-mark svg { width: 16px; height: 16px; }
-.setup-had .btn { margin: -9px 0 -9px 6px; white-space: nowrap; }
+.setup-had .btn { margin-left: 6px; white-space: nowrap; }
+.page-lead > .btn:only-child { margin-left: auto; }
+
+@media (min-width: 761px) {
+  /* Three to a row, and every row filled: one, two and four guides share it evenly, five go three and two. */
+  .setup-pick { grid-column: span 2; }
+  .setup-pick:first-child:last-child { grid-column: 1 / -1; }
+  .setup-pick:first-child:nth-last-child(2), .setup-pick:first-child:nth-last-child(2) ~ .setup-pick,
+  .setup-pick:first-child:nth-last-child(4), .setup-pick:first-child:nth-last-child(4) ~ .setup-pick,
+  .setup-pick:nth-child(4):nth-last-child(2), .setup-pick:nth-child(5):last-child { grid-column: span 3; }
+  /* The label stands level with a row that has a button. */
+  .setup-past:has(.btn) h3 { line-height: 39px; }
+}
 
 @media (max-width: 760px) {
   .setup-share { flex-direction: column; padding: 16px; }
@@ -237,7 +244,7 @@ html.dark #setup-page-root {
   .setup-guide-head, .setup-picker h2 { padding-left: 14px; padding-right: 14px; }
   .setup-offers { grid-template-columns: minmax(0, 1fr); gap: 10px; }
   .setup-picker .setup-offers { padding: 12px 14px 14px; }
-  .setup-picker .setup-pick.setup-pick { grid-column: auto; padding: 14px; }
+  .setup-pick { padding: 14px; }
   .setup-past { flex-direction: column; padding: 14px; }
   .setup-picker h2 + .setup-past { padding: 10px 14px 16px; }
   .setup-had .btn { min-height: 44px; margin: 0 0 0 auto; }

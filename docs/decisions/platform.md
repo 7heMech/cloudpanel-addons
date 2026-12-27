@@ -631,8 +631,8 @@ whose every hostname goes through Cloudflare.
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
   drop the guide from `guides`, unless the administrator changed something
   meanwhile. A step undone later therefore does not start it again; a real
-  problem belongs in Action needed. Its row in the list then says Already set
-  up, or Skipped where every step was.
+  problem belongs in Action needed. It then moves below the tiles, under Already
+  set up, or under Skipped where every step was.
 - **Starting one again** goes on where it was while a step is open. With none
   open it first clears the skips of its steps.
 - **Every step is checked**, and none is marked as done by hand. Where a server
@@ -641,8 +641,8 @@ whose every hostname goes through Cloudflare.
 
 After an action the page is drawn anew and the keyboard focus goes to what
 stands in the control's place: after Skip the guide's next open step, after
-undoing it that step, and once a guide ended its row in the
-list.
+undoing it that step, after Stop guide the guide's tile, and once a guide
+ended its line below the tiles.
 
 The header has no Setup link of its own, so it never gains or loses an item.
 Setup in the [Addons menu](#shared-interface) has the badge of the header's

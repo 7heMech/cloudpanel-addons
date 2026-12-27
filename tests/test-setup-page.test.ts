@@ -156,7 +156,9 @@ describe("what Setup says when a guide ends", () => {
   });
 
   test("each guide and step button's name begins with the words on it", () => {
-    const tab = open(view({ steps: [step("login-jails"), step("updates", "skipped")], guides: ["secure"] }));
+    const tab = open(view({ steps: [step("login-jails"), step("updates", "skipped"), step("smtp-relay"), step("php-limits", "skipped")], guides: ["secure"] }));
+    expect(tab.root.querySelectorAll("[data-setup-start]").map((button) => button.attrs.get("aria-label"))).toEqual(
+      ["Send site email through a mail service: start guide", "Start again: Set up new sites automatically"]);
     for (const button of tab.root.querySelectorAll("button[aria-label]")) {
       expect(button.attrs.get("aria-label")!.toLowerCase()).toStartWith(button.textContent.trim().toLowerCase());
     }

@@ -368,7 +368,7 @@ function guideEnd(items: SetupItem[]): "finished" | "skipped" | null {
 function guideTileHtml(guide: SetupGuide, items: SetupItem[]): string {
   const id = esc(guide.id);
   return `<li class="setup-pick" data-setup-pick="${id}">
-      <h3><button type="button" data-setup-start="${id}" aria-label="Start ${esc(guide.title)}" aria-describedby="setup-pick-steps-${id}">${esc(guide.title)}</button></h3>
+      <h3><button type="button" data-setup-start="${id}" aria-label="${esc(guide.title)}: start guide" aria-describedby="setup-pick-steps-${id}">${esc(guide.title)}</button></h3>
       <div class="setup-pick-dashes" aria-hidden="true">${items.map((step) => `<i${step.state === "done" ? ' class="is-done"' : ""}></i>`).join("")}</div>
       <p class="sr-only" id="setup-pick-steps-${id}">${esc(items.map((step) => step.state === "done" ? `${step.title} (done)` : step.title).join(", "))}</p>
     </li>`;
