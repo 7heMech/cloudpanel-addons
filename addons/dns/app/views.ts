@@ -12,6 +12,7 @@ import type { DnsState, SiteView } from "../action";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
+  accessDisclosureHtml, endedSentence,
   CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
@@ -199,16 +200,13 @@ function accessProblems(access: Access): string {
   return [...note, ...lines.filter(Boolean).map((line) => `<span class="tone-bad">${esc(line as string)}</span>`)].join("<br>");
 }
 
-/** Cloudflare's own error text can be long and end in its own punctuation. */
-function sentence(text: string): string {
-  const short = text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text;
-  return /[.!?…]$/.test(short) ? short : `${short}.`;
-}
+/** Cloudflare's own error text can be long. */
+const sentence = (text: string): string => endedSentence(text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text);
 
 function heldCell(row: Access["rows"][number]): string {
   if (row.held === "yes") return '<span class="tone-ok" role="img" aria-label="Held">✓</span>';
   if (row.held === "unknown") return '<span class="hint inline" role="img" aria-label="Not known">—</span>';
-  if (row.optional && row.held !== "some") return '<span class="hint inline">Not added</span>';
+  if (row.optional && row.held !== "some") return `<span class="hint inline">${esc(row.detail ?? "Not added")}</span>`;
   if (row.held === "no") return `<span class="badge tone-bad">${esc(row.detail ?? "Missing")}</span>`;
   return `<span class="badge tone-warn">${esc(row.detail ?? "Some zones")}</span>`;
 }
@@ -218,19 +216,6 @@ function accessRow(row: Access["rows"][number]): string {
       <span class="dns-access-perm" role="cell">${esc(row.label)}</span>
       <span class="dns-access-use" role="cell">${esc(row.usedFor)}</span>
       <span class="dns-access-held" role="cell">${heldCell(row)}</span></div>`;
-}
-
-/** The connection's status line opens the table of what its token holds; optional permissions follow under their own heading. */
-function accessDetails(id: string, access: Access, status: string): string {
-  const optional = access.rows.filter((row) => row.optional);
-  const rows = access.rows.filter((row) => !row.optional).map(accessRow).join("") + (optional.length
-    ? `<div class="dns-access-row dns-access-cols dns-access-section" role="row"><span role="columnheader">Optional</span><span role="columnheader">Enables</span><span></span></div>${optional.map(accessRow).join("")}`
-    : "");
-  const problems = accessProblems(access);
-  return `<details class="dns-access-details" id="dns-access-${esc(id)}"><summary><span class="hint">${status} · <span class="dns-access-toggle">Permissions</span></span>${problems ? `<span class="dns-access-problems">${problems}</span>` : ""}</summary>
-    <div class="dns-access"><div class="dns-access-grid" role="table" aria-label="Token permissions">
-      <div class="dns-access-row dns-access-cols" role="row"><span role="columnheader">Permission</span><span role="columnheader">Used for</span><span role="columnheader">This token</span></div>${rows}</div>
-      <p class="dns-access-foot hint"><a href="${esc(access.editUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Edit in Cloudflare ↗</a></p></div></details>`;
 }
 
 function connectionRow(connection: DnsState["connections"][number]): string {
@@ -263,7 +248,7 @@ function connectionRow(connection: DnsState["connections"][number]): string {
     onEdit: "dnsEditConnection",
     onRemove: "dnsRemoveConnection",
     titleHtml,
-    renderAccess: accessDetails,
+    renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblems(access), accessRow),
   });
 }
 

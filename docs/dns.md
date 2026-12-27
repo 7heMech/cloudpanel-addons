@@ -98,8 +98,8 @@ with what uses each. **Zone: Edit** and **Account Settings: Read** are required
 only once DNS has a zone to create there. To add a permission an older or narrower token
 lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
 **API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
-token, cannot inspect its own permissions; until you add it, the row lists only
-what Cloudflare has refused it. While a token lacks a permission DNS needs,
+token, cannot inspect its own permissions; until you add it, the row says so and
+**Permissions** lists only what Cloudflare has refused it, if anything. While a token lacks a permission DNS needs,
 **Setup** shows it under **Action needed**.
 
 ## Everyday use
