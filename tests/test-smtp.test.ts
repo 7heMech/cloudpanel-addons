@@ -22,6 +22,9 @@ function submit(r: SmtpRewriteRule, headers: string): { sender: string; text: st
   return { sender: result.sender, text: Buffer.from(result.message).toString("utf8") };
 }
 
+/** What the page's script asks of a browser window as it starts. */
+const PAGE = { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
+
 test("a fixed From keeps the display name and the original address as Reply-To", () => {
   const fixed = rule("noreply@{site}");
   const wordpress = submit(fixed, "From: WordPress <wordpress@example.com>");
@@ -482,18 +485,18 @@ test("a site created onto another profile's domain is blocked, and nothing else 
     .toMatchObject({ profileId: null, sender: null, blocked: "www.example.com sends as news.test through Postmark" });
   const html = dashboardContent(await act(b, "list") as SmtpState);
   expect(html).toContain("Blocked: www.example.com sends as news.test through Postmark");
-  expect(html).toContain("example · PHP 8.2</span>");
-  expect(html).toContain("Also sends as news.test</span>");
+  expect(html).toContain("example · PHP 8.2 · <span");
+  expect(html).toContain('<span title="Also sends as news.test">+1 domain</span>');
   // What to fix sits under the Mail choice it undoes, and a click on that heading puts it first.
   expect(html).toMatch(/<\/select><span class="hint smtp-problem">Blocked: /);
   expect(html).toContain('data-sort-mail="0 Don&#x27;t handle"');
   expect(file(b, "local-senders")).toContain("\nnews news\n");
   expect(JSON.parse(readFileSync(join(b.ruleDir, "2004.json"), "utf8"))).toEqual({ version: 1, site: "news.test", sender: null, allowed: [] });
 
-  const row = (grants: string[]) => dashboardContent({ profiles: [], defaultProfileId: null, skipped: [], zones: [], sites: [
-    { domain: "a.test", user: "a", type: "php", phpVersion: "8.2", profileId: null, sender: null, blocked: null, bypass: false, fromName: "", grants }] }).match(/smtp-grants">(.*?)<\/span>/)![1];
-  expect(row(["b.test", "c.test"])).toBe("Also sends as b.test, c.test");
-  expect(row(["b.test", "c.test", "d.test"])).toMatch(/^Also sends as b\.test <button [^>]*smtpEditGrants\('a\.test'\)">\+2 more<\/button>$/);
+  // On a phone a closed row says it in one line.
+  const brief = [...html.matchAll(/smtp-sum">(.*?)<\/span><\/td>|smtp-sum">(.*?)<\/span>\s*<td/g)].map((match) => (match[1] ?? match[2])!.replace(/<[^>]+>/g, ""));
+  expect(brief).toContain("Blocked");
+  expect(brief).toContain("Postmark · +1 domain");
 
   await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
   // Refused before anything changes, so there is nothing to restore.
@@ -690,7 +693,7 @@ test("a site's From names what the app decides in words", async () => {
   const state = await act(box(SITES), "list") as SmtpState;
   const shown = (sender: string) => {
     const html = dashboardContent({ ...state, sites: [{ ...state.sites[0]!, profileId: "postmark", sender }] });
-    return html.match(/class="smtp-from-line"><span class="hint">(.*?)<\/span><span class="hint smtp-saved"/)![1];
+    return html.match(/class="smtp-from-line"><span class="hint"><span class="smtp-phone">.*?<\/span>(.*?)<\/span><span class="hint smtp-saved"/)![1];
   };
   expect(shown("{from.local}@example.com")).toBe('<span class="visually-hidden">Any address </span>@example.com');
   expect(shown("{from.local}@{from.domain}")).toBe("Any address at its own domains");
@@ -795,7 +798,7 @@ test("a 1.5.x Don't send given an SMTP server keeps relaying its sites under its
 
 test("the test dialog leads with what the SMTP server did, then its reason", () => {
   const root = { getElementById: () => null, querySelectorAll: () => [] };
-  const client = new Function("CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(root) as {
+  const client = new Function("window", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(PAGE, root) as {
     smtpTestOutcome: (data: unknown) => { tone: string; verdict: string; reason: string; from: string };
   };
   const base = { requested: "wordpress@example.com", sender: "wordpress@example.com", replyTo: null };
@@ -806,7 +809,7 @@ test("the test dialog leads with what the SMTP server did, then its reason", () 
   expect(client.smtpTestOutcome({ ...base, delivery: { state: "queued", detail: "" } }).verdict).toBe("Still queued");
 });
 
-test("the Sender dialog suggests DNS zones and sites that no other profile sends", async () => {
+test("the Domains window suggests DNS zones and sites that no other profile sends", async () => {
   const b = box(SITES);
   const write = (path: string, value: unknown) => { mkdirSync(join(b.dir, path, ".."), { recursive: true }); writeFileSync(join(b.dir, path), JSON.stringify(value), { mode: 0o600 }); };
   write("dns/status.json", { connections: [{ id: "pdns-1", zoneNames: ["power.test"] }, { id: "old", zoneNames: ["gone.test"] }, null] });
@@ -823,12 +826,11 @@ test("the Sender dialog suggests DNS zones and sites that no other profile sends
   const page = { zones: ["agency.test", "example.com", "taken.test", "news.test"], sites: [
     site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), site("www.taken.test", "b", ["news.test"]),
   ] };
-  const suggest = new Function("CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)({
+  const suggest = new Function("window", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)(PAGE, {
     getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,
-  }) as { smtpSuggestions: (domain: string) => string[]; smtpLikely: (domain: string, typed: string) => { names: string[]; likely: number } };
+  }) as { smtpSuggestions: (domain: string) => string[]; smtpLikely: (domain: string, typed: string) => string[] };
   expect(suggest.smtpSuggestions("app.example.com")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
-  // Only the domain it is under is offered at once; the rest are behind a button until something is typed.
-  expect(suggest.smtpLikely("app.example.com", "")).toEqual({ names: ["example.com", "agency.test", "free.test", "shop.test"], likely: 1 });
-  expect(suggest.smtpLikely("app.example.com", "s").names).toEqual(["shop.test", "agency.test", "free.test"]);
-  expect(suggest.smtpLikely("app.example.com", "new.test").names).toEqual(["new.test"]);
+  expect(suggest.smtpLikely("app.example.com", "")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
+  expect(suggest.smtpLikely("app.example.com", "s")).toEqual(["shop.test", "agency.test", "free.test"]);
+  expect(suggest.smtpLikely("app.example.com", "new.test")).toEqual(["new.test"]);
 });

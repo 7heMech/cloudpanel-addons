@@ -132,17 +132,18 @@ Each site's Mail choice reads as what happens to its mail: Relay through a
 profile, Don't handle, or Discard (never delivered). Profiles lists the profiles
 that have an SMTP server, with where new sites' mail goes in its header. A
 `dont-send` default is called out above the tabs, since new sites' mail would be
-discarded. A site's extra sending domains show under its name, more than two as
-the first and a button for the rest. Domains on its row edits them: the zones
-DNS and Cloudflare last read (`lib/dns-zones.ts`) and the other sites are
-suggested, without what another profile sends, one line of them with the rest
-behind a button. The From name is typed under From and saved without redrawing
-the table, so many can be set in a row; it is a request of its own and never
-touches the domains. Why a site is Blocked or Bypassed stands in amber under its
-Mail choice, and sorting by Mail puts those first. From also shows the address,
-in words where the app decides it, and is empty for a site that is Not handled,
-Discarded, Blocked or Bypassed; the template itself shows under Profiles. Test
-is offered only for a site whose mail reaches a relay.
+discarded. How many extra sending domains a site has stands with its user and
+type. Domains on its row edits them: the field suggests the zones DNS and
+Cloudflare last read (`lib/dns-zones.ts`) and the other sites, without what
+another profile sends. On a phone a row is two lines, Edit opens its controls,
+and assigning is a bar at the bottom while sites are picked. The From name is
+typed under From and saved without redrawing the table, so many can be set in a
+row; it is a request of its own and never touches the domains. Why a site is
+Blocked or Bypassed stands in amber under its Mail choice, and sorting by Mail
+puts those first. From also shows the address, in words where the app decides
+it, and is empty for a site that is Not handled, Discarded, Blocked or Bypassed;
+the template itself shows under Profiles. Test is offered only for a site whose
+mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
 (`journalctl SYSLOG_FACILITY=2`) for up to eight seconds: the queue ID that

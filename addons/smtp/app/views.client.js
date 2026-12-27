@@ -12,6 +12,7 @@ async function smtpPost(path, body, done) {
     const reply = await sendJson(path, body);
     repaintView(CLP_ROOT.getElementById('smtp-root'), reply.html);
     smtpState = reply.data;
+    smtpPaintPhone();
     notify(done, 'ok');
     return true;
   } catch (error) {
@@ -134,6 +135,49 @@ function smtpSite(domain) {
   return smtpState.sites.find(function (item) { return item.domain === domain; });
 }
 
+// --- phones: a site's controls are behind Edit ------------------------------
+
+/** The site whose controls are open; the page keeps it over a redraw. */
+let smtpOpened = '';
+
+/** Opens this row and closes the one before, without moving it from under the finger. */
+function smtpToggleRow(row, open = smtpOpened !== row.dataset.domain) {
+  const before = row.getBoundingClientRect().top;
+  smtpOpened = open ? row.dataset.domain : '';
+  smtpPaintRows();
+  window.scrollBy({ top: row.getBoundingClientRect().top - before, behavior: 'instant' });
+}
+
+function smtpPaintRows() {
+  siteRows().forEach(function (row) {
+    const open = row.dataset.domain === smtpOpened;
+    const button = row.querySelector('.smtp-edit .btn');
+    row.classList.toggle('is-open', open);
+    button.textContent = open ? 'Close' : 'Edit';
+    button.setAttribute('aria-expanded', String(open));
+    button.setAttribute('aria-label', button.textContent + ' ' + row.dataset.domain);
+  });
+}
+
+/** A phone's selects have room for the profile's name only. */
+function smtpPaintPhone() {
+  const phone = fleetPhoneQuery().matches;
+  CLP_ROOT.querySelectorAll('#bulk-profile option, #smtp-default option').forEach(function (option) {
+    const full = option.dataset.full = option.dataset.full || option.textContent;
+    option.textContent = !phone ? full : full === 'Choose where mail goes' ? 'Where mail goes' : full.replace(/^Relay through /, '').replace(/ \(.*\)$/, '');
+  });
+  smtpPaintRows();
+}
+
+/** The count of sites says something only while it differs from the tab's, and the bar for picked sites stays above the one back to Setup. */
+const smtpPaintSelection = paintFleetSelection;
+paintFleetSelection = function (rows) {
+  smtpPaintSelection(rows);
+  const summary = CLP_ROOT.getElementById('fleet-summary');
+  if (summary) summary.hidden = fleetPhoneQuery().matches && summary.textContent === summary.dataset.all;
+  CLP_ROOT.getElementById('smtp-root')?.style.setProperty('--pick-bottom', document.body.style.paddingBottom || '0px');
+};
+
 // --- the From name, in the row ----------------------------------------------
 
 let smtpNames = Promise.resolve();
@@ -151,9 +195,11 @@ function smtpSaveName(input) {
       smtpState = (await sendJson('/api/grants', { domain: domain, fromName: name })).data;
       const now = field();
       const site = smtpSite(domain);
+      const row = now.closest('tr');
       if (now.value.trim() === name) delete now.dataset.keep;
       now.removeAttribute('aria-invalid');
-      now.closest('tr').dataset.sortFrom = (site.fromName + ' ' + site.sender).trim();
+      row.dataset.sortFrom = (site.fromName + ' ' + site.sender).trim();
+      row.querySelector('.smtp-sum-name').textContent = site.fromName ? ' · ' + site.fromName : '';
       now.nextElementSibling.classList.add('is-saved');
       setTimeout(function () { now.nextElementSibling.classList.remove('is-saved'); }, 2000);
       announce('Saved the From name for ' + domain);
@@ -161,12 +207,14 @@ function smtpSaveName(input) {
       const now = field();
       if (now.dataset.saved === name) now.dataset.saved = (smtpSite(domain) || {}).fromName || '';
       now.setAttribute('aria-invalid', 'true');
+      // A closed row would hide which name was refused.
+      if (!now.offsetParent) smtpToggleRow(now.closest('tr'), true);
       notify(domain + ': ' + error.message, 'error');
     }
   });
 }
 
-/** Enter saves and goes to the next site's name, Shift+Enter to the one before; Escape puts back the saved one. */
+/** Enter saves and goes to the next site's name, opening its row on a phone; Shift+Enter to the one before; Escape puts back the saved one. */
 function smtpNameKey(event) {
   const input = event.currentTarget;
   if (event.isComposing) return;
@@ -177,19 +225,20 @@ function smtpNameKey(event) {
   if (event.key !== 'Enter') return;
   event.preventDefault();
   smtpSaveName(input);
-  const shown = Array.from(CLP_ROOT.querySelectorAll('.smtp-name')).filter(function (item) { return item.offsetParent; });
+  const shown = Array.from(CLP_ROOT.querySelectorAll('.smtp-name')).filter(function (item) { return !item.closest('tr').hidden; });
   const next = shown[shown.indexOf(input) + (event.shiftKey ? -1 : 1)];
-  if (next) { next.focus(); next.select(); }
+  if (!next) return;
+  if (fleetPhoneQuery().matches) smtpToggleRow(next.closest('tr'), true);
+  next.focus();
+  next.select();
 }
 
 // --- the domains a site also sends as ---------------------------------------
 
 const SMTP_HOSTNAME = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/;
-/** Of more added domains than this, the rest are behind a button. */
-const SMTP_ENTRIES = 6;
 let smtpDomains = [];
-let smtpEveryDomain = false;
-let smtpEveryLikely = false;
+/** The marked suggestion, which Enter adds. */
+let smtpActive = -1;
 
 /** Domains to suggest: DNS zones and other sites, without what another profile sends. The domains this one is under come first. */
 function smtpSuggestions(domain) {
@@ -206,67 +255,82 @@ function smtpSuggestions(domain) {
     .sort(function (a, b) { return above(a) - above(b) || (a < b ? -1 : 1); });
 }
 
-/** What is typed, once it is a whole domain, then its matches. `likely` counts those shown before More: with nothing typed, the domains this site is under and what else is under those. */
+/** With nothing typed every suggestion, the likeliest first: the domains this site is under and what else is under those. Else what is typed, once it is a whole domain, then its matches. */
 function smtpLikely(domain, typed) {
   const names = smtpSuggestions(domain);
   if (typed) {
     const found = names.filter(function (name) { return name !== typed && name.includes(typed); })
       .sort(function (a, b) { return b.startsWith(typed) - a.startsWith(typed); });
     if (SMTP_HOSTNAME.test(typed) && !smtpDomains.includes(typed)) found.unshift(typed);
-    return { names: found, likely: found.length };
+    return found;
   }
   const above = names.concat(smtpDomains).filter(function (name) { return domain.endsWith('.' + name); });
   const near = names.filter(function (name) { return above.some(function (parent) { return name === parent || name.endsWith('.' + parent); }); });
-  return { names: near.concat(names.filter(function (name) { return !near.includes(name); })), likely: near.length };
+  return near.concat(names.filter(function (name) { return !near.includes(name); }));
 }
 
-function smtpPaintLikely() {
-  const row = CLP_ROOT.getElementById('smtp-likely');
-  const typed = CLP_ROOT.getElementById('smtp-grants-domains').value.trim().toLowerCase();
+/** The list under the field. */
+function smtpPaintLikely(open) {
+  const input = CLP_ROOT.getElementById('smtp-grants-domains');
+  const list = CLP_ROOT.getElementById('smtp-likely');
+  const typed = input.value.trim().toLowerCase();
   // Several pasted at once are added as they are.
   const several = /[\s,]/.test(typed);
-  const found = several ? { names: [], likely: 0 } : smtpLikely(CLP_ROOT.getElementById('smtp-grants-form').elements.namedItem('domain').value, typed);
-  row.innerHTML = found.names.map(function (name, index) {
-    return '<button class="btn" type="button"' + (typed && !index ? ' data-enter' : '') + ' data-domain="' + escHtml(name) + '" aria-label="Add ' + escHtml(name) + '" onclick="smtpAddDomains([this.dataset.domain])">+ ' + escHtml(name) + '</button>';
-  }).join('') + (found.names.length ? '<button class="smtp-more" type="button" onclick="smtpEveryLikely = true; smtpPaintLikely(); CLP_ROOT.querySelector(\'#smtp-likely .btn\').focus()"></button>'
-    : typed && !several ? '<span class="hint">' + (smtpDomains.includes(typed) ? 'Already added' : 'Type the whole domain') + '</span>' : '');
-  if (!found.names.length) return;
-  // One line of them, with the rest behind More.
-  const buttons = Array.from(row.querySelectorAll('.btn'));
-  const more = row.lastElementChild;
-  let shown = smtpEveryLikely ? buttons.length : found.likely;
-  const paint = function () {
-    buttons.forEach(function (button, index) { button.hidden = index >= shown; });
-    more.hidden = shown === buttons.length;
-    more.textContent = shown ? '+' + (buttons.length - shown) + ' more' : 'Choose from ' + plural(buttons.length, 'domain');
-  };
-  paint();
-  while (!smtpEveryLikely && shown > 1 && (more.hidden ? buttons[shown - 1] : more).offsetTop > buttons[0].offsetTop + buttons[0].offsetHeight) { shown--; paint(); }
+  const names = several ? [] : smtpLikely(CLP_ROOT.getElementById('smtp-grants-form').elements.namedItem('domain').value, typed);
+  const none = typed && !several && !names.length ? (smtpDomains.includes(typed) ? 'Already added' : 'Type the whole domain') : '';
+  list.innerHTML = names.map(function (name, index) {
+    return '<li role="option" id="smtp-likely-' + index + '" aria-selected="false" data-domain="' + escHtml(name) + '" onclick="smtpAddDomains([this.dataset.domain])">' + escHtml(name) + '</li>';
+  }).join('') || (none ? '<li class="hint" role="option" aria-disabled="true">' + none + '</li>' : '');
+  const show = Boolean(open && list.firstChild);
+  if (list.matches(':popover-open') !== show) list.togglePopover(show);
+  input.setAttribute('aria-expanded', String(show));
+  smtpMarkLikely(show && typed && names.length ? 0 : -1);
+  smtpPlaceLikely();
+  list.scrollTop = 0;
+}
+
+/** Marks the one Enter adds. */
+function smtpMarkLikely(index) {
+  const input = CLP_ROOT.getElementById('smtp-grants-domains');
+  const options = CLP_ROOT.querySelectorAll('#smtp-likely [data-domain]');
+  smtpActive = index;
+  options.forEach(function (option, at) { option.setAttribute('aria-selected', String(at === index)); });
+  if (!options[index]) return input.removeAttribute('aria-activedescendant');
+  input.setAttribute('aria-activedescendant', options[index].id);
+  options[index].scrollIntoView({ block: 'nearest' });
+}
+
+/** Under the field, or over it where a phone's keyboard leaves more room there. */
+function smtpPlaceLikely() {
+  const list = CLP_ROOT.getElementById('smtp-likely');
+  if (!list || !list.matches(':popover-open')) return;
+  const input = CLP_ROOT.getElementById('smtp-grants-domains');
+  const field = input.getBoundingClientRect();
+  const view = window.visualViewport;
+  const start = view ? view.offsetTop : 0;
+  const under = start + (view ? view.height : window.innerHeight) - field.bottom - 12;
+  const over = field.top - start - 12;
+  const up = under < 140 && over > under;
+  list.style.left = field.left + 'px';
+  list.style.width = field.width + 'px';
+  list.style.maxHeight = Math.min(up ? over : under, 280) + 'px';
+  list.style.top = up ? 'auto' : field.bottom + 4 + 'px';
+  list.style.bottom = up ? document.documentElement.clientHeight - field.top + 4 + 'px' : 'auto';
 }
 
 function smtpPaintDomains() {
-  const shown = smtpEveryDomain || smtpDomains.length <= SMTP_ENTRIES ? smtpDomains : smtpDomains.slice(0, SMTP_ENTRIES - 1);
-  CLP_ROOT.getElementById('smtp-domains').innerHTML = shown.map(function (name) {
+  CLP_ROOT.getElementById('smtp-domains').innerHTML = smtpDomains.map(function (name) {
     return '<li><span>' + escHtml(name) + '</span><button type="button" data-domain="' + escHtml(name) + '" aria-label="Remove ' + escHtml(name) + '" onclick="smtpRemoveDomain(this.dataset.domain)">&times;</button></li>';
-  }).join('') + (shown.length < smtpDomains.length ? '<li><button class="smtp-more" type="button" onclick="smtpEveryDomain = true; smtpPaintDomains(); smtpRefocus()">+' + (smtpDomains.length - shown.length) + ' more</button></li>' : '');
-  smtpPaintLikely();
-}
-
-/** Back to typing, but on a phone that would open its keyboard, so it stays on a button there. */
-function smtpRefocus() {
-  const button = CLP_ROOT.querySelector('#smtp-domains button, #smtp-likely .btn');
-  if (button && !window.matchMedia('(hover: hover)').matches) button.focus();
-  else CLP_ROOT.getElementById('smtp-grants-domains').focus();
+  }).join('');
 }
 
 /** The newest goes first, where it is seen however many there are. */
 function smtpAddDomains(names) {
   smtpDomains = Array.from(new Set(names.concat(smtpDomains)));
   CLP_ROOT.getElementById('smtp-grants-domains').value = '';
-  smtpEveryLikely = false;
   smtpPaintDomains();
+  smtpPaintLikely(false);
   announce('Added ' + names.join(', '));
-  smtpRefocus();
 }
 
 /** Adds what is typed when all of it is whole domains. False leaves it there to finish. */
@@ -282,26 +346,48 @@ function smtpAddTyped() {
   return false;
 }
 
+/** The focus goes to the next domain's button, else to the field, but on a phone not there, as that opens its keyboard. */
 function smtpRemoveDomain(name) {
+  const at = smtpDomains.indexOf(name);
   smtpDomains = smtpDomains.filter(function (domain) { return domain !== name; });
   smtpPaintDomains();
   announce('Removed ' + name);
-  smtpRefocus();
+  const left = CLP_ROOT.querySelectorAll('#smtp-domains button');
+  if (left.length) left[Math.min(at, left.length - 1)].focus();
+  else smtpFocusWindow();
+}
+
+function smtpFocusWindow() {
+  CLP_ROOT.getElementById(window.matchMedia('(hover: hover)').matches ? 'smtp-grants-domains' : 'smtp-grants-dialog').focus();
 }
 
 function smtpDomainTyped(event) {
   event.currentTarget.setCustomValidity('');
-  smtpEveryLikely = false;
-  smtpPaintLikely();
+  smtpPaintLikely(true);
 }
 
-/** Enter adds the marked suggestion, and saves once nothing is typed. */
+/** Arrows go through the list and Enter adds the marked one, or saves once nothing is typed or marked. Escape closes the list first. */
 function smtpDomainKey(event) {
-  if (event.key !== 'Enter' || event.isComposing || !event.currentTarget.value.trim()) return;
-  event.preventDefault();
-  const first = CLP_ROOT.querySelector('#smtp-likely [data-enter]');
-  if (first) smtpAddDomains([first.dataset.domain]);
-  else smtpAddTyped();
+  if (event.isComposing) return;
+  const list = CLP_ROOT.getElementById('smtp-likely');
+  const open = list.matches(':popover-open');
+  const options = list.querySelectorAll('[data-domain]');
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    event.preventDefault();
+    if (!open) smtpPaintLikely(true);
+    const count = list.querySelectorAll('[data-domain]').length;
+    if (count) smtpMarkLikely(event.key === 'ArrowDown' ? (smtpActive + 1) % count : (smtpActive <= 0 ? count : smtpActive) - 1);
+  } else if (event.key === 'Escape' && open) {
+    event.preventDefault();
+    event.stopPropagation();
+    smtpPaintLikely(false);
+  } else if (event.key === 'Enter' && open && options[smtpActive]) {
+    event.preventDefault();
+    smtpAddDomains([options[smtpActive].dataset.domain]);
+  } else if (event.key === 'Enter' && event.currentTarget.value.trim()) {
+    event.preventDefault();
+    smtpAddTyped();
+  }
 }
 
 function smtpEditGrants(domain) {
@@ -310,11 +396,10 @@ function smtpEditGrants(domain) {
   input.value = '';
   input.setCustomValidity('');
   smtpDomains = ((smtpSite(domain) || {}).grants || []).slice();
-  smtpEveryDomain = smtpEveryLikely = false;
   CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Domains for ' + domain;
-  CLP_ROOT.getElementById('smtp-grants-dialog').showModal();
-  // Once it is open: how many suggestions fit is measured.
   smtpPaintDomains();
+  CLP_ROOT.getElementById('smtp-grants-dialog').showModal();
+  smtpFocusWindow();
 }
 
 function smtpSaveGrants(event) {
@@ -378,4 +463,8 @@ async function smtpSendTest(event) {
   }
 }
 
-paintFleetSelection();
+window.addEventListener('resize', smtpPlaceLikely);
+if (window.visualViewport) ['resize', 'scroll'].forEach(function (type) { window.visualViewport.addEventListener(type, smtpPlaceLikely); });
+fleetPhoneQuery().addEventListener('change', smtpPaintPhone);
+smtpPaintPhone();
+filterFleet();
