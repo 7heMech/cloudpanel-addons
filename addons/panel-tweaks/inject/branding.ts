@@ -42,7 +42,8 @@ export function brandingHeadSnippet(url: string, branding: Branding): string {
       const type = logos.favicon.endsWith(".svg") ? "image/svg+xml" : logos.favicon.endsWith(".ico") ? "image/x-icon" : "image/png";
       head += `<link rel="icon" type="${type}" href="${asset(logos.favicon)}" data-clp-tweaks>`;
     }
-    const touch = logos.markLight || logos.markDark;
+    // iPhones draw no SVG here; without this link they take the installable app's icon.
+    const touch = [logos.markLight, logos.markDark].find((name) => name && !name.endsWith(".svg"));
     if (touch) head += `<link rel="apple-touch-icon" href="${asset(touch)}">`;
     const json = JSON.stringify({
       header: [asset(logos.headerLight), asset(logos.headerDark)],

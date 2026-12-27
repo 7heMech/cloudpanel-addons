@@ -19,11 +19,13 @@ const PROBE = `
 import { ADDONS, ADDON_NAMES } from "./addons/catalog";
 import { layout } from "./addons/stager/app/views";
 import { ADDONS_BASE_PATH, mountPath } from "./lib/mount";
+import { refreshPanelLogos } from "./lib/panel-logos";
 import { adminHeaderTarget, headerTarget, siteLayoutTarget, twoFactorTarget } from "./lib/panel-nav";
 const templates = {};
 const add = (target, url) => { templates[target.template] = (templates[target.template] ?? "") + target.snippet(url); };
 for (const target of [headerTarget(), adminHeaderTarget(), siteLayoutTarget(), twoFactorTarget()]) add(target, ADDONS_BASE_PATH + "/");
 for (const name of ADDON_NAMES) for (const target of ADDONS[name].targets) add(target, mountPath(name));
+await refreshPanelLogos(true, async () => ({ ok: true, data: { logos: null, app: true, icons: [] } }));
 console.log(JSON.stringify({ templates, page: layout("Size", "", { admin: true }) }));`;
 
 async function measurePages(): Promise<{ texts: number; templates: Record<string, string>; page: string }> {

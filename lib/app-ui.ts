@@ -553,7 +553,7 @@ ${siteTabs(chrome.site, chrome.site.activeSlug)
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 <title>${esc(title)}</title>
-${faviconHtml(logos)}${panelAppOn() ? `${panelAppHeadHtml()}\n` : ""}<script>${THEME_INIT_JS}</script>
+${faviconHtml(logos)}<script>${THEME_INIT_JS}</script>${panelAppOn() ? `\n${panelAppHeadHtml()}` : ""}
 <style>${isAdmin ? ADMIN_LAYOUT_CSS : NON_ADMIN_LAYOUT_CSS}${chrome.css ?? ""}</style>
 </head>
 <body>

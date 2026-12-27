@@ -3,7 +3,7 @@ import type { WebVerb } from "../../../lib/gateway-protocol";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 import { forgetPanelLogos } from "../../../lib/panel-logos";
 import type {
-  MeasureJobView, MeasureStarted, PanelAppearance, PanelTweaks, PanelTweaksState, SetBrandingResult, SetTweaksResult,
+  MeasureJobView, MeasureStarted, PanelTweaks, PanelTweaksState, SetBrandingResult, SetTweaksResult,
 } from "../action";
 import type { Branding } from "../branding";
 
@@ -31,10 +31,6 @@ export const panelTweaksService = {
 
   brandingAsset(name: string): Promise<ActionResult<{ type: string; data: string }>> {
     return call("branding-asset", [`--name=${name}`]);
-  },
-
-  appearance(): Promise<ActionResult<PanelAppearance>> {
-    return call<PanelAppearance>("appearance");
   },
 
   measure(): Promise<ActionResult<MeasureStarted>> {

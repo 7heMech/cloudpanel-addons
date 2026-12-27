@@ -5,6 +5,7 @@
 
 import { callGatewayAction, type ActionResult } from "./gateway-client";
 import { mountPath } from "./mount";
+import type { PanelAppIcon } from "./panel-app";
 
 /** Image URLs, light then dark; each falls back to the other, as on CloudPanel's pages. */
 export interface PanelLogos {
@@ -15,8 +16,13 @@ export interface PanelLogos {
 
 type Slots = { headerLight: string; headerDark: string; markLight: string; markDark: string; favicon: string };
 
+/** What root answers `appearance` with. */
+export interface PanelAppearance { logos: Slots | null; app: boolean; icons: PanelAppIcon[] }
+
 const TTL_MS = 60_000;
-let cached: { at: number; logos: PanelLogos | null; app: boolean } | null = null;
+/** A failed answer is asked for again sooner, but not by every request of a page. */
+const FAILED_TTL_MS = 5_000;
+let cached: { until: number; logos: PanelLogos | null; appearance: PanelAppearance | null } | null = null;
 let refreshing: Promise<void> | null = null;
 let generation = 0;
 
@@ -26,11 +32,13 @@ export function panelLogos(): PanelLogos | null {
 
 /** Whether the panel can be installed as an app. */
 export function panelAppOn(): boolean {
-  return cached?.app ?? false;
+  return cached?.appearance?.app ?? false;
 }
 
 export function forgetPanelLogos(): void {
   cached = null;
+  // An answer asked for before the change is not waited for, nor kept.
+  refreshing = null;
   generation++;
 }
 
@@ -47,28 +55,29 @@ export function logosFromSlots(slots: Slots | null): PanelLogos | null {
   return logos.header || logos.mark || logos.favicon ? logos : null;
 }
 
-type Appearance = ActionResult<{ logos: Slots | null; app: boolean }>;
-const askRoot = (): Promise<Appearance> => callGatewayAction("panel-tweaks", "appearance", [], undefined, { timeout: 5_000 });
+const askRoot = (): Promise<ActionResult<PanelAppearance>> =>
+  callGatewayAction("panel-tweaks", "appearance", [], undefined, { timeout: 5_000 });
 
 export async function refreshPanelLogos(enabled: boolean, ask: typeof askRoot = askRoot): Promise<void> {
   if (!enabled) {
     forgetPanelLogos();
     return;
   }
-  if (cached && Date.now() - cached.at < TTL_MS) return;
+  if (cached && Date.now() < cached.until) return;
   refreshing ??= (async () => {
     const started = generation;
-    let logos: PanelLogos | null = null;
-    let app = false;
-    try {
-      const result = await ask();
-      const data = result.ok ? result.data : undefined;
-      logos = logosFromSlots(data?.logos ?? null);
-      app = data?.app === true;
-    } catch {
-      // CloudPanel's own logo until the next try.
-    }
-    if (started === generation) cached = { at: Date.now(), logos, app };
-  })().finally(() => { refreshing = null; });
+    // CloudPanel's own logo until the next try, when there is no answer.
+    const result = await ask().catch(() => null);
+    if (started !== generation) return;
+    const appearance = result?.ok ? result.data ?? null : null;
+    cached = { until: Date.now() + (appearance ? TTL_MS : FAILED_TTL_MS), logos: logosFromSlots(appearance?.logos ?? null), appearance };
+    refreshing = null;
+  })();
   await refreshing;
+}
+
+/** For the installable app's own files; null when root did not answer. */
+export async function panelAppearance(): Promise<PanelAppearance | null> {
+  await refreshPanelLogos(true);
+  return cached?.appearance ?? null;
 }

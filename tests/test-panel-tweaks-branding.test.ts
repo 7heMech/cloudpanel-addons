@@ -2,14 +2,14 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executePanelTweaksAction, type PanelAppearance, type PanelTweaksActionOptions, type SetBrandingResult, type SetTweaksResult } from "../addons/panel-tweaks/action";
+import { executePanelTweaksAction, type PanelTweaksActionOptions, type SetBrandingResult, type SetTweaksResult } from "../addons/panel-tweaks/action";
 import { DEFAULT_BRANDING, type Branding } from "../addons/panel-tweaks/branding";
 import { brandingFooterSnippet, brandingHeadSnippet } from "../addons/panel-tweaks/inject/branding";
 import { PANEL_TWEAKS_TARGETS } from "../addons/panel-tweaks/inject/targets";
 import { BRANDING_ASSET_PREFIX, handleBrandingAsset } from "../addons/panel-tweaks/app/branding-asset";
 import { panelTweaksService } from "../addons/panel-tweaks/app/service";
 import { faviconHtml, logosHtml } from "../lib/app-ui";
-import { logosFromSlots } from "../lib/panel-logos";
+import { logosFromSlots, type PanelAppearance } from "../lib/panel-logos";
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]).toString("base64");
 const SVG = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>').toString("base64");
@@ -178,9 +178,47 @@ test("the blocks go into all three layouts and the footer, none of them required
   expect(targets.every((target) => !target.required)).toBe(true);
 });
 
+/** Enough of a PNG for its size to be read. */
+function png(width: number, height: number): string {
+  const bytes = Buffer.concat([Buffer.from(PNG, "base64").subarray(0, 8), Buffer.alloc(25)]);
+  bytes.write("IHDR", 12, "latin1");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes.toString("base64");
+}
+
+test("the installed app's icon is the mark, else the favicon, with a PNG beside an SVG where there is one", async () => {
+  const icons = async () => (await act<PanelAppearance>(["appearance"])).icons;
+  const put = async (slot: keyof Branding["logos"], data: string) =>
+    (await act<SetBrandingResult>(["set-branding"], { logo: { slot, data } })).branding.logos[slot];
+  await act(["set-branding"], { customLogo: true });
+  await act(["set-tweaks"], { branding: true });
+  expect(await icons()).toEqual([]);
+  const favicon = await put("favicon", png(512, 512));
+  const wanted = { src: favicon, sizes: "512x512", type: "image/png" };
+  expect(await icons()).toEqual([wanted]);
+  for (const unfit of [png(400, 200), png(64, 64), PNG]) {
+    await put("markLight", unfit);
+    expect(await icons()).toEqual([wanted]);
+  }
+  const drawn = await put("markLight", SVG);
+  expect(await icons()).toEqual([{ src: drawn, sizes: "any", type: "image/svg+xml" }, wanted]);
+  const mark = await put("markLight", png(256, 256));
+  expect(await icons()).toEqual([{ src: mark, sizes: "256x256", type: "image/png" }]);
+  await act(["set-tweaks"], { panelApp: false });
+  expect(await icons()).toEqual([]);
+});
+
+test("an iPhone is not given an SVG for its home screen", () => {
+  const svg = `${"d".repeat(64)}.svg`, drawn = `${"e".repeat(64)}.png`;
+  const head = (markDark: string) => brandingHeadSnippet("/addons/panel-tweaks", branding({ customLogo: true, logos: { ...DEFAULT_BRANDING.logos, markLight: svg, markDark } }));
+  expect(head("")).not.toContain("apple-touch-icon");
+  expect(head(drawn)).toContain(`<link rel="apple-touch-icon" href="/addons/panel-tweaks/branding/${drawn}">`);
+});
+
 test("the addon pages get the logos only while the switch and the logo section are both on", async () => {
   await act(["set-branding"], { customLogo: true, logo: { slot: "headerLight", data: PNG } });
-  expect(await act(["appearance"])).toEqual({ logos: null, app: true });
+  expect(await act(["appearance"])).toEqual({ logos: null, app: true, icons: [] });
   await act(["set-tweaks"], { branding: true, panelApp: false });
   const { logos, app } = await act<PanelAppearance>(["appearance"]);
   expect(app).toBe(false);

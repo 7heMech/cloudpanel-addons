@@ -11,6 +11,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:f
 import { join } from "node:path";
 import { ActionFailure, failAction } from "../../lib/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
+import type { PanelAppIcon } from "../../lib/panel-app";
 import { isTrustedFile } from "../../lib/trusted-file";
 
 const BRANDING_VERSION = 1;
@@ -197,6 +198,34 @@ export function applyBranding(paths: BrandingPaths, body: Record<string, unknown
   writeBranding(paths, branding);
   pruneAssets(paths, branding);
   return branding;
+}
+
+/** Chrome offers to install an app only with an icon at least this wide. */
+const MIN_APP_ICON_PX = 192;
+
+/** The side of a square PNG, or 0. */
+function squarePngSide(bytes: Buffer): number {
+  if (bytes.length < 24 || bytes.toString("latin1", 12, 16) !== "IHDR") return 0;
+  const width = bytes.readUInt32BE(16);
+  return width === bytes.readUInt32BE(20) ? width : 0;
+}
+
+/**
+ * The operator's own icons for the installed app: the square mark, else the
+ * favicon. An SVG does for a computer but not for every phone, so the first
+ * PNG that is large enough goes with it.
+ */
+export function appIcons(paths: BrandingPaths, logos: Branding["logos"]): PanelAppIcon[] {
+  const icons: PanelAppIcon[] = [];
+  for (const name of [logos.markLight, logos.markDark, logos.favicon]) {
+    if (name.endsWith(".svg") && !icons.length) icons.push({ src: name, sizes: "any", type: CONTENT_TYPES.svg! });
+    if (!name.endsWith(".png")) continue;
+    const path = join(paths.brandingDir, name);
+    if (!existsSync(path) || !isTrustedFile(lstatSync(path), paths.rootUid)) continue;
+    const side = squarePngSide(readFileSync(path));
+    if (side >= MIN_APP_ICON_PX) return [...icons, { src: name, sizes: `${side}x${side}`, type: CONTENT_TYPES.png! }];
+  }
+  return icons;
 }
 
 export function brandingAsset(paths: BrandingPaths, name: string): { type: string; data: string } {

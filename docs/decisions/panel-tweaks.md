@@ -218,8 +218,8 @@ them, before they are painted. In the header it rewrites the data attributes
 CloudPanel's theme switch reads, so that switch keeps swapping light and dark.
 The square mark replaces the cloud on the login pages and, below 760px, the
 header logo; each pair falls back to the other, and each theme to the other.
-The favicon replaces the panel's icon link, and the light mark is the
-`apple-touch-icon`. The footer's own items replace CloudPanel's links but not
+The favicon replaces the panel's icon link, and the first mark that is not an
+SVG is the `apple-touch-icon`. The footer's own items replace CloudPanel's links but not
 its language selector, and the panel's Update available button moves into the
 last of them.
 
@@ -235,14 +235,17 @@ the footer stay on CloudPanel's pages: they are written against its markup.
 CloudPanel has no web app manifest, so the switch links one from its three
 layouts and from the addon pages, and a browser then offers to install the
 panel. The manifest covers the whole panel, starts at Sites and carries the
-panel's host in its name, which tells several servers apart. It is asked for
+panel's host in its name and in the label under its icon, which tells several
+servers apart. It is asked for
 with cookies, or basic auth and Cloudflare Access would refuse it. Browsers
 install only from HTTPS with a valid certificate, so the panel's own
 self-signed address does not qualify.
 
 The icon is Theme & Branding's square mark, else its favicon, else CloudPanel's
 cloud. A PNG counts only when square and at least 192px, the least Chrome
-installs with. Only the cloud is offered as maskable, because it is the only one
+installs with. Computers take an SVG but not every phone does, so an SVG mark is
+followed by the first PNG that counts, or by the cloud, and is never the
+`apple-touch-icon`. Only the cloud is offered as maskable, because it is the only one
 known to fit the circle Android cuts out. `theme-color` follows the panel's
 light and dark header.
 

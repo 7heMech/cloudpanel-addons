@@ -31,7 +31,8 @@ import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
 import { certificateIssuer, issuerLabel } from "../../lib/certificate-issuer";
 import { PANEL_USER_NAME_RE, panelUserSites } from "../../lib/panel-users";
-import { applyBranding, brandingAsset, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
+import type { PanelAppearance } from "../../lib/panel-logos";
+import { appIcons, applyBranding, brandingAsset, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
 
 const TWEAKS_VERSION = 1;
 const DISK_VERSION = 1;
@@ -770,16 +771,12 @@ async function setBranding(paths: PanelTweaksActionPaths, options: PanelTweaksAc
   });
 }
 
-/** What the addon pages' own head needs; public, as CloudPanel's login page shows the same. */
-export interface PanelAppearance {
-  logos: Branding["logos"] | null;
-  app: boolean;
-}
-
+/** What the addon pages' own head and the installed app need; public, as CloudPanel's login page shows the same. */
 function appearance(paths: PanelTweaksActionPaths): PanelAppearance {
   const { branding: branded, panelApp } = readTweaks(paths);
   const branding = branded ? readBranding(paths) : null;
-  return { logos: branding?.customLogo ? branding.logos : null, app: panelApp };
+  const logos = branding?.customLogo ? branding.logos : null;
+  return { logos, app: panelApp, icons: panelApp && logos ? appIcons(paths, logos) : [] };
 }
 
 /** `branding-asset --name=<sha256>.<ext>`, answered before there is a session. */
