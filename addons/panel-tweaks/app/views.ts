@@ -79,6 +79,12 @@ const COPY: TweakCopy[] = [
     description: "Highlights Dashboard or Sites in CloudPanel's header while you are on it.",
   },
   {
+    key: "panelApp",
+    category: "Panel",
+    title: "Install as an app",
+    description: "Lets a browser install CloudPanel as an app, with its own icon and window, and opens pages a little sooner. Needs a panel domain with a valid certificate.",
+  },
+  {
     key: "deviceTheme",
     category: "Panel",
     title: "Device theme on first visit",

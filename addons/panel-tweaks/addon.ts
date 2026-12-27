@@ -12,6 +12,7 @@ export const PANEL_TWEAKS_ADDON = defineAddon({
   description: "UI improvements for CloudPanel: site search, sortable columns and CSV download, mobile layouts, SSL for new sites, and your own branding.",
   enabling: ["CloudPanel's own pages change for every panel user at once: a Sites table with search and sorting, phone layouts, and a light or dark theme that follows the device. Each has its own switch."],
   changed: [
+    { in: "2.5.1", note: "CloudPanel can be installed as an app from your browser's menu, on a phone or a computer." },
     { in: "2.5.0", note: "A shorter Sites list on phones, and the header shows which page you are on." },
     { in: "2.0.0", note: "The panel's own PHP version moved to System Tweaks." },
   ],

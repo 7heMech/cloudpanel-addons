@@ -14,7 +14,7 @@ import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../action";
 import { DEFAULT_BRANDING, readBranding, twigSafe, type Branding } from "../branding";
 
 /** Every layout's own scripts follow its stylesheets, so this is after them. */
-const HEAD_ANCHOR = "{% block javascript %}";
+export const HEAD_ANCHOR = "{% block javascript %}";
 const FOOTER_ANCHOR = "    </ul>\n  </div>\n</footer>";
 
 /** CloudPanel's footer keeps its language selector; the operator's items replace its links. */
@@ -42,7 +42,8 @@ export function brandingHeadSnippet(url: string, branding: Branding): string {
       const type = logos.favicon.endsWith(".svg") ? "image/svg+xml" : logos.favicon.endsWith(".ico") ? "image/x-icon" : "image/png";
       head += `<link rel="icon" type="${type}" href="${asset(logos.favicon)}" data-clp-tweaks>`;
     }
-    const touch = logos.markLight || logos.markDark;
+    // iPhones draw no SVG here; without this link they take the installable app's icon.
+    const touch = [logos.markLight, logos.markDark].find((name) => name && !name.endsWith(".svg"));
     if (touch) head += `<link rel="apple-touch-icon" href="${asset(touch)}">`;
     const json = JSON.stringify({
       header: [asset(logos.headerLight), asset(logos.headerDark)],

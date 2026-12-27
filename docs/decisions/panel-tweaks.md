@@ -27,9 +27,9 @@ withdrawal than not having it on the box.
 
 The page uses the shared `.section-shell` to split Sites, Whole panel, and
 Theme & Branding. Sites opens first with its switches and the live preview of
-the Sites page directly under them. Whole panel holds the three switches that
-change the whole panel -- its mobile layout, the current page in the header and
-the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
+the Sites page directly under them. Whole panel holds the four switches that
+change the whole panel -- its mobile layout, the current page in the header,
+installing it as an app and the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
 editors.
 Measured sizes is nested under the Sites table enhancement
 because the size column is its only visible result. A short branch and smaller
@@ -218,18 +218,59 @@ them, before they are painted. In the header it rewrites the data attributes
 CloudPanel's theme switch reads, so that switch keeps swapping light and dark.
 The square mark replaces the cloud on the login pages and, below 760px, the
 header logo; each pair falls back to the other, and each theme to the other.
-The favicon replaces the panel's icon link, and the light mark is the
-`apple-touch-icon`. The footer's own items replace CloudPanel's links but not
+The favicon replaces the panel's icon link, and the first mark that is not an
+SVG is the `apple-touch-icon`. The footer's own items replace CloudPanel's links but not
 its language selector, and the panel's Update available button moves into the
 last of them.
 
 The addon pages draw their own header, so the manager asks root for the logo
-slots (`branding-logos`, answered only while the switch and the logo section are
-both on) and keeps the answer for a minute; saving either setting from the
+slots (`appearance`, which names them only while the switch and the logo section
+are both on) and keeps the answer for a minute; saving either setting from the
 addon's page drops it at once. The header uses the same pairs and fallbacks,
 with the mark below 760px. Their favicon is the panel's unless one is set here.
 Custom CSS and the footer stay on CloudPanel's pages: they are written against
 its markup.
+
+## Installing the panel as an app
+
+CloudPanel has no web app manifest, so the switch links one from its three
+layouts and from the addon pages, and a browser then offers to install the
+panel. The manifest covers the whole panel, starts at Sites and carries the
+panel's host in its name, which tells several servers apart on a computer; the
+label under a phone's icon is too short for it and says CloudPanel. It is asked for
+with cookies, or basic auth and Cloudflare Access would refuse it. Browsers
+install only from HTTPS with a valid certificate, so the panel's own
+self-signed address does not qualify.
+
+The icon is Theme & Branding's square mark, else its favicon, else CloudPanel's
+cloud. A PNG counts only when square and at least 192px, the least Chrome
+installs with. Computers take an SVG but not every phone does, so an SVG mark is
+followed by the first PNG that counts, or by the cloud, and is never the
+`apple-touch-icon`. Only the cloud has a maskable version, a smaller one that keeps
+room around it in the circle Android cuts out. Android draws its splash screen
+from the icon and the background colour, so with the cloud that is its blue, and
+with an operator's icon the panel's own background. `theme-color` follows the panel's
+light and dark header.
+
+The same head holds speculation rules: pressing a link to one of the panel's
+main pages asks for it at once, before the click ends. On staging that took the
+time from click to first paint from 218 to 138 ms. It is a list of pages rather
+than every link, because some of CloudPanel's plain links restart a service or
+delete something. It waits for the press rather than for the pointer to rest on
+the link, so a page is as fresh as the click. A press that opens nothing here,
+dragged away or into a new tab, would leave its copy for a later click, so the
+rules are then taken out and put back, which makes the browser drop it. CloudPanel's own scripts and
+styles are cached by the browser for 30 days, so the worker keeps no copies.
+
+A service worker shows a page of ours when the device has no connection. It
+stores nothing: panel pages are private and change constantly. While the device
+is online it leaves every request to the browser, so sign-in prompts,
+redirects and certificate warnings are the browser's own. Only the installed app
+registers it, so a browser without the app never gets it. It is served with
+`Service-Worker-Allowed: /` because it sits below the addon's path. While the
+switch is off, its URL answers a worker that removes itself. Disabling the
+whole addon leaves the worker in browsers that have it, where it still does
+nothing but the offline page.
 
 ## SSL after native site creation
 

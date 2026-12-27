@@ -14,7 +14,7 @@
 // any reply could arrive -- the login theme, the two narrow-screen layouts and
 // the row menu -- are read here instead, which is why moving one of those
 // renders the templates again. Automatic SSL (ssl.ts) and Theme & Branding
-// (branding.ts) are read here too.
+// (branding.ts) are read here too, and so is the installable app (panel-app.ts).
 
 import MENU_STYLE_SOURCE from "./menu.css" with { type: "text" };
 import SITES_SCRIPT_SOURCE from "./sites.client.js" with { type: "text" };
@@ -38,6 +38,7 @@ import {
 import type { PanelTweaks } from "../action";
 import { sslTargets } from "./ssl";
 import { brandingTargets } from "./branding";
+import { panelAppTargets } from "./panel-app";
 
 /** Marker that the one-time device default has already been applied. */
 const SEEDED_KEY = "clp_addons_device_theme";
@@ -284,4 +285,5 @@ export const PANEL_TWEAKS_TARGETS: AddonTarget[] = [
     },
   })),
   ...brandingTargets(),
+  ...panelAppTargets(() => storedTweaks().panelApp),
 ];

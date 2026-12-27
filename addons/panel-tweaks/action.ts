@@ -31,7 +31,8 @@ import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
 import { certificateIssuer, issuerLabel } from "../../lib/certificate-issuer";
 import { PANEL_USER_NAME_RE, panelUserSites } from "../../lib/panel-users";
-import { applyBranding, brandingAsset, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
+import type { PanelAppearance } from "../../lib/panel-logos";
+import { appIcons, applyBranding, brandingAsset, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
 
 const TWEAKS_VERSION = 1;
 const DISK_VERSION = 1;
@@ -69,6 +70,8 @@ export interface PanelTweaks {
   panelMobile: boolean;
   /** Mark Dashboard or Sites in CloudPanel's header while the reader is on it. */
   currentPage: boolean;
+  /** Link the manifest that lets a browser install the panel as an app. */
+  panelApp: boolean;
   /** The measured-size column, and the sweep that fills it. */
   diskUsage: boolean;
   /** Offer a Let's Encrypt certificate after creating any native site. */
@@ -84,6 +87,7 @@ export const DEFAULT_TWEAKS: PanelTweaks = {
   actionMenu: true,
   panelMobile: true,
   currentPage: true,
+  panelApp: true,
   // Off until asked for: it is the only tweak that reads the whole disk.
   diskUsage: false,
   autoSsl: false,
@@ -99,7 +103,7 @@ export const DEFAULT_TWEAKS: PanelTweaks = {
  * completion scripts are present.
  */
 const TEMPLATE_TWEAK_KEYS: (keyof PanelTweaks)[] =
-  ["deviceTheme", "sitesTable", "sitesMobile", "actionMenu", "panelMobile", "currentPage", "autoSsl", "branding"];
+  ["deviceTheme", "sitesTable", "sitesMobile", "actionMenu", "panelMobile", "currentPage", "panelApp", "autoSsl", "branding"];
 
 const TWEAK_KEYS = Object.keys(DEFAULT_TWEAKS) as (keyof PanelTweaks)[];
 
@@ -767,10 +771,12 @@ async function setBranding(paths: PanelTweaksActionPaths, options: PanelTweaksAc
   });
 }
 
-function brandingLogos(paths: PanelTweaksActionPaths): Branding["logos"] | null {
-  if (!readTweaks(paths).branding) return null;
-  const branding = readBranding(paths);
-  return branding.customLogo ? branding.logos : null;
+/** What the addon pages' own head and the installed app need; public, as CloudPanel's login page shows the same. */
+function appearance(paths: PanelTweaksActionPaths): PanelAppearance {
+  const { branding: branded, panelApp } = readTweaks(paths);
+  const branding = branded ? readBranding(paths) : null;
+  const logos = branding?.customLogo ? branding.logos : null;
+  return { logos, app: panelApp, icons: panelApp && logos ? appIcons(paths, logos) : [] };
 }
 
 /** `branding-asset --name=<sha256>.<ext>`, answered before there is a session. */
@@ -876,9 +882,9 @@ export async function executePanelTweaksAction(
     return { job, log: readJobLog(jobDir(paths.jobsDir, id)) };
   }
   if (argv[0] === "branding-asset") return brandingAsset(paths, brandingAssetArgument(argv.slice(1)));
-  if (argv[0] === "branding-logos") {
-    if (argv.length !== 1) failAction("branding-logos takes no options");
-    return brandingLogos(paths);
+  if (argv[0] === "appearance") {
+    if (argv.length !== 1) failAction("appearance takes no options");
+    return appearance(paths);
   }
   const { verb, asUser } = parseAction(argv);
 

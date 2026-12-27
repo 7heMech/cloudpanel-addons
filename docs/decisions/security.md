@@ -486,7 +486,9 @@ must be a content hash, and root answers only a file a branding slot currently
 names; anything else falls through to the gate. The reply carries
 `nosniff`, a `sandbox` policy with `default-src 'none'`, so an SVG opened on its
 own runs and loads nothing, and an SVG carrying scripts, event handlers or
-embedded documents is refused at upload as well. See [Panel Tweaks](panel-tweaks.md).
+embedded documents is refused at upload as well. The same prefix answers the
+installable app's manifest, icon and service worker, which say nothing but the
+host the request named and which of those images is the icon. See [Panel Tweaks](panel-tweaks.md).
 
 What a stranger gets back is the redirect Symfony sends for any path CloudPanel
 will not serve them, reproduced byte for byte: same status, same headers, same

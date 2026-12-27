@@ -124,9 +124,9 @@ manager:step-up-verify             own-account
 manager:update                     admin
 manager:usage-sharing              admin
 manager:watch-job                  admin stream
+panel-tweaks:appearance            pre-gate
 panel-tweaks:branding              admin
 panel-tweaks:branding-asset        pre-gate
-panel-tweaks:branding-logos        pre-gate
 panel-tweaks:job                   admin
 panel-tweaks:measure               admin
 panel-tweaks:set-branding          admin
