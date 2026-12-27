@@ -47,6 +47,7 @@ import {
   addonLocked, isLockable, lockDirection, lockRefusal, namedAddons, stepUpWording, switchesOnOnly, verbLocked, weakens,
 } from "../lib/root-locks";
 import { rootCommandFor, sessionSignedIn, stepUpRefusalAsync, type StepUpPaths, type StepUpRefusal } from "../manager/step-up";
+import { carriesServerMail, type ServerSenderOptions } from "../addons/smtp/action";
 import { countAction } from "../lib/usage-share";
 import { stdio } from "../lib/stdio";
 
@@ -86,6 +87,8 @@ interface AuthActionOptions {
   access?: { file: string; rootUid: number };
   /** Test-only; production keeps step-up state under STATE_DIR, owned by root. */
   stepUpPaths?: StepUpPaths;
+  /** Test-only; production reads SMTP Relay's own policy. */
+  smtp?: ServerSenderOptions;
 }
 
 const SOL_SOCKET = 1;
@@ -652,7 +655,9 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
         // minutes, on every path the web has. A lock is asked first and wins.
         // Null when it refused; otherwise what the worker is told.
         const stepUpGate = async (addon: string, verb: string, args: string[], input: string | undefined, sessionId: string | undefined): Promise<Record<string, string> | null> => {
-          const weak = weakens(addon, verb, args, input);
+          // Without SMTP Relay, account emails would leave another way than the one that was tested.
+          const weak = addon === "manager" && verb === "disable" && namedAddons(args).includes("smtp") && carriesServerMail(options.smtp)
+            ? "yes" : weakens(addon, verb, args, input);
           if (weak === "no") return {};
           // Disabling a locked addon is the lock's to refuse, before any prompt.
           const locked = addon === "manager" && verb === "disable"

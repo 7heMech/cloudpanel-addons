@@ -2,7 +2,7 @@ import { createAddonAction } from "../../../lib/gateway-client";
 import { TWEAKS } from "../registry";
 import type { BackupCompressionSettings } from "../backup-compression";
 import {
-  BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS, INSTALL_GATEWAY_TIMEOUT_MS, LOCK_SETTINGS_GATEWAY_TIMEOUT_MS,
+  ACCOUNT_MAIL_GATEWAY_TIMEOUT_MS, BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS, INSTALL_GATEWAY_TIMEOUT_MS, LOCK_SETTINGS_GATEWAY_TIMEOUT_MS,
   LOGIN_JAILS_GATEWAY_TIMEOUT_MS, PANEL_PHP_GATEWAY_TIMEOUT_MS,
 } from "../limits";
 import type { SystemTweaksVerbResults } from "../verbs";
@@ -27,6 +27,8 @@ const run = createAddonAction<"system-tweaks", SystemTweaksVerbResults>("system-
     "install-updates": INSTALL_GATEWAY_TIMEOUT_MS,
     "set-panel-php": PANEL_PHP_GATEWAY_TIMEOUT_MS,
     "set-login-jails": LOGIN_JAILS_GATEWAY_TIMEOUT_MS,
+    "set-account-mail": ACCOUNT_MAIL_GATEWAY_TIMEOUT_MS,
+    "set-account-mail-sender": ACCOUNT_MAIL_GATEWAY_TIMEOUT_MS,
     "lock-settings": LOCK_SETTINGS_GATEWAY_TIMEOUT_MS,
     "install-fail2ban": INSTALL_GATEWAY_TIMEOUT_MS,
     "set-backup-compression": BACKUP_COMPRESSION_GATEWAY_TIMEOUT_MS,
@@ -60,6 +62,15 @@ export const systemTweaksService = {
 
   setLoginJails(wanted: { panel?: boolean; ssh?: boolean }) {
     return run("set-login-jails", [], JSON.stringify(wanted));
+  },
+
+  setAccountMail(wanted: Record<string, boolean>) {
+    return run("set-account-mail", [], JSON.stringify(wanted));
+  },
+
+  /** `user` is who asks, and gets the test. */
+  setAccountMailSender(sender: { from: string; profileId: string | null; user: string }) {
+    return run("set-account-mail-sender", [], JSON.stringify(sender));
   },
 
   /** Every lockable switch on, then root's lock; the page comes from its reply. */

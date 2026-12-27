@@ -32,3 +32,11 @@ export const TELEMETRY_GATEWAY_TIMEOUT_MS = 4 * COMMAND_MS + 30_000;
 export const LOCK_SETTINGS_GATEWAY_TIMEOUT_MS = COMMAND_MS + 3 * REAL_IP_GATEWAY_TIMEOUT_MS + PANEL_CERT_GATEWAY_TIMEOUT_MS
   + 2 * POOL_GUARD_GATEWAY_TIMEOUT_MS + PHP_POOLS_GATEWAY_TIMEOUT_MS + CLPCTL_GUARD_GATEWAY_TIMEOUT_MS
   + TELEMETRY_GATEWAY_TIMEOUT_MS + LOGIN_JAILS_GATEWAY_TIMEOUT_MS + DATABASE_GATEWAY_TIMEOUT_MS;
+/** How long a test from a new sender may take to be accepted by another server. */
+export const ACCOUNT_MAIL_TEST_MS = 20_000;
+/** How long the notice of a new sender may take to leave through the old one. */
+export const ACCOUNT_MAIL_ANNOUNCE_MS = 8_000;
+/** How long handing the last emails to Postfix may take before a change, all of them together. */
+export const ACCOUNT_MAIL_HANDOVER_MS = 20_000;
+/** All of those, the command each may overrun by, SMTP Relay's change to Postfix and its undoing, lock waiting and the reply. */
+export const ACCOUNT_MAIL_GATEWAY_TIMEOUT_MS = ACCOUNT_MAIL_TEST_MS + ACCOUNT_MAIL_ANNOUNCE_MS + ACCOUNT_MAIL_HANDOVER_MS + 7 * COMMAND_MS;

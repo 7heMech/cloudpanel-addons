@@ -1,3 +1,4 @@
+import { NO_ACCOUNT_MAIL } from "./fixtures/account-mail";
 import { afterEach, expect, test } from "bun:test";
 import {
   chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
@@ -706,7 +707,7 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
     updates: updatesStatus({ run: () => ({ ok: false, stdout: "", stderr: "" }), paths: { aptConfDir: "/nonexistent", aptConf: "/nonexistent" } }),
     settings: { enabled: false, schedule: "hourly" as const, nginx: true, database: false, panel: false, reboot: false, rebootTime: "now" },
     uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" },
-    phpMyAdmin: { enabled: true, active: true, problem: "" },
+    accountMail: NO_ACCOUNT_MAIL, phpMyAdmin: { enabled: true, active: true, problem: "" },
     vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools: { enabled: true, active: true, problem: "" },
     fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true },
     backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database,

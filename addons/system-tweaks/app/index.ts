@@ -5,6 +5,7 @@ import { REBOOT_TIME_ERROR, SCHEDULE_ERROR, validRebootTime, validUpdateSchedule
 import type { SystemTweaksState } from "../registry";
 import { BACKUP_COMPRESSION_ERROR, validBackupCompression } from "../backup-compression";
 import { LOGIN_JAILS } from "../login-jails";
+import { ACCOUNT_MAIL_SWITCHES } from "../account-changes";
 import { lockState } from "../../../lib/root-locks";
 import { SWITCH_VERBS, systemTweaksService } from "./service";
 import { dashboardView, layout } from "./views";
@@ -92,6 +93,28 @@ export const handle = createAddonApp({
         }
         if (!Object.keys(wanted).length) return jsonResponse({ ok: false, error: "no jail was named" }, 400);
         return repaint(await systemTweaksService.setLoginJails(wanted));
+      },
+    },
+    "/api/account-mail": {
+      maxBodyBytes: MAX_TWEAKS_BODY,
+      handle: async (_ctx, body) => {
+        const wanted: Record<string, boolean> = {};
+        for (const key of ACCOUNT_MAIL_SWITCHES) {
+          if (body[key] === undefined) continue;
+          if (typeof body[key] !== "boolean") return jsonResponse({ ok: false, error: `${key} must be true or false` }, 400);
+          wanted[key] = body[key];
+        }
+        if (!Object.keys(wanted).length) return jsonResponse({ ok: false, error: "no account email was named" }, 400);
+        return repaint(await systemTweaksService.setAccountMail(wanted));
+      },
+    },
+    "/api/account-mail-sender": {
+      maxBodyBytes: MAX_TWEAKS_BODY,
+      handle: async (ctx, body) => {
+        if (typeof body.from !== "string" || !(body.profileId === null || typeof body.profileId === "string")) {
+          return jsonResponse({ ok: false, error: "a From address and what to send through are required" }, 400);
+        }
+        return repaint(await systemTweaksService.setAccountMailSender({ from: body.from, profileId: body.profileId, user: ctx.auth?.user ?? "" }));
       },
     },
     "/api/unban": {

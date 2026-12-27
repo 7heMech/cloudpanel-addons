@@ -122,30 +122,38 @@ export function passkeyPin(id: string, publicKey: unknown): string {
 }
 
 /**
- * The keys registered to this account now, read without Security Keys' lock:
- * the store is replaced in one rename. A store that is missing, not root's
+ * The keys registered to this account now. A store that is missing, not root's
  * alone or unreadable lists none.
  */
 export function accountPasskeys(stateDir: string, user: string, userId: number, stateUid = 0): Passkey[] {
+  return passkeyStore(stateDir, stateUid)?.(user, userId) ?? [];
+}
+
+/** Every account's keys at one moment, or null without a store to trust. Needs no lock: the store is replaced in one rename. */
+export function passkeyStore(stateDir: string, stateUid = 0): ((user: string, userId: number) => Passkey[]) | null {
   let fd: number;
   try {
     fd = openSync(join(stateDir, "credentials.json"), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch {
-    return [];
+    return null;
   }
   try {
     const info = fstatSync(fd);
-    if (!isTrustedFile(info, stateUid, OWNER_ONLY)) return [];
+    if (!isTrustedFile(info, stateUid, OWNER_ONLY)) return null;
     const stored = JSON.parse(readFileSync(fd, "utf8")) as { users?: Record<string, { userId?: unknown; keys?: unknown }> };
-    const entry = stored?.users?.[user];
-    if (!entry || entry.userId !== userId || !Array.isArray(entry.keys)) return [];
-    return entry.keys.flatMap((key: { id?: unknown; name?: unknown; publicKey?: unknown; createdAt?: unknown }) => {
-      if (typeof key?.id !== "string" || typeof key.name !== "string" || !key.publicKey || typeof key.publicKey !== "object") return [];
-      const created = typeof key.createdAt === "string" ? Date.parse(key.createdAt) : NaN;
-      return [{ id: key.id, name: key.name, pin: passkeyPin(key.id, key.publicKey), createdAt: Number.isFinite(created) ? created : null }];
-    });
+    const users = stored?.users;
+    if (!users || typeof users !== "object") return null;
+    return (user, userId) => {
+      const entry = users[user];
+      if (!entry || entry.userId !== userId || !Array.isArray(entry.keys)) return [];
+      return entry.keys.flatMap((key: { id?: unknown; name?: unknown; publicKey?: unknown; createdAt?: unknown }) => {
+        if (typeof key?.id !== "string" || typeof key.name !== "string" || !key.publicKey || typeof key.publicKey !== "object") return [];
+        const created = typeof key.createdAt === "string" ? Date.parse(key.createdAt) : NaN;
+        return [{ id: key.id, name: key.name, pin: passkeyPin(key.id, key.publicKey), createdAt: Number.isFinite(created) ? created : null }];
+      });
+    };
   } catch {
-    return [];
+    return null;
   } finally {
     closeSync(fd);
   }

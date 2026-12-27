@@ -62,3 +62,7 @@
   .st-fold .st-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .st-fold .st-kv dt:not(:first-child) { margin-top: 8px; }
 }
+.st-lead { margin: 0 0 20px; }
+.st-sender { margin: 0; }
+.card > .st-status + .st-sender { margin-top: 18px; }
+.st-title-state { color: var(--muted); font-size: 14px; font-weight: 400; }

@@ -11,7 +11,7 @@
  * `sendmail_path` in each PHP version's conf.d, which only rewrites the From
  * header. Postfix cannot fix a From on another domain without a milter.
  */
-import { addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { addonConfigFile, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
 import { compareAscii } from "../../lib/compare";
 import { SMTP_VERBS, type SmtpVerbResults } from "./verbs";
 import {
@@ -28,6 +28,8 @@ import { withPanelDb, withoutStandIns } from "../../lib/panel-db";
 import { log } from "../../lib/log";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { MAIL_HOLDS_FILE, MAIL_LOCK_FILE, readCopyHolds, writeCopyHolds, type CopyHold, type MailHoldStore } from "../../lib/mail-hold";
+import { awaitMailVerdict, type MailVerdict } from "../../lib/mail-log";
+import { stepUpHeld } from "../../lib/root-locks";
 import { isTrustedFile } from "../../lib/trusted-file";
 import { readUnixAccounts, siteAccountProblem, splitSharedUids, TRUSTED_LOGINS } from "../../lib/site-accounts";
 import {
@@ -79,7 +81,12 @@ interface SmtpPolicy {
   /** Extra domains an administrator let a site send as. */
   grants: Record<string, string[]>;
   knownSiteIds: number[];
+  /** The address root's own mail is sent as: System Tweaks' account emails. */
+  server?: ServerSender;
 }
+
+/** Its profile, or null for straight from this server, which no site's route may change. */
+export interface ServerSender { address: string; profileId: string | null }
 
 export interface SmtpProfileView {
   id: string;
@@ -108,11 +115,6 @@ export interface SmtpState {
   sites: SmtpSiteView[];
   skipped: { domain: string; reason: string }[];
 }
-interface SmtpDelivery {
-  /** What Postfix's first attempt did, or `queued` when it had not tried within the wait. */
-  state: "sent" | "deferred" | "bounced" | "queued";
-  detail: string;
-}
 export interface SmtpTestResult {
   queued: true;
   discarded: boolean;
@@ -121,7 +123,7 @@ export interface SmtpTestResult {
   replyTo: string | null;
   recipient: string;
   /** Null for a discarded test, which is never delivered. */
-  delivery: SmtpDelivery | null;
+  delivery: MailVerdict | null;
 }
 
 export interface SmtpPaths {
@@ -229,6 +231,7 @@ function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
     grants: Object.fromEntries(Object.entries(policy.grants)
       .filter(([, domains]) => domains.length > 0).sort(([a], [b]) => compareAscii(a, b))),
     knownSiteIds: [...new Set(policy.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
+    ...(policy.server && (policy.server.profileId === null || ids.has(policy.server.profileId)) ? { server: policy.server } : {}),
   };
 }
 
@@ -259,6 +262,7 @@ function readPolicy(paths: SmtpPaths): SmtpPolicy {
       assignments: Object.fromEntries(Object.entries(source.assignments).map(([domain, id]) => [smtpDomain(domain), parseProfileId(id)])),
       grants: Object.fromEntries(Object.entries(source.grants).map(([domain, list]) => [smtpDomain(domain), parseGrants(list)])),
       knownSiteIds: source.knownSiteIds,
+      ...(source.server ? { server: { address: smtpAddress(source.server.address), profileId: source.server.profileId === null ? null : parseProfileId(source.server.profileId) } } : {}),
     });
   } catch (error) {
     if (error instanceof ActionFailure) throw error;
@@ -425,12 +429,12 @@ interface Route {
   /** Envelope senders this site's login may use, as `@domain` or an exact address. */
   envelopes: string[];
   /** Why the site's login may send only as its bare name: it could send as `as`, which `owner` sends through `profile`. */
-  blocked: { as: string; owner: string; profile: string } | null;
+  blocked: { as: string; owner: string; profile: string | null } | null;
 }
 
 const domainOf = (pattern: string): string => pattern.slice(pattern.lastIndexOf("@") + 1);
 const blockReason = ({ site, blocked }: Route): string =>
-  `${site.domain} can send as ${blocked!.as}, which ${blocked!.owner} sends through the ${blocked!.profile} profile`;
+  `${site.domain} can send as ${blocked!.as}, which ${blocked!.owner} sends ${blocked!.profile === null ? "straight from this server" : `through the ${blocked!.profile} profile`}`;
 
 /**
  * Each site's rule and envelope senders. A site that could send through
@@ -454,12 +458,18 @@ function routesFor(policy: SmtpPolicy, sites: SmtpSiteRow[]): Route[] {
   const claims = new Map<string, [string, Route][]>();
   // Sites sharing a fixed From all claim the same address; the first one stands for them.
   const claimed = new Set<string>();
+  // The server's own address first, so no site can send as it through another account.
+  const { server } = policy;
+  if (server) {
+    const profile = server.profileId === null ? null : serverProfile(policy)?.profile;
+    if (profile !== undefined) claims.set(domainOf(server.address), [[server.address, { site: { domain: "System Tweaks" }, profile } as Route]]);
+  }
   for (const route of [...routes.filter((route) => route.profile), ...routes.filter((route) => !route.profile)]) {
     for (const pattern of route.envelopes) {
-      const clash = (claims.get(domainOf(pattern)) ?? []).find(([claimed, owner]) => owner.profile!.id !== route.profile?.id &&
+      const clash = (claims.get(domainOf(pattern)) ?? []).find(([claimed, owner]) => owner.profile?.id !== route.profile?.id &&
         (claimed === pattern || claimed.startsWith("@") || pattern.startsWith("@")));
       if (!clash) continue;
-      route.blocked = { as: pattern.replace(/^@/, ""), owner: clash[1].site.domain, profile: clash[1].profile!.name };
+      route.blocked = { as: pattern.replace(/^@/, ""), owner: clash[1].site.domain, profile: clash[1].profile?.name ?? null };
       route.profile = null;
       route.envelopes = [];
       break;
@@ -474,6 +484,11 @@ function routesFor(policy: SmtpPolicy, sites: SmtpSiteRow[]): Route[] {
     }
   }
   return routes;
+}
+
+function serverProfile({ server, profiles }: SmtpPolicy): { address: string; profile: SmtpProfile } | null {
+  const profile = profiles.find((candidate) => candidate.id === server?.profileId);
+  return profile?.relay ? { address: server!.address, profile } : null;
 }
 
 /** The first site `next` blocks that `before` did not, keyed with its profile so a blocked site moved elsewhere counts. */
@@ -510,8 +525,9 @@ const SMTP_SENDER_REFUSAL = "REJECT this server sends for that address only from
 type ManagedMap = keyof ReturnType<typeof managedFiles>;
 const HASH_MAPS: ManagedMap[] = ["canonical", "senders", "smtpLogins"];
 
-function postfixMaps(routes: Route[], origin: string): Record<ManagedMap, string> {
+function postfixMaps(routes: Route[], origin: string, own: ReturnType<typeof serverProfile>): Record<ManagedMap, string> {
   const claimed = new Map<string, SmtpProfile>();
+  if (own) claimed.set(own.address, own.profile);
   for (const route of routes) {
     if (route.profile) for (const pattern of route.envelopes) claimed.set(pattern, route.profile);
   }
@@ -608,7 +624,7 @@ function restoreFiles(snapshot: FileSnapshot[]): void {
 }
 
 /** Returns how many maps and settings it changed. */
-function applyPostfix(paths: SmtpPaths, routes: Route[], run: Run): number {
+function applyPostfix(paths: SmtpPaths, routes: Route[], run: Run, own: ReturnType<typeof serverProfile>): number {
   const explicit = runChecked(run, "postconf", ["-n"]);
   if (explicitPostfixValue(explicit, "transport_maps")) {
     failAction("Postfix transport_maps can route mail around the SMTP relay; remove it before routing sites");
@@ -621,7 +637,7 @@ function applyPostfix(paths: SmtpPaths, routes: Route[], run: Run): number {
       !/^local_login_sender_maps\s*=/.test(runChecked(run, "postconf", ["-d", "local_login_sender_maps"]))) {
     failAction("Postfix 3.6 or newer is required for local sender restrictions");
   }
-  const maps = postfixMaps(routes, mailOrigin(run));
+  const maps = postfixMaps(routes, mailOrigin(run), own);
   const tracked = [...Object.values(files), ...HASH_MAPS.map((name) => `${files[name]}.db`)];
   const snapshot = snapshotFiles(paths, tracked);
   const before = new Map(snapshot.map((item) => [item.path, item]));
@@ -798,11 +814,12 @@ function withdrawAll(paths: SmtpPaths, run: Run): void {
 /** Converges the box on a policy; returns how many of its mail settings it had to put back. */
 function applyConfiguration(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], run: Run): number {
   const routes = routesFor(policy, sites);
-  if (!routes.some((route) => route.profile)) {
+  const own = serverProfile(policy);
+  if (!own && !routes.some((route) => route.profile)) {
     withdrawAll(paths, run);
     return 0;
   }
-  return applyPostfix(paths, routes, run) + syncRuleFiles(paths, routes) + syncPhpIni(paths, true, run) + syncSendmailLink(paths, true);
+  return applyPostfix(paths, routes, run, own) + syncRuleFiles(paths, routes) + syncPhpIni(paths, true, run) + syncSendmailLink(paths, true);
 }
 
 /** Saves a policy only once the box runs it, and puts the `saved` one back if it could not. */
@@ -934,7 +951,7 @@ function stateOf(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteS
         domain: site.domain, user: site.user, type: site.type, phpVersion: site.phpVersion,
         profileId: profiles.get(policy.assignments[site.domain] ?? "")?.id ?? null,
         sender: route.profile ? route.profile.sender.replaceAll("{site}", route.rule.site) : null,
-        blocked: route.blocked && `${route.blocked.owner} sends as ${route.blocked.as} through ${route.blocked.profile}`,
+        blocked: route.blocked && `${route.blocked.owner} sends as ${route.blocked.as} ${route.blocked.profile === null ? "straight from this server" : `through ${route.blocked.profile}`}`,
         bypass: route.profile !== null && poolSetsSendmail(paths, site) !== null,
         grants: policy.grants[site.domain] ?? [],
       };
@@ -1006,28 +1023,6 @@ function assignRequest(body: Record<string, unknown>): { domains: string[]; prof
   };
 }
 
-/**
- * Postfix's verdict on one message, found by its Message-ID in the mail log:
- * the first delivery attempt's status, or `queued` if none came within `waitMs`.
- */
-function awaitDelivery(run: Run, messageId: string, since: number, waitMs: number): SmtpDelivery {
-  const deadline = Date.now() + waitMs;
-  const tagged = new RegExp(`: ([0-9A-Za-z]+): message-id=<${messageId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}>`);
-  let queueId: string | null = null;
-  for (;;) {
-    const log = run("journalctl", ["--since", `@${Math.floor(since / 1000) - 1}`, "--no-pager", "-q", "-o", "short", "SYSLOG_FACILITY=2"]);
-    const lines = log.ok ? log.stdout.split("\n") : [];
-    queueId ??= lines.map((line) => line.match(tagged)?.[1]).find(Boolean) ?? null;
-    if (queueId) {
-      const status = new RegExp(`: ${queueId}: to=<[^>]*>.*, status=(sent|deferred|bounced|expired) \\((.*)\\)\\s*$`);
-      const found = lines.map((line) => line.match(status)).filter(Boolean).at(0);
-      if (found) return { state: found[1] === "expired" ? "bounced" : found[1] as SmtpDelivery["state"], detail: found[2]! };
-    }
-    if (Date.now() >= deadline) return { state: "queued", detail: "" };
-    Bun.sleepSync(500);
-  }
-}
-
 function sendTest(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], body: Record<string, unknown>, run: Run,
   waitMs: number): SmtpTestResult {
   const site = requireSite(sites, smtpDomain(body.domain));
@@ -1070,7 +1065,7 @@ function sendTest(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], bo
   const discarded = route.profile.relay === null;
   return {
     queued: true, discarded, requested, sender, replyTo, recipient,
-    delivery: discarded ? null : awaitDelivery(run, messageId, since, waitMs),
+    delivery: discarded ? null : awaitMailVerdict(run, messageId, since, waitMs),
   };
 }
 
@@ -1151,10 +1146,17 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
       return reply.result(verb, result);
     }
     let next = structuredClone(policy);
-    if (profile) next = saveProfile(policy, profile);
+    if (profile) {
+      next = saveProfile(policy, profile);
+      // Another account could swallow the emails that tell of a takeover.
+      const relayOf = ({ profiles }: SmtpPolicy) => JSON.stringify(profiles.find((candidate) => candidate.id === policy.server?.profileId)?.relay ?? null);
+      const refusal = relayOf(next) === relayOf(policy) ? null : stepUpHeld();
+      if (refusal) throw refusal;
+    }
     if (verb === "delete-profile") {
       findProfile(next, target!);
       if (target === DONT_SEND.id) failAction("Don't send is built in and cannot be deleted");
+      if (target === next.server?.profileId) failAction("System Tweaks sends its account emails through this profile; choose another one there first");
       next.profiles = next.profiles.filter((candidate) => candidate.id !== target);
       for (const [domain, id] of Object.entries(next.assignments)) if (id === target) delete next.assignments[domain];
       if (next.defaultProfileId === target) next.defaultProfileId = null;
@@ -1183,6 +1185,49 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
     takeOverCopies(paths, copies, sites, run, policy, assignment?.domains);
     return reply.result(verb, stateOf(paths, stablePolicy(next), siteSet));
   });
+}
+
+export type ServerSenderOptions = Pick<SmtpActionOptions, "paths" | "run" | "sites"> & {
+  /** Whether SMTP Relay is on; off, the choice is only kept. */
+  enabled?: boolean;
+};
+
+const smtpEnabled = (options: ServerSenderOptions) => options.enabled ?? existsSync(addonConfigFile("smtp"));
+
+/** The profiles the server's own mail can go through, none while SMTP Relay is off, and the one it has. */
+export function serverSenderState(options: ServerSenderOptions = {}): { enabled: boolean; profiles: { id: string; name: string }[]; server: ServerSender | null } {
+  const policy = readPolicy({ ...DEFAULT_SMTP_PATHS, ...options.paths });
+  const enabled = smtpEnabled(options);
+  return {
+    enabled, server: policy.server ?? null,
+    profiles: enabled ? policy.profiles.filter((profile) => profile.relay).map(({ id, name }) => ({ id, name })) : [],
+  };
+}
+
+/** Makes `server` the address root's own mail is sent as, or with null forgets it. */
+export async function setServerSender(server: ServerSender | null, options: ServerSenderOptions = {}): Promise<void> {
+  const paths = { ...DEFAULT_SMTP_PATHS, ...options.paths };
+  const run = options.run ?? runCommand;
+  await withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
+    const saved = readPolicy(paths);
+    if (JSON.stringify(saved.server ?? null) === JSON.stringify(server)) return;
+    if (server && server.profileId !== null && !findProfile(saved, server.profileId).relay) failAction("choose a profile that sends mail");
+    const change = ({ server: _, ...policy }: SmtpPolicy): SmtpPolicy => server ? { ...policy, server } : policy;
+    if (!smtpEnabled(options)) return writePolicy(paths, change(saved));
+    const { sites } = panelSites(paths, options.sites);
+    const copies = readCopyHolds(holdStore(paths, run));
+    const policy = withRefusedCopies(saved, copies, sites);
+    const blocked = server?.profileId === null ? newBlock(policy, change(policy), sites) : null;
+    if (blocked) failAction(`${blocked}: choose the profile that site uses, or another From address`);
+    commit(paths, policy, change(policy), sites, run, saved);
+    takeOverCopies(paths, copies, sites, run, policy);
+  });
+}
+
+/** Whether switching SMTP Relay off would move account emails to another way out; a policy it cannot read counts as yes. */
+export function carriesServerMail(options: ServerSenderOptions = {}): boolean {
+  if (!smtpEnabled(options)) return false;
+  try { return (serverSenderState(options).server?.profileId ?? null) !== null; } catch { return true; }
 }
 
 export async function runSmtpAction(argv: string[], options: SmtpActionOptions = {}): Promise<number> {

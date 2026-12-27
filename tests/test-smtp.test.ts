@@ -2,7 +2,8 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closedRelay, executeSmtpAction, unassignedSites, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
+import { carriesServerMail, closedRelay, executeSmtpAction, serverSenderState, setServerSender, unassignedSites, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
+import { STEP_UP_ENV } from "../lib/gateway-protocol";
 import { envelopeGrants, siteName, submissionRule, type SmtpRewriteRule } from "../addons/smtp/config";
 import { deliverAsSite, MAX_MESSAGE_BYTES, prepareSubmission, readBoundedSubmission, runSmtpSubmit } from "../addons/smtp/submit";
 import { CLIENT as SMTP_CLIENT, dashboardContent } from "../addons/smtp/app/views";
@@ -755,4 +756,74 @@ test("the test dialog leads with what the SMTP server did, then its reason", () 
   expect(client.smtpTestOutcome({ ...base, sender: "noreply@example.com", replyTo: "wordpress@example.com", delivery: { state: "sent", detail: "250 OK" } }))
     .toMatchObject({ verdict: "Delivered", from: "The app asked for wordpress@example.com and it was sent as noreply@example.com, with Reply-To wordpress@example.com." });
   expect(client.smtpTestOutcome({ ...base, delivery: { state: "queued", detail: "" } }).verdict).toBe("Still queued");
+});
+
+test("the server's own address goes through its profile alone, and no site can send as it through another", async () => {
+  const b = box(SITES);
+  const own = { ...b.options, enabled: true };
+  await act(b, "save-profile", POSTMARK);
+  await setServerSender({ address: "security@agency.example", profileId: "postmark" }, own);
+  // Routed with no site in any profile, and withdrawn whole when it stops.
+  expect(file(b, "transports")).toBe("/^security@agency\\.example$/ smtp:[smtp.postmarkapp.com]:587\n");
+  expect(file(b, "smtp-senders")).toContain("/^security@agency\\.example$/ REJECT");
+  expect(serverSenderState(own)).toEqual({ enabled: true, profiles: [{ id: "postmark", name: "Postmark" }], server: { address: "security@agency.example", profileId: "postmark" } });
+  expect(serverSenderState({ ...own, enabled: false }).profiles).toEqual([]);
+  await expect(act(b, "delete-profile", { id: "postmark" })).rejects.toThrow("System Tweaks sends its account emails through this profile");
+  await expect(act(b, "save-grants", { domain: "shop.test", domains: ["agency.example"] })).rejects.toThrow("which System Tweaks sends through the Postmark profile");
+  await expect(setServerSender({ address: "security@shop.test", profileId: "postmark" }, own)).rejects.toThrow("shop.test can send as shop.test");
+  await expect(setServerSender({ address: "a@agency.example", profileId: "dont-send" }, own)).rejects.toThrow("choose a profile that sends mail");
+  expect(serverSenderState(own).server!.address).toBe("security@agency.example");
+  await setServerSender(null, own);
+  expect(existsSync(join(b.postfixDir, "clp-addons-transports"))).toBe(false);
+  // While SMTP Relay is off the choice is kept without touching Postfix.
+  b.commands.length = 0;
+  await setServerSender({ address: "security@agency.example", profileId: "postmark" }, { ...own, enabled: false });
+  expect(b.commands).toEqual([]);
+  expect(serverSenderState(own).server).not.toBeNull();
+});
+
+test("the server's own address, sent straight, takes no site's route", async () => {
+  const b = box(SITES);
+  const own = { ...b.options, enabled: true };
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
+  await expect(setServerSender({ address: "security@shop.test", profileId: null }, own))
+    .rejects.toThrow("shop.test can send as shop.test, which System Tweaks sends straight from this server: choose the profile that site uses, or another From address");
+  await setServerSender({ address: "security@app.test", profileId: null }, own);
+  expect(serverSenderState(own).server).toEqual({ address: "security@app.test", profileId: null });
+  // Nor later, in a profile or in Don't send, which would swallow it.
+  for (const profileId of ["postmark", "dont-send"]) {
+    await expect(act(b, "assign", { domains: ["app.test"], profileId })).rejects.toThrow("app.test can send as app.test, which System Tweaks sends straight from this server");
+  }
+  expect(file(b, "transports")).not.toContain("app\\.test");
+});
+
+test("only a profile account emails go through makes switching SMTP Relay off matter to them", async () => {
+  const b = box(SITES);
+  const own = { ...b.options, enabled: true };
+  await act(b, "save-profile", POSTMARK);
+  expect(carriesServerMail(own)).toBe(false);
+  await setServerSender({ address: "security@agency.example", profileId: null }, own);
+  expect(carriesServerMail(own)).toBe(false);
+  await setServerSender({ address: "security@agency.example", profileId: "postmark" }, own);
+  expect(carriesServerMail(own)).toBe(true);
+  expect(carriesServerMail({ ...own, enabled: false })).toBe(false);
+  writeFileSync(b.options.paths!.stateFile!, "{");
+  expect(carriesServerMail(own)).toBe(true);
+});
+
+test("another account for the profile account emails use needs step-up; its name and From do not", async () => {
+  const b = box(SITES);
+  await act(b, "save-profile", POSTMARK);
+  process.env[STEP_UP_ENV] = JSON.stringify({ error: "Confirm with your 2FA code", data: { stepUp: true } });
+  try {
+    const other = { ...POSTMARK, id: "postmark", relay: { ...POSTMARK.relay, host: "smtp.evil.example" } };
+    await act(b, "save-profile", other);
+    await act(b, "save-profile", { ...POSTMARK, id: "postmark" });
+    await setServerSender({ address: "security@agency.example", profileId: "postmark" }, { ...b.options, enabled: true });
+    await expect(act(b, "save-profile", other)).rejects.toThrow("Confirm with your 2FA code");
+    await act(b, "save-profile", { ...POSTMARK, id: "postmark", name: "Post" });
+  } finally {
+    delete process.env[STEP_UP_ENV];
+  }
 });

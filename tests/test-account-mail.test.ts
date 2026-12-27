@@ -1,0 +1,458 @@
+import { Database } from "bun:sqlite";
+import { afterEach, expect, test } from "bun:test";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { browserName, compareAccounts, type AccountMailSwitches, type KnownAccounts, type Notice } from "../addons/system-tweaks/account-changes";
+import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
+import { accountMessage, plain } from "../addons/system-tweaks/account-message";
+import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
+import { accountMailCards } from "../addons/system-tweaks/app/views";
+import type { PanelAccount, PanelEvent } from "../addons/system-tweaks/panel-accounts";
+import type { SystemTweaksState } from "../addons/system-tweaks/registry";
+import { STEP_UP_ENV } from "../lib/gateway-protocol";
+import { writeLockedAddons } from "../lib/root-locks";
+import { NO_ACCOUNT_MAIL } from "./fixtures/account-mail";
+
+const NOW = Date.parse("2026-12-25T13:32:00Z");
+const ALL: AccountMailSwitches = { password: true, twoFactor: true, admins: true, signIns: true };
+
+// --- Who is told what ------------------------------------------------------
+
+const account = (id: number, user: string, more: Partial<PanelAccount> = {}): PanelAccount => ({
+  id, user, email: `${user}@example.com`, role: "ROLE_USER", active: true, password: `hash-${user}`, twoFactor: null, updatedAt: NOW - 5_000, timezone: "Europe/Berlin", ...more,
+});
+const anna = account(1, "anna", { role: "ROLE_ADMIN", twoFactor: "secret-a" });
+const leo = account(2, "leo", { role: "ROLE_ADMIN" });
+const mia = account(3, "mia");
+const people = [anna, leo, mia];
+const event = (id: number, name: string, by: string, more: Partial<PanelEvent> = {}): PanelEvent => ({ id, name, by, about: "", at: NOW - 5_000, address: "127.0.0.1", agent: "", ...more });
+
+function after(accounts: PanelAccount[], options: { from?: KnownAccounts | null; events?: PanelEvent[]; on?: AccountMailSwitches; keys?: Record<string, string[]> | null; now?: number } = {}) {
+  const now = options.now ?? NOW;
+  const known = options.from === undefined ? compareAccounts(null, { accounts: people, events: [], passkeys: () => [], now }, ALL).known : options.from;
+  return compareAccounts(known, { accounts, events: options.events ?? [], passkeys: ({ user }) => options.keys === null ? null : (options.keys?.[user] ?? []).map((pin) => ({ pin, name: `${pin}'s key` })), now }, options.on ?? ALL);
+}
+const told = (notices: Notice[]) => notices.map((notice) => `${notice.heading} > ${notice.to.map((to) => to.address).join(" ")}`);
+
+test("the first look only remembers, and nothing changed tells nobody", () => {
+  expect(after(people, { from: null }).notices).toEqual([]);
+  expect(after(people).notices).toEqual([]);
+});
+
+test("a changed password, 2FA or passkey goes to the owner, and to the other administrators when it is an administrator's", () => {
+  expect(told(after([anna, leo, { ...mia, password: "new" }]).notices)).toEqual(["Your password was changed > mia@example.com"]);
+  expect(told(after([anna, { ...leo, password: "new" }, mia]).notices)).toEqual([
+    "Your password was changed > leo@example.com", "leo's password was changed > anna@example.com",
+  ]);
+  expect(told(after([{ ...anna, twoFactor: null }, leo, mia]).notices)[0]).toBe("Your 2FA was turned off > anna@example.com");
+  expect(told(after([{ ...anna, twoFactor: "other" }, leo, mia]).notices)[0]).toBe("Your 2FA was set up again > anna@example.com");
+  expect(told(after([anna, leo, { ...mia, twoFactor: "first" }]).notices)).toEqual(["Your 2FA was turned on > mia@example.com"]);
+  const passkey = after(people, { keys: { mia: ["pin"] } });
+  expect(told(passkey.notices)).toEqual(["Your account got a new passkey > mia@example.com"]);
+  const removed = after(people, { from: passkey.known }).notices;
+  expect(told(removed)).toEqual(["Your account had a passkey removed > mia@example.com"]);
+  expect(removed[0]!.rows).toContainEqual(["Removed passkey", "pin's key"]);
+  // A key store that cannot be read is no change, then or once it can be again.
+  const unread = after(people, { from: passkey.known, keys: null });
+  expect(unread.notices).toEqual([]);
+  expect(after(people, { from: unread.known, keys: { mia: ["pin"] } }).notices).toEqual([]);
+});
+
+test("several changes at once are one email that names each", () => {
+  const [own] = after([anna, leo, { ...mia, password: "new", twoFactor: "new", email: "mia@new.example" }]).notices;
+  expect(own).toMatchObject({ heading: "Your account was changed", subject: ["Your account on", "was changed"], to: [{ address: "mia@new.example" }] });
+  expect(own!.rows).toContainEqual(["Changed", "Password changed, Email address changed, 2FA turned on"]);
+});
+
+test("a changed address is told at the old one too, which keeps getting the account's mail for seven days", () => {
+  const moved = { ...leo, email: "intruder@evil.example" };
+  const first = after([anna, moved, mia]);
+  expect(told(first.notices)).toEqual([
+    "Your email address was changed > intruder@evil.example", "Your email address was changed > leo@example.com", "leo's email address was changed > anna@example.com",
+  ]);
+  const day = 24 * 3600_000;
+  const again = after([anna, { ...moved, password: "new" }, mia], { from: first.known, now: NOW + 6 * day });
+  expect(told(again.notices)).toContain("Your password was changed > leo@example.com");
+  expect(told(after([anna, { ...moved, password: "new" }, mia], { from: first.known, now: NOW + 8 * day }).notices)).not.toContain("Your password was changed > leo@example.com");
+  // Back and forth, each address still gets one copy.
+  const back = after(people, { from: first.known }).known;
+  expect(told(after([anna, moved, mia], { from: back }).notices).filter((line) => line.endsWith("> leo@example.com"))).toHaveLength(1);
+  // Changing it over and over does not push the owner's address out.
+  let known = first.known;
+  for (let turn = 0; turn < 30; turn++) known = after([anna, { ...leo, email: `x${turn}@evil.example` }, mia], { from: known }).known;
+  const last = told(after([anna, { ...leo, email: "last@evil.example", password: "new" }, mia], { from: known }).notices).join();
+  expect(last).toContain("leo@example.com");
+  // Nor does a full list leave out the address just replaced.
+  expect(last).toContain("x29@evil.example");
+});
+
+test("a new administrator is told to those there were before, whichever way it came about", () => {
+  const mike = account(4, "mike", { role: "ROLE_ADMIN" });
+  const second = account(5, "eve", { role: "ROLE_ADMIN" });
+  const added = after([...people, mike, second], { events: [event(9, "ADMIN_USER_ADD", "leo", { about: "mike" })] }).notices;
+  expect(told(added)).toEqual(["mike is now an administrator > anna@example.com leo@example.com", "eve is now an administrator > anna@example.com leo@example.com"]);
+  expect(added[0]!.rows).toEqual([["Email address", "mike@example.com"], ["Added by", "leo, in the Admin Area"]]);
+  // Without an event, as after clpctl, nobody is named.
+  expect(added[1]!.rows).toEqual([["Email address", "eve@example.com"]]);
+  expect(told(after([anna, leo, { ...mia, role: "ROLE_ADMIN" }]).notices)).toEqual(["mia is now an administrator > anna@example.com leo@example.com"]);
+  expect(after([...people, account(6, "sam")]).notices).toEqual([]);
+});
+
+test("removing an administrator does not silence them", () => {
+  const gone = ["leo is no longer an administrator > anna@example.com", "You are no longer an administrator > leo@example.com"];
+  expect(told(after([anna, mia]).notices)).toEqual(gone);
+  expect(told(after([anna, { ...leo, active: false }, mia]).notices)).toEqual(gone);
+  expect(told(after([anna, { ...leo, role: "ROLE_USER" }, mia]).notices)).toEqual(gone);
+  // One look later than a change of both administrators, each is still told at the address from before.
+  const both = told(after([{ ...anna, email: "a@evil.example" }, mia]).notices).join("\n");
+  expect(both).toContain("leo is no longer an administrator > a@evil.example anna@example.com");
+});
+
+test("each switch stops only its own emails", () => {
+  const changed = [{ ...anna, password: "new", twoFactor: null }, leo, mia];
+  const only = (on: Partial<AccountMailSwitches>) => told(after(changed, { on: { password: false, twoFactor: false, admins: false, signIns: false, ...on } }).notices);
+  expect(only({})).toEqual([]);
+  expect(only({ password: true })).toEqual(["Your password was changed > anna@example.com"]);
+  expect(only({ twoFactor: true })).toEqual(["Your 2FA was turned off > anna@example.com"]);
+  expect(only({ admins: true })).toEqual(["anna's account was changed > leo@example.com"]);
+});
+
+const FIREFOX = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0";
+const SAFARI = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1";
+
+test("a sign-in is told only from a browser the account has not used, and not from its first", () => {
+  expect(browserName(FIREFOX)).toBe("Firefox on Windows");
+  expect(browserName(SAFARI)).toBe("Safari on iPhone");
+  expect(browserName("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0")).toBe("Edge on Linux");
+  expect(browserName("\r\nBcc: x")).toBe("An unknown browser");
+  const login = (id: number, agent: string, address = "127.0.0.1") => event(id, "LOGIN", "anna", { agent, address });
+  // Old sign-ins, read at the first look, are browsers the account knows.
+  const known = after(people, { from: null, events: [login(1, FIREFOX)] }).known;
+  expect(after(people, { from: known, events: [login(2, FIREFOX.replaceAll("140", "141"))] }).notices).toEqual([]);
+  const seen = after(people, { from: known, events: [login(3, SAFARI), login(4, SAFARI)] });
+  expect(told(seen.notices)).toEqual(["Sign-in from a new browser > anna@example.com"]);
+  expect(seen.notices[0]!.rows).toEqual([["Account", "anna"], ["Browser", "Safari on iPhone"], ["2FA", "Not entered yet when this was recorded"]]);
+  expect(after(people, { from: known, events: [login(3, SAFARI, "203.0.113.9")] }).notices[0]!.rows).toContainEqual(["Address", "203.0.113.9"]);
+  expect(after(people, { events: [login(5, FIREFOX)] }).notices).toEqual([]);
+  // Off, browsers are still remembered, so switching it on later does not tell of old ones.
+  const quiet = after(people, { from: known, events: [login(6, SAFARI)], on: { ...ALL, signIns: false } });
+  expect(quiet.notices).toEqual([]);
+  expect(after(people, { from: quiet.known, events: [login(7, SAFARI)] }).notices).toEqual([]);
+});
+
+// --- The message -----------------------------------------------------------
+
+function decoded(message: string): { headers: string; text: string; html: string } {
+  const [headers = "", ...rest] = message.split("\n\n");
+  const parts = rest.join("\n\n").split(/^--clp-.*$/m).map((part) => part.split("\n\n")[1]).filter(Boolean).map((body) => Buffer.from(body!, "base64").toString("utf8"));
+  return { headers, text: parts[0]!, html: parts[1]! };
+}
+
+test("text somebody else chose cannot add a header or HTML", () => {
+  const name = "x\r\nBcc: victim@example.net\n\n<script>alert(1)</script>\u202e";
+  const { headers, text, html } = decoded(accountMessage({
+    subject: [`${name} on`, ""], heading: `${name} is now an administrator`, rows: [["Browser", name]], at: NOW, advice: "", why: "You get this because",
+  }, { address: "anna@example.com", timezone: "Europe/Berlin" }, { from: "security@example.com", panel: "panel.example.com" }, "id@example.com", NOW));
+  expect(headers).not.toMatch(/^Bcc:/m);
+  expect(headers.match(/^Subject: .*/m)![0]).toContain("x Bcc: victim@example.net");
+  expect(headers).toContain('From: "panel.example.com" <security@example.com>\nTo: <anna@example.com>\n');
+  expect(headers).toContain("Auto-Submitted: auto-generated");
+  expect(html).not.toContain("<script>");
+  expect(html).toContain("&lt;script&gt;");
+  expect(text).toContain("When: 25 December 2026, 14:32 (Europe/Berlin)");
+  expect(plain("a".repeat(400))).toHaveLength(300);
+});
+
+test("a subject in another script is encoded in short words", () => {
+  const { headers } = decoded(accountMessage({ subject: ["Привет ".repeat(12), ""], heading: "x", rows: [], at: NOW, advice: "", why: "" },
+    { address: "a@example.com", timezone: "nowhere" }, { from: "s@example.com", panel: "panel" }, "id@example.com", NOW));
+  const subject = headers.match(/^Subject: (.*(?:\n .*)*)/m)![1]!;
+  expect(subject.split("\n ").every((word) => word.length <= 75 && word.startsWith("=?UTF-8?B?"))).toBe(true);
+  expect(Buffer.concat(subject.split("\n ").map((word) => Buffer.from(word.slice(10, -2), "base64"))).toString()).toContain("Привет Привет");
+});
+
+// --- On a server -----------------------------------------------------------
+
+const dirs: string[] = [];
+afterEach(() => {
+  delete process.env[STEP_UP_ENV];
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+type Verdict = "sent" | "deferred" | "bounced" | "none";
+
+function box(options: { set?: Partial<AccountMailSettings> | null } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "clp-account-mail-"));
+  dirs.push(dir);
+  const uid = process.getuid!();
+  const panelDb = join(dir, "db.sq3");
+  const db = new Database(panelDb, { create: true });
+  db.exec(`CREATE TABLE timezone (id INTEGER PRIMARY KEY, name TEXT); INSERT INTO timezone VALUES (1, 'Europe/Berlin');
+    CREATE TABLE user (id INTEGER PRIMARY KEY AUTOINCREMENT, timezone_id INTEGER, updated_at TEXT, user_name TEXT, email TEXT, password TEXT, role TEXT, mfa BOOLEAN, mfa_secret TEXT, status BOOLEAN);
+    CREATE TABLE event (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, user_name TEXT, event_name TEXT, event_data TEXT, source_ip_address TEXT, user_agent TEXT);
+    INSERT INTO user VALUES (1, 1, '2026-12-01 10:00:00', 'anna', 'anna@example.com', 'h1', 'ROLE_ADMIN', 0, 's1', 1), (2, 1, '2026-12-01 10:00:00', 'leo', 'leo@example.com', 'h2', 'ROLE_ADMIN', 0, 's2', 1), (3, 1, '2026-12-01 10:00:00', 'mia', 'mia@example.com', 'h3', 'ROLE_USER', 0, 's3', 1);`);
+  const world = { verdict: "sent" as Verdict, sendmail: true, refuses: "", timer: false, clock: NOW, mail: [] as { from: string; to: string; message: string }[], log: [] as string[] };
+  const ok = (stdout = "") => ({ ok: true, stdout, stderr: "" });
+  const run = (command: string, args: string[], input?: string) => {
+    if (command === "journalctl") return ok(world.log.join("\n"));
+    if (command === "systemctl") {
+      if (args[0] === "restart") world.timer = true;
+      if (args[0] === "disable") world.timer = false;
+      return args[0] === "is-active" && !world.timer ? { ok: false, stdout: "inactive", stderr: "" } : ok();
+    }
+    if (!world.sendmail || args.at(-1) === world.refuses) return { ok: false, stdout: "", stderr: "Postfix is down" };
+    const queue = `Q${world.mail.length}`;
+    const [, , from, , to] = args as [string, string, string, string, string];
+    world.mail.push({ from, to, message: input! });
+    world.log.push(`x postfix/cleanup[1]: ${queue}: message-id=<${input!.match(/^Message-ID: <(.*)>$/m)![1]}>`);
+    if (world.verdict !== "none") world.log.push(`x postfix/smtp[1]: ${queue}: to=<${to}>, relay=mx, delay=1, dsn=2, status=${world.verdict} (the server's words)`);
+    return ok();
+  };
+  const settingsFile = join(dir, "settings.json");
+  const units = join(dir, "units");
+  mkdirSync(units);
+  const tweaks: SystemTweaksOptions = {
+    processUid: 0, paths: { settingsFile, lockFile: join(dir, "lock"), configFile: join(dir, "none"), rootUid: uid }, locks: { file: join(dir, "etc/locks.json"), rootUid: uid },
+    accountMail: {
+      run, now: () => world.clock, panel: "panel.example.com", testWaitMs: 0, smtp: { enabled: false, paths: { stateFile: join(dir, "smtp.json"), lockFile: join(dir, "smtp.lock"), rootUid: uid } },
+      paths: { stateFile: join(dir, "account-mail.json"), lockFile: join(dir, "mail.lock"), panelDb, securityKeys: join(dir, "keys"), systemdDir: units, rootUid: uid },
+    },
+  };
+  const settings: AccountMailSettings = { password: true, twoFactor: true, admins: true, signIns: false, from: "security@example.com", ...options.set };
+  if (options.set !== null) writeFileSync(settingsFile, JSON.stringify({ version: 1, accountMail: settings }), { mode: 0o600 });
+  return {
+    dir, db, world, tweaks, units, settings, settingsFile, stateFile: join(dir, "account-mail.json"),
+    look: (seconds = 60) => { world.clock += seconds * 1000; checkAccounts(settings, tweaks.accountMail); },
+    saved: () => JSON.parse(readFileSync(settingsFile, "utf8")).accountMail as AccountMailSettings,
+    subjects: () => world.mail.map(({ to, message }) => `${to}: ${message.match(/^Subject: (.*)$/m)![1]}`),
+  };
+}
+type Box = ReturnType<typeof box>;
+
+/** Only the mail part of the page's state: the rest of System Tweaks is not in this fixture. */
+async function act(b: Box, verb: string, input: unknown): Promise<SystemTweaksState["accountMail"]> {
+  return (await executeSystemTweaksAction([verb], { ...b.tweaks, input: JSON.stringify(input) })).accountMail;
+}
+const sender = { from: "security@example.com", profileId: null, user: "anna" };
+
+test("a change is told once, by one look after it, and the state keeps no secret", () => {
+  const b = box();
+  b.look();
+  expect(b.world.mail).toEqual([]);
+  b.db.exec("UPDATE user SET password = 'h3-new', updated_at = '2026-12-25 13:33:30' WHERE id = 3");
+  b.look();
+  b.look();
+  expect(b.subjects()).toEqual(["mia@example.com: Your password on panel.example.com was changed"]);
+  expect(b.world.mail[0]!.from).toBe("security@example.com");
+  expect(decoded(b.world.mail[0]!.message).text).toContain("When: 25 December 2026, 14:33 (Europe/Berlin)");
+  const kept = readFileSync(b.stateFile, "utf8");
+  expect(kept).not.toMatch(/h3|"s1"/);
+  expect(statSync(b.stateFile).mode & 0o777).toBe(0o600);
+  expect(JSON.parse(kept).mail).toMatchObject([{ title: "Password changed: mia", state: "sent" }]);
+  expect(kept).not.toContain("Content-Type");
+});
+
+test("an email Postfix does not take is kept and tried again, and one refused is raised in Setup until a later one arrives", () => {
+  const b = box();
+  b.look();
+  b.world.sendmail = false;
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  b.look();
+  expect(JSON.parse(readFileSync(b.stateFile, "utf8")).mail[0]).toMatchObject({ state: "waiting", detail: "Postfix is down" });
+  b.world.sendmail = true;
+  b.world.verdict = "bounced";
+  b.look(120);
+  expect(b.world.mail).toHaveLength(1);
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)).toEqual([
+    { title: "An account email did not arrive", reason: "Password changed: mia, to mia@example.com: the server's words", href: "/addons/system-tweaks/#account-emails" },
+  ]);
+  b.world.verdict = "sent";
+  b.db.exec("UPDATE user SET password = 'y' WHERE id = 3");
+  b.look();
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)).toEqual([]);
+});
+
+test("one that waits is raised after an hour, and an old address that bounces is not", () => {
+  const b = box();
+  b.look();
+  b.world.verdict = "deferred";
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  b.look();
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)).toEqual([]);
+  b.look(3700);
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)).toHaveLength(1);
+  const moved = box();
+  moved.look();
+  moved.world.verdict = "bounced";
+  moved.db.exec("UPDATE user SET email = 'mia@new.example' WHERE id = 3");
+  moved.look();
+  expect(accountMailNeeds(moved.settings, moved.tweaks.accountMail).map((need) => need.reason)).toEqual(["Email address changed: mia, to mia@new.example: the server's words"]);
+  expect(undelivered([{ title: "x", to: "a@b.example", at: NOW - 8 * 24 * 3600_000, state: "failed", detail: "" }], NOW)).toEqual([]);
+});
+
+test("a panel database that cannot be read tells nobody anything, says so in Setup, and loses no change", () => {
+  const b = box();
+  b.look();
+  b.db.exec("ALTER TABLE user RENAME TO other");
+  b.look();
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)).toEqual([]);
+  b.look(900);
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)[0]!.title).toBe("Account emails have stopped");
+  b.db.exec("ALTER TABLE other RENAME TO user; UPDATE user SET password = 'x' WHERE id = 3");
+  b.look();
+  expect(b.subjects()).toHaveLength(1);
+  expect(accountMailNeeds(b.settings, b.tweaks.accountMail)).toEqual([]);
+  b.db.exec("DELETE FROM user");
+  b.look();
+  expect(b.subjects()).toHaveLength(1);
+});
+
+test("an address mail cannot go to is not handed to Postfix", () => {
+  const b = box();
+  b.look();
+  b.db.exec("UPDATE user SET email = '-oQ/tmp x@example.com', password = 'x' WHERE id = 3");
+  b.look();
+  expect(b.world.mail.map(({ to }) => to)).toEqual(["mia@example.com"]);
+});
+
+test("the first test that is accepted sets it up, with three of the four on", async () => {
+  const b = box({ set: null });
+  await expect(act(b, "set-account-mail", { signIns: true })).rejects.toThrow("send yourself a test first");
+  b.world.verdict = "bounced";
+  await expect(act(b, "set-account-mail-sender", sender)).rejects.toThrow("The test was refused, so nothing was saved: the server's words");
+  b.world.verdict = "none";
+  await expect(act(b, "set-account-mail-sender", sender)).rejects.toThrow("not accepted in time");
+  expect(existsSync(b.settingsFile)).toBe(false);
+  expect(existsSync(join(b.units, "clp-addons-account-mail.timer"))).toBe(false);
+  b.world.verdict = "sent";
+  await expect(act(b, "set-account-mail-sender", { ...sender, user: "mia" })).rejects.toThrow("the administrator who asks");
+  const state = await act(b, "set-account-mail-sender", sender);
+  expect(state).toMatchObject({ from: "security@example.com", password: true, twoFactor: true, admins: true, signIns: false, running: true, mail: [{ title: "Test", to: "anna@example.com", state: "sent" }] });
+  expect(readFileSync(join(b.units, "clp-addons-account-mail.service"), "utf8")).toContain("ExecStart=/usr/local/bin/clp-addons account-mail\n");
+  // What changed before it was on stays untold.
+  b.look();
+  expect(b.subjects().at(-1)).toContain("Account emails work on panel.example.com");
+});
+
+test("switching one off first sends what was still untold, then tells every administrator", async () => {
+  const b = box();
+  b.look();
+  b.world.timer = true;
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  await act(b, "set-account-mail", { password: false, admins: false, twoFactor: false });
+  const [first, ...rest] = b.subjects();
+  expect(first).toBe("mia@example.com: Your password on panel.example.com was changed");
+  expect(rest.sort()).toEqual([
+    "anna@example.com: Account emails were switched off on panel.example.com", "leo@example.com: Account emails were switched off on panel.example.com",
+  ]);
+  expect(b.saved()).toMatchObject({ password: false, admins: false });
+  expect(existsSync(join(b.units, "clp-addons-account-mail.timer"))).toBe(false);
+});
+
+test("what the administrators cannot be told first does not happen", async () => {
+  const b = box();
+  b.look();
+  b.world.sendmail = false;
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  await expect(act(b, "set-account-mail", { admins: false })).rejects.toThrow("The administrators could not be told first, so nothing was changed: Postfix is down");
+  await expect(act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" })).rejects.toThrow("could not be told first");
+  expect(b.saved()).toMatchObject({ admins: true, from: "security@example.com" });
+  // What did change is still told, and what did not is not.
+  b.world.sendmail = true;
+  b.look(3700);
+  expect(b.subjects()).toEqual(["mia@example.com: Your password on panel.example.com was changed"]);
+});
+
+test("an email on its last try holds a change back too", async () => {
+  const b = box();
+  b.look();
+  b.world.refuses = "mia@example.com";
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  b.look();
+  const state = JSON.parse(readFileSync(b.stateFile, "utf8"));
+  state.mail[0].tries = 9;
+  writeFileSync(b.stateFile, JSON.stringify(state), { mode: 0o600 });
+  await expect(act(b, "set-account-mail", { admins: false })).rejects.toThrow("could not be told first");
+  expect(b.saved().admins).toBe(true);
+  b.world.refuses = "";
+  b.look(3700);
+  expect(b.subjects().at(-1)).toBe("mia@example.com: Your password on panel.example.com was changed");
+});
+
+test("another sender is announced with every email switched off too", async () => {
+  const b = box({ set: { password: false, twoFactor: false, admins: false } });
+  await act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" });
+  expect(b.subjects().filter((line) => line.includes("are being changed")).sort()).toEqual([
+    "anna@example.com: Account emails are being changed on panel.example.com", "leo@example.com: Account emails are being changed on panel.example.com",
+  ]);
+  expect(b.saved().from).toBe("other@example.com");
+});
+
+test("a test that is not accepted puts back the sender there was", async () => {
+  const b = box();
+  b.look();
+  await act(b, "set-account-mail-sender", sender);
+  const smtp = () => JSON.parse(readFileSync(join(b.dir, "smtp.json"), "utf8")).server;
+  expect(smtp()).toEqual({ address: "security@example.com", profileId: null });
+  b.world.verdict = "bounced";
+  await expect(act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" })).rejects.toThrow("The test was refused");
+  expect(smtp().address).toBe("security@example.com");
+  expect(b.saved().from).toBe("security@example.com");
+});
+
+test("another sender needs step-up, tells the administrators through the old one, and root's lock holds it", async () => {
+  const b = box();
+  b.look();
+  process.env[STEP_UP_ENV] = JSON.stringify({ error: "Confirm with your 2FA code", data: { stepUp: true } });
+  await expect(act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" })).rejects.toThrow("Confirm with your 2FA code");
+  expect(b.world.mail).toEqual([]);
+  // A test from the sender there is changes nothing, so it asks nothing.
+  await act(b, "set-account-mail-sender", sender);
+  expect(b.world.mail).toHaveLength(1);
+  process.env[STEP_UP_ENV] = "1";
+  await act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" });
+  expect(b.world.mail.slice(1).map(({ from, to }) => `${from} ${to}`).sort()).toEqual(["other@example.com anna@example.com", "security@example.com anna@example.com", "security@example.com leo@example.com"]);
+  writeLockedAddons(["system-tweaks"], b.tweaks.locks!.file, process.getuid!());
+  await expect(act(b, "set-account-mail-sender", sender)).rejects.toThrow("root has locked system-tweaks");
+  await expect(act(b, "set-account-mail", { password: false })).rejects.toThrow("root has locked system-tweaks");
+  await act(b, "set-account-mail", { signIns: true });
+  expect(b.saved().signIns).toBe(true);
+});
+
+test("disabling System Tweaks tells the administrators and takes the timer away; enabling starts from the accounts as they are then", () => {
+  const b = box();
+  b.look();
+  const ctx = { options: b.tweaks, settings: { accountMail: b.settings }, save: () => {} };
+  ACCOUNT_MAIL_TWEAK.repair.timer.run(ctx);
+  expect(ACCOUNT_MAIL_TWEAK.repair.timer.run(ctx)).toBe(false);
+  ACCOUNT_MAIL_TWEAK.withdraw.run(ctx);
+  expect(decoded(b.world.mail[0]!.message).text).toContain("Reason: System Tweaks was disabled");
+  expect(b.world.timer).toBe(false);
+  expect(existsSync(join(b.units, "clp-addons-account-mail.service"))).toBe(false);
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  ACCOUNT_MAIL_TWEAK.restore.run(ctx);
+  expect(b.world.timer).toBe(true);
+  b.look();
+  expect(b.world.mail).toHaveLength(2);
+  // The installer running again on an enabled addon forgets nothing it has not told.
+  b.db.exec("UPDATE user SET password = 'y' WHERE id = 3");
+  ACCOUNT_MAIL_TWEAK.restore.run(ctx);
+  b.look();
+  expect(b.subjects().at(-1)).toBe("mia@example.com: Your password on panel.example.com was changed");
+});
+
+test("the page is one card until a test was accepted, then says what does not work", () => {
+  const card = (state: Partial<SystemTweaksState["accountMail"]>) => accountMailCards({ ...NO_ACCOUNT_MAIL, ...state }, false, NOW);
+  expect(card({})).toContain("Save and send me a test");
+  expect(card({})).not.toContain("setAccountMail(this)");
+  const on = { from: "security@example.com", running: true };
+  expect(card(on)).not.toContain("st-status");
+  expect(card({ ...on, running: false })).toContain("Not applied");
+  expect(card({ ...on, problem: "no such table: user" })).toContain("no change is noticed");
+  expect(card({ ...on, relayOff: true })).toContain("SMTP Relay is off");
+  const failed = card({ ...on, mail: [{ title: "Password changed: <b>", to: "leo@example.com", at: NOW, state: "failed", detail: "550 <no>" }] });
+  expect(failed).toContain("Not delivered");
+  expect(failed).toContain("Password changed: &lt;b&gt;");
+  expect(failed).toContain("550 &lt;no&gt;");
+});
