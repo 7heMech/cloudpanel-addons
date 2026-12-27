@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executePanelTweaksAction, type PanelTweaksActionOptions, type SetBrandingResult, type SetTweaksResult } from "../addons/panel-tweaks/action";
+import { executePanelTweaksAction, type PanelAppearance, type PanelTweaksActionOptions, type SetBrandingResult, type SetTweaksResult } from "../addons/panel-tweaks/action";
 import { DEFAULT_BRANDING, type Branding } from "../addons/panel-tweaks/branding";
 import { brandingFooterSnippet, brandingHeadSnippet } from "../addons/panel-tweaks/inject/branding";
 import { PANEL_TWEAKS_TARGETS } from "../addons/panel-tweaks/inject/targets";
@@ -180,13 +180,14 @@ test("the blocks go into all three layouts and the footer, none of them required
 
 test("the addon pages get the logos only while the switch and the logo section are both on", async () => {
   await act(["set-branding"], { customLogo: true, logo: { slot: "headerLight", data: PNG } });
-  expect(await act(["branding-logos"])).toBeNull();
-  await act(["set-tweaks"], { branding: true });
-  const logos = await act<Branding["logos"]>(["branding-logos"]);
-  expect(logos.headerLight).toMatch(/^[0-9a-f]{64}\.png$/);
+  expect(await act(["appearance"])).toEqual({ logos: null, app: true });
+  await act(["set-tweaks"], { branding: true, panelApp: false });
+  const { logos, app } = await act<PanelAppearance>(["appearance"]);
+  expect(app).toBe(false);
+  expect(logos!.headerLight).toMatch(/^[0-9a-f]{64}\.png$/);
   await act(["set-branding"], { customLogo: false });
-  expect(await act(["branding-logos"])).toBeNull();
-  await expect(act(["branding-logos", "--x"])).rejects.toThrow("no options");
+  expect((await act<PanelAppearance>(["appearance"])).logos).toBeNull();
+  await expect(act(["appearance", "--x"])).rejects.toThrow("no options");
 });
 
 test("an addon page's header draws the uploaded logos, the mark on a phone, and CloudPanel's without them", () => {

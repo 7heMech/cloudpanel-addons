@@ -1,6 +1,7 @@
 import { esc, escJs } from "./app-http";
 import { compareNatural } from "./compare";
-import { panelLogos, type PanelLogos } from "./panel-logos";
+import { panelAppHeadHtml } from "./panel-app";
+import { panelAppOn, panelLogos, type PanelLogos } from "./panel-logos";
 import { shadowStyle, type EmbedFragment } from "./shadow-embed";
 import { SITE_CONTEXT_STYLE, siteInfoHtml, siteTabs, type SiteContext } from "./site-context";
 import { UPDATE_PATH, UPDATE_STYLE, type UpdateNotice, updateNoticeHtml } from "./update-ui";
@@ -552,7 +553,7 @@ ${siteTabs(chrome.site, chrome.site.activeSlug)
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
 <title>${esc(title)}</title>
-${faviconHtml(logos)}<script>${THEME_INIT_JS}</script>
+${faviconHtml(logos)}${panelAppOn() ? `${panelAppHeadHtml()}\n` : ""}<script>${THEME_INIT_JS}</script>
 <style>${isAdmin ? ADMIN_LAYOUT_CSS : NON_ADMIN_LAYOUT_CSS}${chrome.css ?? ""}</style>
 </head>
 <body>

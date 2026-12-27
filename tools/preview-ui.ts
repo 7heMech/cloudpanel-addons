@@ -1655,7 +1655,7 @@ function panelTweaksPreviewBase(url: URL): PanelTweaksState {
     measuring: panelTweaksMeasurement ? panelTweaksPreviewTick(panelTweaksMeasurement) : null,
     tweaks: {
       deviceTheme: on, sitesTable: on && !url.searchParams.has("notable"), sitesMobile: on && !url.searchParams.has("nocards"),
-      actionMenu: on && !url.searchParams.has("nomenu"), panelMobile: on, currentPage: on, diskUsage: on, autoSsl: on, branding: on,
+      actionMenu: on && !url.searchParams.has("nomenu"), panelMobile: on, currentPage: on, panelApp: on, diskUsage: on, autoSsl: on, branding: on,
     },
     diskMeasuredAt: measured ? at : "",
     sites: url.searchParams.has("empty") ? [] : [

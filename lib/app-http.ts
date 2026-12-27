@@ -181,7 +181,7 @@ export function acceptsGzip(req: Request): boolean {
   return false;
 }
 
-async function readStaticAssetBytes(assetPath: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function readStaticAssetBytes(assetPath: string): Promise<Uint8Array<ArrayBuffer>> {
   const cached = staticAssetBytes.get(assetPath);
   if (cached !== undefined) return cached;
   const bytes = await Bun.file(assetPath).bytes();
@@ -454,6 +454,7 @@ const CSP_DIRECTIVES = {
   "style-src": "'unsafe-inline'",
   "script-src": "'unsafe-inline'",
   "connect-src": "'self'",
+  "manifest-src": "'self'",
   "form-action": "'none'",
   "frame-ancestors": "'none'",
   "base-uri": "'none'",

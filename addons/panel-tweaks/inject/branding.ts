@@ -14,7 +14,7 @@ import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../action";
 import { DEFAULT_BRANDING, readBranding, twigSafe, type Branding } from "../branding";
 
 /** Every layout's own scripts follow its stylesheets, so this is after them. */
-const HEAD_ANCHOR = "{% block javascript %}";
+export const HEAD_ANCHOR = "{% block javascript %}";
 const FOOTER_ANCHOR = "    </ul>\n  </div>\n</footer>";
 
 /** CloudPanel's footer keeps its language selector; the operator's items replace its links. */

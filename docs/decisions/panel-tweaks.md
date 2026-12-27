@@ -27,9 +27,9 @@ withdrawal than not having it on the box.
 
 The page uses the shared `.section-shell` to split Sites, Whole panel, and
 Theme & Branding. Sites opens first with its switches and the live preview of
-the Sites page directly under them. Whole panel holds the three switches that
-change the whole panel -- its mobile layout, the current page in the header and
-the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
+the Sites page directly under them. Whole panel holds the four switches that
+change the whole panel -- its mobile layout, the current page in the header,
+installing it as an app and the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
 editors.
 Measured sizes is nested under the Sites table enhancement
 because the size column is its only visible result. A short branch and smaller
@@ -224,11 +224,37 @@ its language selector, and the panel's Update available button moves into the
 last of them.
 
 The addon pages draw their own header, so the manager asks root for the logo
-slots (`branding-logos`, answered only while the switch and the logo section
+slots (`appearance`, which names them only while the switch and the logo section
 are both on) and keeps the answer for a minute; saving either setting from the
 addon's page drops it at once. The header uses the same pairs and fallbacks,
 with the mark below 760px, and the favicon replaces the panel's. Custom CSS and
 the footer stay on CloudPanel's pages: they are written against its markup.
+
+## Installing the panel as an app
+
+CloudPanel has no web app manifest, so the switch links one from its three
+layouts and from the addon pages, and a browser then offers to install the
+panel. The manifest covers the whole panel, starts at Sites and carries the
+panel's host in its name, which tells several servers apart. It is asked for
+with cookies, or basic auth and Cloudflare Access would refuse it. Browsers
+install only from HTTPS with a valid certificate, so the panel's own
+self-signed address does not qualify.
+
+The icon is Theme & Branding's square mark, else its favicon, else CloudPanel's
+cloud. A PNG counts only when square and at least 192px, the least Chrome
+installs with. Only the cloud is offered as maskable, because it is the only one
+known to fit the circle Android cuts out. `theme-color` follows the panel's
+light and dark header.
+
+A service worker shows a page of ours when the device has no connection. It
+stores nothing: panel pages are private and change constantly. While the device
+is online it leaves every request to the browser, so sign-in prompts,
+redirects and certificate warnings are the browser's own. Only the installed app
+registers it, so other visits do not pay for starting it. It is served with
+`Service-Worker-Allowed: /` because it sits below the addon's path. While the
+switch is off, its URL answers a worker that removes itself. Disabling the
+whole addon leaves the worker in browsers that have it, where it still does
+nothing but the offline page.
 
 ## SSL after native site creation
 
