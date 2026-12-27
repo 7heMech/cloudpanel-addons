@@ -11,7 +11,7 @@
  * `sendmail_path` in each PHP version's conf.d, which only rewrites the From
  * header. Postfix cannot fix a From on another domain without a milter.
  */
-import { addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { addonConfigFile, addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
 import { compareAscii } from "../../lib/compare";
 import { SMTP_VERBS, type SmtpVerbResults } from "./verbs";
 import {
@@ -66,10 +66,14 @@ const MAX_GRANTS = 30;
 const MAX_ASSIGN = 2_000;
 /** The page waits for these, and a proxy in front of the panel gives up after 100 seconds. */
 const FIND_PLUGINS_MS = 45_000;
-/** An import's: reading the plugins, then signing in, each until this long after its start; and turning them off after that, less than others wait for the lock it holds. */
+/**
+ * An import's: reading the plugins, then signing in, each until this long after
+ * its start. Turning them off ends this long after it took the lock, and killing
+ * a WordPress that hangs takes 5 more, within the 30 others wait for that lock.
+ */
 const IMPORT_READ_MS = 30_000;
 const IMPORT_SIGN_IN_MS = 50_000;
-const TURN_OFF_PLUGINS_MS = 25_000;
+const TURN_OFF_PLUGINS_MS = 20_000;
 const WORDPRESS_AT_ONCE = 8;
 
 export interface SmtpSiteRow {
@@ -166,6 +170,8 @@ export interface SmtpPaths {
   phpRoot: string;
   fpmBinDir: string;
   phpBinDir: string;
+  /** There while the addon is enabled. */
+  configFile: string;
   stateFile: string;
   originalFile: string;
   lockFile: string;
@@ -196,6 +202,7 @@ export const DEFAULT_SMTP_PATHS: SmtpPaths = {
   phpRoot: "/etc/php",
   fpmBinDir: "/usr/sbin",
   phpBinDir: "/usr/bin",
+  configFile: addonConfigFile("smtp"),
   stateFile: `${addonStateDir("smtp")}/config.json`,
   originalFile: `${addonStateDir("smtp")}/postfix-original.json`,
   lockFile: MAIL_LOCK_FILE,
@@ -1299,6 +1306,7 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
   const errors = new Map<string, string>();
   const signInUntil = Date.now() + IMPORT_SIGN_IN_MS;
   const first = currentPolicy(paths, options, run);
+  const applied = existsSync(paths.originalFile);
   const imports = await pluginImports(paths, first, options, IMPORT_READ_MS, domains);
   for (const { view } of imports) if (view.problem) errors.set(view.domain, view.problem);
   for (const domain of domains) if (!imports.some(({ view }) => view.domain === domain)) errors.set(domain, "It has no active SMTP plugin.");
@@ -1313,6 +1321,9 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
     if (!result.ok) errors.set(checked[index]!.view.domain, `The relay could not sign in to ${result.error}.`);
   });
   await withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
+    const turnOffUntil = Date.now() + TURN_OFF_PLUGINS_MS;
+    // Disabling withdraws everything first and removes the config file after, so either one gone says it.
+    if (!existsSync(paths.configFile) || (applied && !existsSync(paths.originalFile))) failAction("SMTP Relay was turned off meanwhile, so nothing was imported");
     const { saved, siteSet: { sites }, copies, policy } = currentPolicy(paths, options, run);
     const held = new Set(refusedSites(copies, sites).map((site) => site.domain));
     const roots = new Map(pluginSites(paths, sites.filter((site) => domains.includes(site.domain)), options.wordpress).map((site) => [site.domain, site.root]));
@@ -1345,7 +1356,7 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
     if (!moved.length) return;
     commit(paths, policy, next, sites, run, saved);
     takeOverCopies(paths, copies, sites, run, policy);
-    const wpRun = { runuser: paths.runuser, deadline: Date.now() + TURN_OFF_PLUGINS_MS, runWpCommand: options.runWpCommand };
+    const wpRun = { runuser: paths.runuser, deadline: turnOffUntil, runWpCommand: options.runWpCommand };
     (await inParallel(moved, WORDPRESS_AT_ONCE, ({ wp, folder }) => turnOffPlugin(wpRun, wp, folder))).forEach((result, index) => {
       const { domain, plugin } = moved[index]!.view;
       if (!result.ok) errors.set(domain, `WordPress did not confirm that ${plugin} is off: ${result.error}. Check there; while it is on, it sends by itself instead of through the profile.`);

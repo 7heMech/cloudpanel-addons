@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import { tmpdir } from "node:os";
@@ -31,6 +31,7 @@ function fleet(plugins: Record<string, Plugin[] | "multisite" | "broken">, extra
   mkdirSync(join(dir, "bin"));
   mkdirSync(join(phpRoot, "8.3/fpm/conf.d"), { recursive: true });
   mkdirSync(join(phpRoot, "8.3/fpm/pool.d"), { recursive: true });
+  writeFileSync(join(dir, "smtp.conf"), "");
   const settings = new Map<string, string>();
   const active = structuredClone(plugins);
   const log: string[] = [];
@@ -45,7 +46,7 @@ function fleet(plugins: Record<string, Plugin[] | "multisite" | "broken">, extra
     wordpress: sites.map(({ domain, user }) => ({ domain, user, root: `/home/${user}/htdocs/${domain}`, home: `/home/${user}`, phpVersion: "8.3" })),
     paths: {
       phpRoot, fpmBinDir: join(dir, "sbin"), postfixDir: join(dir, "postfix"), ruleDir: join(dir, "rules"), sendmailLink: join(dir, "bin/sendmail"),
-      stateFile: join(dir, "state.json"), originalFile: join(dir, "original.json"), lockFile: join(dir, "lock/smtp.lock"), holdsFile: join(dir, "holds.json"),
+      configFile: join(dir, "smtp.conf"), stateFile: join(dir, "state.json"), originalFile: join(dir, "original.json"), lockFile: join(dir, "lock/smtp.lock"), holdsFile: join(dir, "holds.json"),
       runuser: "/bin/true", rootUid: process.getuid!(),
     },
     run: (command, args) => {
@@ -146,6 +147,22 @@ test("a site whose root directory changes while its account is checked keeps its
   expect(errors["one.example"]).toBe("Its WordPress moved meanwhile. Import it again.");
   expect(f.profileOf(state, "one.example")).toBeUndefined();
   expect(f.log).toEqual([]);
+});
+
+test("an import still signing in when the addon is disabled does not set the relay up again", async () => {
+  for (const configLeft of [true, false]) {
+    let disable = async () => {};
+    const f = fleet({ "one.example": [MAILCOW], "two.example": [{ ...MAILCOW, from: "a@two.example" }] }, { checkLogin: () => disable() });
+    await f.bring("one.example");
+    disable = async () => {
+      await f.act("deactivate");
+      if (!configLeft) rmSync(join(f.dir, "smtp.conf"));
+    };
+    await expect(f.bring("two.example")).rejects.toThrow("SMTP Relay was turned off meanwhile, so nothing was imported");
+    expect(existsSync(join(f.dir, "original.json"))).toBe(false);
+    expect(readdirSync(join(f.dir, "postfix"))).toEqual([]);
+    expect(f.log.filter((line) => line.startsWith("off two"))).toEqual([]);
+  }
 });
 
 test("nobody can change a site's profile between the relay being in place and the plugin being off", async () => {

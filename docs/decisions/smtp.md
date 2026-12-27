@@ -146,11 +146,13 @@ site's routed domain fails the same check as any save.
 An import signs in to each account over STARTTLS as Postfix will, without
 sending anything, then saves one policy for all sites, then turns each plugin
 off and reads it back, holding the SMTP lock from the save on so that no other
-change can take the new route away in between. So a site always has a way to send, and what stops one
-site leaves it as it was and does not stop the others. If WordPress keeps the
-plugin on, the site keeps sending through it, and importing again only turns it
-off. That is also what importing does to a site that is already in a relay
-profile, which is how a plugin with any other API mailer is retired.
+change can take the new route away in between. An addon disabled while accounts
+are signed in to stays withdrawn: the import then stops. So a site always has a
+way to send, and what stops one site leaves it as it was and does not stop the
+others. If WordPress keeps the plugin on, the site keeps sending through it, and
+importing again only turns it off. That is also what importing does to a site
+that is already in a relay profile, which is how a plugin with any other API
+mailer is retired.
 
 The relay sends over SMTP only: the providers offer it beside their API, and
 Postfix already queues, retries and logs. Where an API key is an SMTP login the
