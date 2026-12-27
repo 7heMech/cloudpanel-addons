@@ -22,7 +22,7 @@
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }
 #smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
-#smtp-grants-dialog > form > p.hint, #smtp-test-dialog > form > p.hint { margin:0 0 20px; }
+#smtp-test-dialog > form > p.hint { margin:0 0 20px; }
 :is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
 .smtp-site-table .smtp-problem { color:var(--warn); }
 .smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }

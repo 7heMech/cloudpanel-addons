@@ -136,7 +136,8 @@ function smtpEditGrants(domain) {
   const form = CLP_ROOT.getElementById('smtp-grants-form');
   form.elements.namedItem('domain').value = domain;
   form.elements.namedItem('domains').value = (smtpSite(domain) || { grants: [] }).grants.join('\n');
-  CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Extra sending domains for ' + domain;
+  form.elements.namedItem('fromName').value = (smtpSite(domain) || {}).fromName || '';
+  CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Sender for ' + domain;
   CLP_ROOT.getElementById('smtp-grants-dialog').showModal();
 }
 
@@ -144,9 +145,8 @@ function smtpSaveGrants(event) {
   event.preventDefault();
   const fields = smtpFields(event.currentTarget);
   const domains = smtpList(fields.domains);
-  smtpPost('/api/grants', { domain: fields.domain, domains: domains }, domains.length
-    ? fields.domain + ' can now also send as ' + domains.join(', ') + '.'
-    : fields.domain + ' now sends only as its own domain.');
+  smtpPost('/api/grants', { domain: fields.domain, domains: domains, fromName: fields.fromName },
+    'Saved the sender for ' + fields.domain + '.');
 }
 
 // --- test -------------------------------------------------------------------

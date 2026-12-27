@@ -26,7 +26,8 @@ test("a fixed From keeps the display name and the original address as Reply-To",
   const fixed = rule("noreply@{site}");
   const wordpress = submit(fixed, "From: WordPress <wordpress@example.com>");
   expect(wordpress.sender).toBe("noreply@example.com");
-  expect(wordpress.text).toContain("From: WordPress <noreply@example.com>\nReply-To: WordPress <wordpress@example.com>\n");
+  // WordPress's own From is no mailbox, so replies are not sent to it.
+  expect(wordpress.text).toContain("From: WordPress <noreply@example.com>\nTo:");
   const shop = submit(fixed, "From: My Shop <orders@example.com>");
   expect(shop.text).toContain("Reply-To: My Shop <orders@example.com>");
   const visitor = submit(fixed, "From: Jane Visitor <jane@gmail.com>");
@@ -38,6 +39,17 @@ test("a fixed From keeps the display name and the original address as Reply-To",
   expect(output).toContain("From: Visitor <noreply@example.com>\r\nReply-To: Visitor <visitor@cool.com>\r\n");
   expect(output).not.toContain("forged@cool.com");
   expect(output.endsWith("\r\n\r\nHello")).toBe(true);
+});
+
+test("a site's From name is used where the app set none or WordPress's own", () => {
+  const from = (name: string, header: string): string => submit({ ...rule("noreply@{site}"), name }, header).text.split("\n")[0]!;
+  expect(from('One "&" Co', "From: WordPress <wordpress@example.com>")).toBe('From: "One \\"&\\" Co" <noreply@example.com>');
+  expect(from("One", "Subject: x")).toBe('From: "One" <noreply@example.com>');
+  expect(from("One", "From: Shop <orders@example.com>")).toBe("From: Shop <noreply@example.com>");
+  const long = "Църква Ренесанс и приятели от целия град 🎉";
+  const encoded = from(long, "Subject: x");
+  expect(encoded.match(/=\?UTF-8\?B\?[^?]+\?=/g)!.every((word) => word.length <= 75)).toBe(true);
+  expect(encoded.replace(/^From: | <.*$/g, "").split(" ").map((word) => Buffer.from(word.slice(10, -2), "base64").toString()).join("")).toBe(long);
 });
 
 test("{from.local} and {from.domain} keep only the site's own and granted domains", () => {
@@ -419,6 +431,32 @@ test("a site can never use a sending domain that routes through another profile"
   await expect(act(b, "save-grants", { domain: "app.test", domains: ["shop.test"] })).rejects.toThrow("Agency profile");
   expect((await act(b, "list") as SmtpState).sites.every((site) => site.grants.length === 0)).toBe(true);
   expect(file(b, "transports")).toContain("/^alerts@agency\\.example$/ smtp:[smtp.gmail.com]:587\n");
+});
+
+test("a From name is kept for the site, reaches its rule, and goes with the site", async () => {
+  const b = box(SITES);
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["www.example.com"], profileId: "postmark" });
+  const uid = SITES.find((site) => site.domain === "www.example.com")!.uid;
+  const rule = () => JSON.parse(readFileSync(join(b.ruleDir, `${uid}.json`), "utf8"));
+  const name = async () => (await act(b, "list") as SmtpState).sites.find((site) => site.domain === "www.example.com")!.fromName;
+  expect(rule()).not.toHaveProperty("name");
+  await act(b, "save-grants", { domain: "www.example.com", domains: [], fromName: " One <b>\n Co " });
+  expect([await name(), rule().name]).toEqual(["One <b> Co", "One <b> Co"]);
+  expect(dashboardContent(await act(b, "list") as SmtpState)).toContain("From name: One &lt;b&gt; Co");
+  await act(b, "save-grants", { domain: "www.example.com", domains: ["news.test"] });
+  expect(await name()).toBe("One <b> Co");
+  await expect(act(b, "save-grants", { domain: "www.example.com", domains: [], fromName: "x".repeat(101) })).rejects.toThrow("at most 100");
+  b.options.sites = SITES.filter((site) => site.domain !== "www.example.com");
+  await act(b, "reconcile");
+  b.options.sites = SITES;
+  expect(await name()).toBe("");
+});
+
+test("a server can hold a profile for each of many sites", async () => {
+  const b = box(SITES);
+  for (let n = 1; n <= 30; n++) await act(b, "save-profile", { ...POSTMARK, name: `Account ${n}` });
+  expect((await act(b, "list") as SmtpState).profiles).toHaveLength(31);
 });
 
 test("a site created onto another profile's domain is blocked, and nothing else stops working", async () => {

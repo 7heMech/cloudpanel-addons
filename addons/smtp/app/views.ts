@@ -80,7 +80,7 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
   const discards = site.profileId === DONT_SEND;
   const problem = site.blocked ? `Blocked: ${esc(site.blocked)}` : site.bypass ? "Bypassed: its PHP-FPM pool sets its own sendmail_path" : "";
   // Left empty, the cell takes no room on a phone and sorts last.
-  const from = problem || discards || site.sender === null ? "" : senderHtml(site.sender);
+  const from = problem || discards || site.sender === null ? "" : senderHtml(site.sender) + (site.fromName ? `<span class="hint">From name: ${esc(site.fromName)}</span>` : "");
   const show = [site.profileId === null ? "unrelayed" : "", discards ? "discarded" : "", problem ? "blocked" : "", filterWord("type", typeLabel(site))].filter(Boolean).join(" ");
   // What the Mail select shows, since a select's text is every option it has.
   const mail = site.profileId === null ? NO_PROFILE : discards ? DONT_SEND_LABEL : `Relay through ${profiles.find((profile) => profile.id === site.profileId)?.name ?? ""}`;
@@ -92,7 +92,7 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
     <td data-label="From" class="wide-cell">${from}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="smtpOpenTest('${esc(site.domain)}')"${relayed(site, profiles) ? "" : " disabled"}>Test</button>
-      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')">Domains</button>
+      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')">Sender</button>
     </div></td>
   </tr>`;
 }
@@ -192,13 +192,14 @@ export function dashboardContent(state: SmtpState): string {
       ${dialogActions("Save profile")}
     </form></dialog>
     <dialog id="smtp-grants-dialog" aria-labelledby="smtp-grants-heading"><form id="smtp-grants-form" onsubmit="smtpSaveGrants(event)">
-      <div class="dialog-header"><h2 id="smtp-grants-heading">Extra sending domains</h2></div><input type="hidden" name="domain">
-      <p class="hint">A site always sends as its own domain. Add any other domain its apps send as, such as example.com for app.example.com. Its mail goes through the site's profile, and no site in another profile can send as it.</p>
+      <div class="dialog-header"><h2 id="smtp-grants-heading">Sender</h2></div><input type="hidden" name="domain">
       <div class="form-grid">
+        ${field("smtp-grants-name", "From name", '<input id="smtp-grants-name" name="fromName" maxlength="100" autocomplete="off" placeholder="WordPress">',
+          "Used when the app sets none. Without it, WordPress mail comes from \"WordPress\".", true)}
         ${field("smtp-grants-domains", "Also sends as", '<textarea id="smtp-grants-domains" name="domains" rows="4" placeholder="example.com"></textarea>',
-          "One domain per line.", true)}
+          "One domain per line. A site always sends as its own domain; add any other its apps send as, such as example.com for app.example.com. No site in another profile can send as it.", true)}
       </div>
-      ${dialogActions("Save domains")}
+      ${dialogActions("Save")}
     </form></dialog>
     <dialog id="smtp-test-dialog" aria-labelledby="smtp-test-heading"><form id="smtp-test-form" onsubmit="smtpSendTest(event)">
       <div class="dialog-header"><h2 id="smtp-test-heading">Send a test</h2></div><input type="hidden" name="domain">

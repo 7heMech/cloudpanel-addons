@@ -21,8 +21,9 @@ function trustedRule(path: string, rootUid: number): SmtpSubmissionRule | null {
     if (!isTrustedFile(lstatSync(path), rootUid)) return null;
     const value = JSON.parse(readFileSync(path, "utf8")) as Partial<SmtpSubmissionRule>;
     if (value.version !== 1 || typeof value.site !== "string" || (value.sender !== null && typeof value.sender !== "string") ||
-        !Array.isArray(value.allowed) || !value.allowed.every((domain) => typeof domain === "string")) return null;
-    return { version: 1, site: value.site, sender: value.sender, allowed: value.allowed };
+        !Array.isArray(value.allowed) || !value.allowed.every((domain) => typeof domain === "string") ||
+        (value.name !== undefined && typeof value.name !== "string")) return null;
+    return { version: 1, site: value.site, sender: value.sender, allowed: value.allowed, ...(value.name ? { name: value.name } : {}) };
   } catch {
     return null;
   }
@@ -64,6 +65,19 @@ function requestedFrom(raw: string | null): { display: string; address: string |
   } catch {
     return { display, address: null };
   }
+}
+
+/** A display name as a header holds it: quoted, or in encoded words where it is not plain ASCII. */
+function displayName(name: string): string {
+  if (/^[\x20-\x7e]*$/.test(name)) return `"${name.replace(/["\\]/g, "\\$&")}"`;
+  const words: string[] = [];
+  let word = "";
+  for (const character of name) {
+    // An encoded word is at most 75 characters, and may not split one.
+    if (Buffer.byteLength(word + character) > 45) { words.push(word); word = ""; }
+    word += character;
+  }
+  return [...words, word].map((part) => `=?UTF-8?B?${Buffer.from(part).toString("base64")}?=`).join(" ");
 }
 
 /** Stops reading stdin at the first chunk that crosses the submission limit. */
@@ -139,11 +153,15 @@ export function prepareSubmission(message: Uint8Array, rule: SmtpRewriteRule): {
   } catch {
     sender = senderFor(rule.sender, rule.site);
   }
+  // WordPress's own From when an app gives none, which is nobody's mailbox.
+  const placeholder = local === "wordpress" && domain === rule.site;
   // Whoever the app named as the sender should still get the replies.
-  if (address && address !== sender && !hasReplyTo) {
+  if (address && address !== sender && !hasReplyTo && !placeholder) {
     kept.unshift(`Reply-To: ${from!.display ? `${from!.display} <${address}>` : address}`);
   }
-  kept.unshift(`From: ${from?.display ? `${from.display} <${sender}>` : sender}`);
+  const chosen = from?.display && !/^"?WordPress"?$/.test(from.display) ? from.display : "";
+  const display = chosen || (rule.name ? displayName(rule.name) : from?.display);
+  kept.unshift(`From: ${display ? `${display} <${sender}>` : sender}`);
   const head = Buffer.from(kept.join(newline) + newline + newline, "latin1");
   return { message: Buffer.concat([head, input.subarray(boundary + separatorLength)]), sender };
 }

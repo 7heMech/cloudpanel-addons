@@ -615,7 +615,7 @@ function smtpPreviewState(url: URL): SmtpState {
   ];
   const site = (domain: string, user: string, type: string, phpVersion: string | null, profileId: string | null, sender: string | null,
     grants: string[] = [], blocked: string | null = null, bypass = false) =>
-    ({ domain, user, type, phpVersion, profileId: setup ? null : profileId, sender: setup ? null : sender, grants: setup ? [] : grants,
+    ({ domain, user, type, phpVersion, profileId: setup ? null : profileId, sender: setup ? null : sender, grants: setup ? [] : grants, fromName: !setup && domain === "blog.client.org" ? "Client Blog" : "",
       blocked: setup ? null : blocked, bypass: setup ? false : bypass });
   const more = url.searchParams.has("many") ? [
     site("events.example.com", "events", "php", "8.3", "postmark", "{from.local}@events.example.com", [], null, true),

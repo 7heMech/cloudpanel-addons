@@ -75,9 +75,11 @@ Bypassed, and the test refuses it.
 The wrapper reads `/etc/clp-addons/smtp/<uid>.json`, root-owned and readable
 only by that site's group. It keeps the requested From when the template uses it
 and its domain is the site's own or granted, otherwise applies the template. It
-keeps the display name, moves the requested address to `Reply-To` whenever the
-address changes and the message has none, and replaces `-f` with the result. A
-site in no profile, or a blocked one, has a rule with no From: the wrapper
+keeps the display name, or uses the site's From name where there is none or it is
+WordPress's default "WordPress". It moves the requested address to `Reply-To`
+whenever the address changes and the message has none, except for `wordpress@` the
+site's domain, WordPress's default that is nobody's mailbox, and replaces `-f`
+with the result. A site in no profile, or a blocked one, has a rule with no From: the wrapper
 leaves its message alone and only drops an `-f` outside its domains, which
 Postfix would refuse, so the mail still goes out under its login. When it cannot
 apply a rule (no rule file, an untrusted one, unknown flags, or a message it
@@ -131,8 +133,8 @@ profile, Don't handle, or Discard (never delivered). Profiles lists the
 profiles that have an SMTP server, with where new sites' mail goes in its
 header. A `dont-send` default is called out above the tabs, since new sites'
 mail would be discarded. A site's extra sending domains
-show under its name, and its row opens the domains dialog and the test. Why a
-site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
+show under its name and its From name under From; the Sender dialog on its row
+holds both. Why a site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
 by Mail puts those first. From says in words what the app decides, as in Any
 name at example.com, and is empty for a site that is Not handled, Discarded,
 Blocked or Bypassed; the template itself shows under Profiles. Test is

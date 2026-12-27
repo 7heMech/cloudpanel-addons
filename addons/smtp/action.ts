@@ -54,8 +54,8 @@ const PHP_INI = `; Managed by clp-addons SMTP Relay\nsendmail_path = ${CLI_BIN} 
 const DONT_SEND: SmtpProfile = { id: "dont-send", name: "Don't send", relay: null, sender: DEFAULT_SENDER };
 /** How long a test waits for Postfix's first delivery attempt. */
 const DELIVERY_WAIT_MS = 8_000;
-const MAX_PROFILES = 24;
 const NAME_MAX = 40;
+const FROM_NAME_MAX = 100;
 const MAX_GRANTS = 30;
 const MAX_ASSIGN = 2_000;
 
@@ -78,6 +78,8 @@ interface SmtpPolicy {
   assignments: Record<string, string>;
   /** Extra domains an administrator let a site send as. */
   grants: Record<string, string[]>;
+  /** Domain to the display name for mail whose app chose none. */
+  names: Record<string, string>;
   knownSiteIds: number[];
 }
 
@@ -101,6 +103,7 @@ export interface SmtpSiteView {
   /** Its PHP-FPM pool sets its own sendmail_path, so its web requests go around the relay. */
   bypass: boolean;
   grants: string[];
+  fromName: string;
 }
 export interface SmtpState {
   profiles: SmtpProfileView[];
@@ -192,7 +195,7 @@ function trustedRead(path: string, uid: number): string | null {
 
 /** Produced on read, so a read never writes. */
 function seededPolicy(): SmtpPolicy {
-  return { version: 2, profiles: [{ ...DONT_SEND }], defaultProfileId: null, assignments: {}, grants: {}, knownSiteIds: [] };
+  return { version: 2, profiles: [{ ...DONT_SEND }], defaultProfileId: null, assignments: {}, grants: {}, names: {}, knownSiteIds: [] };
 }
 
 function parseProfileId(value: unknown): string {
@@ -218,6 +221,8 @@ function parseGrants(value: unknown): string[] {
   return [...new Set(domains)].sort();
 }
 
+const fromName = (value: unknown): string => oneLine(value, "a From name", FROM_NAME_MAX, false);
+
 function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
   const ids = new Set(policy.profiles.map((profile) => profile.id));
   return {
@@ -228,6 +233,8 @@ function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
       .filter(([, id]) => ids.has(id)).sort(([a], [b]) => compareAscii(a, b))),
     grants: Object.fromEntries(Object.entries(policy.grants)
       .filter(([, domains]) => domains.length > 0).sort(([a], [b]) => compareAscii(a, b))),
+    names: Object.fromEntries(Object.entries(policy.names)
+      .filter(([, name]) => name).sort(([a], [b]) => compareAscii(a, b))),
     knownSiteIds: [...new Set(policy.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
   };
 }
@@ -258,6 +265,7 @@ function readPolicy(paths: SmtpPaths): SmtpPolicy {
       defaultProfileId: source.defaultProfileId == null ? null : parseProfileId(source.defaultProfileId),
       assignments: Object.fromEntries(Object.entries(source.assignments).map(([domain, id]) => [smtpDomain(domain), parseProfileId(id)])),
       grants: Object.fromEntries(Object.entries(source.grants).map(([domain, list]) => [smtpDomain(domain), parseGrants(list)])),
+      names: Object.fromEntries(Object.entries(source.names ?? {}).map(([domain, name]) => [smtpDomain(domain), fromName(name)])),
       knownSiteIds: source.knownSiteIds,
     });
   } catch (error) {
@@ -335,7 +343,10 @@ function withDontSend(policy: SmtpPolicy): SmtpPolicy {
   return stablePolicy(next);
 }
 
-const policyText = (policy: SmtpPolicy): string => JSON.stringify(stablePolicy(policy), null, 2) + "\n";
+function policyText(policy: SmtpPolicy): string {
+  const { names, ...rest } = stablePolicy(policy);
+  return JSON.stringify(Object.keys(names).length ? { ...rest, names } : rest, null, 2) + "\n";
+}
 
 function writePolicy(paths: SmtpPaths, policy: SmtpPolicy): void {
   if (existsSync(paths.stateFile)) trustedStat(paths.stateFile, paths.rootUid);
@@ -444,7 +455,7 @@ function routesFor(policy: SmtpPolicy, sites: SmtpSiteRow[]): Route[] {
   const routes = sites.map((site): Route => {
     const profile = profiles.get(policy.assignments[site.domain] ?? "") ?? null;
     const rule = submissionRule(site.domain, siteName(site.domain, names), profile?.sender ?? DEFAULT_SENDER,
-      policy.grants[site.domain] ?? []);
+      policy.grants[site.domain] ?? [], policy.names[site.domain]);
     try {
       return { site, profile, rule, envelopes: envelopeGrants(rule), blocked: null };
     } catch {
@@ -937,6 +948,7 @@ function stateOf(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteS
         blocked: route.blocked && `${route.blocked.owner} sends as ${route.blocked.as} through ${route.blocked.profile}`,
         bypass: route.profile !== null && poolSetsSendmail(paths, site) !== null,
         grants: policy.grants[site.domain] ?? [],
+        fromName: policy.names[site.domain] ?? "",
       };
     }),
     skipped: skipped.map(({ domain, reason }) => ({ domain, reason })),
@@ -977,7 +989,6 @@ function saveProfile(policy: SmtpPolicy, request: ProfileRequest): SmtpPolicy {
   if (clash) failAction(`a profile called '${clash.name}' already exists`);
   let profile: SmtpProfile;
   if (request.id === null) {
-    if (next.profiles.length >= MAX_PROFILES) failAction(`a server can hold at most ${MAX_PROFILES} profiles`);
     const id = nameSlug(request.name, "a profile name");
     if (next.profiles.some((candidate) => candidate.id === id)) failAction(`a profile called '${request.name}' already exists`);
     profile = { id, name: request.name, relay: null, sender: request.sender };
@@ -1084,6 +1095,7 @@ function reconcile(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: Sit
   const live = new Set([...sites, ...skipped].map((site) => site.domain));
   for (const domain of Object.keys(next.assignments)) if (!live.has(domain)) delete next.assignments[domain];
   for (const domain of Object.keys(next.grants)) if (!live.has(domain)) delete next.grants[domain];
+  for (const domain of Object.keys(next.names)) if (!live.has(domain)) delete next.names[domain];
   const known = new Set(policy.knownSiteIds);
   let joined = 0;
   for (const site of sites) {
@@ -1127,7 +1139,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   // current policy or sites is checked under it.
   const profile = verb === "save-profile" ? profileRequest(body) : null;
   const assignment = verb === "assign" ? assignRequest(body) : null;
-  const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: parseGrants(body.domains ?? []) } : null;
+  const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: parseGrants(body.domains ?? []), name: body.fromName === undefined ? null : fromName(body.fromName) } : null;
   const target = verb === "delete-profile" ? parseProfileId(body.id)
     : verb === "set-default" ? (body.profileId == null ? null : parseProfileId(body.profileId)) : null;
   if (verb === "test") { smtpDomain(body.domain); smtpAddress(body.recipient); if (body.from) smtpAddress(body.from); }
@@ -1178,6 +1190,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
     if (grants) {
       requireSite(sites, grants.domain);
       next.grants[grants.domain] = grants.domains;
+      if (grants.name !== null) next.names[grants.domain] = grants.name;
     }
     commit(paths, policy, next, sites, run, saved);
     takeOverCopies(paths, copies, sites, run, policy, assignment?.domains);
