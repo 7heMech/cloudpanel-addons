@@ -179,6 +179,25 @@ test("the gateway refuses switching off without a fresh step-up, and asks for th
   }
 });
 
+test("switching SMTP Relay off asks only while account emails go through it", async () => {
+  const stateFile = `${base}/box/smtp.json`;
+  const off = { kind: "action", addon: "manager", verb: "disable", args: ["--addon=dns", "--addon=smtp"], sessionId: "live" };
+  const smtp = { smtp: { enabled: true, paths: { stateFile, rootUid: uid } } };
+  const policy = (profileId: string | null) => writeFileSync(stateFile, JSON.stringify({
+    version: 2, defaultProfileId: null, assignments: {}, grants: {}, knownSiteIds: [],
+    profiles: [{ id: "post", name: "Post", relay: { host: "smtp.example.com", port: 587, username: "u", password: "p" }, sender: "{from.local}@{site}" }],
+    server: { address: "security@example.com", profileId },
+  }), { mode: 0o600 });
+  policy(null);
+  expect((await ask(off, smtp)).argv).not.toBeNull();
+  policy("post");
+  const held = await ask(off, smtp);
+  expect(held.reply).toEqual({ ok: false, error: STEP_UP_PROMPT, data: { stepUp: true } });
+  expect(held.argv).toBeNull();
+  confirm();
+  expect((await ask(off, smtp)).argv).not.toBeNull();
+});
+
 test("automatic updates and Cloudflare-only sites ask only when switched off, on the one-shot path alone", async () => {
   const updatesOff = { kind: "action", addon: "system-tweaks", verb: "set-updates", input: '{"enabled":false}', sessionId: "live" };
   const sitesOff = { kind: "action", addon: "firewall", verb: "set", args: ["--enabled", "no"], input: '{"domains":["a.example"]}', sessionId: "live" };

@@ -24,6 +24,9 @@ export const SYSTEM_TWEAKS_VERBS = {
   "set-panel-php": { web: "admin", lock: "newer", stepUp: "older" },
   "set-php-pools": { web: "admin", lock: "on", stepUp: "off" },
   "set-login-jails": { web: "admin", lock: "on", stepUp: "off" },
+  "set-account-mail": { web: "admin", lock: "on", stepUp: "off" },
+  // Locked, it still sets up the first sender and sends a test from the one there is.
+  "set-account-mail-sender": { web: "admin", lock: "newer", stepUp: "change" },
   "install-fail2ban": { web: "admin" },
   unban: { web: "admin" },
   "set-database-loopback": { web: "admin", lock: "on", stepUp: "off" },

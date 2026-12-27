@@ -1,7 +1,7 @@
 # System Tweaks
 
-Hardening, automatic updates, panel PHP, remote backups and the SSH login
-message.
+Hardening, automatic updates, panel PHP, account emails, remote backups and the
+SSH login message.
 PHP worker limits and the server memory budget are in [Resource Limits](resource-limits.md).
 
 Running `install.sh` without `--addons` does not enable System Tweaks
@@ -26,8 +26,8 @@ Locking keeps hardening protections on so a compromised panel administrator
 account cannot switch them off from the browser.
 
 A locked System Tweaks lets the panel switch the Hardening and Failed logins
-protections on, but never off, and move the panel's PHP only to a newer
-version, even from an administrator's account. A new install locks
+protections and the account emails on, but never off, and move the panel's PHP
+only to a newer version, even from an administrator's account. A new install locks
 `system-tweaks` before enabling any addon. That initial lock does not enable
 System Tweaks or switch on opt-in settings such as **MySQL on this server
 only** or **Block SSH login guessing**.
@@ -37,7 +37,8 @@ only** or **Block SSH login guessing**.
   server only (MySQL restarts; apps on other machines lose access) and SSH
   login guessing, then locks. fail2ban must be installed first (**Install
   fail2ban** under Failed logins). If one cannot be switched on, nothing is
-  locked.
+  locked. Account emails, once set up, are switched on too, except the one
+  about sign-ins.
 - From a root shell or the panel's root terminal: `clp-addons lock
   system-tweaks` locks the switches as they are; off ones can still be switched
   on from the page.
@@ -392,6 +393,34 @@ sshd keeps the first value it reads, so a line in an earlier file, or higher up
 in that one, still wins. Before you close the session, reload the page: the
 warning is gone once the new values win. If it stays, find the other line
 with `grep -rniE 'PasswordAuth|KbdInteractive|PermitRootLogin' /etc/ssh/sshd_config*`.
+
+## Account emails
+
+Emails people when their CloudPanel password, email address, 2FA or passkeys
+change, and administrators when one is added, removed or changed. It works for
+changes made in CloudPanel and with `clpctl`, within about a minute. A change
+undone again before then sends none.
+
+1. Create a profile in [SMTP Relay](smtp-relay.md) if you have a mail service.
+   Without one the emails leave straight from this server, and many land in spam.
+2. Open **System Tweaks → Account emails**, choose what to send through, and
+   enter a **From** address your mail service lets you use.
+3. Choose **Save and send me a test**. It goes to your own CloudPanel email
+   address. Once another server accepts it, the emails are on.
+
+**Tell people about a sign-in from a new browser** is off by default. CloudPanel
+records a sign-in before the 2FA code, so this email can also mean someone only
+had the password. Signing in with a passkey sends none.
+
+When an email address changes, the old one is told too and keeps getting that
+account's emails for seven days. Switching an email off or changing the sender
+asks for your 2FA code or a passkey, and every administrator gets a last email.
+Nothing changes when that email cannot be sent. Disabling SMTP Relay asks too
+while the emails go through it.
+
+**Last emails** shows what was sent and what a mail server refused. A refused one
+also appears under **Action needed** in Setup for up to seven days, or until a
+later one to that address arrives. To see the timer, run `systemctl status clp-addons-account-mail.timer`.
 
 ## clpctl restrictions
 

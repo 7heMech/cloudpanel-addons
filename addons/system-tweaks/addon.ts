@@ -1,6 +1,6 @@
 import { handle } from "./app/index";
 import {
-  restoreSystemTweaks, runSyncPhpPoolsCommand, runSystemTweaksAction, systemTweaksLoginJails, systemTweaksBackupCompression, systemTweaksMaintenance,
+  restoreSystemTweaks, runAccountMailCommand, systemTweaksAccountMailNeeds, runSyncPhpPoolsCommand, runSystemTweaksAction, systemTweaksLoginJails, systemTweaksBackupCompression, systemTweaksMaintenance,
   systemTweaksMotd, systemTweaksPhpGuardOff, systemTweaksPhpMyAdmin, systemTweaksVarnish, withdrawSystemTweaks,
 } from "./action";
 import { DEFAULT_REAL_IP_PATHS, REAL_IP_MARKER, releaseRealIp } from "./real-ip";
@@ -20,7 +20,7 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
     "If fail2ban is installed, it starts. Five failed logins within an hour at CloudPanel's custom domain then block that address from HTTPS on every site for an hour.",
   ],
   disabling: [
-    "Its protections are taken off, the automatic updates it set up stop, and CloudPanel goes back to its own PHP version. If you limited MySQL to this server, that lasts until MySQL next restarts.",
+    "Its protections are taken off, the automatic updates it set up and account emails stop, and CloudPanel goes back to its own PHP version. If you limited MySQL to this server, that lasts until MySQL next restarts.",
     "The PHP upload-progress fix stays on, or comes back if you switched it off. The port 8443 certificate, fail2ban and backups already compressed stay too.",
   ],
   recommended: true,
@@ -31,7 +31,10 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
   ],
   targets: [],
   setup: SYSTEM_TWEAKS_SETUP,
-  actionNeeded: [{ id: "default-server", check: () => defaultServerCheck() }],
+  actionNeeded: [
+    { id: "default-server", check: () => defaultServerCheck() },
+    { id: "account-emails", check: () => systemTweaksAccountMailNeeds() },
+  ],
   handler: handle,
   action: runSystemTweaksAction,
   repair: {
@@ -64,6 +67,12 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
     "sync-php-pools": {
       root: true,
       run: runSyncPhpPoolsCommand,
+    },
+    // Its timer runs this every minute while an account email is on.
+    "account-mail": {
+      root: true,
+      enabledOnly: true,
+      run: runAccountMailCommand,
     },
   },
   conffiles: [

@@ -855,7 +855,7 @@ export function sshPlan<F>(
 
 export interface CloudReview {
   title: string;
-  /** What changes, in a sentence or two. */
+  /** What changes, in a sentence or two; empty when the rest says it all. */
   text: string;
   /** Introduces `details`. */
   listLabel: string;
@@ -925,8 +925,8 @@ function closingLines<F>(ctx: PlanContext<F>, plan: Plan<F>, watched: Watched[])
   };
   const ssh = closing.filter((item) => item.kind === "ssh");
   const ftp = closing.filter((item) => item.kind === "ftp");
-  const lines = ssh.length ? [`SSH on port${ssh.length === 1 ? "" : "s"} ${ports(ssh)}: site users can no longer connect over SFTP`] : [];
-  if (ftp.length) lines.push(`FTP on port${ftp.length === 1 && ftp[0]!.from === ftp[0]!.to ? "" : "s"} ${ports(ftp)}: site users can no longer connect over FTP`);
+  const lines = ssh.length ? [`SSH and SFTP on port${ssh.length === 1 ? "" : "s"} ${ports(ssh)}`] : [];
+  if (ftp.length) lines.push(`FTP on port${ftp.length === 1 && ftp[0]!.from === ftp[0]!.to ? "" : "s"} ${ports(ftp)}`);
   for (const protocol of ["tcp", "udp"] as const) {
     const rest = closing.filter((item) => item.kind === "rule" && item.protocol === protocol);
     if (rest.length) lines.push(`${protocol.toUpperCase()} ${ports(rest)}, opened on CloudPanel's Firewall page`);
@@ -955,7 +955,7 @@ function http3Closes<F>(ctx: PlanContext<F>, plan: Plan<F>, families = [false, t
 }
 
 /** When ports close: what introduces them, what the operator must type, and the way back to a shell. */
-function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, options: HostOptions, words: ProviderWords) {
+function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, options: HostOptions, words: ProviderWords, also = "") {
   const watched = watchedPorts(paths, options, ctx.gateOn);
   const closes = closingLines(ctx, plan, watched.list);
   const after = plan.after.map(ctx.guard);
@@ -964,10 +964,10 @@ function closingFields<F>(ctx: PlanContext<F>, plan: Plan<F>, paths: HostPaths, 
     .filter((item) => item.kind === "ssh")
     .some((item) => allows(after, afterOpen, "tcp", item.from, item.to, false) || allows(after, afterOpen, "tcp", item.from, item.to, true));
   const shell = !closes.ssh ? "" : existsSync(paths.terminalConfig)
-    ? `${words.console} still gives a root shell, and so does Terminal from this panel, for administrators root has allowed.`
+    ? `${words.console} still gives a root shell, as does Terminal for administrators root has allowed.`
     : `${words.console} still gives a root shell.`;
   const lead = !closes.lines.length ? []
-    : ctx.fallsOpenNow ? [words.nothingClosedYet] : ["Nothing on this server lets anyone reach these any more:"];
+    : ctx.fallsOpenNow ? [words.nothingClosedYet] : [`These ports close${also}`];
   const unread = watched.unread ? ["CloudPanel's Firewall rules could not be read, so only SSH and FTP were checked."] : [];
   const more = words.closesMore && ctx.fallsOpenNow && !afterOpen ? [words.closesMore] : [];
   return {
@@ -992,7 +992,7 @@ export async function enableReview<F>(
   const domain = customDomain(paths);
   const stillOpen = describeOpenings(openToOthers("web", ctx.others.map(ctx.guard), ranges), words.noun);
   const warnings = stillOpen.length ? [`No effect yet: ${stillOpen.join(" ")}`] : [];
-  const closing = closingFields(ctx, plan, paths, options, words);
+  const closing = closingFields(ctx, plan, paths, options, words, " too");
   if (closing.unread) {
     failAction(`Refused: CloudPanel's Firewall rules could not be read, so what this would close is unknown. Check Admin → Security → Firewall, then try again.`);
   }
@@ -1014,9 +1014,9 @@ export async function enableReview<F>(
       : unresolved.length ? " Every site with a DNS record resolves to Cloudflare." : " Every site resolves to Cloudflare.";
   return reviewOf(true, {
     title: "Let only Cloudflare reach the sites?",
-    text: `${words.provider} will drop every connection to ports 80 and 443 that does not come from Cloudflare.${dnsSummary}${http3Closes(ctx, plan) ? " HTTP/3 straight to this server (UDP 443) stops too; Cloudflare reaches the sites over TCP." : ""}${opening(ctx, plan, "web")}`,
-    listLabel: failing.length === 1 ? "This hostname does not resolve to Cloudflare and stops answering"
-      : failing.length ? `These ${failing.length} hostnames do not resolve to Cloudflare and stop answering` : "",
+    // Only what the title and the lists do not say, so it may be empty.
+    text: `${dnsSummary}${http3Closes(ctx, plan) ? " HTTP/3 straight to this server (UDP 443) stops; Cloudflare reaches the sites over TCP." : ""}${opening(ctx, plan, "web")}`.trim(),
+    listLabel: failing.length ? `Not on Cloudflare, so ${failing.length === 1 ? "this stops" : "these stop"} answering` : "",
     details: failing, unresolved, warnings: [...warnings, ...closing.lead], closes: closing.closes, wayBack: closing.shell,
     typed: closing.typed, confirmLabel: "Turn on", danger: true,
   });

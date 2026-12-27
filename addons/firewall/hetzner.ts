@@ -54,8 +54,8 @@ const PORTS_KEY = "clp-addons-ports";
 const WORDS: ProviderWords = {
   provider: "Hetzner",
   noun: "firewall",
-  console: "Hetzner Console's web console",
-  nothingClosedYet: "No firewall is attached to this server yet, so Hetzner also closes every port the addon's firewalls do not open:",
+  console: "Hetzner Console",
+  nothingClosedYet: "No firewall was attached yet, so every port the addon's firewalls do not open closes too, including",
   allOpenAgain: "no firewall stays on this server, so Hetzner lets anyone reach every port again",
 };
 

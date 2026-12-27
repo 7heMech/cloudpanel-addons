@@ -368,6 +368,7 @@ function smtpRemoveDomain(name) {
   else smtpFocusWindow();
 }
 
+/** A phone would open its keyboard over the domains for the field. */
 function smtpFocusWindow() {
   CLP_ROOT.getElementById(window.matchMedia('(hover: hover)').matches ? 'smtp-grants-domains' : 'smtp-grants-dialog').focus();
 }
@@ -467,7 +468,7 @@ async function smtpSendTest(event) {
     result.className = 'smtp-test-result';
   } catch (error) {
     result.textContent = error.message;
-    result.className = 'smtp-test-result tone-bad';
+    result.className = 'alert dialog-error';
   } finally {
     result.hidden = false;
     busy(false);

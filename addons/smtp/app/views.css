@@ -23,8 +23,7 @@
 #smtp-grants-form > label .hint { margin-left:6px; }
 #smtp-grants-dialog:focus { outline:0; }
 #smtp-grants-domains { display:block; scroll-margin:20px; }
-/* Those added are plain lines, two to a line where there is room. */
-#smtp-domains { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap:0 24px; max-height:max(150px, calc(100dvh - var(--top) - 330px)); margin:10px 0 0; padding:0; overflow:auto; list-style:none; }
+#smtp-domains { max-height:max(150px, calc(100dvh - var(--top) - 260px)); margin:10px 0 0; padding:0; overflow:auto; list-style:none; }
 #smtp-domains:empty { display:none; }
 #smtp-domains li { display:flex; align-items:center; justify-content:space-between; min-height:36px; padding-left:17px; border-bottom:1px solid var(--row-border); font-size:15px; }
 #smtp-domains span { min-width:0; padding:2px 0; overflow-wrap:anywhere; }
@@ -45,12 +44,11 @@
 .smtp-from-line .smtp-saved { color:var(--ok); visibility:hidden; }
 .is-saved > .smtp-saved { visibility:visible; }
 .is-saved > :not(.smtp-saved) { visibility:hidden; }
-.smtp-test-result { margin-top:20px; }
+.smtp-test-result { flex:0 0 100%; margin-top:2px; }
 .smtp-test-result strong { display:block; font-weight:600; }
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }
-#smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
-#smtp-test-dialog > form > p.hint { margin:0 0 20px; }
+#smtp-test-dialog { max-width:560px; }
 :is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
 .smtp-site-table .smtp-problem { color:var(--warn); }
 .smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }
@@ -80,7 +78,7 @@
   #smtp-grants-dialog { --top:10px; }
   #smtp-grants-domains, #smtp-likely li, #smtp-domains li, #smtp-grants-form .btn { min-height:44px; }
   /* Half a line at its end says there is more. */
-  #smtp-domains { max-height:max(110px, round(down, 100dvh - 330px, 44px) - 20px); }
+  #smtp-domains { max-height:max(110px, round(down, 100dvh - 280px, 44px) - 20px); }
   #smtp-domains button { flex-basis:44px; }
   .smtp-profiles-header { flex-wrap:wrap; }
   .smtp-profile-tools { width:100%; }

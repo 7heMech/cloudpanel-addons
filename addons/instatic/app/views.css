@@ -24,7 +24,6 @@
   .sites-title ~ .bulk-actions { order: 2; }
 }
 .logs-port { margin: 0 0 12px; }
-.snapshot-box { margin-bottom: 16px; }
 .job-step { margin-top: 0; margin-bottom: 8px; }
 .job-step:empty { display: none; }
 .job-alert { margin: 0 0 12px; }

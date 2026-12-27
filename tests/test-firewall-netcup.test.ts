@@ -426,10 +426,10 @@ describe("safeguards", () => {
       : { ok: false, stdout: "", stderr: "" };
     const first = await setNetcupSites(true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
-    expect(first.review.text).toBe("netcup will drop every connection to ports 80 and 443 that does not come from Cloudflare. Every site resolves to Cloudflare. HTTP/3 straight to this server (UDP 443) stops too; Cloudflare reaches the sites over TCP. Port 8443 stays open to anyone through clp-addons-open-panel. What CloudPanel's Firewall page opens stays open through clp-addons-rules-512345.");
-    expect(first.review.closes).toEqual(["SSH on port 2222: site users can no longer connect over SFTP"]);
+    expect(first.review.text).toBe("Every site resolves to Cloudflare. HTTP/3 straight to this server (UDP 443) stops; Cloudflare reaches the sites over TCP. Port 8443 stays open to anyone through clp-addons-open-panel. What CloudPanel's Firewall page opens stays open through clp-addons-rules-512345.");
+    expect(first.review.closes).toEqual(["SSH and SFTP on port 2222"]);
     expect(first.review.warnings[0]).toStartWith("netcup tracks only TCP connections");
-    expect(first.review.warnings[1]).toBe("No policy on this server has inbound rules yet, so netcup also closes every port the addon's policies do not open:");
+    expect(first.review.warnings[1]).toBe("No policy had inbound rules yet, so every port the addon's policies do not open closes too, including");
     expect(first.review.wayBack).toBe("netcup's SCP console still gives a root shell.");
     expect(first.review.typed).toBe("cp-nue-1");
     expect(fake.writes()).toEqual([]);
@@ -1826,7 +1826,7 @@ describe("port 8443 follows the Panel gate", () => {
 
 test("the sign-in dialog always shows the code, as netcup may ask for one its link carries", () => {
   const { html } = providerReply("netcup", { state: "error", connected: true, error: "x" });
-  const line = /<p([^>]*)>If netcup asks for a code[^<]*<strong[^>]*id="nc-connect-code"/.exec(html);
+  const line = /<li([^>]*)>If netcup asks for a code[^<]*<strong[^>]*id="nc-connect-code"/.exec(html);
   expect(line).not.toBeNull();
   expect(line![1]).not.toContain("hidden");
 });
@@ -2185,7 +2185,7 @@ FallbackNTP=
     const calls = timesyncd(server, false);
     const first = await setNetcupSites(true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
-    expect(first.review.warnings[0]).toBe("netcup tracks only TCP connections: once it drops by default, replies to this server's own UDP traffic other than NTP to time.cloudflare.com and ptbtime1.ptb.de are dropped unless a policy allows them. This server does not keep time with systemd-timesyncd, so point its NTP client at those two servers, or its clock stops syncing.");
+    expect(first.review.warnings[0]).toBe("netcup tracks only TCP connections, so replies to this server's own UDP traffic, other than NTP to time.cloudflare.com and ptbtime1.ptb.de, are dropped unless a policy allows them. This server does not keep time with systemd-timesyncd, so point its NTP client at those two servers, or its clock stops syncing.");
     await setNetcupSites(true, first.review.digest, server.options, first.review.typed);
     expect(existsSync(dropIn(server))).toBe(false);
     expect(restarts(calls)).toBe(0);

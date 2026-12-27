@@ -5,7 +5,7 @@
 import { esc, escJs } from "../../../lib/app-http";
 import { compareAscii } from "../../../lib/compare";
 import {
-  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  ATTENTION_RANK, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
   plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -231,38 +231,30 @@ export function dashboardView(
 </div>
 ${instances.length === 0 ? "" : MAIL_HINT}
 
-<dialog id="logs-dialog" aria-labelledby="logs-title">
-  <div class="dialog-header"><h2 id="logs-title"></h2></div>
+<dialog id="logs-dialog" class="dialog-wide" aria-labelledby="logs-title">
+  ${dialogHeaderHtml("logs-title", "", "Close")}
   <p class="hint logs-port" id="logs-port-info"></p>
   ${copyBlock("", "Log", { id: "logs-body", log: true, empty: "Loading\u2026" })}
-  <div class="actions dialog-actions">
-    <button class="btn" onclick="document.getElementById('logs-dialog').close()">Close</button>
-  </div>
 </dialog>
 
 ${canWrite ? `<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
-  <div class="dialog-header"><h2 id="snapshot-title">Snapshot created</h2></div>
-  <p class="hint">The site's database and files were saved to:</p>
-  <div class="snapshot-box">${copyBlock("", "Path", { id: "snapshot-path" })}</div>
-  <p class="hint">Only the five most recent snapshots are kept.</p>
-  <div class="actions dialog-actions">
-    <button class="btn btn-primary" onclick="document.getElementById('snapshot-dialog').close()">Done</button>
-  </div>
+  ${dialogHeaderHtml("snapshot-title", "Snapshot created", "Close")}
+  <p class="hint">The site's database and files were saved here. Only the five most recent snapshots are kept.</p>
+  ${copyBlock("", "Path", { id: "snapshot-path" })}
 </dialog>
 
 <dialog id="update-dialog" aria-labelledby="update-title">
-  <div class="dialog-header"><h2 id="update-title">Update <span id="update-domain" class="mono"></span></h2></div>
+  ${dialogHeaderHtml("update-title", 'Update <span id="update-domain" class="mono"></span>')}
   <p class="hint">Currently running <span id="update-current" class="mono"></span>.
     A snapshot is taken first. If the new version fails its health check, the site goes back to
     this version.</p>
-  <label for="update-tag">Target version</label>
-  <select id="update-tag">${
+  <div class="form-field"><label for="update-tag">Target version</label>
+  <select id="update-tag" autofocus>${
     (latest === null ? [] : available.tags)
       .map((t, idx) => `<option value="${esc(t)}">${esc(t)}${idx === 0 ? " (latest)" : ""}</option>`)
       .join("")
-  }</select>
+  }</select></div>
   <div class="actions dialog-actions">
-    <button class="btn" onclick="document.getElementById('update-dialog').close()">Cancel</button>
     <button class="btn btn-primary" onclick="confirmUpdate()">Update</button>
   </div>
 </dialog>` : ""}`;

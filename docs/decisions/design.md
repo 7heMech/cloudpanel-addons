@@ -38,6 +38,28 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A 2FA code is six boxes with no label or hint. An error stands below the
   buttons, so nothing moves.
 
+## Popups
+
+- The title, and beside it Cancel or Close as plain text; no ruled header or
+  footer, and nothing at the bottom that only closes.
+- One width for what is read or answered, with its button as wide as the popup;
+  forms of several columns, tables and long reviews are wider, with their buttons
+  at the right on a computer. A third button, such as Delete, stands at the left.
+- A popup is held at the top of the window, so a line that appears makes it grow
+  downwards. A long one scrolls between its title and its buttons.
+- An error or a status stands below the button it answers, so it moves no field
+  or button unless the popup already fills the window. It goes when the form is
+  sent again.
+- A form opens with its first field focused, or the link that leads on. A
+  yes or no and a review open with Cancel focused, or the field for a typed word.
+- A dangerous button is outlined in red, and filled where a typed word unlocks
+  it, which is typed beside it.
+- A warning is only an amber tint and an error only a red one: plain text and no
+  border. A warning's heading is amber.
+- A yes or no says in one line what the title does not: what stops, what is lost
+  and what stays. A review names in lists what changes, and in a sentence only
+  what the lists do not say.
+
 ## Layout
 
 - The header, the title and the content stand at the same place on every page,

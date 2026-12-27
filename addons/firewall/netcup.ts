@@ -50,9 +50,9 @@ const WORDS: ProviderWords = {
   provider: "netcup",
   noun: "policy",
   console: "netcup's SCP console",
-  nothingClosedYet: "No policy on this server has inbound rules yet, so netcup also closes every port the addon's policies do not open:",
+  nothingClosedYet: "No policy had inbound rules yet, so every port the addon's policies do not open closes too, including",
   allOpenAgain: "no policy on this server has inbound rules any more, so netcup lets anyone reach every port again",
-  closesMore: "netcup tracks only TCP connections: once it drops by default, replies to this server's own UDP traffic other than NTP to time.cloudflare.com and ptbtime1.ptb.de are dropped unless a policy allows them.",
+  closesMore: "netcup tracks only TCP connections, so replies to this server's own UDP traffic, other than NTP to time.cloudflare.com and ptbtime1.ptb.de, are dropped unless a policy allows them.",
 };
 const NO_TIMESYNCD = " This server does not keep time with systemd-timesyncd, so point its NTP client at those two servers, or its clock stops syncing.";
 

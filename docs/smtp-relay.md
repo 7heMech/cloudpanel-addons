@@ -70,6 +70,10 @@ site's domain, one of its extra sending domains, or the profile's From.
   is), Postfix stops relaying unauthenticated SMTP from `localhost:25`. Point apps that used it at sendmail or PHP `mail()`.
 - Mail sent over SMTP from a routed site's domain to a mailbox on this server is
   refused. An app that writes to a local mailbox has to use sendmail.
+- A profile System Tweaks sends its
+  [account emails](system-tweaks.md#account-emails) through cannot be deleted
+  until you choose another one there, and disabling SMTP Relay asks for your 2FA
+  code or a passkey.
 - Apps with their own SMTP settings keep connecting to their provider directly.
 - The DNS addon can fill its Mailcow settings from a profile here, so a Mailcow
   relay mailbox is typed once, in SMTP Relay.

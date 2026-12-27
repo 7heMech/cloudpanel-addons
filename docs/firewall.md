@@ -206,7 +206,7 @@ allows. On a server with no firewall of yours, turning the switch on also
 attaches `clp-addons-rules-<server id>`, which keeps every rule on CloudPanel's
 Firewall page open. Anything else closes, such as an SSH port no rule there
 covers, which also ends site users' SFTP. The review lists exactly what
-closes, and then you type the server's name to go ahead. Hetzner's web console
+closes, and then you type the server's name to go ahead. Hetzner Console
 still gives a root shell, and so does the Terminal addon while the panel
 answers, for an administrator root allows one
 (`clp-addons terminal root allow <user>`).

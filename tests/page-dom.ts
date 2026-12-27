@@ -41,6 +41,7 @@ export class El {
     this.children.splice(next ? this.children.indexOf(next) : this.children.length, 0, this.children.pop()!);
     return child;
   }
+  append(child: El) { this.appendChild(child); }
   prepend(child: El) { this.insertBefore(child, this.firstChild); }
   replaceChildren(...next: El[]) { for (const child of [...this.children]) child.remove(); for (const child of next) this.appendChild(child); }
   /** Of a dialog. */

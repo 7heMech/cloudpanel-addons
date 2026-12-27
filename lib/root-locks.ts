@@ -87,9 +87,17 @@ export const LOWER_STEP_UP_WORDING: StepUpWording = {
   ledgerRefusal: "no protection can be lowered from the panel",
 };
 
+export const CHANGE_STEP_UP_WORDING: StepUpWording = {
+  subject: "Changing this",
+  action: "changing where account emails go",
+  prompt: "Confirm with your 2FA code or a passkey to change this.",
+  ledgerRefusal: "this cannot be changed from the panel",
+};
+
 export function stepUpWording(addon: string, verb: string): StepUpWording {
   const rule = stepUpRule(addon, verb);
   if (rule === "raise-access") return ACCESS_STEP_UP_WORDING;
+  if (rule === "change") return CHANGE_STEP_UP_WORDING;
   return rule === "lower" ? LOWER_STEP_UP_WORDING : DEFAULT_STEP_UP_WORDING;
 }
 
@@ -119,7 +127,7 @@ export function stepUpHeld(
 export function weakens(addon: string, verb: string, args: readonly string[], input: string | undefined): "yes" | "action" | "no" {
   const rule = stepUpRule(addon, verb);
   if (rule === null) return "no";
-  if (rule === "older" || rule === "raise-access" || rule === "lower") return "action";
+  if (rule === "older" || rule === "raise-access" || rule === "lower" || rule === "change") return "action";
   if (rule === "off") return switchesOnOnly(input) ? "no" : "yes";
   if (typeof rule === "object") return switchesOnOnly(input, rule.offExcept) ? "no" : "yes";
   if (rule === "enabled-no") {

@@ -313,13 +313,15 @@ describe("safeguards", () => {
     const first = await setHetznerSites(true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
     expect(first.review.text).toContain("Port 8443 stays open to anyone through clp-addons-open-panel. What CloudPanel's Firewall page opens stays open through clp-addons-rules-166224552.");
-    expect(first.review.text).toContain("HTTP/3 straight to this server (UDP 443) stops too");
-    expect(first.review.closes).toEqual(["SSH on port 2222: site users can no longer connect over SFTP"]);
+    expect(first.review.text).toContain("HTTP/3 straight to this server (UDP 443) stops; Cloudflare reaches the sites over TCP.");
+    expect(first.review.closes).toEqual(["SSH and SFTP on port 2222"]);
+    // Nothing was attached before, so more than the listed ports closes.
+    expect(first.review.warnings).toEqual(["No firewall was attached yet, so every port the addon's firewalls do not open closes too, including"]);
     expect(first.review.typed).toBe("cp-fra-1");
-    expect(first.review.wayBack).toBe("Hetzner Console's web console still gives a root shell.");
+    expect(first.review.wayBack).toBe("Hetzner Console still gives a root shell.");
     writeFileSync(join(server.dir, "terminal.conf"), "");
     const again = await setHetznerSites(true, undefined, server.options);
-    expect("review" in again && again.review.wayBack).toContain("so does Terminal from this panel, for administrators root has allowed");
+    expect("review" in again && again.review.wayBack).toContain("as does Terminal for administrators root has allowed");
     expect(fake.writes()).toEqual([]);
 
     await turn(server, true);
@@ -356,7 +358,7 @@ describe("safeguards", () => {
     db.close();
     server.options.run = () => ({ ok: false, stdout: "", stderr: "" });
     const first = await setHetznerSites(true, undefined, server.options);
-    expect("review" in first && first.review.closes[0]).toBe("SSH on port 22: site users can no longer connect over SFTP");
+    expect("review" in first && first.review.closes[0]).toBe("SSH and SFTP on port 22");
   });
 
   test("CloudPanel's rules that cannot be read refuse turning on, change nothing, and still let a switch go off", async () => {
@@ -543,7 +545,8 @@ describe("safeguards", () => {
     customDomain(server, "cp.example.com", ["46.225.93.37"]);
     const first = await setHetznerSites(true, undefined, server.options);
     if (!("review" in first)) throw new Error("expected a review");
-    expect(first.review.listLabel).toBe("These 3 hostnames do not resolve to Cloudflare and stop answering");
+    expect(first.review.listLabel).toBe("Not on Cloudflare, so these stop answering");
+    expect(first.review.text).not.toContain("Cloudflare.");
     expect(first.review.details).toEqual([
       "blog.example.com resolves to 46.225.93.37",
       "cp.example.com (CloudPanel) resolves to 46.225.93.37",
@@ -957,7 +960,7 @@ describe("the firewall for CloudPanel's rules", () => {
     await setHetznerSsh(true, server.options);
     const off = await setHetznerSites(false, undefined, server.options);
     if (!("review" in off)) throw new Error("expected a review");
-    expect(off.review.closes).toEqual(["SSH on port 22: site users can no longer connect over SFTP"]);
+    expect(off.review.closes).toEqual(["SSH and SFTP on port 22"]);
     await turn(server, false);
     expect(attachedNames(fake)).toEqual(["Allow Cloudflare"]);
     expect(await refusal(setHetznerSsh(true, server.options))).toContain("Turn on Sites through Cloudflare only first");
@@ -1026,7 +1029,7 @@ describe("the firewall for CloudPanel's rules", () => {
     writeFileSync(join(etc, "ufw", "user.rules"), "### tuple ### allow tcp 21 0.0.0.0/0 any 0.0.0.0/0 in\n### tuple ### allow tcp 49152:65535 0.0.0.0/0 any 0.0.0.0/0 in\n");
     const review = await setHetznerSites(true, undefined, server.options);
     if (!("review" in review)) throw new Error("expected a review");
-    expect(review.review.closes).toEqual(["FTP on ports 21 and 49152-49200: site users can no longer connect over FTP"]);
+    expect(review.review.closes).toEqual(["FTP on ports 21 and 49152-49200"]);
     expect(review.review.typed).toBe("cp-fra-1");
     const db = new Database(join(server.dir, "panel.db"));
     db.query("INSERT INTO firewall_rule (port_range, source) VALUES ('21', '0.0.0.0/0'), ('21', '::/0'), ('49152-49200', '0.0.0.0/0'), ('49152-49200', '::/0')").run();

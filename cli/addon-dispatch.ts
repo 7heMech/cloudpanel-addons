@@ -71,6 +71,12 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
     root: true,
     load: () => import("../addons/system-tweaks/action").then((m) => m.runSyncPhpPoolsCommand),
   },
+  "account-mail": {
+    addon: "system-tweaks",
+    root: true,
+    enabledOnly: true,
+    load: () => import("../addons/system-tweaks/action").then((m) => m.runAccountMailCommand),
+  },
   firewall: {
     addon: "firewall",
     usage: "firewall panel-gate off",
