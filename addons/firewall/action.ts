@@ -20,15 +20,15 @@ import { SITE_LOG_DIR } from "../../lib/site-vhost";
 import { FIREWALL_VERBS } from "./verbs";
 import { firewallStatus, setProtocolsEnabled, setRuleProtocol, type FirewallOptions, type FirewallStatus } from "./protocols";
 import type { CloudPendingView, CloudSetupState } from "./cloud-firewall";
-import { connectHetzner, disconnectHetzner, hetznerConnected, hetznerSetupState, hetznerView, setHetznerSites, type HetznerOptions, type HetznerView } from "./hetzner";
+import { connectHetzner, disconnectHetzner, hetznerConnected, hetznerSetupState, hetznerView, setHetznerSites, setHetznerSsh, type HetznerOptions, type HetznerView } from "./hetzner";
 import {
-  connectNetcup, disconnectNetcup, netcupConnected, netcupSetupState, netcupView, pollNetcup, setNetcupSites, type NetcupOptions, type NetcupView,
+  connectNetcup, disconnectNetcup, netcupConnected, netcupSetupState, netcupView, pollNetcup, setNetcupSites, setNetcupSsh, type NetcupOptions, type NetcupView,
 } from "./netcup";
 import { panelGateSummary, panelGateView, type GateOptions, type PanelGateView } from "./panel-gate";
 import { PANEL_LEVELS, readSeen, type PanelLevel } from "./panel-access";
 import { cleanUpServerAccess, switchPanelGate, syncProviders } from "./server-access";
 import {
-  checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZone,
+  checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZones,
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
 } from "./edge";
 import { panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
@@ -201,7 +201,7 @@ function parseAction(argv: string[]): ParsedAction {
     failAction(`unknown Firewall action '${verb ?? ""}'`);
   }
   let enabled: boolean | null = null;
-  const switches = ["set", "policy", "set-protocols", "hetzner-switch", "netcup-switch", "panel-tunnel"];
+  const switches = ["set", "policy", "set-protocols", "hetzner-switch", "hetzner-ssh", "netcup-switch", "netcup-ssh", "panel-tunnel"];
   if (verb === "panel-gate-switch") {
     const level = argv[2] as PanelLevel;
     if (argv.length !== 3 || argv[1] !== "--level" || !PANEL_LEVELS.includes(level)) failAction(`${verb} takes only --level ${PANEL_LEVELS.join("|")}`);
@@ -531,6 +531,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         const { confirm, typed } = readSwitchInput("hetzner-switch", options.input);
         return setHetznerSites(action.enabled!, confirm, { ...options.hetzner, gate: options.gate }, typed);
       }
+      case "hetzner-ssh": return setHetznerSsh(action.enabled!, { ...options.hetzner, gate: options.gate });
       case "netcup": return readNetcup(options);
       case "netcup-connect": return connectNetcup(options.netcup);
       case "netcup-poll": return pollNetcup(options.netcup);
@@ -539,6 +540,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         const { confirm, typed } = readSwitchInput("netcup-switch", options.input);
         return setNetcupSites(action.enabled!, confirm, { ...options.netcup, gate: options.gate }, typed);
       }
+      case "netcup-ssh": return setNetcupSsh(action.enabled!, { ...options.netcup, gate: options.gate });
       case "panel-gate": {
         const view = await panelGateView(options.gate, readSeen((readSwitchInput("panel-gate", options.input) as { seen?: unknown }).seen));
         return { ...view, tunnel: await panelTunnelView(view.here, tunnel) };
@@ -557,11 +559,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         if (typeof token.token !== "string") failAction("edge-confirm requires a review token");
         return confirmCloudflareEdge(token.token, options.edge);
       }
-      case "edge-review-zone": {
-        const body = readSwitchInput("edge-review-zone", options.input) as { zoneKey?: unknown };
-        if (typeof body.zoneKey !== "string") failAction("edge-review-zone requires a zoneKey");
-        return reviewCloudflareEdgeZone(body.zoneKey, options.edge);
-      }
+      case "edge-review-zones": return reviewCloudflareEdgeZones(readInputObject("edge-review-zones", options.input).zoneKeys, options.edge);
       case "edge-zone-choice": return chooseCloudflareEdgeZone(readInputObject("edge-zone-choice", options.input), options.edge);
     }
     action.verb satisfies never;

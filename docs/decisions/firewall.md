@@ -221,20 +221,21 @@ serialize under `/run/lock/clp-addons/firewall-edge.lock` acquired before
    others in a review or check; a wait Cloudflare asks for holds for every connection. Without those headers, the fixed counts above are the only bound.
    No new zone read starts after 90 seconds, so reads that hang end well before
    the page's four minutes. Listing the zones comes first and is not bounded by it. An operator's review of a single zone may use what is left of
-   the limit; an automatic check may not.
+   the limit; an automatic check may not. The zones picked in the table are reviewed
+   and confirmed as one, up to the same number a review of all reads.
    Zones not reached keep their last status, and the page shows Cloudflare's
    wait. Saving or confirming before it ends says until when to wait and writes
    nothing; the review stays open to confirm later, with its full 15 minutes after
    the wait, also when it expired up to 15 minutes before, and closes once it has ended.
    A wait that starts between writes is not a zone's error: the next check
    applies the safe ones left, and destructive ones have to be confirmed again.
-   A review of a single zone of which nothing was written yet stays open too.
+   A review of picked zones of which nothing was written yet stays open too.
 4. **Destructive and conflict guards.** Automatic passes never overwrite a zone
    with an SSL downgrade along `off < flexible < full < strict` or unknown
    mode, Always Use HTTPS turned off, managed rule or WAF skip IP removal, a
    modified or disabled managed rule, a conflicting foreign rule, or zone name
    ambiguity and unavailable `zoneChoices`. For foreign rules, a single
-   exact-expression match allows per-zone confirmation via `edge-review-zone`,
+   exact-expression match allows per-zone confirmation via `edge-review-zones`,
    while multiple, compound, or competing foreign rules block until resolved in
    Cloudflare. Saved `zoneChoices` resolve before single-candidate fallback so
    outages never switch accounts. Guarded zones raise Setup Action needed and
@@ -647,6 +648,19 @@ attached firewalls' rules, so its allowed ports stay open). The ufw watcher
 queries Hetzner only when `rulesHash` in `hetzner.json` changes; repair checks
 every 15 minutes.
 
+Beside operator firewalls, which may close CloudPanel's other ports on purpose,
+only SSH is offered: when nothing attached admits one of sshd's ports, the
+provider's card shows an SSH switch, and `sshPlan` attaches the same firewall
+holding that port alone, for the sources CloudPanel's page allows. It opens only
+ports an active `ssh.socket` or else sshd's configuration names, since one a user
+forwards with `ssh -R` looks like sshd's in `ss`. A `clp-addons-ports` label, or the policy's description at
+netcup, keeps which ports, so repair never works them out again. Once no operator
+firewall is left, repair gives it the rest of CloudPanel's rules and drops the
+mark. The mark is written before the rules, so a change that stops between them
+is what repair finishes. Turning it on is refused where CloudPanel's page does not open SSH either,
+or a netcup policy drops it first. Turning it off takes no typed name: the same
+switch, which the panel still reaches, opens SSH again.
+
 ### Attaching and keeping current
 
 Role firewalls attach by server ID, never label selectors. First attachment
@@ -673,14 +687,15 @@ that 8443 follows Panel access going to Open.
 Root computes a digested review on preview and re-verifies on confirmation:
 
 - **Closing ports.** Compares reachability before and after across `sshd`
-  ports from `ss`, `sshd -T`, or fallback 22, listening `proftpd` and
+  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
   root. TCP 8443 closing behind Panel access does not count. Unreadable
   CloudPanel rules refuse turning the switch on.
 - **Sites and no-effect warnings.** Lists site and custom-domain hostnames
-  resolving outside Cloudflare, never claiming full coverage when any fails to
-  resolve, and names any other attached firewall leaving ports open past
+  resolving outside Cloudflare. Those without a DNS record are listed apart, as
+  nothing changes for them, but for the `www1.` name CloudPanel adds to a site by
+  itself. It names any other attached firewall leaving ports open past
   Cloudflare.
 - **DNS lookups.** `resolve.ts` asks the nameservers in `/etc/resolv.conf` for A
   and AAAA records over UDP, then over TCP when the answer is truncated (`TC=1`)

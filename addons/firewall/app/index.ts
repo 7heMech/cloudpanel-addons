@@ -117,6 +117,14 @@ export async function handle(
     return actionReply(await set(enabled, confirm as string | undefined, typed as string | undefined));
   }
 
+  const ssh = /^\/api\/(hetzner|netcup)\/ssh$/.exec(path);
+  if (ssh) {
+    const body = await readMutation(req, 1024);
+    if (body instanceof Response) return body;
+    if (typeof body.enabled !== "boolean") return jsonResponse({ ok: false, error: "enabled must be boolean" }, 400);
+    return actionReply(await firewallService.setProviderSsh(ssh[1] as "hetzner" | "netcup", body.enabled));
+  }
+
   if (path === "/api/panel-gate") {
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
@@ -143,15 +151,17 @@ export async function handle(
     return actionReply(path === "/api/edge/defaults" ? await firewallService.saveEdge(body) : await firewallService.chooseEdgeZone(body));
   }
 
-  if (path === "/api/edge/confirm" || path === "/api/edge/review-zone") {
+  if (path === "/api/edge/review-zones") {
+    const body = await readMutation(req, 65_536);
+    if (body instanceof Response) return body;
+    return actionReply(await firewallService.reviewEdgeZones(body.zoneKeys));
+  }
+
+  if (path === "/api/edge/confirm") {
     const body = await readMutation(req, 1024);
     if (body instanceof Response) return body;
-    const field = path === "/api/edge/confirm" ? "token" : "zoneKey";
-    const value = body[field];
-    if (typeof value !== "string" || !value) {
-      return jsonResponse({ ok: false, error: field === "token" ? "review token is required" : "zoneKey is required" }, 400);
-    }
-    return actionReply(field === "token" ? await firewallService.confirmEdge(value) : await firewallService.reviewEdgeZone(value));
+    if (typeof body.token !== "string" || !body.token) return jsonResponse({ ok: false, error: "review token is required" }, 400);
+    return actionReply(await firewallService.confirmEdge(body.token));
   }
 
   return jsonResponse({ ok: false, error: "not found" }, 404);

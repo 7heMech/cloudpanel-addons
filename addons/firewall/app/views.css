@@ -24,6 +24,9 @@
 .hz-review-list li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 16px; padding: 8px 12px; font-size: 14px; }
 .hz-review-list li + li { border-top: 1px solid var(--border); }
 .hz-review-list .hint { margin: 0; }
+.hz-review-unresolved { margin: 0 0 16px; font-size: 14px; }
+.hz-review-unresolved > summary { color: var(--muted); cursor: pointer; }
+.hz-review-unresolved > ul { margin: 8px 0 0; }
 .hz-review-warn { margin: 0 0 16px; }
 #hz-review .hz-review-warn p { margin: 0 0 6px; }
 #hz-review .hz-review-warn p:last-child { margin-bottom: 0; }
@@ -84,6 +87,8 @@ p.hint.pa-pending { margin: 12px 0 0; }
 .pv-row > .switch { flex-shrink: 0; }
 .pv-row h3 { margin: 0; font-size: 16px; }
 .pv-row .hint { margin: 4px 0 0; }
+.pv-row .hint.tone-note { color: var(--text); }
+.pv-row .tone-note a { text-decoration: underline; text-underline-offset: 3px; }
 .pv-row .hint.tone-warn, .pv-status .hint.tone-warn { color: var(--warn); }
 .pv-status { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pv-status .hint { margin: 0; }
@@ -123,6 +128,7 @@ p.nc-connect-status { margin: 16px 0 0; }
 .fw-edge-header-actions, #fw-edge-zones-card > .card-header .actions { flex-shrink: 0; flex-wrap: nowrap; }
 #fw-edge-zones-card > .card-header { align-items: flex-start; gap: 12px 16px; }
 #fw-edge-zones-card > .card-header .hint { margin: 4px 0 0; }
+#fw-edge-zones-card > .toolbar { align-items: center; }
 .fw-edge-notice { margin: 0 0 16px; }
 .fw-edge-grid { margin-top: 4px; }
 .fw-edge-switches { display: flex; flex-direction: column; gap: 14px; margin: 18px 0; }

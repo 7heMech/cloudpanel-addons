@@ -489,6 +489,16 @@ function showReview(review) {
     lists.appendChild(fwEl('h3', 'hz-review-label', section.label));
     lists.appendChild(list);
   });
+  if (review.unresolved && review.unresolved.length) {
+    const more = fwEl('details', 'hz-review-unresolved');
+    more.appendChild(fwEl('summary', '', review.unresolved.length === 1
+      ? '1 hostname has no DNS record, so nothing changes for it'
+      : review.unresolved.length + ' hostnames have no DNS record, so nothing changes for them'));
+    const names = fwEl('ul', 'hz-review-list');
+    review.unresolved.forEach(function (name) { names.appendChild(fwEl('li', '', name)); });
+    more.appendChild(names);
+    lists.appendChild(more);
+  }
   const warn = byId('hz-review-warn');
   warn.textContent = '';
   review.warnings.forEach(function (line) { warn.appendChild(fwEl('p', '', line)); });
@@ -565,6 +575,28 @@ function setCloud(input, provider) {
       return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
     });
   });
+}
+
+async function setCloudSsh(input, provider) {
+  const enabled = input.checked;
+  input.checked = !enabled;
+  const port = 'port ' + input.dataset.ports;
+  const accepted = await confirmAction(enabled ? {
+    title: 'Open SSH?',
+    text: 'The addresses CloudPanel\'s Firewall page allows can connect to ' + port + ' again.',
+    confirmLabel: 'Open SSH',
+  } : input.dataset.spare ? {
+    title: 'Turn off the addon\'s SSH rule?',
+    text: 'A ' + input.dataset.spare + ' of yours still opens ' + port + ', so SSH stays open as that allows it.',
+    confirmLabel: 'Turn off',
+  } : {
+    title: 'Close SSH?',
+    text: 'Nobody can connect to ' + port + ' any more, so site users lose SFTP. You can open it here again.',
+    confirmLabel: 'Close SSH', danger: true,
+  });
+  if (!accepted) return;
+  const state = await change('/api/' + provider + '/ssh', { enabled: enabled }, 'Could not change SSH: ');
+  if (state) replyNotice(state);
 }
 
 /** A change to Panel access; one that was refused or called off dropped the card's read, so it starts again. */
@@ -712,8 +744,39 @@ async function fwPauseEdge() {
   return fwEdgePost('/api/edge/defaults', { pause: true }, 'Could not pause Cloudflare edge defaults: ');
 }
 
-function fwReviewEdgeZone(zoneKey) {
-  return fwEdgePost('/api/edge/review-zone', { zoneKey: zoneKey }, 'Could not review zone edge changes: ');
+function fwReviewEdgeZones(zoneKeys) {
+  return fwEdgePost('/api/edge/review-zones', { zoneKeys: zoneKeys }, 'Could not review zone edge changes: ');
+}
+
+function fwEdgeBoxes() {
+  return Array.from(CLP_ROOT.querySelectorAll('.fw-edge-zone-table .site-checkbox'));
+}
+
+function fwReviewPickedZones() {
+  return fwReviewEdgeZones(fwEdgeBoxes().filter(function (box) { return box.checked; })
+    .map(function (box) { return box.closest('tr').dataset.zoneKey; }));
+}
+
+function fwPickEdgeZones(checked) {
+  fwEdgeBoxes().forEach(function (box) { box.checked = checked; });
+  fwPaintEdgePicks();
+}
+
+function fwPaintEdgePicks() {
+  const boxes = fwEdgeBoxes();
+  const picked = boxes.filter(function (box) { return box.checked; }).length;
+  const every = picked === boxes.length;
+  boxes.forEach(function (box) { box.closest('tr').setAttribute('aria-selected', String(box.checked)); });
+  const note = CLP_ROOT.getElementById('fw-edge-picked');
+  note.textContent = picked ? picked + ' of ' + boxes.length + ' selected' : 'No zones selected';
+  note.dataset.short = picked ? picked + ' selected' : '';
+  setDisabled(CLP_ROOT.getElementById('fw-edge-review-picked'), picked === 0);
+  const all = CLP_ROOT.getElementById('fw-edge-pick-all');
+  all.checked = every;
+  all.indeterminate = picked > 0 && !every;
+  const allBtn = CLP_ROOT.getElementById('fw-edge-pick-all-btn');
+  allBtn.dataset.every = every ? '1' : '';
+  allBtn.textContent = every ? 'Deselect all' : 'Select all';
 }
 
 function fwChooseEdgeZone(zone, select) {

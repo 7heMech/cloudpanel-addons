@@ -880,7 +880,7 @@ const cloudflareMoreSites = ["shop.example.net", "docs.example.org", "status.exa
   .map((domain, index) => ({ domain, enabled: index % 2 === 0 }));
 
 /**
- * ?hetzner=absent|disconnected|error|off|open|ssh|alone|rules|drift: the Hetzner card's states; connected with the
+ * ?hetzner=absent|disconnected|error|off|open|ssh|ssh-closed|ssh-open|alone|rules|drift: the Hetzner card's states; connected with the
  * sites switch on by default. `alone` has no other firewall, so 8443 stays open through the addon's own while the
  * Panel access is Open, and CloudPanel's rules through the server's own firewall; `rules` has that firewall's rules
  * out of date; `drift` has 8443 not yet following the gate. `pending`, here and for netcup, draws the card
@@ -896,7 +896,8 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
   return {
     state: "connected", serverId: 166224552, serverName: "cp-fra-1",
     others: alone ? [] : ["ssh-from-office"], terminal: true,
-    rules: alone ? { name: "clp-addons-rules-166224552", current: mode !== "rules" } : null,
+    rules: alone ? { name: "clp-addons-rules-166224552", current: mode !== "rules" }
+      : mode === "ssh-open" ? { name: "clp-addons-rules-166224552", current: true, ssh: { ports: [22], spare: false } } : null,
     roles: {
       web: {
         on, firewall: "clp-addons-cloudflare-web", open: null, current: true,
@@ -907,7 +908,7 @@ function hetznerPreviewState(mode: string | null, gateOn: boolean): HetznerView 
       open: alone && !gateOn ? "clp-addons-open-panel" : null,
       drift: mode === "drift" ? ["clp-addons-cloudflare-panel still lets Cloudflare reach 8443; the next repair takes it off."] : [],
     },
-    sshClosed: mode === "ssh" ? [2222] : [],
+    sshClosed: mode === "ssh" ? [2222] : mode === "ssh-closed" ? [22] : [],
     rangesProblem: null,
   };
 }
@@ -1120,6 +1121,12 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
         }],
         status: "needs_review", managedRules: ["skip"], error: stale,
       }),
+      ...["blog.example.org", "client-one.example", "client-two.example"].map((name, index) => edgeZone(String(index + 5), name, "cf-1", "Agency", "Clients", {
+        changes: [{
+          action: "update", subject: "SSL/TLS mode", detail: "Full", before: "Full (strict)", destructive: true, reason: "Lowers SSL/TLS from Full (strict) to Full",
+        }],
+        status: "needs_review", error: stale,
+      })),
       edgeZone("3", "legacy.example.net", "cf-2", "Church", "Church account", {
         current: { ssl: "Full (strict)", alwaysHttps: "On", acmeRule: false },
         conflicts: ["Conflicting Cloudflare rule (“Custom ACME override”) overlaps with Full SSL for Let's Encrypt; resolve it in Cloudflare first."],
@@ -3293,22 +3300,20 @@ const server = Bun.serve({
     }
     if (path === "/addons/firewall/api/hetzner") return Response.json({ ok: true, ...providerReply("hetzner", hetznerPreviewState("rules", false) as HetznerView) });
     if (path === "/addons/firewall/api/netcup") return Response.json({ ok: true, ...providerReply("netcup", netcupPreviewState("on", false) as NetcupView) });
-    if (path === "/addons/firewall/api/edge/review-zone" && req.method === "POST") {
+    if (path === "/addons/firewall/api/edge/review-zones" && req.method === "POST") {
+      const { zoneKeys } = await req.json() as { zoneKeys: string[] };
+      const view = cloudflareEdgePreviewState(new URL("http://preview/"), true) as EdgePageView;
+      const zones = view.zones.filter((zone) => zoneKeys.includes(zone.zoneKey));
+      const subject = zones.length === 1 ? zones[0]!.zoneName : `${zones.length} zones`;
       return Response.json({
         ok: true,
         data: {
           review: {
-            token: "0".repeat(32), kind: "zone", title: "Confirm changes for shop.example.org", text: "Apply 1 change to shop.example.org.",
+            token: "0".repeat(32), kind: "zone", title: `Confirm changes for ${subject}`,
+            text: `Apply ${zones.length} change${zones.length === 1 ? "" : "s"} to ${subject}.`,
             confirmLabel: "Confirm and apply", danger: true, blocked: false,
-            warnings: ["1 destructive change (such as an SSL downgrade, turning Always Use HTTPS off, or removing a rule or skip IP) requires your confirmation."],
-            zones: [{
-              zoneKey: "cf-1:22222222222222222222222222222222", zoneName: "shop.example.org", connectionLabel: "Agency", accountName: "Clients",
-              changes: [{
-                action: "update", subject: "WAF skip rule", detail: "Skip Super Bot Fight Mode and managed rules for 203.0.113.7",
-                before: "Skip for 198.51.100.4, 203.0.113.7", destructive: true, reason: "Removes 198.51.100.4 from the WAF skip rule",
-              }],
-              conflicts: [], error: null,
-            }],
+            warnings: [`${zones.length} destructive change${zones.length === 1 ? "" : "s"} (such as an SSL downgrade, turning Always Use HTTPS off, or removing a rule or skip IP) require your confirmation.`],
+            zones,
           },
         },
       });
