@@ -8,7 +8,7 @@
 .factor-form .factor-prompt { font-size: 14px; }
 /* A code alone has its button beside it; with a passkey, two equal buttons stand below. */
 .factor-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; }
-.factor-row > .btn { grid-area: 1 / 2; min-height: 44px; padding: 8px 12px; white-space: nowrap; }
+.factor-row > .btn { grid-area: 1 / 2; min-width: 100px; min-height: 44px; padding: 8px 12px; white-space: nowrap; }
 .factor-keyed .factor-row { grid-template-columns: 1fr 1fr; }
 .factor-keyed .factor-code { grid-column: 1 / -1; }
 .factor-keyed .factor-row > .btn { grid-area: 3 / auto; margin-top: 18px; }
