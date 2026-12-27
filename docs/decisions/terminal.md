@@ -83,8 +83,8 @@ off and set up again is a new secret, and the grant needs root again. The
 account's setting is not enough on its own either: a session signed in
 before two-factor was turned on stays signed in, and never passed the code.
 So the gateway tells every session verb's worker, in
-`CLP_ADDONS_SESSION_2FA`, how that session signed in, and a root shell needs
-one of two answers. Either it carries CloudPanel's own "two-factor passed"
+`CLP_ADDONS_SESSION_2FA`, how that session signed in, and asking for a root
+shell needs one of two answers. Either it carries CloudPanel's own "two-factor passed"
 marker, or Security Keys opened it. A passkey sign-in goes through
 CloudPanel's `/autologin`, which writes no marker, so Security Keys records
 each sign-in's user, key and time, and the gateway matches a session without
@@ -97,14 +97,15 @@ A password session from while 2FA was off never counts. `allow` pins the
 passkeys the account has then, each by a digest of its credential id and
 public key, and lists them by name, since an administrator signed in as the
 account could have added one: a key added later does not open a root shell
-until root allows the account again. The client chooses a credential id, so a
+until root allows the account again. A session signed in with one may still ask
+for a root shell, since the fresh check below takes only the 2FA code or a
+pinned passkey; the prompt names the command that allows that passkey. The client chooses a credential id, so a
 key registered later under a removed key's id is not the pinned key. A key
 removed or revoked since opens nothing more, even from the session it signed
 in, as 2FA set up again does for the code. A 2.1 grant named its passkeys by
 id alone, and nothing records which key root saw under each id, so none is
-pinned: update drops them, keeping their ids so a sign-in with one is told
-the command, names each account whose passkeys root must allow again, and the
-grant still opens with the code. An update that fails puts 2.1's file back, less anyone denied meanwhile.
+pinned: update drops them and names each account whose passkeys root must allow
+again, and the grant still opens with the code. An update that fails puts 2.1's file back, less anyone denied meanwhile.
 `allow` or `deny` for anyone does the same for a 2.1 grant update has not
 reached.
 
@@ -227,8 +228,10 @@ to the DOM renderer. The touch selection layer reads the buffer API and
 Each new root shell requires a fresh six-digit authenticator code or a passkey
 pinned in the root grant. Reconnecting to an existing shell does not prompt.
 The popup offers both methods before creating the shell; site shells are
-unchanged. The code prompt renders a single visible text input with a label and
-`autocomplete="one-time-code"` before the options request returns, binds its
+unchanged. The code prompt renders a single visible text input over six drawn
+boxes, never six inputs or a hidden one, which password managers do not fill,
+with `autocomplete="one-time-code"`, waits up to a second for the options so its
+layout does not change once shown, binds its
 submit and cancel handlers before revealing the prompt, strips non-digits on
 `input`, `change` and submit, and guards against cancellation while requests are
 in flight so password managers can detect and autofill the code safely.

@@ -111,7 +111,7 @@ export async function handle(
   if (method === "GET" && (popup || path === "/root")) {
     const domain = popup ? validateDomain(safeDecodePathSegment(popup[1]!)) : null;
     if (popup && !domain) return NOT_FOUND();
-    return htmlResponse(popupPage(domain), {
+    return htmlResponse(popupPage(domain, auth?.user), {
       csrf: newCsrfToken(),
       headers: { "Content-Security-Policy": popupCsp() },
     });

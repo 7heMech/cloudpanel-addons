@@ -1,5 +1,12 @@
-.clp-passkey { margin-top: 20px; }
-.clp-passkey .btn-login { width: 100%; }
-.clp-passkey .alert { margin-bottom: 15px; }
-.clp-passkey-or { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; color: #9ca3af; font-size: 13px; }
-.clp-passkey-or::before, .clp-passkey-or::after { content: ""; flex: 1; border-top: 1px solid currentColor; opacity: .5; }
+/* Log In and the passkey are two equal buttons on one line; the script moves the block there. */
+.clp-passkey-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; margin: 0; padding: 0 !important; }
+.clp-passkey-row > .col { padding: 0; min-width: 0; }
+.clp-passkey-row > .clp-passkey { display: contents; }
+.clp-passkey .btn-login, .clp-passkey-row .btn-login { width: 100%; height: 48px; padding: 8px 4px; font-size: 15px; font-weight: 500; white-space: nowrap; }
+.clp-passkey-row .btn-login:focus-visible { outline: 2px solid #0078d4; outline-offset: 2px; }
+/* Below the buttons, so showing it never moves them. */
+#clp-passkey-error { grid-column: 1 / -1; margin: 12px 0 0; color: #bc3636; font-size: 14px; line-height: 1.4; }
+html.dark #clp-passkey-error { color: #ef9999; }
+/* CloudPanel's form is 400px wide on any screen, so it runs off a phone's. */
+@media (max-width: 440px) { .login-container { width: auto; max-width: 400px; margin: min(12vh, 72px) 16px 24px; } }
+@media (max-width: 350px) { .login-container { margin: 28px 12px 20px; } .login-form-container { padding: 20px 16px; } }

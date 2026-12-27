@@ -227,7 +227,7 @@ The addon pages draw their own header, so the manager asks root for the logo
 slots (`appearance`, which names them only while the switch and the logo section
 are both on) and keeps the answer for a minute; saving either setting from the
 addon's page drops it at once. The header uses the same pairs and fallbacks,
-with the mark below 760px. Their favicon is the panel's unless one is set here.
+with the mark below 760px; the terminal window's bar shows the logo too. Their favicon is the panel's unless one is set here.
 Custom CSS and the footer stay on CloudPanel's pages: they are written against
 its markup.
 

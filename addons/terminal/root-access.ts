@@ -33,8 +33,6 @@ interface RootGrant {
   mfa: string;
   /** passkeyPin of each Security Keys passkey the account had then; one added later does not open a root shell. */
   passkeys: string[];
-  /** Credential ids of the 2.1 passkeys update dropped, so their refusal names the command that trusts them again. */
-  legacyKeys?: string[];
 }
 
 /** A grant as 2.1 wrote it, with its passkeys by credential id alone, which open nothing until root allows the account again. */
@@ -69,16 +67,16 @@ export function readRootGrants(file = ROOT_GRANTS_FILE, rootUid = 0): StoredGran
     !!grant && typeof grant === "object"
     && typeof grant.user === "string" && PANEL_USER_NAME_RE.test(grant.user)
     && Number.isSafeInteger(grant.id) && typeof grant.mfa === "string" && /^[0-9a-f]{64}$/.test(grant.mfa))
-    .map(({ user, id, mfa, passkeys, keys, legacyKeys }) => ({
+    .map(({ user, id, mfa, passkeys, keys }) => ({
       user, id, mfa, passkeys: strings(passkeys).filter((pin) => /^[0-9a-f]{64}$/.test(pin)),
-      ...keys === undefined ? {} : { keys: strings(keys) }, ...legacyKeys === undefined ? {} : { legacyKeys: strings(legacyKeys) },
+      ...keys === undefined ? {} : { keys: strings(keys) },
     }));
 }
 
-const legacyKeysWarning = (user: string) =>
+const droppedKeysWarning = (user: string) =>
   `${user}'s root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow ${user}. The 2FA code still works.`;
 
-/** A 2.1 grant's passkeys by id are dropped here, and their ids kept as legacyKeys. */
+/** A 2.1 grant's passkeys by id are dropped here. */
 function writeRootGrants(grants: StoredGrant[], file = ROOT_GRANTS_FILE, rootUid = 0): void {
   // mkdir's mode is masked by root's umask, which could leave a directory
   // readRootGrants refuses, so the mode is set outright.
@@ -86,8 +84,7 @@ function writeRootGrants(grants: StoredGrant[], file = ROOT_GRANTS_FILE, rootUid
   if (mkdirSync(dir, { recursive: true })) chmodSync(dir, 0o755);
   // Written into a directory the reader refuses, the list would lock everyone out.
   if (!isTrustedDirectory(lstatSync(dir), rootUid)) fatal(`${dir} must be root's alone to hold the root terminal list: chown root:root and chmod 755 it`);
-  const users = [...grants].sort((a, b) => compareAscii(a.user, b.user)).map(({ user, id, mfa, passkeys, keys, legacyKeys = keys }) =>
-    ({ user, id, mfa, passkeys, ...legacyKeys?.length ? { legacyKeys } : {} }));
+  const users = [...grants].sort((a, b) => compareAscii(a.user, b.user)).map(({ user, id, mfa, passkeys }) => ({ user, id, mfa, passkeys }));
   writeFileAtomic(file, `${JSON.stringify({ users }, null, 2)}\n`, { mode: 0o600, owner: { uid: rootUid, gid: process.getgid?.() ?? 0 } });
 }
 
@@ -122,21 +119,18 @@ function grantProblem(db: Database, grant: RootGrant): string | null {
 }
 
 /**
- * Why this sign-in does not open the grant's root shell. The account having
+ * Why this sign-in may not ask for the grant's root shell. The account having
  * 2FA on is not enough: a session signed in before it was turned on stays
- * signed in, and never passed it.
+ * signed in, and never passed it. A passkey root has not trusted may ask, and
+ * rootAuth then takes only the 2FA code or a trusted passkey.
  */
-function sessionProblem(grant: StoredGrant, session: string, paths: RootAccessPaths): string | null {
+function sessionProblem(grant: RootGrant, session: string, paths: RootAccessPaths): string | null {
   if (session === "1") return null;
   if (session.startsWith("passkey:")) {
     const id = session.slice("passkey:".length);
     // A key removed or revoked since, perhaps because it was lost, opens nothing more.
-    const key = accountPasskeys(paths.securityKeys, grant.user, grant.id, paths.rootUid).find((found) => found.id === id);
-    if (!key) return "This passkey is no longer on your account: sign in with your 2FA code or another passkey to open a root terminal.";
-    // The same credential id under another public key is another key.
-    if (grant.passkeys.includes(key.pin)) return null;
-    if ((grant.legacyKeys ?? grant.keys ?? []).includes(key.id)) return `Root needs to allow this passkey again: clp-addons terminal root allow ${grant.user}. Until then, sign in with your 2FA code.`;
-    return "This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.";
+    if (accountPasskeys(paths.securityKeys, grant.user, grant.id, paths.rootUid).some((key) => key.id === id)) return null;
+    return "The passkey you signed in with is no longer on your account: sign out and in again with your 2FA code or another passkey to open a root terminal.";
   }
   return "This sign-in used neither your 2FA code nor a passkey: sign out and in again with one to open a root terminal.";
 }
@@ -213,7 +207,7 @@ export function migrateRootGrants(warn: (line: string) => void,
     const grants = readRootGrants(paths.grants, paths.rootUid);
     if (!grants.some((grant) => grant.keys !== undefined)) return null;
     const before = snapshotFile(paths.grants, paths.rootUid)!;
-    for (const grant of grants) if (grant.keys?.length) warn(legacyKeysWarning(grant.user));
+    for (const grant of grants) if (grant.keys?.length) warn(droppedKeysWarning(grant.user));
     writeRootGrants(grants, paths.grants, paths.rootUid);
     return () => withFileLockSync(lock, 15, "another terminal root change is still running", () => {
       const now = new Set(readRootGrants(paths.grants, paths.rootUid).map((grant) => grant.user));
@@ -269,7 +263,7 @@ export function runTerminalRootCommand(argv: string[]): void {
     const current = read();
     const others = current.filter((candidate) => candidate.user !== user);
     for (const other of others) {
-      if (other.keys?.length) log.warn(legacyKeysWarning(other.user));
+      if (other.keys?.length) log.warn(droppedKeysWarning(other.user));
     }
     if (grant) return writeRootGrants([...others, grant]);
     if (others.length === current.length) fatal(`${user} was not allowed a root shell`);

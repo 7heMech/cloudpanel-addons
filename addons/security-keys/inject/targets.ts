@@ -1,5 +1,5 @@
-// What Security Keys adds to CloudPanel's own pages: a button under the login
-// form, and a card under Two-Factor Authentication on Account > Security,
+// What Security Keys adds to CloudPanel's own pages: a button beside Log
+// In, and a card under Two-Factor Authentication on Account > Security,
 // where every panel user manages their own keys.
 //
 // Both are wrapped in `verbatim` so nothing in the scripts is read as Twig.
@@ -26,9 +26,8 @@ export const SECURITY_KEYS_TARGETS: AddonTarget[] = [
     required: false,
     snippet: (url) => `{% verbatim %}
       <div id="clp-passkey" class="clp-passkey" hidden>
-        <div class="clp-passkey-or"><span>or</span></div>
-        <div id="clp-passkey-error" class="alert alert-danger" role="alert" hidden></div>
-        <button type="button" class="btn btn-white btn-login">Sign in with a security key</button>
+        <button type="button" class="btn btn-white btn-login">Use a passkey</button>
+        <p id="clp-passkey-error" role="alert" hidden></p>
       </div>
       <style>${LOGIN_STYLE}</style>
       ${script(LOGIN_SCRIPT, url)}
