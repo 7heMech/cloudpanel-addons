@@ -62,12 +62,13 @@ html.dark .term-main { background: #1c1f26; }
 
 /* Held near the top, so what root answers can add a line below without moving the code field,
    and a phone's keyboard leaves it in reach. */
-#root-auth { z-index: 20; display: block; background: var(--panel); overflow-y: auto; }
+#root-auth { z-index: 20; display: block; padding: 0 16px 24px; background: var(--bg); overflow-y: auto; }
 #root-auth > * { width: min(400px, 100%); margin: 0 auto; }
-#root-auth > .card { margin-top: min(14vh, 140px); padding: 20px; text-align: left; }
+#root-auth > .card { margin-top: min(14vh, 128px); padding: 24px; text-align: left; }
 #root-auth h2 { margin: 0; }
-.root-auth-untrusted { padding: 16px 0; font-size: 14px; }
+.root-auth-untrusted { padding-top: 16px; font-size: 14px; }
 .root-auth-untrusted > p { margin: 0 0 8px; }
+.root-auth-untrusted pre { background: var(--panel); }
 /* Text size does nothing until there is a terminal. */
-body:has(#root-auth:not([hidden])) .term-tool:not(#theme-switch) { display: none; }
-@media (max-width: 520px) { #root-auth > .card { margin-top: 8px; } }
+body:has(#root-auth):not(:has(.is-attached)) .term-tool:not(#theme-switch) { display: none; }
+@media (max-width: 520px) { #root-auth { padding: 0 12px 24px; } #root-auth > .card { margin-top: 16px; padding: 20px; } }

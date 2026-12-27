@@ -283,7 +283,7 @@ function refuse(message: string): never {
   throw new SignInRefusal(message);
 }
 
-const SIGN_IN_UNAVAILABLE = "Security key sign-in is unavailable right now; sign in with your password";
+const SIGN_IN_UNAVAILABLE = "Passkey sign-in is unavailable right now; sign in with your password";
 
 /**
  * Root's own key for challenges and user handles, made on first use. A

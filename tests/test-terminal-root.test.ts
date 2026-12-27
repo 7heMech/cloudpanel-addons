@@ -78,7 +78,9 @@ const publicKey = (x: string) => ({ alg: -7, jwk: { kty: "EC", crv: "P-256", x, 
 function storeKeys(keys: string[], keyOf: (id: string) => string = (id) => id): void {
   mkdirSync(paths.rootAccess.securityKeys, { recursive: true });
   writeFileSync(`${paths.rootAccess.securityKeys}/credentials.json`,
-    JSON.stringify({ users: { alice: { userId: 1, keys: keys.map((id) => ({ id, name: id, publicKey: publicKey(keyOf(id)), createdAt: "2026-01-01T00:00:00.000Z" })) } } }), { mode: 0o600 });
+    JSON.stringify({ version: 1, users: { alice: { userId: 1, handle: "h", keys: keys.map((id) => ({
+      id, name: id, publicKey: publicKey(keyOf(id)), origin: "https://panel.example.com", signCount: 0, synced: false, createdAt: "2026-01-01T00:00:00.000Z", lastUsedAt: null,
+    })) } } }), { mode: 0o600 });
 }
 
 /** What `terminal root allow` writes: the account's id, a digest of its 2FA secret then, and its passkey "alice-key". */
@@ -431,7 +433,7 @@ test("signed in with a passkey root has not trusted, only the 2FA code or a trus
   expect(as("passkey:alice-key", "options").untrusted).toBeUndefined();
   expect(as("1", "options").untrusted).toBeUndefined();
   const { challenge } = as("passkey:added-later", "options");
-  expect(() => as("passkey:added-later", "verify", { challenge, id: "added-later" })).toThrow();
+  expect(() => as("passkey:added-later", "verify", { challenge, id: "added-later" })).toThrow("This passkey is not trusted for this check.");
   expect(() => as("passkey:added-later", "consume", { ticket: "" })).toThrow("Verify with 2FA");
   const next = nextCode(now);
   const { ticket: proof } = as("passkey:added-later", "verify", { ...as("passkey:added-later", "options"), code: next.code }, next.at);
@@ -638,18 +640,17 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   function harness() {
     const overlay = { hidden: true };
     const code = { value: "", readOnly: false, focused: 0, oninput: null as any, onchange: null as any, focus() { this.focused++; } };
-    const key = { onclick: null as any, disabled: false };
+    const key = { onclick: null as any, disabled: false, hidden: true, focus() {} };
     const submitBtn = { disabled: false };
     const cancel = { onclick: null as any };
     const errorText = { textContent: "" };
-    const passkeyRow = { hidden: true };
     const untrusted = { hidden: true };
-    const form = { onsubmit: null as any, querySelectorAll: () => [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(name: string): void } };
+    const form = { hidden: false, onsubmit: null as any, querySelectorAll: () => [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(...names: string[]): void } };
     form.classList.toggle = (name, on) => { if (on) form.classList.add(name); else form.classList.delete(name); };
-    form.classList.remove = (name) => { form.classList.delete(name); };
+    form.classList.remove = (...names) => { for (const name of names) form.classList.delete(name); };
     const elements: Record<string, any> = {
       "root-auth": overlay, "root-auth-form": form, "root-auth-code": code, "root-auth-key": key,
-      "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-passkey": passkeyRow, "root-auth-untrusted": untrusted,
+      "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-untrusted": untrusted,
     };
     const statuses: [string, string | undefined][] = [];
     const requests: { path: string; body: any; resolve: (v: any) => void; reject: (e: Error) => void }[] = [];
@@ -675,6 +676,8 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   const early = harness();
   const ticketPromise = early.verifyRoot();
   expect(early.overlay.hidden).toBe(false);
+  // Which factors root takes decides the layout, so the form waits for the answer.
+  expect(early.form.hidden).toBe(true);
   expect(typeof early.form.onsubmit).toBe("function");
   expect(typeof early.cancel.onclick).toBe("function");
   // Normalize behavior: spaced autofill, paste over existing digits, ignoring a 7th typed digit.
@@ -698,6 +701,8 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   await Bun.sleep(0);
   expect(early.requests.map((req) => req.path)).toEqual(["/api/root-auth-options", "/api/root-auth-verify"]);
   expect(early.requests[1]!.body).toEqual({ challenge: "chal-1", code: "987654" });
+  expect(early.form.hidden).toBe(false);
+  expect(early.code.focused).toBe(1);
   early.requests[1]!.resolve({ data: { ticket: "tok-1" } });
   expect(await ticketPromise).toBe("tok-1");
   expect(early.overlay.hidden).toBe(true);
@@ -738,6 +743,24 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   unlisted.requests[0]!.resolve({ data: { challenge: "chal-u", keys: [], untrusted: true } });
   await Bun.sleep(0);
   expect(unlisted.untrusted.hidden).toBe(false);
+  // An answer that arrives after Cancel leaves the next prompt's note alone.
+  unlisted.cancel.onclick();
+  const stale = unlisted.verifyRoot();
+  expect(unlisted.untrusted.hidden).toBe(true);
+  unlisted.cancel.onclick();
+  await expect(stale).rejects.toThrow("Verification cancelled.");
+  unlisted.verifyRoot().catch(() => {});
+  unlisted.requests[2]!.resolve({ data: { challenge: "chal-v", keys: [] } });
+  unlisted.requests[1]!.resolve({ data: { challenge: "chal-old", keys: [], untrusted: true } });
+  await Bun.sleep(0);
+  expect(unlisted.untrusted.hidden).toBe(true);
+
+  // A slow answer does not keep the form away for good.
+  const slow = harness();
+  slow.verifyRoot().catch(() => {});
+  await Bun.sleep(1050);
+  expect(slow.form.hidden).toBe(false);
+  slow.cancel.onclick();
 
   // 4. When root says no code counts, the code entry is hidden, and a browser without passkeys is told so.
   const codeless = harness();

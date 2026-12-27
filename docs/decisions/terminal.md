@@ -229,7 +229,8 @@ Each new root shell requires a fresh six-digit authenticator code or a passkey
 pinned in the root grant. Reconnecting to an existing shell does not prompt.
 The popup offers both methods before creating the shell; site shells are
 unchanged. The code prompt renders a single visible text input with a label and
-`autocomplete="one-time-code"` before the options request returns, binds its
+`autocomplete="one-time-code"`, waits up to a second for the options so its
+layout does not change once shown, binds its
 submit and cancel handlers before revealing the prompt, strips non-digits on
 `input`, `change` and submit, and guards against cancellation while requests are
 in flight so password managers can detect and autofill the code safely.

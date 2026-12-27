@@ -148,6 +148,7 @@ function showEnded(text, title, again) {
   unconfirmed = null;
   sessionStorage.removeItem(STORE_KEY);
   setStatus('');
+  termMain.classList.remove('is-attached');
   document.getElementById('term-ended-title').textContent = title || 'Session ended';
   document.getElementById('term-ended-text').textContent = text;
   const newButton = document.getElementById('term-new');
@@ -166,12 +167,16 @@ function finish(info) {
 }
 
 async function verifyRoot() {
+  const untrusted = document.getElementById('root-auth-untrusted');
+  let open = true;
+  untrusted.hidden = true;
   setStatus('');
   const reply = await clpVerifySecondFactor('root-auth', async (step, body) => {
     const answer = await call('/api/root-auth-' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
-    if (step === 'options') document.getElementById('root-auth-untrusted').hidden = !answer.data.untrusted;
+    // An answer after Cancel says nothing about the next prompt.
+    if (open && step === 'options') untrusted.hidden = !answer.data.untrusted;
     return answer;
-  });
+  }).finally(() => { open = false; });
   setStatus('Connecting', 'tone-warn');
   term.focus();
   return reply.data.ticket;
@@ -206,6 +211,7 @@ function attach(reattaching) {
     userLabel.textContent = 'as ' + info.user;
     userLabel.hidden = false;
     joined = true;
+    termMain.classList.add('is-attached');
     setStatus('Connected');
     sendSize();
   });

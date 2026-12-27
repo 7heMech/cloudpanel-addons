@@ -2,7 +2,7 @@
 
 ## Shape
 
-A "Sign in with a security key" button under CloudPanel's login form, and a
+A "Use a passkey" button beside Log In on CloudPanel's login form, and a
 Security Keys card under Two-Factor Authentication on Account → Security, where
 every panel user adds, lists and removes their own keys. Administrators see
 everyone's keys on Addons → Security Keys, can remove any of them, and set the
@@ -91,8 +91,8 @@ hash, so a key added on `panel.example.com:8443` does not work on another
 address of the same panel, another port of the same name included. Browsers
 refuse WebAuthn on an IP address and on a certificate error, and the action
 refuses to store an IP origin, so the panel needs a hostname with a valid
-certificate; both injected blocks say so instead of offering a button that
-cannot work. Setup declares `panel-hostname` as a
+certificate; without one the login form shows no passkey button and the account
+card says why. Setup declares `panel-hostname` as a
 prerequisite for `passkeys`, warns when the browser is on port 8443 or an IP
 address while a custom domain exists, and unlocks enrollment automatically when
 the browser is already on a valid HTTPS hostname such as a Cloudflare Tunnel.

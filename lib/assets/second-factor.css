@@ -1,32 +1,27 @@
-/* The second-factor prompt the root terminal and step-up share, framed as any other dialog and the same at every width. */
-.factor-dialog { max-width: 400px; padding: 20px; }
-.factor-form .dialog-header { margin: -20px -20px 20px; padding: 16px 20px; }
+/* The second-factor prompt the root terminal and step-up share, in the login form's layout and the same at every width. */
+.factor-dialog { max-width: 400px; margin-top: min(16vh, 136px); padding: 24px; }
+.factor-form .dialog-header { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 20px; padding: 0; border: 0; }
 .factor-form .dialog-header h2 { font-size: 18px; }
-.factor-form .btn { white-space: nowrap; }
-/* The button drops under the field only where six digits would no longer fit beside it. */
-.factor-row { display: flex; flex-wrap: wrap; gap: 10px; }
-.factor-row > .btn { flex: 1 0 auto; min-width: 100px; }
+/* Plain text in line with the edge, with a finger's room around it. */
+.factor-form .dialog-header .btn { margin: -12px; padding: 12px; border: 0; background: none; color: var(--muted); }
+.factor-form .dialog-header .btn:hover { color: var(--text); }
+.factor-form .factor-prompt { font-size: 14px; }
+/* A code alone has its button beside it; with a passkey, two equal buttons stand below. */
+.factor-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; }
+.factor-row > .btn { grid-area: 1 / 2; min-height: 44px; padding: 8px 12px; white-space: nowrap; }
+.factor-keyed .factor-row { grid-template-columns: 1fr 1fr; }
+.factor-keyed .factor-code { grid-column: 1 / -1; }
+.factor-keyed .factor-row > .btn { grid-area: 3 / auto; margin-top: 18px; }
 /* One real visible input so password managers can detect and autofill one-time codes without opacity: 0 or shadow spans getting in the way. */
-input.factor-code:not([type="checkbox"]) { flex: 999 1 150px; min-width: 0; min-height: 44px; padding: 6px 14px;
-  font-family: var(--mono); font-size: 18px; letter-spacing: .15em; }
+input.factor-code:not([type="checkbox"]) { min-width: 0; min-height: 44px; padding: 6px 14px; font-family: var(--mono); font-size: 18px; letter-spacing: .15em; }
 input.factor-code:not([type="checkbox"]):focus { border-color: var(--accent); }
 /* An error takes the hint's line, so nothing moves. */
-.factor-form :is(.factor-hint, .factor-error) { margin: 6px 0 0; font-size: 14px; line-height: 20px; }
-.factor-form .factor-hint { color: var(--muted); }
-.factor-form .factor-error { color: var(--bad); }
-.factor-form .factor-error:empty, .factor-form:has(.factor-error:not(:empty)) .factor-hint { display: none; }
-.factor-form .dialog-actions { justify-content: flex-end; margin: 16px -20px -20px; padding: 14px 20px; }
-.factor-form .dialog-actions .btn { flex: 0 0 auto; }
-.factor-key { margin-right: auto; }
-.factor-form .factor-keys-only { display: none; margin: 0; color: var(--text); }
+.factor-row > p { grid-area: 2 / 1 / auto / -1; margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 20px; }
+.factor-row > .factor-error { color: var(--bad); }
+.factor-error:empty, .factor-row:has(.factor-error:not(:empty)) .factor-hint, .factor-keys-only { display: none; }
 /* With no code to type, the passkey is the main button. */
-.factor-passkey-only .factor-keys-only { display: block; }
-.factor-passkey-only :is(.factor-prompt, .factor-row, .factor-hint) { display: none; }
-.factor-passkey-only .factor-key { order: 1; margin-right: 0; }
-.factor-passkey-only .factor-key > .btn { background: var(--primary); border-color: var(--primary); color: #fff; }
-@media (max-width: 440px) {
-  .factor-form .btn { min-height: 44px; }
-  .factor-row > .btn { padding-left: 14px; padding-right: 14px; }
-}
+.factor-passkey-only .factor-keys-only { display: block; margin: 0; color: var(--muted); }
+.factor-passkey-only :is(.factor-prompt, .factor-code, .factor-hint, [type="submit"]) { display: none; }
+.factor-passkey-only .factor-row > .btn { grid-column: 1 / -1; background: var(--primary); border-color: var(--primary); color: #fff; }
 /* A phone's keyboard is open from the start, so the dialog stays above it. */
-@media (max-width: 520px) { .factor-dialog { margin-top: 24px; } }
+@media (max-width: 520px) { .factor-dialog { margin-top: 20px; padding: 20px; } }

@@ -258,18 +258,15 @@ export const SECOND_FACTOR_JS = `${WEBAUTHN_JS}\n${SECOND_FACTOR_SOURCE}`;
  */
 export function secondFactorFormHtml(prefix: string, title: string, submit: string, className = ""): string {
   return `<form class="factor-form${className ? ` ${className}` : ""}" id="${prefix}-form" aria-labelledby="${prefix}-title" novalidate>
-      <div class="dialog-header"><h2 id="${prefix}-title">${esc(title)}</h2></div>
+      <div class="dialog-header"><h2 id="${prefix}-title">${esc(title)}</h2><button class="btn" id="${prefix}-cancel" type="button">Cancel</button></div>
+      <p class="factor-keys-only">Confirm this with your passkey.</p>
       <label class="factor-prompt" for="${prefix}-code">6-digit code</label>
       <div class="factor-row">
         <input type="text" class="factor-code" id="${prefix}-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required spellcheck="false" autocapitalize="off" autocorrect="off" aria-describedby="${prefix}-hint ${prefix}-error">
+        <p class="factor-hint" id="${prefix}-hint">From your authenticator app</p>
+        <p class="factor-error" id="${prefix}-error" role="alert"></p>
         <button class="btn btn-primary" type="submit">${esc(submit)}</button>
-      </div>
-      <p class="factor-hint" id="${prefix}-hint">From your authenticator app</p>
-      <p class="factor-keys-only">Confirm this with your passkey.</p>
-      <p class="factor-error" id="${prefix}-error" role="alert"></p>
-      <div class="actions dialog-actions">
-        <div class="factor-key" id="${prefix}-passkey" hidden><button class="btn" id="${prefix}-key" type="button">Use a passkey</button></div>
-        <button class="btn" id="${prefix}-cancel" type="button">Cancel</button>
+        <button class="btn" id="${prefix}-key" type="button" hidden>Use a passkey</button>
       </div>
     </form>`;
 }

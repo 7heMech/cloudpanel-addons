@@ -1,6 +1,12 @@
 var box = document.getElementById("clp-passkey");
 if (box && keysUsable()) {
   box.hidden = false;
+  var submit = box.parentElement.querySelector('form [type="submit"]');
+  var row = submit && submit.closest(".row");
+  if (row) {
+    row.classList.add("clp-passkey-row");
+    row.append(box);
+  }
   var button = box.querySelector("button");
   var alertBox = document.getElementById("clp-passkey-error");
   var show = function (message) {
