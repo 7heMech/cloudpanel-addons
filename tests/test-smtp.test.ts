@@ -827,16 +827,23 @@ test("the Domains window suggests DNS zones and sites that no other profile send
   expect((await act(b, "list") as SmtpState).zones).toEqual(["agency.test", "example.com"]);
 
   const site = (domain: string, profileId: string | null, grants: string[] = []) => ({ domain, profileId, grants });
-  const page = { zones: ["agency.test", "example.com", "taken.test", "news.test", "fixed.test"], sites: [
+  const page = { server: { domain: "alerts.test", profileId: "b" }, zones: ["agency.test", "alerts.test", "example.com", "free.test", "taken.test", "news.test", "fixed.test"], sites: [
     site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), { ...site("www.taken.test", "b", ["news.test"]), sender: "alerts@fixed.test" },
   ] };
   const suggest = new Function("window", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)(PAGE, {
     getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,
   }) as { smtpSuggestions: (domain: string) => string[]; smtpLikely: (domain: string, typed: string) => string[] };
-  expect(suggest.smtpSuggestions("app.example.com")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
-  expect(suggest.smtpLikely("app.example.com", "")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
-  expect(suggest.smtpLikely("app.example.com", "s")).toEqual(["shop.test", "agency.test", "free.test"]);
+  expect(suggest.smtpSuggestions("app.example.com")).toEqual(["example.com", "agency.test", "shop.test"]);
+  expect(suggest.smtpLikely("app.example.com", "")).toEqual(["example.com", "agency.test", "shop.test"]);
+  expect(suggest.smtpLikely("app.example.com", "s")).toEqual(["shop.test", "agency.test"]);
+  expect(suggest.smtpLikely("app.example.com", "taken.test")).toEqual([]);
   expect(suggest.smtpLikely("app.example.com", "new.test")).toEqual(["new.test"]);
+
+  // The server refuses what is left out: here the domain of a site in no profile.
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["www.example.com"], profileId: "postmark" });
+  await expect(act(b, "save-grants", { domain: "www.example.com", domains: ["shop.test"] })).rejects.toThrow("shop.test can send as shop.test");
+  await expect(act(b, "save-grants", { domain: "www.example.com" })).rejects.toThrow("give the domains, a From name, or both");
 });
 
 test("the server's own address goes through its profile alone, and no site can send as it through another", async () => {

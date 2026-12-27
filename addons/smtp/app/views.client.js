@@ -7,9 +7,10 @@ function smtpFields(form) {
 async function smtpPost(path, body, done) {
   busy(true);
   try {
-    // Its reply redraws the page, so names on their way are saved first.
-    await smtpNames;
-    const reply = await sendJson(path, body);
+    // In line with the names being saved, so no reply shows an older state than the one before.
+    const request = smtpNames.then(function () { return sendJson(path, body); });
+    smtpNames = request.catch(function () {});
+    const reply = await request;
     repaintView(CLP_ROOT.getElementById('smtp-root'), reply.html);
     smtpState = reply.data;
     smtpPaintPhone();
@@ -129,7 +130,7 @@ async function smtpAssignSelected() {
 }
 
 function smtpList(value) {
-  return String(value || '').split(/[\s,]+/).map(function (part) { return part.trim(); }).filter(Boolean);
+  return String(value || '').split(/[\s,]+/).map(function (part) { return part.replace(/\.$/, ''); }).filter(Boolean);
 }
 
 function smtpSite(domain) {
@@ -165,7 +166,7 @@ function smtpPaintPhone() {
   const phone = fleetPhoneQuery().matches;
   CLP_ROOT.querySelectorAll('#bulk-profile option, #smtp-default option').forEach(function (option) {
     const full = option.dataset.full = option.dataset.full || option.textContent;
-    option.textContent = !phone ? full : full === 'Choose where mail goes' ? 'Where mail goes' : full.replace(/^Relay through /, '').replace(/ \(.*\)$/, '');
+    option.textContent = !phone ? full : full === 'Choose where mail goes' ? 'Where mail goes' : full.replace(/^Relay through /, '').replace(' (never delivered)', '');
   });
   smtpPaintRows();
 }
@@ -251,18 +252,24 @@ let smtpDomains = [];
 /** The marked suggestion, which Enter adds. */
 let smtpActive = -1;
 
-/** Domains to suggest: DNS zones and other sites, without what another profile sends. The domains this one is under come first. */
-function smtpSuggestions(domain) {
+const smtpBare = function (name) { return name.replace(/^www\./, ''); };
+
+/** Domains this site cannot be given, since a site or an account email outside its profile sends as them. */
+function smtpTaken(domain) {
   const own = smtpSite(domain) || {};
-  const bare = function (name) { return name.replace(/^www\./, ''); };
-  const taken = new Set([domain, bare(domain)].concat(smtpDomains));
-  const names = new Set(smtpState.zones);
-  smtpState.sites.forEach(function (site) {
-    if (site.profileId && site.profileId !== own.profileId) [site.domain, bare(site.domain), (site.sender || '').split('@').pop()].concat(site.grants).forEach(function (name) { taken.add(name); });
-    else names.add(bare(site.domain));
-  });
+  const others = smtpState.sites.filter(function (site) { return site.profileId !== own.profileId; });
+  const server = smtpState.server && smtpState.server.profileId !== own.profileId ? [smtpState.server.domain] : [];
+  return new Set(server.concat(...others.map(function (site) {
+    return [site.domain, smtpBare(site.domain), (site.sender || '').split('@').pop()].concat(site.grants);
+  })));
+}
+
+/** Domains to suggest: DNS zones and the sites of its profile. The domains this one is under come first. */
+function smtpSuggestions(domain) {
+  const not = new Set([domain, smtpBare(domain), ...smtpDomains, ...smtpTaken(domain)]);
   const above = function (name) { return domain.endsWith('.' + name) ? 0 : 1; };
-  return Array.from(names).filter(function (name) { return !taken.has(name); })
+  return Array.from(new Set(smtpState.zones.concat(smtpState.sites.map(function (site) { return smtpBare(site.domain); }))))
+    .filter(function (name) { return !not.has(name); })
     .sort(function (a, b) { return above(a) - above(b) || (a < b ? -1 : 1); });
 }
 
@@ -272,7 +279,7 @@ function smtpLikely(domain, typed) {
   if (typed) {
     const found = names.filter(function (name) { return name !== typed && name.includes(typed); })
       .sort(function (a, b) { return b.startsWith(typed) - a.startsWith(typed); });
-    if (SMTP_HOSTNAME.test(typed) && !smtpDomains.includes(typed)) found.unshift(typed);
+    if (SMTP_HOSTNAME.test(typed) && !smtpDomains.includes(typed) && !smtpTaken(domain).has(typed)) found.unshift(typed);
     return found;
   }
   const above = names.concat(smtpDomains).filter(function (name) { return domain.endsWith('.' + name); });
@@ -284,18 +291,19 @@ function smtpLikely(domain, typed) {
 function smtpPaintLikely(open) {
   const input = CLP_ROOT.getElementById('smtp-grants-domains');
   const list = CLP_ROOT.getElementById('smtp-likely');
-  const typed = input.value.trim().toLowerCase();
+  const domain = CLP_ROOT.getElementById('smtp-grants-form').elements.namedItem('domain').value;
+  const typed = input.value.trim().toLowerCase().replace(/\.$/, '');
   // Several pasted at once are added as they are.
   const several = /[\s,]/.test(typed);
-  const names = several ? [] : smtpLikely(CLP_ROOT.getElementById('smtp-grants-form').elements.namedItem('domain').value, typed);
-  const none = typed && !several && !names.length ? (smtpDomains.includes(typed) ? 'Already added' : 'Type the whole domain') : '';
+  const names = several ? [] : smtpLikely(domain, typed);
+  const none = typed && !several && !names.length ? (smtpDomains.includes(typed) ? 'Already added' : smtpTaken(domain).has(typed) ? 'Another site sends as it' : 'Type the whole domain') : '';
   list.innerHTML = names.map(function (name, index) {
     return '<li role="option" id="smtp-likely-' + index + '" aria-selected="false" data-domain="' + escHtml(name) + '" onclick="smtpAddDomains([this.dataset.domain])">' + escHtml(name) + '</li>';
   }).join('') || (none ? '<li class="hint" role="option" aria-disabled="true">' + none + '</li>' : '');
   const show = Boolean(open && list.firstChild);
   if (list.matches(':popover-open') !== show) list.togglePopover(show);
   input.setAttribute('aria-expanded', String(show));
-  smtpMarkLikely(show && typed && names.length && !smtpDomains.includes(typed) ? 0 : -1);
+  smtpMarkLikely(show && typed && names.length && !smtpDomains.includes(typed) && !smtpTaken(domain).has(typed) ? 0 : -1);
   smtpPlaceLikely();
   list.scrollTop = 0;
 }
@@ -408,7 +416,7 @@ function smtpEditGrants(domain) {
   input.value = '';
   input.setCustomValidity('');
   smtpDomains = ((smtpSite(domain) || {}).grants || []).slice();
-  CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Domains for ' + domain;
+  CLP_ROOT.getElementById('smtp-grants-site').textContent = domain;
   smtpPaintDomains();
   CLP_ROOT.getElementById('smtp-grants-dialog').showModal();
   smtpFocusWindow();

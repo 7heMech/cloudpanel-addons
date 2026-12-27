@@ -200,9 +200,9 @@ export function dashboardContent(state: SmtpState): string {
         ${TEMPLATE_HELP}</details>
       ${dialogSubmitHtml("Save profile")}
     </form></dialog>
-    <dialog id="smtp-grants-dialog" tabindex="-1" aria-labelledby="smtp-grants-heading" onscroll="smtpPlaceLikely()"><form id="smtp-grants-form" novalidate onsubmit="smtpSaveGrants(event)">
+    <dialog id="smtp-grants-dialog" class="dialog-wide" tabindex="-1" aria-labelledby="smtp-grants-heading" onscroll="smtpPlaceLikely()"><form id="smtp-grants-form" novalidate onsubmit="smtpSaveGrants(event)">
       ${dialogHeaderHtml("smtp-grants-heading", "Domains")}<input type="hidden" name="domain">
-      <label for="smtp-grants-domains">Also sends as <span class="hint">besides its own domain</span></label>
+      <label for="smtp-grants-domains"><span id="smtp-grants-site"></span> also sends as</label>
       <input id="smtp-grants-domains" role="combobox" aria-expanded="false" aria-controls="smtp-likely" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Add a domain" autofocus onclick="smtpPaintLikely(true)" onblur="smtpPaintLikely(false)" oninput="smtpDomainTyped(event)" onkeydown="smtpDomainKey(event)">
       <ul id="smtp-domains"></ul>
       <ul id="smtp-likely" role="listbox" aria-label="Suggested domains" popover="manual" onmousedown="event.preventDefault()"></ul>

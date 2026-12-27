@@ -120,6 +120,8 @@ export interface SmtpState {
   skipped: { domain: string; reason: string }[];
   /** DNS zones to suggest as sending domains. */
   zones: string[];
+  /** The domain the server's own mail is sent as, and the profile it takes. */
+  server: { domain: string; profileId: string | null } | null;
 }
 export interface SmtpTestResult {
   queued: true;
@@ -978,6 +980,7 @@ function stateOf(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteS
     }),
     skipped: skipped.map(({ domain, reason }) => ({ domain, reason })),
     zones: knownZones(paths),
+    server: policy.server ? { domain: domainOf(policy.server.address), profileId: policy.server.profileId } : null,
   };
 }
 
@@ -1143,6 +1146,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   // current policy or sites is checked under it.
   const profile = verb === "save-profile" ? profileRequest(body) : null;
   const assignment = verb === "assign" ? assignRequest(body) : null;
+  if (verb === "save-grants" && body.domains === undefined && body.fromName === undefined) failAction("give the domains, a From name, or both");
   const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: body.domains === undefined ? null : parseGrants(body.domains), name: body.fromName === undefined ? null : fromName(body.fromName) } : null;
   const target = verb === "delete-profile" ? parseProfileId(body.id)
     : verb === "set-default" ? (body.profileId == null ? null : parseProfileId(body.profileId)) : null;
