@@ -626,7 +626,8 @@ function smtpPreviewState(url: URL): SmtpState {
     defaultProfileId: setup ? null : url.searchParams.has("discard-default") ? "dont-send" : "postmark",
     sites: url.searchParams.has("empty") ? [] : [
       site("www.example.com", "example", "php", "8.3", "postmark", "{from.local}@example.com"),
-      site("shop.example.com", "shop", "php", "8.3", "postmark", "{from.local}@shop.example.com", ["news.shop.example.com"]),
+      site("shop.example.com", "shop", "php", "8.3", "postmark", "{from.local}@shop.example.com",
+        url.searchParams.has("many") ? ["example.com", "example.net", "news.shop.example.com", ...["bg", "de", "fr", "it", "ro", "uk"].map((name) => `${name}.shop.example.com`)] : ["news.shop.example.com"]),
       site("blog.client.org", "blog", "php", "8.2", "agency-gmail", "alerts@agency.example"),
       site("staging.example.com", "staging", "php", "8.3", "dont-send", "noreply@staging.example.com"),
       site("news.shop.example.com", "news", "php", "8.3", null, null, [],

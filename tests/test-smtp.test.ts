@@ -447,7 +447,7 @@ test("a From name is kept for the site, reaches its rule, and goes with the site
   expect(rule()).not.toHaveProperty("name");
   await act(b, "save-grants", { domain: "www.example.com", domains: [], fromName: " One <b>\n Co " });
   expect([await name(), rule().name]).toEqual(["One <b> Co", "One <b> Co"]);
-  expect(dashboardContent(await act(b, "list") as SmtpState)).toContain("From name: One &lt;b&gt; Co");
+  expect(dashboardContent(await act(b, "list") as SmtpState)).toContain('data-saved="One &lt;b&gt; Co" value="One &lt;b&gt; Co"');
   await act(b, "save-grants", { domain: "www.example.com", domains: ["news.test"] });
   expect(await name()).toBe("One <b> Co");
   const { sites } = await act(b, "save-grants", { domain: "www.example.com", fromName: "Two" }) as SmtpState;
@@ -489,6 +489,11 @@ test("a site created onto another profile's domain is blocked, and nothing else 
   expect(html).toContain('data-sort-mail="0 Don&#x27;t handle"');
   expect(file(b, "local-senders")).toContain("\nnews news\n");
   expect(JSON.parse(readFileSync(join(b.ruleDir, "2004.json"), "utf8"))).toEqual({ version: 1, site: "news.test", sender: null, allowed: [] });
+
+  const row = (grants: string[]) => dashboardContent({ profiles: [], defaultProfileId: null, skipped: [], zones: [], sites: [
+    { domain: "a.test", user: "a", type: "php", phpVersion: "8.2", profileId: null, sender: null, blocked: null, bypass: false, fromName: "", grants }] }).match(/smtp-grants">(.*?)<\/span>/)![1];
+  expect(row(["b.test", "c.test"])).toBe("Also sends as b.test, c.test");
+  expect(row(["b.test", "c.test", "d.test"])).toMatch(/^Also sends as b\.test <button [^>]*smtpEditGrants\('a\.test'\)">\+2 more<\/button>$/);
 
   await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
   // Refused before anything changes, so there is nothing to restore.
@@ -685,10 +690,10 @@ test("a site's From names what the app decides in words", async () => {
   const state = await act(box(SITES), "list") as SmtpState;
   const shown = (sender: string) => {
     const html = dashboardContent({ ...state, sites: [{ ...state.sites[0]!, profileId: "postmark", sender }] });
-    return html.match(/class="wide-cell">(.*?)<\/td>/)![1];
+    return html.match(/class="smtp-from-line"><span class="hint">(.*?)<\/span><span class="hint smtp-saved"/)![1];
   };
-  expect(shown("{from.local}@example.com")).toBe("Any name at example.com");
-  expect(shown("{from.local}@{from.domain}")).toBe("Any name at its own domains");
+  expect(shown("{from.local}@example.com")).toBe('<span class="visually-hidden">Any address </span>@example.com');
+  expect(shown("{from.local}@{from.domain}")).toBe("Any address at its own domains");
   expect(shown("noreply@{from.domain}")).toBe("noreply at its own domains");
   expect(shown("noreply@example.com")).toBe("noreply@<wbr>example.com");
   expect(shown("{from.local}-shop@example.com")).toBe('<span class="mono">{from.local}-shop@<wbr>example.com</span>');
@@ -818,8 +823,12 @@ test("the Sender dialog suggests DNS zones and sites that no other profile sends
   const page = { zones: ["agency.test", "example.com", "taken.test", "news.test"], sites: [
     site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), site("www.taken.test", "b", ["news.test"]),
   ] };
-  const suggest = new Function("CLP_ROOT", `${SMTP_CLIENT}\nreturn smtpSuggestions;`)({
+  const suggest = new Function("CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)({
     getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,
-  }) as (domain: string) => string[];
-  expect(suggest("app.example.com")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
+  }) as { smtpSuggestions: (domain: string) => string[]; smtpLikely: (domain: string, typed: string) => { names: string[]; likely: number } };
+  expect(suggest.smtpSuggestions("app.example.com")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
+  // Only the domain it is under is offered at once; the rest are behind a button until something is typed.
+  expect(suggest.smtpLikely("app.example.com", "")).toEqual({ names: ["example.com", "agency.test", "free.test", "shop.test"], likely: 1 });
+  expect(suggest.smtpLikely("app.example.com", "s").names).toEqual(["shop.test", "agency.test", "free.test"]);
+  expect(suggest.smtpLikely("app.example.com", "new.test").names).toEqual(["new.test"]);
 });

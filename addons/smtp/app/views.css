@@ -17,10 +17,37 @@
 .smtp-tokens { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0 0 12px; }
 .smtp-tokens dd { margin:0; }
 .smtp-from-help p.hint { margin:0; }
-.smtp-domains { list-style:none; margin:0; padding:0; }
-.smtp-domains li { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:0 0 8px; overflow-wrap:anywhere; }
-.smtp-domain-add { display:flex; gap:8px; }
-.smtp-domain-add input { flex:1 1 auto; min-width:0; }
+.smtp-more { padding:0; border:0; background:none; color:var(--link, var(--accent)); font:inherit; font-size:14px; white-space:nowrap; cursor:pointer; }
+.smtp-more:hover { text-decoration:underline; }
+/* Held at the top, so what is added moves only what is under it. */
+#smtp-grants-dialog { --top:min(12vh, 100px); --entry:30px; margin-top:var(--top); max-height:calc(100dvh - var(--top) - 20px); }
+#smtp-grants-form > label { display:block; margin:0 0 8px; }
+#smtp-grants-form > label .hint { margin-left:6px; }
+.smtp-domain-field { display:flex; flex-wrap:wrap; gap:5px; max-height:220px; overflow:auto; padding:5px; scroll-padding:8px; border:1px solid var(--input-border); border-radius:4px; background:var(--input-bg); cursor:text; }
+.smtp-domain-field:has(input:focus) { border-color:#86b7fe; box-shadow:0 0 0 3px rgb(38 125 221 / 15%); }
+#smtp-domains { display:contents; list-style:none; }
+#smtp-domains li { display:flex; align-items:center; max-width:100%; min-height:var(--entry); font-size:15px; overflow-wrap:anywhere; cursor:default; }
+#smtp-domains li:has(span) { padding-left:11px; border:1px solid var(--button-border); border-radius:3px; background:var(--button-bg); }
+#smtp-domains li span { min-width:0; padding:2px 0; }
+#smtp-domains span + button { align-self:stretch; flex:0 0 30px; padding:0; border:0; border-radius:3px; background:none; color:var(--muted); font-size:18px; line-height:1; cursor:pointer; }
+#smtp-domains span + button:hover { color:var(--text); }
+#smtp-domains .smtp-more { padding:0 8px; min-height:var(--entry); }
+#smtp-domains button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+#smtp-grants-form .smtp-domain-field input { flex:1 1 130px; width:0; min-width:0; min-height:var(--entry); padding:0 11px; border:0; background:none; box-shadow:none; }
+.smtp-likely { display:flex; flex-wrap:wrap; align-items:center; gap:8px; max-height:228px; margin:0 -4px; padding:8px 4px 4px; overflow:auto; }
+.smtp-likely:empty { display:none; }
+.smtp-likely [hidden] { display:none; }
+.smtp-likely .btn { max-width:100%; overflow-wrap:anywhere; }
+.smtp-likely .btn[data-enter] { border-color:var(--accent); color:var(--text); }
+.smtp-likely .smtp-more { min-height:39px; padding:0 4px; }
+.smtp-likely .hint { margin:0; line-height:39px; }
+/* The From name is typed in the row: level with the Mail select, and what it sends as with the site's details. */
+.smtp-name[aria-invalid="true"] { border-color:var(--bad); }
+.smtp-from-line { display:grid; margin-top:5px; }
+.smtp-from-line > * { grid-area:1 / 1; margin:0; }
+.smtp-from-line .smtp-saved { color:var(--ok); visibility:hidden; }
+.is-saved > .smtp-saved { visibility:visible; }
+.is-saved > :not(.smtp-saved) { visibility:hidden; }
 .smtp-test-result { margin-top:20px; }
 .smtp-test-result strong { display:block; font-weight:600; }
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
@@ -40,6 +67,11 @@
   .smtp-site-table .site-cell .smtp-grants { white-space:normal; }
   .smtp-site-table td select { min-width:240px; }
   .smtp-site-table td.wide-cell { min-width:174px; }
+  .smtp-site-table tbody td { vertical-align:top; }
+  .smtp-site-table tbody td.site-cell { padding-top:27px; }
+  .smtp-site-table tbody td.site-select { padding-top:30px; }
+  .smtp-site-table tbody td.action-cell { padding-top:19px; }
+  .smtp-site-table td .smtp-name { padding:8px 12px; }
   .smtp-profile-table .action-cell .actions { justify-content:flex-end; }
 }
 /* The narrow desktop, and the wide one with the menu of sections beside the table. */
@@ -49,6 +81,13 @@
 .skipped-note { padding:16px 32px 25px; margin:0; }
 @media (max-width:760px) {
   .skipped-note { padding:16px 20px 20px; }
+  #smtp-grants-dialog { --top:10px; --entry:36px; }
+  .smtp-domain-field { gap:8px; padding:3px; }
+  /* Drawn 36px high, touched at 44. */
+  #smtp-domains span + button { position:relative; flex-basis:44px; }
+  #smtp-domains span + button::after { content:""; position:absolute; inset:-5px 0; }
+  #smtp-grants-form :is(.btn, .smtp-likely .smtp-more) { min-height:44px; }
+  .smtp-likely .hint { line-height:44px; }
   .smtp-profiles-header { flex-wrap:wrap; }
   .smtp-profile-tools { width:100%; flex-wrap:wrap; }
   .smtp-default-field { flex:1 1 100%; }
@@ -60,4 +99,5 @@
 @media (max-width:940px) {
   .fleet-table.smtp-site-table td.site-cell { flex-basis:100%; }
   .fleet-table.smtp-site-table td.action-cell::before { display:none; }
+  .smtp-site-table :is(.smtp-name, td select, .action-cell .btn) { min-height:44px; }
 }

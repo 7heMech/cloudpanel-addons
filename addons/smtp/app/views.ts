@@ -68,7 +68,8 @@ function senderHtml(sender: string): string {
   const domain = sender.slice(at + 1);
   if (local !== "{from.local}" && local.includes("{")) return `<span class="mono">${wrappable(sender)}</span>`;
   if (local !== "{from.local}" && domain !== "{from.domain}") return wrappable(sender);
-  return `${local === "{from.local}" ? "Any name" : esc(local)} at ${domain === "{from.domain}" ? "its own domains" : esc(domain)}`;
+  if (domain === "{from.domain}") return `${local === "{from.local}" ? "Any address" : esc(local)} at its own domains`;
+  return `<span class="visually-hidden">Any address </span>@${esc(domain)}`;
 }
 
 /** Whether a test from this site would reach a relay. */
@@ -80,19 +81,24 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
   const discards = site.profileId === DONT_SEND;
   const problem = site.blocked ? `Blocked: ${esc(site.blocked)}` : site.bypass ? "Bypassed: its PHP-FPM pool sets its own sendmail_path" : "";
   // Left empty, the cell takes no room on a phone and sorts last.
-  const from = problem || discards || site.sender === null ? "" : senderHtml(site.sender) + (site.fromName ? `<span class="hint">From name: ${esc(site.fromName)}</span>` : "");
+  const from = problem || discards || site.sender === null ? "" : senderHtml(site.sender);
+  const name = from && `<input class="smtp-name" id="smtp-name-${esc(site.domain)}" data-domain="${esc(site.domain)}" data-saved="${esc(site.fromName)}" value="${esc(site.fromName)}" maxlength="100" autocomplete="off" placeholder="From name" aria-label="From name for ${esc(site.domain)}" oninput="this.dataset.keep = ''" onkeydown="smtpNameKey(event)" onblur="smtpSaveName(this)">
+      <div class="smtp-from-line"><span class="hint">${from}</span><span class="hint smtp-saved" aria-hidden="true">Saved</span></div>`;
   const show = [site.profileId === null ? "unrelayed" : "", discards ? "discarded" : "", problem ? "blocked" : "", filterWord("type", typeLabel(site))].filter(Boolean).join(" ");
   // What the Mail select shows, since a select's text is every option it has.
   const mail = site.profileId === null ? NO_PROFILE : discards ? DONT_SEND_LABEL : `Relay through ${profiles.find((profile) => profile.id === site.profileId)?.name ?? ""}`;
-  const grants = site.grants.length ? `<span class="hint smtp-grants">Also sends as ${site.grants.map(esc).join(", ")}</span>` : "";
-  return `<tr data-domain="${esc(site.domain)}" data-find="${esc([site.domain, ...site.grants].join(" "))}" data-show="${show}" data-sort-mail="${problem ? 0 : 1} ${esc(mail)}" data-profile-id="${esc(site.profileId ?? "")}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  const shown = site.grants.length > 2 ? 1 : site.grants.length;
+  const more = site.grants.length - shown;
+  const grants = shown ? `<span class="hint smtp-grants">Also sends as ${site.grants.slice(0, shown).map(esc).join(", ")}${more
+    ? ` <button class="smtp-more" type="button" aria-label="${more} more domains of ${esc(site.domain)}" onclick="smtpEditGrants('${esc(site.domain)}')">+${more} more</button>` : ""}</span>` : "";
+  return `<tr data-domain="${esc(site.domain)}" data-find="${esc([site.domain, ...site.grants].join(" "))}" data-show="${show}" data-sort-mail="${problem ? 0 : 1} ${esc(mail)}" data-sort-from="${from && `${esc(site.fromName)} ${esc(site.sender!)}`.trim()}" data-profile-id="${esc(site.profileId ?? "")}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
     <td class="site-cell"><strong>${esc(site.domain)}</strong><span class="hint">${esc(site.user)} · ${esc(typeLabel(site))}</span>${grants}</td>
     <td data-label="Mail"><select aria-label="Where mail from ${esc(site.domain)} goes" onchange="smtpAssignRow(this)">${profileOptions(profiles, site.profileId)}</select>${problem ? `<span class="hint smtp-problem">${problem}</span>` : ""}</td>
-    <td data-label="From" class="wide-cell">${from}</td>
+    <td data-label="From" class="wide-cell">${name}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="smtpOpenTest('${esc(site.domain)}')"${relayed(site, profiles) ? "" : " disabled"}>Test</button>
-      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')">Sender</button>
+      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')" aria-label="Domains ${esc(site.domain)} sends as">Domains</button>
     </div></td>
   </tr>`;
 }
@@ -139,7 +145,7 @@ export function dashboardContent(state: SmtpState): string {
   const sitesPanel = `
     <div class="card card-table">
     ${total ? `<div class="card-header toolbar">
-        <h2>Sites</h2>
+        <div><h2>Sites</h2>${state.sites.some((site) => relayed(site, state.profiles)) ? '<p class="hint">The From name is used when a site\'s app sets none.</p>' : ""}</div>
         ${FLEET_SELECTION_HTML}
         <div class="toolbar-end actions bulk-assign">
           <select id="bulk-profile" data-keep aria-label="Where mail from the selected sites goes">${bulkOptions(state.profiles)}</select>
@@ -191,16 +197,11 @@ export function dashboardContent(state: SmtpState): string {
         ${TEMPLATE_HELP}</details>
       ${dialogActions("Save profile")}
     </form></dialog>
-    <dialog id="smtp-grants-dialog" aria-labelledby="smtp-grants-heading"><form id="smtp-grants-form" onsubmit="smtpSaveGrants(event)">
-      <div class="dialog-header"><h2 id="smtp-grants-heading">Sender</h2></div><input type="hidden" name="domain">
-      <div class="form-grid">
-        ${field("smtp-grants-name", "From name", '<input id="smtp-grants-name" name="fromName" maxlength="100" autocomplete="off" placeholder="WordPress">',
-          "Used when the app sets none. Without it, WordPress mail comes from \"WordPress\".", true)}
-        ${field("smtp-grants-domains", "Also sends as", `<ul class="smtp-domains" id="smtp-domains"></ul>
-          <div class="smtp-domain-add"><input id="smtp-grants-domains" name="domains" list="smtp-domain-list" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com" oninput="smtpDomainPicked(event)" onkeydown="smtpDomainKey(event)"><button class="btn" type="button" onclick="smtpAddDomains()">Add</button></div>
-          <datalist id="smtp-domain-list"></datalist>`,
-          "A site always sends as its own domain. Add any other its apps send as, such as example.com for app.example.com. No site in another profile can send as it.", true)}
-      </div>
+    <dialog id="smtp-grants-dialog" aria-labelledby="smtp-grants-heading"><form id="smtp-grants-form" novalidate onsubmit="smtpSaveGrants(event)">
+      <div class="dialog-header"><h2 id="smtp-grants-heading">Domains</h2></div><input type="hidden" name="domain">
+      <label for="smtp-grants-domains">Also sends as <span class="hint">besides its own domain</span></label>
+      <div class="smtp-domain-field" onclick="if (event.target === this) this.querySelector('input').focus()"><ul id="smtp-domains"></ul><input id="smtp-grants-domains" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Add a domain" oninput="smtpDomainTyped(event)" onkeydown="smtpDomainKey(event)"></div>
+      <div class="smtp-likely" id="smtp-likely" role="group" aria-label="Suggested domains"></div>
       ${dialogActions("Save")}
     </form></dialog>
     <dialog id="smtp-test-dialog" aria-labelledby="smtp-test-heading"><form id="smtp-test-form" onsubmit="smtpSendTest(event)">

@@ -129,18 +129,20 @@ page into Sites (the default tab) and Profiles, and `#smtp-profiles` opens
 Profiles. In Sites, from six sites, a search and filters for Not handled,
 Discarded, Blocked and site type sit above the list, and the headings sort.
 Each site's Mail choice reads as what happens to its mail: Relay through a
-profile, Don't handle, or Discard (never delivered). Profiles lists the
-profiles that have an SMTP server, with where new sites' mail goes in its
-header. A `dont-send` default is called out above the tabs, since new sites'
-mail would be discarded. A site's extra sending domains show under its name and
-its From name under From; the Sender dialog on its row holds both. It suggests
-the zones DNS and Cloudflare last read (`lib/dns-zones.ts`) and the other sites,
-without what another profile sends. Why a site is Blocked or Bypassed stands in
-amber under its Mail choice, and sorting by Mail puts those first. From says in
-words what the app decides, as in Any name at example.com, and is empty for a
-site that is Not handled, Discarded,
-Blocked or Bypassed; the template itself shows under Profiles. Test is
-offered only for a site whose mail reaches a relay.
+profile, Don't handle, or Discard (never delivered). Profiles lists the profiles
+that have an SMTP server, with where new sites' mail goes in its header. A
+`dont-send` default is called out above the tabs, since new sites' mail would be
+discarded. A site's extra sending domains show under its name, more than two as
+the first and a button for the rest. Domains on its row edits them: the zones
+DNS and Cloudflare last read (`lib/dns-zones.ts`) and the other sites are
+suggested, without what another profile sends, one line of them with the rest
+behind a button. The From name is typed under From and saved without redrawing
+the table, so many can be set in a row; it is a request of its own and never
+touches the domains. Why a site is Blocked or Bypassed stands in amber under its
+Mail choice, and sorting by Mail puts those first. From also shows the address,
+in words where the app decides it, and is empty for a site that is Not handled,
+Discarded, Blocked or Bypassed; the template itself shows under Profiles. Test
+is offered only for a site whose mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
 (`journalctl SYSLOG_FACILITY=2`) for up to eight seconds: the queue ID that
