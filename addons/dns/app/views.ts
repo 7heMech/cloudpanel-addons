@@ -11,7 +11,8 @@ import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
-import { accessDisclosureHtml,
+import {
+  accessDisclosureHtml, endedSentence,
   CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
@@ -199,16 +200,13 @@ function accessProblems(access: Access): string {
   return [...note, ...lines.filter(Boolean).map((line) => `<span class="tone-bad">${esc(line as string)}</span>`)].join("<br>");
 }
 
-/** Cloudflare's own error text can be long and end in its own punctuation. */
-function sentence(text: string): string {
-  const short = text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text;
-  return /[.!?…]$/.test(short) ? short : `${short}.`;
-}
+/** Cloudflare's own error text can be long. */
+const sentence = (text: string): string => endedSentence(text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text);
 
 function heldCell(row: Access["rows"][number]): string {
   if (row.held === "yes") return '<span class="tone-ok" role="img" aria-label="Held">✓</span>';
   if (row.held === "unknown") return '<span class="hint inline" role="img" aria-label="Not known">—</span>';
-  if (row.optional && row.held !== "some") return '<span class="hint inline">Not added</span>';
+  if (row.optional && row.held !== "some") return `<span class="hint inline">${esc(row.detail ?? "Not added")}</span>`;
   if (row.held === "no") return `<span class="badge tone-bad">${esc(row.detail ?? "Missing")}</span>`;
   return `<span class="badge tone-warn">${esc(row.detail ?? "Some zones")}</span>`;
 }

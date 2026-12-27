@@ -447,6 +447,9 @@ test("a token that cannot read itself opens no table of unknowns, only what Clou
   expect(refused).toContain("Refused by Cloudflare");
   expect(refused).not.toContain("Unknown");
   expect(refused).not.toContain("DNS: Edit");
+  // Only an optional one was refused, so there is no empty table of required ones above it.
+  expect(refused.match(/dns-access-cols/g)).toHaveLength(1);
+  expect(refused).not.toContain("dns-access-section");
 });
 
 test("migrateCloudflareFromDns imports a legacy report only when its token wins the merge", () => {
