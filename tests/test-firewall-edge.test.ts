@@ -2002,6 +2002,15 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       ["w.example", "pending"], ["c.example", "conflict"], ["v.example", "error"], ["a.example", "error"],
     ] as const).map(([name, status]) => ({ ...zone(name, ""), status })));
     expect([...sorted.matchAll(/data-zone-key="cf-1:([a-z])/g)].map((match) => match[1]).join("")).toBe("cxyavwbz");
+    const row = (page: string, name: string) => page.match(new RegExp(`<tr data-zone-key="cf-1:${name}[^]*?</tr>`))![0];
+    expect(row(sorted, "x.example")).toContain('<strong>x.example</strong> <span class="fw-edge-zone-state tone-warn">Needs review</span>');
+    expect(row(sorted, "x.example")).not.toContain("fw-edge-more");
+    expect(row(sorted, "z.example")).toContain('aria-expanded="false" aria-label="Account and settings of z.example"');
+    expect(row(zonesPage([{ ...zone("z.example", ""), error: "Cloudflare: refused" }]), "z.example")).not.toContain("fw-edge-more");
+    expect(sorted).toContain('id="fw-edge-review-picked"');
+    const one = zonesPage([zone("a.example", ""), { ...zone("b.example", ""), status: "needs_review" }]);
+    expect(one).toContain("Check now");
+    expect(one).not.toContain("fw-edge-zones-picks");
 
     const at = "2026-12-24T10:15:00.000Z";
     const current = (change: Partial<EdgeZoneStatus>) => zonesPage([{ ...zone("one.example", at), ...change }]).match(/data-label="Current edge">(.*?)<\/td>/)![1];

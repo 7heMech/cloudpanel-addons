@@ -516,28 +516,36 @@ function zoneCurrentSummary(zone: EdgeZoneStatus): string {
   return `<span class="tone-muted">${read ? "No rules from these defaults" : "Not read"}</span>`;
 }
 
+const ZONE_LABELS: Record<EdgeZoneStatus["status"], [string, "ok" | "warn" | "bad"]> = {
+  error: ["Error", "bad"], conflict: ["Conflict", "bad"], needs_review: ["Needs review", "warn"], pending: ["Pending", "warn"], synced: ["In sync", "ok"],
+};
+
+const zoneLabel = (zone: EdgeZoneStatus, approved: boolean): [string, "ok" | "warn" | "bad"] =>
+  zone.status === "pending" && !approved ? ["Waiting approval", "warn"] : ZONE_LABELS[zone.status];
+
 function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
+  const badge = badgeHtml(...zoneLabel(zone, approved));
   if (zone.status === "error") {
-    return `${badgeHtml("Error", "bad")}<span class="hint fw-edge-clamp" title="${esc(zone.error ?? "")}">${esc(zone.error ?? "Read failed")}</span>`;
+    return `${badge}<span class="hint fw-edge-clamp" title="${esc(zone.error ?? "")}">${esc(zone.error ?? "Read failed")}</span>`;
   }
   const stale = zone.error ? `<span class="hint fw-edge-clamp" title="${esc(zone.error)}">${esc(`Last check failed: ${zone.error}`)}</span>` : "";
   if (zone.status === "conflict") {
     const first = zone.conflicts[0] ?? "Conflicting Cloudflare rules";
-    return `${badgeHtml("Conflict", "bad")}<span class="hint fw-edge-clamp" title="${esc(first)}">${esc(first)}</span>${stale}`;
+    return `${badge}<span class="hint fw-edge-clamp" title="${esc(first)}">${esc(first)}</span>${stale}`;
   }
   if (zone.status === "needs_review") {
     const guarded = zone.changes.find((change) => change.destructive || change.conflict);
     const reason = guarded?.reason ?? `${plural(zone.changes.length, "change")} require confirmation`;
-    return `${badgeHtml("Needs review", "warn")}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>${stale}`;
+    return `${badge}<span class="hint fw-edge-clamp" title="${esc(reason)}">${esc(reason)}</span>${stale}`;
   }
   if (zone.status === "pending") {
     const count = plural(zone.changes.length, "change");
     const hint = !zone.changes.length ? "Not checked against the current defaults yet"
       : approved ? `${count} pending` : `${count} wait for approval`;
-    return `${badgeHtml(approved ? "Pending" : "Waiting approval", "warn")}<span class="hint">${esc(hint)}</span>`;
+    return `${badge}<span class="hint">${esc(hint)}</span>`;
   }
   const extra = zone.zoneStatus !== "active" ? `<span class="hint">Zone ${esc(zone.zoneStatus)}</span>` : "";
-  return `${badgeHtml("In sync", "ok")}${extra}`;
+  return `${badge}${extra}`;
 }
 
 const reviewable = (zone: EdgeZoneStatus, approved: boolean) => approved && !zone.zoneChoices?.length && (zone.status === "needs_review" || zone.status === "pending");
@@ -554,6 +562,15 @@ function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
     return `<button class="btn" type="button" onclick="fwReviewEdgeZones(['${esc(zone.zoneKey)}'])">Review</button>`;
   }
   return "";
+}
+
+/** On a phone the status is a word after the name, and a zone in sync is one line until it is opened. */
+function zoneNameCell(zone: EdgeZoneStatus, approved: boolean, singleConn: boolean): string {
+  const [label, tone] = zoneLabel(zone, approved);
+  const account = [singleConn ? "" : zone.connectionLabel, zone.accountName].filter(Boolean).map((part) => esc(part!)).join(" · ");
+  const more = zone.status === "synced" && !zone.error && !zone.zoneChoices?.length
+    ? `<button class="fw-edge-more" type="button" aria-expanded="false" aria-label="Account and settings of ${esc(zone.zoneName)}" onclick="fwToggleEdgeZone(this)"></button>` : "";
+  return `<div class="fw-edge-zone-name"><strong>${esc(zone.zoneName)}</strong> <span class="fw-edge-zone-state tone-${tone}">${label}</span></div>${account ? `<span class="hint">${account}</span>` : ""}${more}`;
 }
 
 /** Zones that wait for the operator come first, so a long list does not hide them; each group is by name. */
@@ -662,7 +679,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       <td class="site-select">${reviewable(zone, edge.approved) ? `<input class="site-checkbox" type="checkbox" autocomplete="off" onchange="fwPaintEdgePicks()" aria-label="Select ${esc(zone.zoneName)}">` : ""}</td>`;
   const zoneRows = [...edge.zones].sort((a, b) => ZONE_ORDER[a.status] - ZONE_ORDER[b.status] || compareAscii(a.zoneName, b.zoneName)).map((zone) => `
     <tr data-zone-key="${esc(zone.zoneKey)}"${picks && reviewable(zone, edge.approved) ? pickRow : ""}>${picks ? pickCell(zone) : ""}
-      <td class="site-cell"><strong>${esc(zone.zoneName)}</strong>${!singleConn && zone.connectionLabel ? `<span class="hint">${esc(zone.connectionLabel)}${zone.accountName ? ` · ${esc(zone.accountName)}` : ""}</span>` : zone.accountName ? `<span class="hint">${esc(zone.accountName)}</span>` : ""}</td>
+      <td class="site-cell">${zoneNameCell(zone, edge.approved, singleConn)}</td>
       <td data-label="Current edge">${zoneCurrentSummary(zone)}</td>
       <td data-label="Status">${zoneStatusCell(zone, edge.approved)}</td>
       <td data-label="Action" class="action-cell">${zoneActionCell(zone, edge.approved)}</td>
@@ -671,10 +688,15 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
   const zonesCard = `
     <div class="card card-table" id="fw-edge-zones-card">
       <div class="card-header${picks ? " toolbar" : ""}">
-        <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))}</p></div>
-        ${picks ? `<div class="fleet-selection"><span class="toolbar-note" id="fw-edge-picked" data-short="">No zones selected</span>
-          <button class="btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button></div>` : ""}
-        <div class="actions"><button class="btn" type="button" onclick="fwCheckEdge()">Check now</button>${picks ? '<button class="btn" id="fw-edge-review-picked" type="button" disabled onclick="fwReviewPickedZones()">Review selected</button>' : ""}</div>
+        <div class="fw-edge-zones-title">
+          <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))}</p></div>
+          <button class="btn" type="button" onclick="fwCheckEdge()">Check now</button>
+        </div>
+        ${picks ? `<div class="fw-edge-zones-picks" role="group" aria-label="Selected zones">
+          <button class="btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button>
+          <span class="toolbar-note" id="fw-edge-picked" data-short="">No zones selected</span>
+          <button class="btn" id="fw-edge-review-picked" type="button" disabled onclick="fwReviewPickedZones()">Review selected</button>
+        </div>` : ""}
       </div>
       ${edge.zones.length
         ? `<div class="table-scroll"><table class="fleet-table fw-edge-zone-table">

@@ -1334,6 +1334,16 @@ function automaticPlugins(paths: WpToolsActionPaths): string[] {
 
 // --- default plugins for the new-site form --------------------------------
 
+/** What a new WordPress site gets, for Setup: the server's default and what automation installs. */
+export function newSitePlugins(options: WpToolsActionOptions = {}): string[] {
+  const paths = pathsFor(options);
+  const titles: Record<string, string> = { [CLP_VARNISH_PLUGIN]: "CLP Varnish Cache", [MAINWP_CHILD_PLUGIN]: "MainWP Child" };
+  const automatic = automaticPlugins(paths);
+  const chosen = storedDefaults(paths).server.filter((plugin) => !automatic.includes(plugin.slug.toLowerCase()));
+  return [...chosen.map((plugin) => plugin.name), ...automatic.map((slug) => titles[slug] ?? slug)];
+}
+
+
 /** What one account's form starts with, and the plugins automation installs instead. */
 export interface AccountPluginDefaults {
   server: DefaultPlugin[];

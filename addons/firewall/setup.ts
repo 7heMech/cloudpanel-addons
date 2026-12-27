@@ -1,14 +1,20 @@
+import { existsSync } from "node:fs";
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../../lib/addon-definition";
 import { listCloudflareSecrets } from "../../lib/cloudflare/store";
 import { tableColumns, withPanelDb } from "../../lib/panel-db";
-import { PANEL_DB } from "../../lib/paths";
+import { addonConfigFile, PANEL_DB } from "../../lib/paths";
 import type { CloudSetupState } from "./cloud-firewall";
 import { hetznerSetupState } from "./hetzner";
 import { netcupSetupState } from "./netcup";
 import { edgeActionNeeded, edgeSetupCheck, NOT_BEHIND_CLOUDFLARE, type EdgeOptions } from "./edge";
+import { cloudflareOnlyCheck, sitesProxiedCheck, type SiteDnsOptions } from "./site-dns";
 import { panelTunnelActionNeeded, type TunnelOptions } from "./panel-tunnel";
 import { panelGateActionNeeded, panelGateSummary, type GateOptions, type PanelGateView } from "./panel-gate";
 
+const HETZNER = "Hetzner Cloud Firewall";
+const NETCUP = "netcup firewall";
+const SITES = "/addons/firewall/#sites";
+const DNS_SITES = { href: "/addons/dns/#sites", linkLabel: "Open DNS" };
 const CARD = "/addons/firewall/#hetzner-card";
 const NETCUP_CARD = "/addons/firewall/#netcup-card";
 const GATE_CARD = "/addons/firewall/#panel-gate-card";
@@ -34,8 +40,9 @@ function providerCheck(state: CloudSetupState, text: ProviderText, cloudflare: (
   if (!state.seen.web && !cloudflare()) return { state: "na", listed: true, reason: NOT_BEHIND_CLOUDFLARE };
   if (!state.token) return { state: "todo", reason: text.noCredential };
   if (state.seen.web === undefined) return { state: "todo", reason: `Open Firewall to read ${text.provider}'s switch` };
+  if (state.seen.web && state.seen.stillOpen) return { state: "todo", reason: `Another firewall at ${text.provider} still lets everyone reach the sites` };
   if (state.seen.web) return { state: "done", reason: "Only Cloudflare reaches the sites" };
-  return { state: "todo", reason: "Sites also answer visitors who go around Cloudflare" };
+  return { state: "todo", reason: "Visitors who go around Cloudflare still reach this server" };
 }
 
 /** Hours since the provider was last read, once that is an hour or more while a credential is saved. */
@@ -80,16 +87,36 @@ export function panelGateCheck(summary: Pick<PanelGateView, "level" | "hostname"
   return { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" };
 }
 
+const siteDnsOptions = (options?: Record<string, unknown>): SiteDnsOptions => ({
+  withPanel: () => hetznerSetupState().cloud || netcupSetupState().cloud, fresh: options?.fresh === true, ...options?.siteDns as Partial<SiteDnsOptions>,
+});
+
+/** The provider firewall that lets only Cloudflare reach every site. */
+function providerCover(): string | null {
+  const covers = ({ seen }: CloudSetupState) => Boolean(seen.web && !seen.stillOpen);
+  return covers(hetznerSetupState()) ? HETZNER : covers(netcupSetupState()) ? NETCUP : null;
+}
+
 export const FIREWALL_SETUP: SetupStep[] = [
   {
-    id: "hetzner-firewall", title: "Hetzner Cloud Firewall", href: CARD, hostSpecific: true,
+    id: "sites-proxied", title: "Check that sites go through Cloudflare", href: SITES,
+    why: "A site whose records are not proxied stops answering once direct visitors are refused. Skip this if some sites should stay reachable directly.",
+    check: async (options) => ({ ...await sitesProxiedCheck(siteDnsOptions(options)), ...existsSync(addonConfigFile("dns")) ? DNS_SITES : {} }),
+  },
+  {
+    id: "hetzner-firewall", title: HETZNER, href: CARD, hostSpecific: true,
     why: "If every site is proxied through Cloudflare, has Hetzner drop traffic that goes around it. Skip it if any site is not.",
     check: () => hetznerCheck(hetznerSetupState()),
   },
   {
-    id: "netcup-firewall", title: "netcup firewall", href: NETCUP_CARD, hostSpecific: true,
+    id: "netcup-firewall", title: NETCUP, href: NETCUP_CARD, hostSpecific: true,
     why: "If every site is proxied through Cloudflare, has netcup drop traffic that goes around it. Skip it if any site is not.",
     check: () => netcupCheck(netcupSetupState()),
+  },
+  {
+    id: "sites-cloudflare-only", title: "Refuse visitors who go around Cloudflare", href: SITES,
+    why: "Turn on Cloudflare only for each site that goes through Cloudflare. It then answers no one who comes to this server directly.",
+    check: (options) => cloudflareOnlyCheck(siteDnsOptions(options), providerCover()),
   },
   {
     id: "cloudflare-edge", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",

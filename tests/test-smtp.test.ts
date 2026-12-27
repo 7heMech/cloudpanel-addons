@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closedRelay, executeSmtpAction, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
+import { closedRelay, executeSmtpAction, unassignedSites, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
 import { envelopeGrants, siteName, submissionRule, type SmtpRewriteRule } from "../addons/smtp/config";
 import { deliverAsSite, MAX_MESSAGE_BYTES, prepareSubmission, readBoundedSubmission, runSmtpSubmit } from "../addons/smtp/submit";
 import { CLIENT as SMTP_CLIENT, dashboardContent } from "../addons/smtp/app/views";
@@ -234,7 +234,12 @@ test("routing a site binds every login, relays by sender, closes loopback, and i
 
   await act(b, "save-profile", POSTMARK);
   expect(b.commands.filter((command) => command.startsWith("postconf -e"))).toEqual([]);
+  const direct = () => unassignedSites(b.options.paths, b.options.sites).direct;
+  expect(direct()).toContain("www.example.com");
   const state = await act(b, "assign", { domains: ["www.example.com", "app.test"], profileId: "postmark" }) as SmtpState;
+  // Setup asks to switch over only the sites in no profile.
+  expect(direct()).not.toContain("www.example.com");
+  expect(direct()).not.toContain("app.test");
   expect(state.sites.find((site) => site.domain === "www.example.com")!.sender).toBe("{from.local}@example.com");
 
   expect(b.settings.get("smtpd_relay_restrictions")).toBe("permit_sasl_authenticated, defer_unauth_destination");

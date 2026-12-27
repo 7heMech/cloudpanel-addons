@@ -101,7 +101,7 @@ export function seenSetup(user: string, data: SetupView, req: Request): SetupVie
 }
 
 /** What Setup's buttons post, each with the step or guide it is about. */
-const SETUP_CHANGES = ["skip", "unskip", "mark", "unmark", "start", "stop"] as const;
+const SETUP_CHANGES = ["skip", "unskip", "start", "stop"] as const;
 
 /** Whether this administrator's pop-up is due; a release with nothing new is closed for them. */
 function firstRunDue(user: string, view: SetupView, req: Request, epoch?: number): boolean {

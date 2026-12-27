@@ -78,17 +78,6 @@ describe("the keyboard focus on Setup", () => {
     expect(locked.focus).toBe("jump=login-jails");
   });
 
-  test("does the same after a mark by hand and its undo", async () => {
-    const staging = (over: Partial<SetupView> = {}) => view({ steps: [], guides: ["staging"], ...over });
-    const tab = open(staging());
-    await tab.click('[data-setup-mark="staging-copy"]', staging({ markedIds: ["staging-copy"] }));
-    expect(tab.focus).toBe("toggle=staging-promote");
-    const marked = open(staging({ markedIds: ["staging-copy"] }));
-    await marked.click('[data-setup-toggle="staging-copy"]', staging());
-    await marked.click('[data-setup-unmark="staging-copy"]', staging());
-    expect(marked.focus).toBe("toggle=staging-copy");
-  });
-
   test("goes to the guide's row once it ended or was stopped, and to its first open step once started", async () => {
     const one = open(view({ steps: [step("login-jails")] }));
     await one.click('[data-setup-skip="login-jails"]', view({ steps: [step("login-jails", "skipped")] }));
@@ -114,9 +103,8 @@ describe("the keyboard focus on Setup", () => {
     await tab.click("[data-setup-refresh]", view());
     expect(tab.focus).toBe("refresh=");
     await tab.click("[data-setup-refresh]", view({ guides: [] }));
-    // The line above the guides, since the heading is not seen.
-    expect(tab.page.active.closest(".page-lead")).not.toBeNull();
-    expect(tab.page.active.tag).toBe("p");
+    // The title above the guides, since the page's own heading is not seen.
+    expect(tab.page.active.attrs.get("id")).toBe("setup-picker-title");
     const kept = open(view());
     kept.root.querySelector('[data-setup-toggle="phpmyadmin"]')!.focus();
     await kept.back(view());
@@ -161,14 +149,16 @@ describe("what Setup says when a guide ends", () => {
   test("its row has the mark and words of a guide that was skipped whole", () => {
     const row = (steps: SetupItem[]) => {
       const el = open(view({ steps })).root.querySelector('[data-setup-pick="secure"]')!;
-      return [el.dataset.setupEnded, el.querySelector(".setup-pick-meta")!.textContent, el.querySelector("path")!.attrs.get("stroke")];
+      return [el.dataset.setupEnded, el.parentNode!.parentNode!.querySelector("h3")?.textContent ?? el.closest("section")!.querySelector("h2")!.textContent, el.querySelector("path")!.attrs.get("stroke")];
     };
-    expect(row([step("login-jails", "skipped"), step("updates", "skipped")])).toEqual(["skipped", "2 steps, all skipped", "var(--muted)"]);
-    expect(row([step("login-jails", "done"), step("updates", "skipped")])).toEqual(["finished", "2 steps, 1 done, the rest skipped", "var(--panel)"]);
+    expect(row([step("login-jails", "skipped"), step("updates", "skipped")])).toEqual(["skipped", "Skipped", "var(--muted)"]);
+    expect(row([step("login-jails", "done"), step("updates", "skipped")])).toEqual(["finished", "Already set up", "var(--panel)"]);
   });
 
   test("each guide and step button's name begins with the words on it", () => {
-    const tab = open(view({ steps: [step("login-jails"), step("updates", "skipped")], guides: ["secure", "staging"], markedIds: ["staging-copy"] }));
+    const tab = open(view({ steps: [step("login-jails"), step("updates", "skipped"), step("smtp-relay"), step("php-limits", "skipped")], guides: ["secure"] }));
+    expect(tab.root.querySelectorAll("[data-setup-start]").map((button) => button.attrs.get("aria-label"))).toEqual(
+      ["Send site email through a mail service: start guide", "Start again: Set up new sites automatically"]);
     for (const button of tab.root.querySelectorAll("button[aria-label]")) {
       expect(button.attrs.get("aria-label")!.toLowerCase()).toStartWith(button.textContent.trim().toLowerCase());
     }

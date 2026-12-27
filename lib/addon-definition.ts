@@ -94,6 +94,8 @@ export interface SetupCheck {
   listed?: true;
   /** Optional destination override when the check routes elsewhere, such as /admin/settings without Cloudflare. */
   href?: string;
+  /** The button's words when `href` is another addon's page. */
+  linkLabel?: string;
 }
 
 /** A step Setup checks; `manager/setup-guides.ts` names the guides that list it, and an administrator may skip any. */
@@ -111,7 +113,9 @@ export interface SetupStep {
   hostSpecific?: true;
   /**
    * Run as root on every addon page an administrator opens, so it reads local
-   * state only. To do means the step lacks something it needs, such as a
+   * state only, or bounds and keeps what it looks up, as Firewall's
+   * `site-dns.ts` does; `options.fresh` is true while Setup itself is open.
+   * To do means the step lacks something it needs, such as a
    * permission a newer release needs, which can put a done step back to to do;
    * something merely optional belongs on the addon's page, never here.
    */

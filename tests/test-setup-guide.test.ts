@@ -165,7 +165,7 @@ test("root answers with the release notices, and Got it keeps their keys for tha
   await asRoot(async (run, { setupFile }) => {
     // The one enabled addon; root reads what it checks once a minute.
     const checks = join(setupFile, "../checks.json");
-    writeFileSync(checks, JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
+    writeFileSync(checks, JSON.stringify({ v: 5, gen: 0, at: Date.now(), actions: [], steps: [], enabledAddons: ["dns"] }));
     expect((await run("setup", "--user=ops")).news).toEqual({ since: "2.1.3", seen: [] });
     const after = await run("setup-pref", "--user=ops", "--first-run=seen");
     expect(after.firstRun).toMatchObject({ release: "2.5.0", closed: true });
@@ -178,28 +178,26 @@ test("root answers with the release notices, and Got it keeps their keys for tha
 test("root starts, finishes and starts a guide again, and takes only real steps and guides", async () => {
   await asRoot(async (run, { setupFile }) => {
     const pref = (user: string, change: string) => run("setup-pref", `--user=${user}`, change);
-    const marks = ["sites-cloudflare-only", "sites-proxied"];
-    // Marks count only while DNS and Firewall are on; root reads what it checks once a minute.
-    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("real-ip")], enabledAddons: ["dns", "firewall"] }));
+    // Root reads what it checks once a minute.
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 5, gen: 0, at: Date.now(), actions: [], steps: [stepItem("dns-connection"), stepItem("real-ip")], enabledAddons: ["dns", "firewall"] }));
     expect((await pref("ops", "--start=cloudflare")).guides).toEqual(["cloudflare"]);
     expect((await run("setup", "--user=second")).guides).toBeUndefined();
     for (const id of ["dns-connection", "real-ip"]) await pref("ops", `--skip=${id}`);
-    for (const id of marks) await pref("ops", `--mark=${id}`);
     // Nothing is open, which the web server sees; root checks it before it forgets the guide.
     const ended = await pref("ops", "--finished=1");
     expect(ended.guides).toBeUndefined();
-    expect(ended.markedIds).toEqual(marks);
+    expect(ended.skippedIds).toEqual(["dns-connection", "real-ip"]);
     // Undone later, it stays ended.
-    expect((await pref("ops", "--unmark=sites-proxied")).guides).toBeUndefined();
+    expect((await pref("ops", "--unskip=real-ip")).guides).toBeUndefined();
     // One step is open again, so starting goes on from there; with none open it starts over.
-    expect((await pref("ops", "--start=cloudflare")).markedIds).toEqual(["sites-cloudflare-only"]);
+    expect((await pref("ops", "--start=cloudflare")).skippedIds).toEqual(["dns-connection"]);
     expect((await pref("ops", "--finished=1")).guides).toEqual(["cloudflare"]);
-    await pref("ops", "--mark=sites-proxied");
+    await pref("ops", "--skip=real-ip");
     const over = await pref("ops", "--start=cloudflare");
-    expect([over.guides, over.markedIds, over.skippedIds]).toEqual([["cloudflare"], undefined, undefined]);
+    expect([over.guides, over.skippedIds]).toEqual([["cloudflare"], undefined]);
     expect((await pref("ops", "--stop=cloudflare")).guides).toBeUndefined();
     expect(readSetupPrefs(setupFile)).toEqual({});
-    // A checked step is never marked by hand.
+    // 2.5.0 let steps be marked as done by hand.
     for (const wrong of ["--mark=dns-connection", "--mark=nothing", "--start=nothing", "--stop=nothing", "--skip=nothing", "--hidden=true"]) {
       expect(await pref("ops", wrong).catch((error: Error) => error.message)).toBeString();
     }
@@ -209,7 +207,7 @@ test("root starts, finishes and starts a guide again, and takes only real steps 
 
 test("root saves the pop-up's two answers together, and nothing of one it refuses", async () => {
   await asRoot(async (run, { setupFile }) => {
-    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 4, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
+    writeFileSync(join(setupFile, "../checks.json"), JSON.stringify({ v: 5, gen: 0, at: Date.now(), actions: [], steps: [stepItem("login-jails"), stepItem("smtp-relay")], enabledAddons: ["dns"] }));
     const saved: unknown[] = [];
     let broken = false;
     const share = spyOn(usageShare, "saveUsageSharing").mockImplementation(((...args: unknown[]) => {
@@ -219,7 +217,7 @@ test("root saves the pop-up's two answers together, and nothing of one it refuse
     }) as unknown as typeof usageShare.saveUsageSharing);
     try {
       const answer = (...flags: string[]) => run("setup-pref", "--user=ops", "--first-run=seen", ...flags);
-      for (const wrong of [["--share=true", "--start=secure,nothing"], ["--share=true", "--start=secure,,mail"], ["--share=true", "--start="], ["--share=true", "--skip=login-jails"], ["--unmark=staging-copy"], ["--share=maybe", "--start=secure"], ["--share=", "--start=secure"]]) {
+      for (const wrong of [["--share=true", "--start=secure,nothing"], ["--share=true", "--start=secure,,mail"], ["--share=true", "--start="], ["--share=true", "--skip=login-jails"], ["--share=maybe", "--start=secure"], ["--share=", "--start=secure"]]) {
         expect(await answer(...wrong).catch((error: Error) => error.message)).toBeString();
       }
       // Usage sharing is no part of any other change.
@@ -274,7 +272,7 @@ describe("what the pop-up shows", () => {
     expect(firstRunHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")] }), "2.5.0")).toBe("");
   });
 
-  test("the guides are Setup's six, none picked, and picking one changes nothing on the server", () => {
+  test("the guides are Setup's five, none picked, and picking one changes nothing on the server", () => {
     const guides = pageOf(firstRunHtml(fresh({ steps: [stepItem("login-jails")] }), "2.5.0"), "guides");
     expect(guides).toInclude(">What do you want to do?</h2>");
     expect(guides).toInclude("A guide only shows its steps: nothing on this server changes until you act on one.");
@@ -288,7 +286,7 @@ describe("what the pop-up shows", () => {
 
   test("a guide already started, or with nothing left to do, says so", () => {
     const told = (over: Partial<SetupView>) => [...firstRunHtml(fresh(over), "2.5.0").matchAll(/id="clp-guide-pick-([\w-]+)-about">[^<]*<em>([^<]*)</g)].map((match) => [match[1], match[2]]);
-    const steps = [stepItem("login-jails", "done"), stepItem("panel-hostname")];
+    const steps = [stepItem("login-jails", "done"), ...["panel-hostname", "auto-ssl", "smtp-relay", "sites-proxied"].map((id) => stepItem(id))];
     expect(told({ steps })).toEqual([["secure", "Nothing is left to do here."]]);
     expect(told({ steps, guides: ["domain"] })).toEqual([["secure", "Nothing is left to do here."], ["domain", "You already started this one."]]);
   });
@@ -379,22 +377,14 @@ describe("what the pop-up shows", () => {
     expect(bar).toInclude('href="/addons/setup#panel-gate"');
     expect(returnBarHtml(view(), "gone")).not.toInclude("<strong>");
     expect(bar).toInclude("Setup checks it again when you go back.");
-    // Setup cannot check this one, so going back is when to say it is done.
-    const byHand = returnBarHtml(view(), "staging-copy");
-    expect(byHand).toInclude("<strong>Create a staging copy</strong>");
-    expect(byHand).toInclude("Mark it as done when you go back.");
-    expect(byHand).not.toInclude("checks it again");
   });
 
-  test("the bar on the Addons page says to enable the step's addon, by hand or not, and leads back to the step", () => {
+  test("the bar on the Addons page says to enable the step's addon, and leads back to the step", () => {
     const addon = { name: "firewall", title: "Firewall", enabled: false };
     const bar = returnBarHtml(view({ steps: [stepItem("panel-gate", "todo", { title: "Panel gate", addon })] }), "enable:panel-gate");
     expect(bar).toInclude("<strong>Panel gate</strong>");
     expect(bar).toInclude("Once Firewall is on, go back to this step.");
     expect(bar).toInclude('href="/addons/setup#panel-gate"');
-    const byHand = view({ enabledAddons: [] });
-    expect(returnBarHtml(byHand, "enable:staging-copy")).toInclude("Once Stager is on, go back to this step.");
-    expect(returnBarHtml(byHand, "enable:staging-copy")).not.toInclude("Mark it as done");
   });
 });
 
@@ -563,13 +553,13 @@ describe("the badge on CloudPanel's Addons link", () => {
   test("counts the steps left as the guides' own progress does, and one that two guides list once", () => {
     const steps = [
       stepItem("login-jails"), stepItem("phpmyadmin", "done"), stepItem("real-ip"), stepItem("updates", "skipped"), stepItem("netcup-firewall", "na"),
-      stepItem("panel-hostname"),
+      stepItem("panel-hostname"), stepItem("sites-proxied", "done"), stepItem("sites-cloudflare-only"),
       stepItem("panel-gate", "blocked", { requires: ["panel-hostname"], blockedBy: [{ id: "panel-hostname", title: "CloudPanel's domain" }] }),
     ];
-    const left = (...guides: string[]) => headerBadge(view({ guides, steps, enabledAddons: ["dns", "firewall"], markedIds: ["sites-proxied"] }), "2.5.0").steps;
+    const left = (...guides: string[]) => headerBadge(view({ guides, steps }), "2.5.0").steps;
     expect(left("secure")).toBe(2);
     expect(left("domain")).toBe(2);
-    // The Cloudflare guide lists forged visitor IPs too, beside a marked step and an open one.
+    // The Cloudflare guide lists forged visitor IPs too, beside a step that is done and an open one.
     expect(left("cloudflare")).toBe(2);
     expect(left("secure", "cloudflare")).toBe(3);
     expect(left("secure", "domain", "cloudflare")).toBe(5);
@@ -811,10 +801,10 @@ describe("the pop-up's own script", () => {
     ui.pick("mail", false);
     ui.pick("secure", false);
     expect(start.disabled).toBe(true);
-    ui.pick("staging");
+    ui.pick("domain");
     ui.pick("secure");
     await ui.click("[data-guide-start]");
-    expect(ui.posts).toEqual([{ ...answers, body: { ...answers.body, share: true, start: ["secure", "staging"] } }]);
+    expect(ui.posts).toEqual([{ ...answers, body: { ...answers.body, share: true, start: ["secure", "domain"] } }]);
     expect(ui.visited).toEqual(["https://panel.example/addons/setup"]);
   });
 

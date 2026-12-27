@@ -762,6 +762,10 @@ function fwPickEdgeZones(checked) {
   fwPaintEdgePicks();
 }
 
+function fwToggleEdgeZone(button) {
+  button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true'));
+}
+
 function fwPaintEdgePicks() {
   const boxes = fwEdgeBoxes();
   const picked = boxes.filter(function (box) { return box.checked; }).length;

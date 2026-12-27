@@ -296,6 +296,14 @@ export function smtpSetupState(paths: Partial<SmtpPaths> = {}): { relays: string
   };
 }
 
+/** The sites in no profile, which send straight from this server, and how many sites there are, for Setup. */
+export function unassignedSites(paths: Partial<SmtpPaths> = {}, fixture?: SmtpSiteRow[]): { total: number; direct: string[] } {
+  const all = { ...DEFAULT_SMTP_PATHS, ...paths };
+  const policy = readPolicy(all);
+  const { sites } = panelSites(all, fixture);
+  return { total: sites.length, direct: sites.map((site) => site.domain).filter((domain) => !policy.assignments[domain]) };
+}
+
 /**
  * Discard is `dont-send` and nothing else. A 1.5 file may hold other discard
  * profiles or a `dont-send` with a relay: a discard profile's sites move to `dont-send`,
