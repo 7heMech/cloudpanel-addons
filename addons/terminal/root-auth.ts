@@ -27,9 +27,10 @@ export function rootAuth(verb: "options" | "verify" | "consume", user: string, {
   if (!/^[a-f0-9]{64}$/.test(binding)) failAction("A verified panel session is required.");
   const grant = allowedGrant(user, paths, session);
   const fingerprint = digest(JSON.stringify(grant));
-  // Pinned keys the account still has, while Security Keys is on; a ticket's consumption needs none.
-  const pinnedKeys = () => existsSync(storage.securityKeys)
-    ? accountPasskeys(paths.securityKeys, user, grant.id, paths.rootUid).filter(key => grant.passkeys.includes(key.pin)) : [];
+  // The account's keys while Security Keys is on; a ticket's consumption needs none.
+  const accountKeys = () => existsSync(storage.securityKeys) ? accountPasskeys(paths.securityKeys, user, grant.id, paths.rootUid) : [];
+  // By pin, not id: the same credential id under another public key is another key.
+  const pinned = (key: { pin: string }) => grant.passkeys.includes(key.pin);
   return withFactorState(user, paths.rootUid, now, storage, (state, save) => {
     if (verb === "consume") {
       const id = digest(typeof input.ticket === "string" ? input.ticket : "");
@@ -42,11 +43,17 @@ export function rootAuth(verb: "options" | "verify" | "consume", user: string, {
     if (verb === "options") {
       const challenge = openChallenge(state, binding, "terminal", now);
       save();
-      return { challenge, keys: pinnedKeys().map(key => key.id) };
+      const keys = accountKeys();
+      // Someone who signed in with a passkey expects it here, so the prompt says why it is missing.
+      const untrusted = keys.some(key => session === `passkey:${key.id}` && !pinned(key));
+      return {
+        challenge, keys: keys.filter(pinned).map(key => key.id),
+        ...untrusted ? { untrusted } : {},
+      };
     }
     const method = checkProof(state, save, {
       user, binding, purpose: "terminal", input, seen, panelDb: paths.panelDb,
-      securityKeys: paths.securityKeys, uid: paths.rootUid, keys: () => pinnedKeys().map(key => key.pin), what: "root verification",
+      securityKeys: paths.securityKeys, uid: paths.rootUid, keys: () => accountKeys().filter(pinned).map(key => key.pin), what: "root verification",
     }, now);
     const ticket = randomBytes(32).toString("base64url");
     state.tickets[digest(ticket)] = { session: binding, expires: now + 60_000, grant: fingerprint, method };

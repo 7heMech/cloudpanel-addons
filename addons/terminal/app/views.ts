@@ -115,7 +115,7 @@ const KEYS = [
 ];
 
 /** A site's terminal, or with no domain a root shell on the server itself. */
-export function popupPage(domain: string | null): string {
+export function popupPage(domain: string | null, user = ""): string {
   const keys = KEYS.map(([name, label]) =>
     `<button type="button" data-key="${name}"${name === "ctrl" ? ' id="term-ctrl" aria-pressed="false"' : ""}>${label}</button>`).join("");
   const content = `<div class="term-bar">
@@ -135,7 +135,11 @@ export function popupPage(domain: string | null): string {
 </div>
 <div class="term-main" id="term-main">
   ${domain === null ? `<div class="term-ended" id="root-auth" hidden>
-    ${secondFactorFormHtml("root-auth", "Verify to open root terminal", "card factor-form")}
+    ${secondFactorFormHtml("root-auth", "Open root terminal", "Open terminal", "card")}
+    <div class="root-auth-untrusted" id="root-auth-untrusted" hidden>
+      <p>Your sign-in passkey isn't allowed yet. Allow it as root:</p>
+      ${commandBlock(`clp-addons terminal root allow ${user}`)}
+    </div>
   </div>` : ""}
   <div id="terminal" data-domain="${esc(domain ?? "")}"></div>
   <div class="term-select" id="term-select" contenteditable="true" inputmode="none" spellcheck="false" autocorrect="off" autocapitalize="off" aria-label="Terminal text" hidden></div>

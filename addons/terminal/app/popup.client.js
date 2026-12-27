@@ -167,7 +167,11 @@ function finish(info) {
 
 async function verifyRoot() {
   setStatus('');
-  const reply = await clpVerifySecondFactor('root-auth', (step, body) => call('/api/root-auth-' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
+  const reply = await clpVerifySecondFactor('root-auth', async (step, body) => {
+    const answer = await call('/api/root-auth-' + step, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    if (step === 'options') document.getElementById('root-auth-untrusted').hidden = !answer.data.untrusted;
+    return answer;
+  });
   setStatus('Connecting', 'tone-warn');
   term.focus();
   return reply.data.ticket;

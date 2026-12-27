@@ -1275,7 +1275,8 @@ function previewTheme(html: string, url: URL): string {
   const stepUp = url.searchParams.get("step-up");
   if (stepUp !== null) {
     const extra = stepUp === "error" ? "document.getElementById('clp-step-up-error').textContent='Invalid code. Try the next code.';"
-      : stepUp === "keys" ? "setTimeout(function(){document.getElementById('clp-step-up-passkey').hidden=false},50);" : "";
+      : stepUp === "keys" ? "setTimeout(function(){document.getElementById('clp-step-up-passkey').hidden=false},50);"
+      : stepUp === "keys-only" ? "setTimeout(function(){document.getElementById('clp-step-up-passkey').hidden=false;document.getElementById('clp-step-up-form').classList.add('factor-passkey-only')},50);" : "";
     html = onDomReady(html, `clpStepUp().catch(function(){});${extra}`);
   }
   const open = url.searchParams.get("open");
@@ -2216,9 +2217,10 @@ function terminalPreview(req: Request, url: URL): Response | null {
     const granted = new URL(req.headers.get("referer") ?? "http://x/").searchParams.has("root");
     return Response.json({ ok: true, data: { granted, problem: null } });
   }
-  // The root popup's verification: `?state=passkey` offers a passkey too.
+  // The root popup's verification: `?state=passkey` offers a passkey too, `?state=untrusted` says why it does not.
   if (path === "/addons/terminal/api/root-auth-options") {
-    return Response.json({ ok: true, data: { challenge: "cHJldmlldw", keys: terminalPreviewState === "passkey" ? ["cHJldmlldw"] : [] } });
+    return Response.json({ ok: true, data: { challenge: "cHJldmlldw", keys: terminalPreviewState === "passkey" ? ["cHJldmlldw"] : [],
+      ...terminalPreviewState === "untrusted" ? { untrusted: true } : {} } });
   }
   if (path === "/addons/terminal/api/root-auth-verify") {
     return Response.json({ ok: true, data: { ticket: "preview-ticket" } });
@@ -3355,7 +3357,7 @@ const server = Bun.serve({
     }
     if (["/", "/dashboard"].includes(path)) return Response.redirect("/addons/");
     if (path.startsWith("/addons/terminal/sites/") || path === "/addons/terminal/root" || path.startsWith("/addons/terminal/assets/")) {
-      return terminalHandle(req, path.slice("/addons/terminal".length));
+      return terminalHandle(req, path.slice("/addons/terminal".length), null, undefined, { user: "admin", roles: ["ROLE_ADMIN"] });
     }
     if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"), url)));
     if (path === "/addons/api/update") {

@@ -28,8 +28,8 @@ let paths: TerminalActionPaths;
 const binding = "a".repeat(64);
 const authStorage = { dir: `${base}/box/auth`, lock: `${base}/locks/auth.lock`, securityKeys: `${base}/box/security-keys.conf` };
 /** `seen`, when the gateway first saw the session signed in, defaults to long ago. */
-function auth(verb: "options" | "verify" | "consume", input: Record<string, unknown> = {}, now = Date.now(), session = binding, seen: number | null = 1) {
-  return rootAuth(verb, "alice", { proof: "1", binding: session, seen }, input, paths.rootAccess, now, authStorage) as any;
+function auth(verb: "options" | "verify" | "consume", input: Record<string, unknown> = {}, now = Date.now(), session = binding, seen: number | null = 1, proof = "1") {
+  return rootAuth(verb, "alice", { proof, binding: session, seen }, input, paths.rootAccess, now, authStorage) as any;
 }
 /** The code the app shows one step after a prompt opened at `opened`, entered then. */
 function nextCode(opened: number, secret = SECRET) {
@@ -280,9 +280,10 @@ test("the page's button opens a root shell only for an allowed administrator, an
   expect(popup).toContain('<span class="term-user is-root" id="term-user">as root</span>');
   expect(popup).toContain("<title>Root terminal</title>");
   expect(popupPage("www.example.com")).toContain("<title>www.example.com terminal</title>");
-  expect(popup).toContain('<form class="card factor-form" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
+  expect(popup).toContain('<form class="factor-form card" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
   expect(popup).toContain('<label class="factor-prompt" for="root-auth-code">');
-  expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required placeholder="000000"');
+  expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required spellcheck="false"');
+  expect(popupPage(null, "alice")).toContain("<pre>clp-addons terminal root allow alice</pre>");
   expect(popup).not.toContain("root-auth-boxes");
   expect(popup).not.toContain(".root-auth-code");
   expect(popup).toContain("code.onchange = normalize;");
@@ -407,16 +408,36 @@ test("signing out forgets the tab's grant, so the next account starts from its o
   expect(store.has("clp-root-shell")).toBe(false);
 });
 
-test("a passkey sign-in opens it with a key the account had when root allowed it, and not with a later one", () => {
+test("a passkey sign-in may ask for it while the account has that key", () => {
   allow("alice");
   const store = (keys: string[]) => storeKeys(keys);
   store(["alice-key", "added-later"]);
   expect(access("alice", "passkey:alice-key")).toEqual({ granted: true, problem: null });
-  expect(access("alice", "passkey:added-later").problem).toBe("This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.");
+  expect(access("alice", "passkey:added-later")).toEqual({ granted: true, problem: null });
   expect(access("alice", "0").problem).toContain("used neither your 2FA code nor a passkey");
   // Removed or revoked, the key no longer opens one, even from the session it signed in.
   store(["added-later"]);
   expect(access("alice", "passkey:alice-key").problem).toContain("no longer on your account");
+});
+
+test("signed in with a passkey root has not trusted, only the 2FA code or a trusted passkey verifies, and the prompt says why", () => {
+  change(`UPDATE user SET mfa_secret = '${SECRET}' WHERE user_name = 'alice'`);
+  allow("alice");
+  writeFileSync(authStorage.securityKeys, "");
+  storeKeys(["alice-key", "added-later"]);
+  const now = Date.now();
+  const as = (proof: string, verb: "options" | "verify" | "consume", input = {}, at = now) => auth(verb, input, at, binding, 1, proof);
+  expect(as("passkey:added-later", "options")).toMatchObject({ keys: ["alice-key"], untrusted: true });
+  expect(as("passkey:alice-key", "options").untrusted).toBeUndefined();
+  expect(as("1", "options").untrusted).toBeUndefined();
+  const { challenge } = as("passkey:added-later", "options");
+  expect(() => as("passkey:added-later", "verify", { challenge, id: "added-later" })).toThrow();
+  expect(() => as("passkey:added-later", "consume", { ticket: "" })).toThrow("Verify with 2FA");
+  const next = nextCode(now);
+  const { ticket: proof } = as("passkey:added-later", "verify", { ...as("passkey:added-later", "options"), code: next.code }, next.at);
+  expect(as("passkey:added-later", "consume", { ticket: proof }, next.at)).toBe("an authenticator code");
+  // A sign-in that passed neither still cannot ask at all.
+  expect(() => as("0", "options")).toThrow("used neither");
 });
 
 test("a key registered again under a removed key's credential id opens no root shell", () => {
@@ -427,11 +448,11 @@ test("a key registered again under a removed key's credential id opens no root s
   expect(auth("options").keys).toEqual(["alice-key"]);
   // A stolen session removes the pinned key and registers its own key pair under the same id.
   storeKeys(["alice-key"], () => "intruder");
-  expect(access("alice", "passkey:alice-key").problem).toBe("This passkey was added after root allowed you: sign in with your 2FA code, or ask root to allow you again.");
   expect(auth("options").keys).toEqual([]);
+  expect(auth("options", {}, Date.now(), binding, 1, "passkey:alice-key").untrusted).toBe(true);
 });
 
-test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until root allows the account again, which their refusal says", () => {
+test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until root allows the account again", () => {
   const panel = db();
   const { mfa_secret } = panel.query<{ mfa_secret: string }, []>("SELECT mfa_secret FROM user WHERE user_name = 'alice'").get()!;
   panel.close();
@@ -451,11 +472,10 @@ test("update keeps a 2.1 grant's 2FA code, and its passkeys open nothing until r
   expect(JSON.parse(readFileSync(paths.rootAccess.grants, "utf8")).users).toEqual(JSON.parse(before).users.filter((grant: { user: string }) => grant.user !== "bob"));
   writeFileSync(paths.rootAccess.grants, before, { mode: 0o600 });
   migrateRootGrants((line) => warnings.push(line), paths.rootAccess, `${base}/locks/grants.lock`);
-  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [], legacyKeys: ["alice-key"] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
+  expect(readRootGrants(paths.rootAccess.grants, uid)).toEqual([{ user: "alice", id: 1, mfa, passkeys: [] }, { user: "bob", id: 2, mfa, passkeys: [] }]);
   expect(warnings).toEqual(["alice's root terminal passkeys from 2.1 no longer open a root shell; to trust them, run clp-addons terminal root allow alice. The 2FA code still works."]);
-  expect(access("alice", "passkey:alice-key").problem).toBe("Root needs to allow this passkey again: clp-addons terminal root allow alice. Until then, sign in with your 2FA code.");
-  storeKeys(["alice-key", "added-later"]);
-  expect(access("alice", "passkey:added-later").problem).toContain("added after root allowed you");
+  writeFileSync(authStorage.securityKeys, "");
+  expect(auth("options", {}, Date.now(), binding, 1, "passkey:alice-key")).toMatchObject({ keys: [], untrusted: true });
   expect(access("alice")).toEqual({ granted: true, problem: null });
   // Once migrated, a later update says nothing.
   expect(migrateRootGrants(() => warnings.push("again"), paths.rootAccess, `${base}/locks/grants.lock`)).toBeNull();
@@ -623,12 +643,13 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
     const cancel = { onclick: null as any };
     const errorText = { textContent: "" };
     const passkeyRow = { hidden: true };
+    const untrusted = { hidden: true };
     const form = { onsubmit: null as any, querySelectorAll: () => [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(name: string): void } };
     form.classList.toggle = (name, on) => { if (on) form.classList.add(name); else form.classList.delete(name); };
     form.classList.remove = (name) => { form.classList.delete(name); };
     const elements: Record<string, any> = {
       "root-auth": overlay, "root-auth-form": form, "root-auth-code": code, "root-auth-key": key,
-      "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-passkey": passkeyRow,
+      "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-passkey": passkeyRow, "root-auth-untrusted": untrusted,
     };
     const statuses: [string, string | undefined][] = [];
     const requests: { path: string; body: any; resolve: (v: any) => void; reject: (e: Error) => void }[] = [];
@@ -647,7 +668,7 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
       () => "",
       {},
     ) as () => Promise<string>;
-    return { overlay, code, form, cancel, errorText, submitBtn, statuses, requests, verifyRoot };
+    return { untrusted, overlay, code, form, cancel, errorText, submitBtn, statuses, requests, verifyRoot };
   }
 
   // 1. Submit while /api/root-auth-options is still in flight: prevents native GET, reuses the in-flight options request, normalizes spaces.
@@ -709,6 +730,14 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   expect(cancelled.requests[3]!.body).toEqual({ challenge: "chal-3", code: "111222" });
   cancelled.requests[3]!.resolve({ data: { ticket: "tok-3" } });
   expect(await second).toBe("tok-3");
+
+  // Signed in with a passkey root has not allowed, the command that allows it shows, and only then.
+  expect(cancelled.untrusted.hidden).toBe(true);
+  const unlisted = harness();
+  unlisted.verifyRoot().catch(() => {});
+  unlisted.requests[0]!.resolve({ data: { challenge: "chal-u", keys: [], untrusted: true } });
+  await Bun.sleep(0);
+  expect(unlisted.untrusted.hidden).toBe(false);
 
   // 4. When root says no code counts, the code entry is hidden, and a browser without passkeys is told so.
   const codeless = harness();
