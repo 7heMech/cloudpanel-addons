@@ -36,7 +36,7 @@ import {
 } from "./config";
 import { checkSmtpLogin } from "./login-check";
 import {
-  hasSmtpPlugin, importedSender, inParallel, readSmtpPlugins, SMTP_PLUGINS, turnOffPlugin, type PluginAccount, type PluginReading,
+  apiLogin, hasSmtpPlugin, importedSender, inParallel, readSmtpPlugins, SMTP_PLUGINS, turnOffPlugin, type PluginAccount, type PluginReading,
 } from "./plugins";
 import { isWordPress, siteRoot, type WpOptions, type WpSite } from "../../lib/wp-cli";
 import { prepareSubmission, RULE_DIR, rulePathFor, SENDMAIL } from "./submit";
@@ -143,7 +143,7 @@ export interface SmtpPluginSite {
   /** Empty when WordPress could not be asked. */
   plugin: string;
   /** The account a profile is made from, or null when the site keeps the one it is in. */
-  account: { host: string; username: string } | null;
+  account: { host: string; /** Empty for an API key: a provider's username can be the key itself. */ username: string } | null;
   /** The address the plugin sends from. */
   from: string;
   /** The relay profile the site is already in: only the plugin is turned off then. */
@@ -1213,18 +1213,21 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
   const notes: string[] = [];
   let relay: SmtpRelay | null = null;
   let problem: string | null = null;
+  const smtp = plugin?.mailer === "smtp";
   if (!plugin) problem = "It is a WordPress network. Set it up by hand.";
   else if (second) problem = `${title} and ${SMTP_PLUGINS[second.folder]} are both active. Turn one off in WordPress first.`;
   else if (plugin.muted) problem = `${title} is set not to send mail.`;
   else if (assigned && !assigned.relay) problem = DISCARDED;
   else if (route.blocked) problem = `Blocked: ${blockReason(route)}.`;
   else if (poolSetsSendmail(paths, route.site)) problem = "Its PHP-FPM pool sets its own sendmail_path.";
-  else if (!kept && plugin.mailer !== "smtp") {
-    problem = `${title} sends through ${plugin.mailer || "no mailer"}, not SMTP. Choose a profile under Mail; importing then only turns the plugin off.`;
-  } else if (!kept) {
+  else if (!kept) {
     try {
-      relay = pluginRelay(plugin);
-      if (plugin.port === 465) notes.push("Port 465 becomes 587.");
+      relay = smtp ? pluginRelay(plugin) : apiLogin(plugin);
+      if (!relay) problem = `${title} sends through ${plugin.mailer || "no mailer"}, not SMTP. Choose a profile under Mail; importing then only turns the plugin off.`;
+      else if (!smtp) notes.push("Its API key becomes the SMTP login.");
+      else if (plugin.port === 465) notes.push("Port 465 becomes 587.");
+      // Amazon signs in a key that may not send, and refuses its mail.
+      if (relay?.host.endsWith(".amazonaws.com") && !smtp) notes.push("Send a test after: Amazon checks the key's permission only then.");
       if (plugin.connections > 1) notes.push(`Only the default of its ${plugin.connections} connections.`);
     } catch (error) {
       problem = `Its account cannot be used: ${errorMessage(error)}.`;
@@ -1234,7 +1237,7 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
     wp, relay, folder: plugin?.folder ?? "", sender: importedSender(plugin?.from ?? null, route.rule.site),
     name: plugin && plugin.name !== "WordPress" ? plugin.name : "",
     view: {
-      domain: wp.domain, plugin: title, account: relay && { host: relay.host, username: relay.username },
+      domain: wp.domain, plugin: title, account: relay && { host: relay.host, username: smtp ? relay.username : "" },
       from: plugin?.from ?? "", profile: kept, note: notes.join(" "), problem,
     },
   };

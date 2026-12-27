@@ -169,7 +169,7 @@ async function smtpFindPlugins() {
 /** One line for what a site sends through now and what it will. */
 function smtpPluginLine(site) {
   if (site.profile) return site.plugin + ' is turned off, and mail goes through ' + site.profile + '.';
-  return [site.plugin, site.account && site.account.username + ' at ' + site.account.host, site.from && 'From ' + site.from].filter(Boolean).join(' \u00b7 ');
+  return [site.plugin, site.account && [site.account.username, site.account.host].filter(Boolean).join(' at '), site.from && 'From ' + site.from].filter(Boolean).join(' \u00b7 ');
 }
 
 function smtpShowPlugins(sites) {

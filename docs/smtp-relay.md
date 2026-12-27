@@ -47,7 +47,12 @@ an app choose its own. A plugin on port 465 is moved to 587, which its server
 must offer. Only a plugin's main connection is imported, not backup or
 per-sender ones.
 
-A plugin that sends through a provider's API has no SMTP account to import.
+A plugin that sends through the API of SendGrid, Resend, Postmark or Amazon SES
+is imported too: its API key becomes the SMTP login. A Postmark server must
+have SMTP turned on and use its default message stream. An Amazon key needs the
+`ses:SendRawEmail` permission, which Amazon checks only when mail is sent.
+
+Any other API plugin, such as Mailgun or Brevo, has no SMTP account to import.
 Create a profile with the provider's SMTP login, choose it in the site's
 **Mail** column, then import the site: that only turns the plugin off. A
 WordPress network is set up by hand the same way.

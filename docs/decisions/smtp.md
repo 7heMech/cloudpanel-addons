@@ -149,7 +149,18 @@ off and reads it back. So a site always has a way to send, and what stops one
 site leaves it as it was and does not stop the others. If WordPress keeps the
 plugin on, the site keeps sending through it, and importing again only turns it
 off. That is also what importing does to a site that is already in a relay
-profile, which is how a plugin with an API mailer is retired.
+profile, which is how a plugin with any other API mailer is retired.
+
+The relay sends over SMTP only: the providers offer it beside their API, and
+Postfix already queues, retries and logs. Where an API key is an SMTP login the
+import makes it one: SendGrid (`apikey` and the key), Resend (`resend` and the
+key), Postmark (the server token as both) and Amazon SES (the access key, and a
+password derived from the secret key for its region). A Postmark stream other
+than `outbound` needs a header Postfix does not add, so it is refused, as are
+temporary Amazon keys and regions outside `amazonaws.com`. Amazon accepts the
+login of a key that may not send, so its row says to send a test. The list
+shows only the provider's hostname for a key, since Postmark's username is the
+key; the profile then shows it as it does one typed in.
 
 Left alone, with the reason shown: a site on Discard, since a staging copy of a
 live site holds the live account; a plugin set not to send; two active plugins; a

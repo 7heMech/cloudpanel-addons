@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { executeSmtpAction, type SmtpActionOptions, type SmtpImportResult, type SmtpPluginSite, type SmtpSiteRow, type SmtpState } from "../addons/smtp/action";
 import type { SmtpRelay, SmtpRewriteRule } from "../addons/smtp/config";
 import { checkSmtpLogin } from "../addons/smtp/login-check";
-import { importedSender } from "../addons/smtp/plugins";
+import { importedSender, sesPassword } from "../addons/smtp/plugins";
 import { prepareSubmission } from "../addons/smtp/submit";
 
 const cleanups: (() => void)[] = [];
@@ -18,7 +18,7 @@ function scratch(): string {
   return dir;
 }
 
-const MAILCOW = { folder: "wp-mail-smtp", mailer: "smtp", host: "mail.agency.example", port: "587", auth: true, user: "relay@agency.example", pass: "s3cret!",
+const MAILCOW = { folder: "wp-mail-smtp", mailer: "smtp", host: "mail.agency.example", port: "587", auth: true, user: "relay@agency.example", pass: "s3cret!", region: "", stream: "",
   from: "info@one.example", name: "One & Co", muted: false, connections: 1 };
 type Plugin = typeof MAILCOW;
 
@@ -158,6 +158,39 @@ test("one site's problem leaves it as it was and the others go on", async () => 
   const later = await f.bring("api.example");
   expect(later.errors).toEqual({ "api.example": null });
   expect(later.state.profiles).toHaveLength(state.profiles.length);
+});
+
+test("an API key that is also an SMTP login becomes one, and is not shown", async () => {
+  const api = (mailer: string, more: Partial<Plugin> = {}): Plugin[] => [{ ...MAILCOW, mailer, host: "", port: "", auth: false, user: "", pass: "key-123", ...more }];
+  const f = fleet({
+    "grid.example": api("sendgrid", { from: "a@grid.example" }),
+    "eu.example": api("sendgrid_api", { from: "a@eu.example", folder: "post-smtp", region: "EU" }),
+    "resend.example": api("resend", { from: "a@resend.example" }),
+    "mark.example": api("postmark", { from: "a@mark.example", folder: "fluent-smtp", stream: "outbound" }),
+    "ses.example": api("ses", { from: "a@ses.example", folder: "fluent-smtp", user: "AKIAEXAMPLE", region: "eu-central-1" }),
+    "news.example": api("postmark", { stream: "newsletter" }),
+    "china.example": api("ses", { user: "AKIAEXAMPLE", region: "cn-northwest-1" }),
+    "temporary.example": api("amazonses", { user: "ASIAEXAMPLE", region: "us-east-1" }),
+    "lost.example": api("resend", { pass: "" }),
+  });
+  const found = await f.find();
+  expect(JSON.stringify(found)).not.toContain("key-123");
+  expect(found["mark.example"]).toMatchObject({ account: { host: "smtp.postmarkapp.com", username: "" }, note: "Its API key becomes the SMTP login.", problem: null });
+  expect(found["ses.example"]!.note).toContain("Send a test after");
+  expect(found["news.example"]!.problem).toContain("message stream of its own");
+  expect(found["china.example"]!.problem).toContain("region is not one the relay knows");
+  expect(found["temporary.example"]!.problem).toContain("Amazon keys are temporary");
+  expect(found["lost.example"]!.problem).toContain("API key cannot be read");
+  const { errors } = await f.bring("grid.example", "eu.example", "resend.example", "mark.example", "ses.example");
+  expect(Object.values(errors)).toEqual([null, null, null, null, null]);
+  expect(f.logins.map(({ host, port, username, password }) => [host, port, username, password])).toEqual([
+    ["smtp.sendgrid.net", 587, "apikey", "key-123"],
+    ["smtp.eu.sendgrid.net", 587, "apikey", "key-123"],
+    ["smtp.resend.com", 587, "resend", "key-123"],
+    ["smtp.postmarkapp.com", 587, "key-123", "key-123"],
+    ["email-smtp.eu-central-1.amazonaws.com", 587, "AKIAEXAMPLE", sesPassword("key-123", "eu-central-1")],
+  ]);
+  expect(sesPassword("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1")).toBe("BLBM/9hSUELfq8Gw+rU1YcBjkOxGbhT2XG763xVLGWL9");
 });
 
 test("a site joins an existing profile only with its password, and cannot take another site's sender", async () => {

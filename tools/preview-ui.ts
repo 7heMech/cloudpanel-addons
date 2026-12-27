@@ -642,6 +642,7 @@ const SMTP_PREVIEW_PLUGINS: SmtpPluginSite[] = [
   { domain: "app.client.org", plugin: "WP Mail SMTP", account: { host: "mail.example.net", username: "relay@example.net" }, from: "info@app.client.org", profile: null, note: "", problem: null },
   { domain: "news.shop.example.com", plugin: "FluentSMTP", account: { host: "smtp.gmail.com", username: "news@example.com" }, from: "news@example.com", profile: null, note: "Port 465 becomes 587. Only the default of its 2 connections.", problem: null },
   { domain: "shop.example.com", plugin: "Easy WP SMTP", account: null, from: "shop@shop.example.com", profile: "Postmark", note: "", problem: null },
+  { domain: "blog.client.org", plugin: "WP Mail SMTP", account: { host: "smtp.sendgrid.net", username: "" }, from: "news@blog.client.org", profile: null, note: "Its API key becomes the SMTP login.", problem: null },
   { domain: "www.client.org", plugin: "WP Mail SMTP", account: null, from: "hello@client.org", profile: null, note: "", problem: "WP Mail SMTP sends through mailgun, not SMTP. Choose a profile under Mail; importing then only turns the plugin off." },
   { domain: "staging.example.com", plugin: "Post SMTP", account: null, from: "office@example.com", profile: null, note: "", problem: "Its mail is discarded. Change that under Mail first." },
 ];
