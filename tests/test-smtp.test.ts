@@ -700,6 +700,9 @@ test("a site's From names what the app decides in words", async () => {
   expect(shown("noreply@{from.domain}")).toBe("noreply at its own domains");
   expect(shown("noreply@example.com")).toBe("noreply@<wbr>example.com");
   expect(shown("{from.local}-shop@example.com")).toBe('<span class="mono">{from.local}-shop@<wbr>example.com</span>');
+  // An app that runs sendmail itself sends its own name, so there is none to type.
+  const named = (type: string, phpVersion: string | null) => dashboardContent({ ...state, sites: [{ ...state.sites[0]!, profileId: "postmark", sender: "noreply@example.com", type, phpVersion }] }).includes('class="smtp-name"');
+  expect([named("php", "8.2"), named("reverse-proxy", null), named("nodejs", null)]).toEqual([true, true, false]);
 });
 
 test("Don't send is the one discard choice: built in, and not a profile to edit", async () => {
@@ -823,8 +826,8 @@ test("the Domains window suggests DNS zones and sites that no other profile send
   expect((await act(b, "list") as SmtpState).zones).toEqual(["agency.test", "example.com"]);
 
   const site = (domain: string, profileId: string | null, grants: string[] = []) => ({ domain, profileId, grants });
-  const page = { zones: ["agency.test", "example.com", "taken.test", "news.test"], sites: [
-    site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), site("www.taken.test", "b", ["news.test"]),
+  const page = { zones: ["agency.test", "example.com", "taken.test", "news.test", "fixed.test"], sites: [
+    site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), { ...site("www.taken.test", "b", ["news.test"]), sender: "alerts@fixed.test" },
   ] };
   const suggest = new Function("window", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)(PAGE, {
     getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,

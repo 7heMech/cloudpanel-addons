@@ -138,12 +138,13 @@ Cloudflare last read (`lib/dns-zones.ts`) and the other sites, without what
 another profile sends. On a phone a row is two lines, Edit opens its controls,
 and assigning is a bar at the bottom while sites are picked. The From name is
 typed under From and saved without redrawing the table, so many can be set in a
-row; it is a request of its own and never touches the domains. Why a site is
-Blocked or Bypassed stands in amber under its Mail choice, and sorting by Mail
-puts those first. From also shows the address, in words where the app decides
-it, and is empty for a site that is Not handled, Discarded, Blocked or Bypassed;
-the template itself shows under Profiles. Test is offered only for a site whose
-mail reaches a relay.
+row; it is a request of its own and never touches the domains. Only PHP and
+reverse proxy (Instatic) sites have it, since any other app's From is sent as
+written. Why a site is Blocked or Bypassed stands in amber under its Mail
+choice, and sorting by Mail puts those first. From also shows the address, in
+words where the app decides it, and is empty for a site that is Not handled,
+Discarded, Blocked or Bypassed; the template itself shows under Profiles. Test
+is offered only for a site whose mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
 (`journalctl SYSLOG_FACILITY=2`) for up to eight seconds: the queue ID that

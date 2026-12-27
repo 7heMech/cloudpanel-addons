@@ -53,9 +53,9 @@ saves it and goes to the next site.
 
 Node.js, Python and other apps send with `sendmail`, which the addon puts on the
 default PATH while any site is relayed, so Nodemailer's `sendmail: true`
-transport works as it is. Their From is sent as written, and Nodemailer also
-uses it as the envelope sender, which Postfix accepts only on the site's domain,
-one of its extra sending domains, or the profile's From.
+transport works as it is. Their From is sent as written, name included, and
+Nodemailer also uses it as the envelope sender, which Postfix accepts only on the
+site's domain, one of its extra sending domains, or the profile's From.
 
 ## Limits
 

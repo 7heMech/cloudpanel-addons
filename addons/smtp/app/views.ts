@@ -82,7 +82,9 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
   const problem = site.blocked ? `Blocked: ${esc(site.blocked)}` : site.bypass ? "Bypassed: its PHP-FPM pool sets its own sendmail_path" : "";
   // Left empty, the cell takes no room on a phone and sorts last.
   const from = problem || discards || site.sender === null ? "" : senderHtml(site.sender);
-  const name = from && `<input class="smtp-name" id="smtp-name-${esc(site.domain)}" data-domain="${esc(site.domain)}" data-saved="${esc(site.fromName)}" value="${esc(site.fromName)}" maxlength="100" autocomplete="off" placeholder="From name" aria-label="From name for ${esc(site.domain)}" oninput="this.dataset.keep = ''" onkeydown="smtpNameKey(event)" onblur="smtpSaveName(this)">
+  // Only PHP's mail() and Instatic's mail go through what sets the name; any other app's From is sent as written.
+  const named = site.phpVersion !== null || site.type === "reverse-proxy";
+  const name = from && !named ? `<span class="hint smtp-from-only">${from}</span>` : from && `<input class="smtp-name" id="smtp-name-${esc(site.domain)}" data-domain="${esc(site.domain)}" data-saved="${esc(site.fromName)}" value="${esc(site.fromName)}" maxlength="100" autocomplete="off" placeholder="From name" aria-label="From name for ${esc(site.domain)}" oninput="this.dataset.keep = ''" onkeydown="smtpNameKey(event)" onblur="smtpSaveName(this)">
       <div class="smtp-from-line"><span class="hint"><span class="smtp-phone">If the app sets none · </span>${from}</span><span class="hint smtp-saved" aria-hidden="true">Saved</span></div>`;
   const show = [site.profileId === null ? "unrelayed" : "", discards ? "discarded" : "", problem ? "blocked" : "", filterWord("type", typeLabel(site))].filter(Boolean).join(" ");
   // What the Mail select shows, since a select's text is every option it has.
@@ -147,7 +149,7 @@ export function dashboardContent(state: SmtpState): string {
   const sitesPanel = `
     <div class="card card-table smtp-sites">
     ${total ? `<div class="card-header toolbar">
-        <div><h2>Sites</h2>${state.sites.some((site) => relayed(site, state.profiles)) ? '<p class="hint">The From name is used when a site\'s app sets none.</p>' : ""}</div>
+        <div><h2>Sites</h2>${sites.includes('class="smtp-name"') ? '<p class="hint">The From name is used when a site\'s app sets none.</p>' : ""}</div>
         ${FLEET_SELECTION_HTML}
         <div class="toolbar-end actions bulk-assign">
           <select id="bulk-profile" data-keep aria-label="Where mail from the selected sites goes">${bulkOptions(state.profiles)}</select>

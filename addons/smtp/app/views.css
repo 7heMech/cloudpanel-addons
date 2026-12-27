@@ -68,6 +68,7 @@
   .smtp-site-table tbody td.site-select { padding-top:30px; }
   .smtp-site-table tbody td.action-cell { padding-top:19px; }
   .smtp-site-table td .smtp-name { padding:8px 12px; }
+  .smtp-from-only { padding-top:9px; }
   .smtp-profile-table .action-cell .actions { justify-content:flex-end; }
 }
 /* The narrow desktop, and the wide one with the menu of sections beside the table. */

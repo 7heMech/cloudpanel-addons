@@ -13,6 +13,7 @@ async function smtpPost(path, body, done) {
     repaintView(CLP_ROOT.getElementById('smtp-root'), reply.html);
     smtpState = reply.data;
     smtpPaintPhone();
+    smtpRefused.forEach(function (domain) { CLP_ROOT.getElementById('smtp-name-' + domain)?.setAttribute('aria-invalid', 'true'); });
     notify(done, 'ok');
     return true;
   } catch (error) {
@@ -181,13 +182,19 @@ paintFleetSelection = function (rows) {
 // --- the From name, in the row ----------------------------------------------
 
 let smtpNames = Promise.resolve();
+/** The last name sent for each site, and the sites whose name was refused: a redraw in between knows neither. */
+const smtpSent = {};
+const smtpRefused = new Set();
 
 /** Saves one after the other without redrawing, so the next one can be typed meanwhile. */
 function smtpSaveName(input) {
   const domain = input.dataset.domain;
   const name = input.value.trim();
-  if (name === input.dataset.saved) return input.removeAttribute('aria-invalid');
-  input.dataset.saved = name;
+  if (name === input.dataset.saved) {
+    smtpRefused.delete(domain);
+    return input.removeAttribute('aria-invalid');
+  }
+  input.dataset.saved = smtpSent[domain] = name;
   smtpNames = smtpNames.then(async function () {
     // The page may have been redrawn since.
     const field = function () { return CLP_ROOT.getElementById(input.id) || input; };
@@ -196,7 +203,9 @@ function smtpSaveName(input) {
       const now = field();
       const site = smtpSite(domain);
       const row = now.closest('tr');
+      if (smtpSent[domain] === name) now.dataset.saved = name;
       if (now.value.trim() === name) delete now.dataset.keep;
+      smtpRefused.delete(domain);
       now.removeAttribute('aria-invalid');
       row.dataset.sortFrom = (site.fromName + ' ' + site.sender).trim();
       row.querySelector('.smtp-sum-name').textContent = site.fromName ? ' · ' + site.fromName : '';
@@ -206,6 +215,7 @@ function smtpSaveName(input) {
     } catch (error) {
       const now = field();
       if (now.dataset.saved === name) now.dataset.saved = (smtpSite(domain) || {}).fromName || '';
+      smtpRefused.add(domain);
       now.setAttribute('aria-invalid', 'true');
       // A closed row would hide which name was refused.
       if (!now.offsetParent) smtpToggleRow(now.closest('tr'), true);
@@ -220,6 +230,7 @@ function smtpNameKey(event) {
   if (event.isComposing) return;
   if (event.key === 'Escape') {
     input.value = (smtpSite(input.dataset.domain) || {}).fromName || '';
+    smtpRefused.delete(input.dataset.domain);
     input.removeAttribute('aria-invalid');
   }
   if (event.key !== 'Enter') return;
@@ -247,7 +258,7 @@ function smtpSuggestions(domain) {
   const taken = new Set([domain, bare(domain)].concat(smtpDomains));
   const names = new Set(smtpState.zones);
   smtpState.sites.forEach(function (site) {
-    if (site.profileId && site.profileId !== own.profileId) [site.domain, bare(site.domain)].concat(site.grants).forEach(function (name) { taken.add(name); });
+    if (site.profileId && site.profileId !== own.profileId) [site.domain, bare(site.domain), (site.sender || '').split('@').pop()].concat(site.grants).forEach(function (name) { taken.add(name); });
     else names.add(bare(site.domain));
   });
   const above = function (name) { return domain.endsWith('.' + name) ? 0 : 1; };
@@ -284,7 +295,7 @@ function smtpPaintLikely(open) {
   const show = Boolean(open && list.firstChild);
   if (list.matches(':popover-open') !== show) list.togglePopover(show);
   input.setAttribute('aria-expanded', String(show));
-  smtpMarkLikely(show && typed && names.length ? 0 : -1);
+  smtpMarkLikely(show && typed && names.length && !smtpDomains.includes(typed) ? 0 : -1);
   smtpPlaceLikely();
   list.scrollTop = 0;
 }
