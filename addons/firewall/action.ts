@@ -28,7 +28,7 @@ import { panelGateSummary, panelGateView, type GateOptions, type PanelGateView }
 import { PANEL_LEVELS, readSeen, type PanelLevel } from "./panel-access";
 import { cleanUpServerAccess, switchPanelGate, syncProviders } from "./server-access";
 import {
-  checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZone,
+  checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZones,
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
 } from "./edge";
 import { panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
@@ -559,11 +559,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
         if (typeof token.token !== "string") failAction("edge-confirm requires a review token");
         return confirmCloudflareEdge(token.token, options.edge);
       }
-      case "edge-review-zone": {
-        const body = readSwitchInput("edge-review-zone", options.input) as { zoneKey?: unknown };
-        if (typeof body.zoneKey !== "string") failAction("edge-review-zone requires a zoneKey");
-        return reviewCloudflareEdgeZone(body.zoneKey, options.edge);
-      }
+      case "edge-review-zones": return reviewCloudflareEdgeZones(readInputObject("edge-review-zones", options.input).zoneKeys, options.edge);
       case "edge-zone-choice": return chooseCloudflareEdgeZone(readInputObject("edge-zone-choice", options.input), options.edge);
     }
     action.verb satisfies never;

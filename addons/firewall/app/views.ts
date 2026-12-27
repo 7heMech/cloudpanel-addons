@@ -540,6 +540,8 @@ function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
   return `${badgeHtml("In sync", "ok")}${extra}`;
 }
 
+const reviewable = (zone: EdgeZoneStatus, approved: boolean) => approved && !zone.zoneChoices?.length && (zone.status === "needs_review" || zone.status === "pending");
+
 function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
   if (zone.zoneChoices && zone.zoneChoices.length > 0) {
     const opts = ['<option value="">Choose connection…</option>']
@@ -548,8 +550,8 @@ function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
       .join("");
     return `<select class="fw-edge-choice" aria-label="Choose Cloudflare connection for ${esc(zone.zoneName)}" onchange="fwChooseEdgeZone('${esc(zone.zoneName)}', this)">${opts}</select>`;
   }
-  if (approved && (zone.status === "needs_review" || zone.status === "pending")) {
-    return `<button class="btn" type="button" onclick="fwReviewEdgeZone('${esc(zone.zoneKey)}')">Review</button>`;
+  if (reviewable(zone, approved)) {
+    return `<button class="btn" type="button" onclick="fwReviewEdgeZones(['${esc(zone.zoneKey)}'])">Review</button>`;
   }
   return "";
 }
@@ -654,8 +656,12 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
 
   const earlier = edge.zones.filter((zone) => zone.checkedAt && edge.checkedAt && zone.checkedAt < edge.checkedAt).length;
   const checkedText = edge.checkedAt ? `Checked ${formatUtcShort(edge.checkedAt)}${earlier ? `, ${earlier} of them earlier` : ""}` : "Not checked yet";
+  const picks = edge.zones.filter((zone) => reviewable(zone, edge.approved)).length > 1;
+  const pickRow = ` tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this, fwPaintEdgePicks)" onkeydown="toggleSiteSelection(event, this, fwPaintEdgePicks)"`;
+  const pickCell = (zone: EdgeZoneStatus) => `
+      <td class="site-select">${reviewable(zone, edge.approved) ? `<input class="site-checkbox" type="checkbox" autocomplete="off" onchange="fwPaintEdgePicks()" aria-label="Select ${esc(zone.zoneName)}">` : ""}</td>`;
   const zoneRows = [...edge.zones].sort((a, b) => ZONE_ORDER[a.status] - ZONE_ORDER[b.status] || compareAscii(a.zoneName, b.zoneName)).map((zone) => `
-    <tr data-zone-key="${esc(zone.zoneKey)}">
+    <tr data-zone-key="${esc(zone.zoneKey)}"${picks && reviewable(zone, edge.approved) ? pickRow : ""}>${picks ? pickCell(zone) : ""}
       <td class="site-cell"><strong>${esc(zone.zoneName)}</strong>${!singleConn && zone.connectionLabel ? `<span class="hint">${esc(zone.connectionLabel)}${zone.accountName ? ` · ${esc(zone.accountName)}` : ""}</span>` : zone.accountName ? `<span class="hint">${esc(zone.accountName)}</span>` : ""}</td>
       <td data-label="Current edge">${zoneCurrentSummary(zone)}</td>
       <td data-label="Status">${zoneStatusCell(zone, edge.approved)}</td>
@@ -664,13 +670,15 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
 
   const zonesCard = `
     <div class="card card-table" id="fw-edge-zones-card">
-      <div class="card-header">
+      <div class="card-header${picks ? " toolbar" : ""}">
         <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))}</p></div>
-        <div class="actions"><button class="btn" type="button" onclick="fwCheckEdge()">Check now</button></div>
+        ${picks ? `<div class="fleet-selection"><span class="toolbar-note" id="fw-edge-picked" data-short="">No zones selected</span>
+          <button class="btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button></div>` : ""}
+        <div class="actions"><button class="btn" type="button" onclick="fwCheckEdge()">Check now</button>${picks ? '<button class="btn" id="fw-edge-review-picked" type="button" disabled onclick="fwReviewPickedZones()">Review selected</button>' : ""}</div>
       </div>
       ${edge.zones.length
         ? `<div class="table-scroll"><table class="fleet-table fw-edge-zone-table">
-            <thead><tr><th scope="col">Zone</th><th scope="col">Current edge</th><th scope="col">Status</th><th scope="col" class="action-cell">Action</th></tr></thead>
+            <thead><tr>${picks ? '<th scope="col" class="site-select"><input id="fw-edge-pick-all" type="checkbox" autocomplete="off" onchange="fwPickEdgeZones(this.checked)" aria-label="Select every zone that waits for review"></th>' : ""}<th scope="col">Zone</th><th scope="col">Current edge</th><th scope="col">Status</th><th scope="col" class="action-cell">Action</th></tr></thead>
             <tbody>${zoneRows}</tbody>
           </table></div>`
         : '<div class="empty">No zones read yet. Choose Check now to read the Cloudflare zones of your sites.</div>'}

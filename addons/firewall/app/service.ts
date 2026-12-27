@@ -38,7 +38,7 @@ export type NetcupPoll = { pending: true; interval: number } | { notice: string 
 // The gate waits for Cloudflare to deploy its certificate, and the tunnel for its package and connection; edge checks read across every zone.
 const SLOW = new Set<WebVerb<"firewall">>([
   "hetzner-connect", "hetzner-disconnect", "hetzner-switch", "hetzner-ssh", "netcup-poll", "netcup-disconnect", "netcup-switch", "netcup-ssh",
-  "panel-gate", "panel-gate-switch", "panel-tunnel", "edge-check", "edge-save", "edge-confirm", "edge-review-zone", "edge-zone-choice",
+  "panel-gate", "panel-gate-switch", "panel-tunnel", "edge-check", "edge-save", "edge-confirm", "edge-review-zones", "edge-zone-choice",
 ]);
 
 async function call<T>(verb: WebVerb<"firewall">, args: string[] = [], input?: string): Promise<ActionResult<T>> {
@@ -145,8 +145,8 @@ export const firewallService = {
     return call<EdgeReply>("edge-confirm", [], JSON.stringify({ token }));
   },
 
-  reviewEdgeZone(zoneKey: string): Promise<ActionResult<EdgeReply>> {
-    return call<EdgeReply>("edge-review-zone", [], JSON.stringify({ zoneKey }));
+  reviewEdgeZones(zoneKeys: unknown): Promise<ActionResult<EdgeReply>> {
+    return call<EdgeReply>("edge-review-zones", [], JSON.stringify({ zoneKeys }));
   },
 
   chooseEdgeZone(body: Record<string, unknown>): Promise<ActionResult<EdgeReply>> {

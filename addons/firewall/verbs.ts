@@ -31,6 +31,6 @@ export const FIREWALL_VERBS = {
   "edge-check": { web: "admin" },
   "edge-save": { web: "admin", stepUp: "lower" },
   "edge-confirm": { web: "admin", stepUp: "lower" },
-  "edge-review-zone": { web: "admin" },
+  "edge-review-zones": { web: "admin" },
   "edge-zone-choice": { web: "admin" },
 } as const;

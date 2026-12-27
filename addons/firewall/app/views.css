@@ -126,6 +126,7 @@ p.nc-connect-status { margin: 16px 0 0; }
 .fw-edge-header-actions, #fw-edge-zones-card > .card-header .actions { flex-shrink: 0; flex-wrap: nowrap; }
 #fw-edge-zones-card > .card-header { align-items: flex-start; gap: 12px 16px; }
 #fw-edge-zones-card > .card-header .hint { margin: 4px 0 0; }
+#fw-edge-zones-card > .toolbar { align-items: center; }
 .fw-edge-notice { margin: 0 0 16px; }
 .fw-edge-grid { margin-top: 4px; }
 .fw-edge-switches { display: flex; flex-direction: column; gap: 14px; margin: 18px 0; }
