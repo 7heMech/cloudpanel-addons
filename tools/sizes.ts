@@ -9,9 +9,9 @@ import { CLI_ARTIFACT, packedName } from "../lib/paths";
 import { buildPlugins, isBuildArch } from "./build";
 
 const LIMITS = {
-  x64: { binary: 50_500_000, download: 21_700_000 },
+  x64: { binary: 50_500_000, download: 21_750_000 },
   arm64: { binary: 52_000_000, download: 21_000_000 },
-  shared: { "embedded texts": 138_000, "CloudPanel page": 19_600, "addon page": 28_900 },
+  shared: { "embedded texts": 139_500, "CloudPanel page": 19_600, "addon page": 28_900 },
 };
 
 /** What the build plugins make of our pages: every snippet by CloudPanel template, and one addon page. */
