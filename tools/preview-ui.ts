@@ -3331,6 +3331,7 @@ const server = Bun.serve({
       ?? await setupPreview(req, url)
       ?? await repaintPreviewMutation(req, url);
     if (apiReply) return apiReply;
+    if (path === "/addons/smtp/api/plugins/find") return Response.json({ ok: true, data: { sites: SMTP_PREVIEW_PLUGINS } });
     if (req.method !== "GET") return Response.json({ ok: false, error: "UI preview only; no changes were made." }, { status: 409 });
     const logoPreview = /^\/addons\/panel-tweaks\/branding\/preview-header-(light|dark)\.svg$/.exec(path);
     if (logoPreview) {

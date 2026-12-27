@@ -77,8 +77,8 @@ only by that site's group. It keeps the requested From when the template uses it
 and its domain is the site's own or granted, otherwise applies the template. It
 keeps the display name, or uses the site's From name where there is none or it is
 WordPress's default "WordPress". It moves the requested address to `Reply-To`
-whenever the address changes and the message has none, except `wordpress@` a
-domain of the site's, WordPress's default for a mailbox nobody has, and replaces
+whenever the address changes and the message has none, except `wordpress@` the
+site's domain, WordPress's default for a mailbox nobody has, and replaces
 `-f` with the result. A
 site in no profile, or a blocked one, has a rule with no From: the wrapper
 leaves its message alone and only drops an `-f` outside its domains, which
@@ -160,7 +160,8 @@ than `outbound` needs a header Postfix does not add, so it is refused, as are
 temporary Amazon keys and regions outside `amazonaws.com`. Amazon accepts the
 login of a key that may not send, so its row says to send a test. The list
 shows only the provider's hostname for a key, since Postmark's username is the
-key; the profile then shows it as it does one typed in.
+key; the profile then shows it as it does one typed in, and DNS is not offered
+an account whose username is its password.
 
 Left alone, with the reason shown: a site on Discard, since a staging copy of a
 live site holds the live account; a plugin set not to send; two active plugins; a

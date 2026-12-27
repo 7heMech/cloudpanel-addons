@@ -75,7 +75,7 @@ function fleet(plugins: Record<string, Plugin[] | "multisite" | "broken">, extra
   };
   const act = async (verb: string, body?: unknown) => executeSmtpAction([verb], { ...options, input: body === undefined ? undefined : JSON.stringify(body) });
   return {
-    log, logins, act, dir,
+    log, logins, act, dir, sites,
     find: async () => Object.fromEntries(((await act("find-plugins")) as { sites: SmtpPluginSite[] }).sites.map((site) => [site.domain, site])),
     bring: async (...names: string[]) => {
       const result = await act("import-plugins", { domains: names }) as SmtpImportResult;
@@ -114,6 +114,13 @@ test("sites on one account share a profile, and each plugin is turned off after 
   expect(await f.find()).toEqual({});
   await f.act("save-grants", { domain: "one.example", domains: [], fromName: "" });
   expect(((await f.act("list")) as SmtpState).sites[0]!.fromName).toBe("");
+});
+
+test("a site replaced while its account is checked is left alone", async () => {
+  const f = fleet({ "one.example": [MAILCOW] }, { checkLogin: async () => { f.sites[0]!.id = 99; } });
+  const { errors } = await f.bring("one.example");
+  expect(errors["one.example"]).toContain("replaced this site meanwhile");
+  expect(f.log).toEqual([]);
 });
 
 test("one site's problem leaves it as it was and the others go on", async () => {
@@ -200,6 +207,8 @@ test("a site joins an existing profile only with its password, and cannot take a
     "thief.example": [{ ...MAILCOW, user: "thief@elsewhere.example", from: "ceo@one.example" }],
   });
   await f.act("save-profile", { name: "Mailcow", relay: { host: "mail.agency.example", port: 587, username: "relay@agency.example", password: "s3cret!" }, sender: "info@{site}" });
+  // The same account on another port is not what was signed in to.
+  await f.act("save-profile", { name: "Other port", relay: { host: "mail.agency.example", port: 2525, username: "relay@agency.example", password: "guess" }, sender: "info@{site}" });
   const { state, errors } = await f.bring("one.example", "two.example", "thief.example");
   expect(f.profileOf(state, "one.example")!.name).toBe("Mailcow");
   expect(f.profileOf(state, "two.example")!.name).toBe("relay@agency.example");
@@ -207,7 +216,7 @@ test("a site joins an existing profile only with its password, and cannot take a
   expect(errors["thief.example"]).toContain("one.example sends through the Mailcow profile");
   expect(f.profileOf(state, "thief.example")).toBeUndefined();
   // The relay is set even where WordPress kept the plugin, and importing again finishes it.
-  expect(errors["one.example"]).toContain("WP Mail SMTP is still on and sends by itself");
+  expect(errors["one.example"]).toBe("WordPress did not confirm that WP Mail SMTP is off: WordPress kept it active. Check there; while it is on, it sends by itself instead of through the profile.");
 });
 
 test("the From stays what the plugin sent as", () => {
@@ -288,5 +297,6 @@ test("the login check refuses what Postfix would", async () => {
   await expect(checkSmtpLogin(plain.relay("right"), { ca: plain.cert })).rejects.toThrow("it does not offer STARTTLS");
   const silent = await smtpServer({ silent: true });
   await expect(checkSmtpLogin(silent.relay("right"), { timeoutMs: 200 })).rejects.toThrow("it did not answer in time");
+  await expect(checkSmtpLogin(silent.relay("right"), { deadline: Date.now() })).rejects.toThrow("there was no time left");
   await expect(checkSmtpLogin({ host: "localhost", port: 1, username: "me", password: "x" })).rejects.toThrow("localhost:1: ");
 });

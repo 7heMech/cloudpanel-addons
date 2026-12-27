@@ -154,7 +154,7 @@ export function prepareSubmission(message: Uint8Array, rule: SmtpRewriteRule): {
     sender = senderFor(rule.sender, rule.site);
   }
   // WordPress's own From when an app gives none, which is nobody's mailbox.
-  const placeholder = local === "wordpress" && rule.allowed.includes(domain);
+  const placeholder = local === "wordpress" && domain === rule.site;
   // Whoever the app named as the sender should still get the replies.
   if (address && address !== sender && !hasReplyTo && !placeholder) {
     kept.unshift(`Reply-To: ${from!.display ? `${from!.display} <${address}>` : address}`);

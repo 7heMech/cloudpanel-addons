@@ -55,7 +55,8 @@ have SMTP turned on and use its default message stream. An Amazon key needs the
 Any other API plugin, such as Mailgun or Brevo, has no SMTP account to import.
 Create a profile with the provider's SMTP login, choose it in the site's
 **Mail** column, then import the site: that only turns the plugin off. A
-WordPress network is set up by hand the same way.
+WordPress network cannot be imported at all: choose its profile the same way,
+then turn the plugin off in WordPress.
 
 Send a **Test** afterwards.
 

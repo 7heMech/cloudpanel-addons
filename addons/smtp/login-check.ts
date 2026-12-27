@@ -6,6 +6,8 @@ const MAX_REPLY_BYTES = 16 * 1024;
 
 export interface LoginCheckOptions {
   timeoutMs?: number;
+  /** When to give up on every check, however many wait their turn. */
+  deadline?: number;
   /** The certificate authority to trust, for tests. */
   ca?: string;
 }
@@ -57,6 +59,8 @@ const listen = (conversation: Conversation) => ({
  * `node:net` cannot look a hostname up in the trimmed binary; `Bun.connect` can.
  */
 export async function checkSmtpLogin(relay: SmtpRelay, options: LoginCheckOptions = {}): Promise<void> {
+  const timeoutMs = Math.min(options.timeoutMs ?? LOGIN_TIMEOUT_MS, (options.deadline ?? Infinity) - Date.now());
+  if (timeoutMs <= 0) throw new Error(`${relay.host}:${relay.port}: there was no time left; import the site again`);
   const open: Bun.Socket[] = [];
   let over = false;
   const keep = (socket: Bun.Socket): Bun.Socket => {
@@ -98,7 +102,7 @@ export async function checkSmtpLogin(relay: SmtpRelay, options: LoginCheckOption
     tls.socket!.write("QUIT\r\n");
   };
   const { promise: late, reject } = Promise.withResolvers<never>();
-  const timer = setTimeout(() => reject(new Error("it did not answer in time")), options.timeoutMs ?? LOGIN_TIMEOUT_MS);
+  const timer = setTimeout(() => reject(new Error("it did not answer in time")), timeoutMs);
   try {
     await Promise.race([session(), late]);
   } catch (error) {

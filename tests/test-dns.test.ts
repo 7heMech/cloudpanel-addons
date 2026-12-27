@@ -514,7 +514,9 @@ describe("Mailcow", () => {
     const relay = { host: "mail.example.net", port: 587, username: "relay@example.net", password: "relay-password-0123" };
     writeFileSync(join(env.dir, "smtp.json"), JSON.stringify({
       version: 2, defaultProfileId: null, assignments: {}, grants: {}, knownSiteIds: [],
-      profiles: [{ id: "dont-send", name: "Don't send", relay: null, sender: "noreply@{site}" }, { id: "mailcow", name: "Mailcow", relay, sender: "noreply@{site}" }],
+      profiles: [{ id: "dont-send", name: "Don't send", relay: null, sender: "noreply@{site}" }, { id: "mailcow", name: "Mailcow", relay, sender: "noreply@{site}" },
+        // Postmark's token is its username too.
+        { id: "postmark", name: "Postmark", relay: { ...relay, username: relay.password }, sender: "noreply@{site}" }],
     }));
     chmodSync(join(env.dir, "smtp.json"), 0o600);
     const state = await env.act("list");

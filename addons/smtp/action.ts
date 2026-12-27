@@ -66,6 +66,9 @@ const MAX_GRANTS = 30;
 const MAX_ASSIGN = 2_000;
 /** The page waits for these, and a proxy in front of the panel gives up after 100 seconds. */
 const FIND_PLUGINS_MS = 45_000;
+/** An import's: reading the plugins, then signing in, each until this long after its start; and turning them off after that. */
+const IMPORT_READ_MS = 30_000;
+const IMPORT_SIGN_IN_MS = 50_000;
 const TURN_OFF_PLUGINS_MS = 30_000;
 const WORDPRESS_AT_ONCE = 8;
 
@@ -320,8 +323,9 @@ export interface SmtpRelayAccount {
  */
 export function smtpRelayAccounts(stateFile = DEFAULT_SMTP_PATHS.stateFile, rootUid = 0): SmtpRelayAccount[] {
   try {
+    // Postmark's username is its token, so it is a password too.
     return readPolicy({ ...DEFAULT_SMTP_PATHS, stateFile, rootUid }).profiles
-      .flatMap((profile) => profile.relay ? [{ profile: profile.name, host: profile.relay.host, username: profile.relay.username }] : []);
+      .flatMap((profile) => profile.relay && profile.relay.username !== profile.relay.password ? [{ profile: profile.name, host: profile.relay.host, username: profile.relay.username }] : []);
   } catch {
     return [];
   }
@@ -1244,9 +1248,9 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
 }
 
 /** Every site with an active SMTP plugin, or those of `only`. A site WordPress cannot answer for is listed with why. */
-async function pluginImports(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], options: SmtpActionOptions, only?: string[]): Promise<PluginImport[]> {
+async function pluginImports(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSiteRow[], options: SmtpActionOptions, budgetMs = FIND_PLUGINS_MS, only?: string[]): Promise<PluginImport[]> {
   const candidates = pluginSites(paths, sites, options.wordpress).filter((site) => !only || only.includes(site.domain));
-  const run = { runuser: paths.runuser, deadline: Date.now() + FIND_PLUGINS_MS, runWpCommand: options.runWpCommand };
+  const run = { runuser: paths.runuser, deadline: Date.now() + budgetMs, runWpCommand: options.runWpCommand };
   const readings = await inParallel(candidates, WORDPRESS_AT_ONCE, (site) => readSmtpPlugins(run, site));
   const routes = new Map(routesFor(policy, sites).map((route) => [route.site.domain, route]));
   return candidates.flatMap((wp, index): PluginImport[] => {
@@ -1265,7 +1269,7 @@ async function pluginImports(paths: SmtpPaths, policy: SmtpPolicy, sites: SmtpSi
 /** The profile with exactly this account and From, or a new one. Knowing the password is what lets a site into an existing profile. */
 function importedProfile(policy: SmtpPolicy, relay: SmtpRelay, sender: string): string {
   const same = policy.profiles.find((profile) => profile.sender === sender && profile.relay?.host === relay.host &&
-    profile.relay.username === relay.username && profile.relay.password === relay.password);
+    profile.relay.port === relay.port && profile.relay.username === relay.username && profile.relay.password === relay.password);
   if (same) return same.id;
   if (policy.profiles.length >= MAX_PROFILES) failAction(`a server can hold at most ${MAX_PROFILES} profiles`);
   const base = (relay.username.includes("@") ? relay.username : relay.host).slice(0, NAME_MAX);
@@ -1285,14 +1289,15 @@ function importedProfile(policy: SmtpPolicy, relay: SmtpRelay, sender: string): 
  */
 async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpActionOptions, run: Run): Promise<SmtpImportResult> {
   const errors = new Map<string, string>();
+  const signInUntil = Date.now() + IMPORT_SIGN_IN_MS;
   const first = currentPolicy(paths, options, run);
-  const imports = await pluginImports(paths, first.policy, first.siteSet.sites, options, domains);
+  const imports = await pluginImports(paths, first.policy, first.siteSet.sites, options, IMPORT_READ_MS, domains);
   for (const { view } of imports) if (view.problem) errors.set(view.domain, view.problem);
   for (const domain of domains) if (!imports.some(({ view }) => view.domain === domain)) errors.set(domain, "It has no active SMTP plugin.");
   const logins = new Map<string, Promise<void>>();
   const signIn = (relay: SmtpRelay): Promise<void> => {
     const key = JSON.stringify(relay);
-    if (!logins.has(key)) logins.set(key, (options.checkLogin ?? checkSmtpLogin)(relay));
+    if (!logins.has(key)) logins.set(key, (options.checkLogin ?? ((account) => checkSmtpLogin(account, { deadline: signInUntil })))(relay));
     return logins.get(key)!;
   };
   const checked = imports.filter(({ relay, view }) => relay && !view.problem);
@@ -1307,6 +1312,8 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
       const candidate = structuredClone(next);
       try {
         const site = requireSite(sites, domain);
+        const read = first.siteSet.sites.find((known) => known.domain === domain);
+        if (read?.id !== site.id || read.user !== site.user) failAction("CloudPanel replaced this site meanwhile. Import it again.");
         const assigned = candidate.profiles.find((profile) => profile.id === candidate.assignments[domain]);
         if (assigned && !assigned.relay) failAction(DISCARDED);
         if (!assigned) {
@@ -1332,9 +1339,12 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
     return moved;
   });
   const wpRun = { runuser: paths.runuser, deadline: Date.now() + TURN_OFF_PLUGINS_MS, runWpCommand: options.runWpCommand };
-  (await inParallel(ready, WORDPRESS_AT_ONCE, ({ wp, folder }) => turnOffPlugin(wpRun, wp, folder))).forEach((result, index) => {
+  (await inParallel(ready, WORDPRESS_AT_ONCE, async ({ wp, folder }) => {
+    if (!readPolicy(paths).assignments[wp.domain]) throw new Error("its profile was taken away meanwhile, so the plugin was left on");
+    await turnOffPlugin(wpRun, wp, folder);
+  })).forEach((result, index) => {
     const { domain, plugin } = ready[index]!.view;
-    if (!result.ok) errors.set(domain, `Its profile is set, but ${plugin} is still on and sends by itself. Turn it off in WordPress. (${result.error})`);
+    if (!result.ok) errors.set(domain, `WordPress did not confirm that ${plugin} is off: ${result.error}. Check there; while it is on, it sends by itself instead of through the profile.`);
   });
   const { policy, siteSet } = currentPolicy(paths, options, run);
   return { state: stateOf(paths, policy, siteSet), sites: domains.map((domain) => ({ domain, error: errors.get(domain) ?? null })) };
