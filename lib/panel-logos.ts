@@ -64,7 +64,8 @@ export async function refreshPanelLogos(enabled: boolean, ask: typeof askRoot = 
     return;
   }
   if (cached && Date.now() < cached.until) return;
-  refreshing ??= (async () => {
+  // Started after the assignment, or an answer given at once would be followed by it.
+  refreshing ??= Promise.resolve().then(async () => {
     const started = generation;
     let logos: PanelLogos | null = null;
     let appearance: PanelAppearance | null = null;
@@ -81,7 +82,7 @@ export async function refreshPanelLogos(enabled: boolean, ask: typeof askRoot = 
     if (started !== generation) return refreshPanelLogos(true, ask);
     cached = { until: Date.now() + (appearance ? TTL_MS : FAILED_TTL_MS), logos, appearance };
     refreshing = null;
-  })();
+  });
   await refreshing;
 }
 
