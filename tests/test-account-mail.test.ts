@@ -192,7 +192,7 @@ function box(options: { set?: Partial<AccountMailSettings> | null } = {}) {
     CREATE TABLE user (id INTEGER PRIMARY KEY AUTOINCREMENT, timezone_id INTEGER, updated_at TEXT, user_name TEXT, email TEXT, password TEXT, role TEXT, mfa BOOLEAN, mfa_secret TEXT, status BOOLEAN);
     CREATE TABLE event (id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT, user_name TEXT, event_name TEXT, event_data TEXT, source_ip_address TEXT, user_agent TEXT);
     INSERT INTO user VALUES (1, 1, '2026-12-01 10:00:00', 'anna', 'anna@example.com', 'h1', 'ROLE_ADMIN', 0, 's1', 1), (2, 1, '2026-12-01 10:00:00', 'leo', 'leo@example.com', 'h2', 'ROLE_ADMIN', 0, 's2', 1), (3, 1, '2026-12-01 10:00:00', 'mia', 'mia@example.com', 'h3', 'ROLE_USER', 0, 's3', 1);`);
-  const world = { verdict: "sent" as Verdict, sendmail: true, timer: false, clock: NOW, mail: [] as { from: string; to: string; message: string }[], log: [] as string[] };
+  const world = { verdict: "sent" as Verdict, sendmail: true, refuses: "", timer: false, clock: NOW, mail: [] as { from: string; to: string; message: string }[], log: [] as string[] };
   const ok = (stdout = "") => ({ ok: true, stdout, stderr: "" });
   const run = (command: string, args: string[], input?: string) => {
     if (command === "journalctl") return ok(world.log.join("\n"));
@@ -201,7 +201,7 @@ function box(options: { set?: Partial<AccountMailSettings> | null } = {}) {
       if (args[0] === "disable") world.timer = false;
       return args[0] === "is-active" && !world.timer ? { ok: false, stdout: "inactive", stderr: "" } : ok();
     }
-    if (!world.sendmail) return { ok: false, stdout: "", stderr: "Postfix is down" };
+    if (!world.sendmail || args.at(-1) === world.refuses) return { ok: false, stdout: "", stderr: "Postfix is down" };
     const queue = `Q${world.mail.length}`;
     const [, , from, , to] = args as [string, string, string, string, string];
     world.mail.push({ from, to, message: input! });
@@ -362,6 +362,22 @@ test("what the administrators cannot be told first does not happen", async () =>
   b.world.sendmail = true;
   b.look(3700);
   expect(b.subjects()).toEqual(["mia@example.com: Your password on panel.example.com was changed"]);
+});
+
+test("an email on its last try holds a change back too", async () => {
+  const b = box();
+  b.look();
+  b.world.refuses = "mia@example.com";
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  b.look();
+  const state = JSON.parse(readFileSync(b.stateFile, "utf8"));
+  state.mail[0].tries = 9;
+  writeFileSync(b.stateFile, JSON.stringify(state), { mode: 0o600 });
+  await expect(act(b, "set-account-mail", { admins: false })).rejects.toThrow("could not be told first");
+  expect(b.saved().admins).toBe(true);
+  b.world.refuses = "";
+  b.look(3700);
+  expect(b.subjects().at(-1)).toBe("mia@example.com: Your password on panel.example.com was changed");
 });
 
 test("another sender is announced with every email switched off too", async () => {

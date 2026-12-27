@@ -196,7 +196,8 @@ function queue(ctx: Context, state: State, from: string, notice: Notice): Stored
 
 /**
  * Hands waiting emails to Postfix, which keeps trying for five days, and saves
- * after each so none is lost or sent twice. With `until`, all of them, up to then.
+ * after each so none is lost or sent twice. With `until`, all of them, up to
+ * then, giving up on none.
  */
 function handOver(ctx: Context, state: State, from: string, until?: number): void {
   const waiting = state.mail.filter((mail) => mail.message !== undefined).reverse();
@@ -210,7 +211,7 @@ function handOver(ctx: Context, state: State, from: string, until?: number): voi
     } else {
       mail.detail = plain(commandOutput(result, 2)) || "Postfix did not take it";
       mail.next = later(ctx.now, mail.tries);
-      if (mail.tries >= HANDOVER_TRIES) {
+      if (until === undefined && mail.tries >= HANDOVER_TRIES) {
         mail.state = "failed";
         delete mail.message;
       }
