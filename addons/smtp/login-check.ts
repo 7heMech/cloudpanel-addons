@@ -63,6 +63,7 @@ export async function checkSmtpLogin(relay: SmtpRelay, options: LoginCheckOption
   if (timeoutMs <= 0) throw new Error(`${relay.host}:${relay.port}: there was no time left; import the site again`);
   const open: Bun.Socket[] = [];
   let over = false;
+  let signedIn = false;
   const keep = (socket: Bun.Socket): Bun.Socket => {
     if (over) socket.terminate();
     open.push(socket);
@@ -105,11 +106,13 @@ export async function checkSmtpLogin(relay: SmtpRelay, options: LoginCheckOption
   const timer = setTimeout(() => reject(new Error("it did not answer in time")), timeoutMs);
   try {
     await Promise.race([session(), late]);
+    signedIn = true;
   } catch (error) {
     throw new Error(`${relay.host}:${relay.port}: ${errorMessage(error)}`);
   } finally {
     over = true;
     clearTimeout(timer);
-    for (const socket of open) socket.end();
+    // After a failure the server may never close its side, which `end` would wait for.
+    for (const socket of open) if (signedIn) socket.end(); else socket.terminate();
   }
 }

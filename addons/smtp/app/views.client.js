@@ -212,10 +212,12 @@ async function smtpImport(event) {
     smtpState = reply.data.state;
     const failed = reply.data.sites.filter(function (site) { return site.error; });
     const done = domains.length - failed.length;
+    if (failed.length) {
+      smtpShowPlugins(failed.map(function (site) { return { domain: site.domain, plugin: '', problem: site.error }; }));
+      openDialog('smtp-import-dialog');
+    }
+    // After the dialog, which would cover it.
     if (done) notify('Imported ' + plural(done, 'site') + '. Send a test from one of them.', 'ok');
-    if (!failed.length) return;
-    smtpShowPlugins(failed.map(function (site) { return { domain: site.domain, plugin: '', problem: site.error }; }));
-    openDialog('smtp-import-dialog');
   } catch (error) {
     showDialogError(dialog, error.message);
   } finally {

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { TLSSocket } from "node:tls";
 import { tmpdir } from "node:os";
@@ -123,6 +123,33 @@ test("a site replaced while its account is checked is left alone", async () => {
   expect(f.log).toEqual([]);
 });
 
+test("a site whose profile or PHP changes while its account is checked keeps its plugin", async () => {
+  const f = fleet({ "one.example": [MAILCOW], "two.example": [{ ...MAILCOW, from: "a@two.example" }], "three.example": [{ ...MAILCOW, from: "a@three.example" }] }, {
+    checkLogin: async () => {
+      await f.act("assign", { domains: ["one.example"], profileId: "other" });
+      writeFileSync(join(f.dir, "php/8.3/fpm/pool.d/two.example.conf"), "php_admin_value[sendmail_path] = /usr/sbin/sendmail -t -i\n");
+    },
+  });
+  await f.act("save-profile", { name: "Other", relay: { host: "other.example", port: 587, username: "u", password: "p" }, sender: "{from.local}@{site}" });
+  const { state, errors } = await f.bring("one.example", "two.example", "three.example");
+  expect(errors).toEqual({ "one.example": "Its profile changed meanwhile. Import it again.", "two.example": "Its PHP-FPM pool sets its own sendmail_path.", "three.example": null });
+  expect(f.log.filter((line) => line.startsWith("off"))).toEqual(["off three.example wp-mail-smtp"]);
+  expect(f.profileOf(state, "one.example")!.name).toBe("Other");
+});
+
+test("one site's odd address or username does not stop the others", async () => {
+  const f = fleet({
+    "good.example": [{ ...MAILCOW, from: "a@good.example" }],
+    "a.co": [{ ...MAILCOW, from: `${"x".repeat(249)}@a.co` }],
+    "script.example": [{ ...MAILCOW, from: "a@script.example", user: "почта@пример.рф" }],
+  });
+  expect((await f.find())["a.co"]!.problem).toBe("Its account cannot be used: its From address is too long.");
+  const { state, errors } = await f.bring("good.example", "a.co", "script.example");
+  expect(errors["good.example"]).toBeNull();
+  expect(errors["script.example"]).toBeNull();
+  expect(f.profileOf(state, "script.example")!.name).toBe("mail.agency.example");
+});
+
 test("one site's problem leaves it as it was and the others go on", async () => {
   const f = fleet({
     "good.example": [{ ...MAILCOW, from: "a@good.example" }],
@@ -244,6 +271,7 @@ async function smtpServer(mode: { auth?: string; starttls?: boolean; silent?: bo
   if (!made.success) throw new Error(made.stderr.toString());
   const cert = readFileSync(join(dir, "cert"), "utf8");
   const heard: string[] = [];
+  let closed = 0;
   const converse = (socket: Socket, secure: boolean): void => {
     let step = "";
     socket.on("error", () => {});
@@ -269,11 +297,11 @@ async function smtpServer(mode: { auth?: string; starttls?: boolean; silent?: bo
       }
     });
   };
-  const server: Server = createServer((socket) => { if (!mode.silent) socket.write("220 hello\r\n"); converse(socket, false); });
+  const server: Server = createServer({ allowHalfOpen: true }, (socket) => { socket.on("close", () => { closed++; }); if (!mode.silent) socket.write("220 hello\r\n"); converse(socket, false); });
   await new Promise<void>((resolve) => server.listen(0, "localhost", resolve));
   cleanups.push(() => server.close());
   const port = (server.address() as { port: number }).port;
-  return { heard, cert, relay: (password: string, host = "localhost"): SmtpRelay => ({ host, port, username: "me", password }) };
+  return { heard, cert, closed: () => closed, relay: (password: string, host = "localhost"): SmtpRelay => ({ host, port, username: "me", password }) };
 }
 
 test("the login check signs in over TLS with either method and never before it", async () => {
@@ -297,6 +325,8 @@ test("the login check refuses what Postfix would", async () => {
   await expect(checkSmtpLogin(plain.relay("right"), { ca: plain.cert })).rejects.toThrow("it does not offer STARTTLS");
   const silent = await smtpServer({ silent: true });
   await expect(checkSmtpLogin(silent.relay("right"), { timeoutMs: 200 })).rejects.toThrow("it did not answer in time");
+  await Bun.sleep(50);
+  expect(silent.closed()).toBe(1);
   await expect(checkSmtpLogin(silent.relay("right"), { deadline: Date.now() })).rejects.toThrow("there was no time left");
   await expect(checkSmtpLogin({ host: "localhost", port: 1, username: "me", password: "x" })).rejects.toThrow("localhost:1: ");
 });

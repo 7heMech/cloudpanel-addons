@@ -1172,6 +1172,7 @@ function currentPolicy(paths: SmtpPaths, options: SmtpActionOptions, run: Run) {
 // ---------------------------------------------------------------------------
 
 const DISCARDED = "Its mail is discarded. Change that under Mail first.";
+const OWN_SENDMAIL = "Its PHP-FPM pool sets its own sendmail_path.";
 
 interface PluginImport {
   view: SmtpPluginSite;
@@ -1218,14 +1219,16 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
   let relay: SmtpRelay | null = null;
   let problem: string | null = null;
   const smtp = plugin?.mailer === "smtp";
+  const sender = importedSender(plugin?.from ?? null, route.rule.site);
   if (!plugin) problem = "It is a WordPress network. Set it up by hand.";
   else if (second) problem = `${title} and ${SMTP_PLUGINS[second.folder]} are both active. Turn one off in WordPress first.`;
   else if (plugin.muted) problem = `${title} is set not to send mail.`;
   else if (assigned && !assigned.relay) problem = DISCARDED;
   else if (route.blocked) problem = `Blocked: ${blockReason(route)}.`;
-  else if (poolSetsSendmail(paths, route.site)) problem = "Its PHP-FPM pool sets its own sendmail_path.";
+  else if (poolSetsSendmail(paths, route.site)) problem = OWN_SENDMAIL;
   else if (!kept) {
     try {
+      try { parseSenderTemplate(sender); } catch { throw new Error("its From address is too long"); }
       relay = smtp ? pluginRelay(plugin) : apiLogin(plugin);
       if (!relay) problem = `${title} sends through ${plugin.mailer || "no mailer"}, not SMTP. Choose a profile under Mail; importing then only turns the plugin off.`;
       else if (!smtp) notes.push("Its API key becomes the SMTP login.");
@@ -1238,7 +1241,7 @@ function pluginImport(wp: WpSite, reading: PluginReading, route: Route, policy: 
     }
   }
   return {
-    wp, relay, folder: plugin?.folder ?? "", sender: importedSender(plugin?.from ?? null, route.rule.site),
+    wp, relay, folder: plugin?.folder ?? "", sender,
     name: plugin && plugin.name !== "WordPress" ? plugin.name : "",
     view: {
       domain: wp.domain, plugin: title, account: relay && { host: relay.host, username: smtp ? relay.username : "" },
@@ -1272,7 +1275,9 @@ function importedProfile(policy: SmtpPolicy, relay: SmtpRelay, sender: string): 
     profile.relay.port === relay.port && profile.relay.username === relay.username && profile.relay.password === relay.password);
   if (same) return same.id;
   if (policy.profiles.length >= MAX_PROFILES) failAction(`a server can hold at most ${MAX_PROFILES} profiles`);
-  const base = (relay.username.includes("@") ? relay.username : relay.host).slice(0, NAME_MAX);
+  const named = relay.username.slice(0, NAME_MAX);
+  // A profile's name needs a plain letter or digit, which an address in another script may lack.
+  const base = named.includes("@") && /[a-z0-9]/i.test(named) ? named : relay.host.slice(0, NAME_MAX);
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base.slice(0, NAME_MAX - 4)} ${n}`;
     const id = nameSlug(name, "a profile name");
@@ -1314,12 +1319,10 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
         const site = requireSite(sites, domain);
         const read = first.siteSet.sites.find((known) => known.domain === domain);
         if (read?.id !== site.id || read.user !== site.user) failAction("CloudPanel replaced this site meanwhile. Import it again.");
-        const assigned = candidate.profiles.find((profile) => profile.id === candidate.assignments[domain]);
-        if (assigned && !assigned.relay) failAction(DISCARDED);
-        if (!assigned) {
-          if (!relay) failAction("It is no longer in a profile.");
-          candidate.assignments[domain] = importedProfile(candidate, relay, sender);
-        }
+        // What was read and signed in to holds only for the profile, or none, that the site was in then.
+        if (candidate.assignments[domain] !== first.policy.assignments[domain]) failAction("Its profile changed meanwhile. Import it again.");
+        if (poolSetsSendmail(paths, site)) failAction(OWN_SENDMAIL);
+        if (relay) candidate.assignments[domain] = importedProfile(candidate, relay, sender);
         if (name && !candidate.names[domain]) candidate.names[domain] = name;
         candidate.knownSiteIds.push(site.id);
         const blocked = newBlock(next, candidate, sites);
@@ -1336,11 +1339,11 @@ async function importPlugins(paths: SmtpPaths, domains: string[], options: SmtpA
       commit(paths, policy, next, sites, run, saved);
       takeOverCopies(paths, copies, sites, run, policy, moved.map(({ view }) => view.domain));
     }
-    return moved;
+    return moved.map((item) => ({ ...item, profileId: next.assignments[item.view.domain] }));
   });
   const wpRun = { runuser: paths.runuser, deadline: Date.now() + TURN_OFF_PLUGINS_MS, runWpCommand: options.runWpCommand };
-  (await inParallel(ready, WORDPRESS_AT_ONCE, async ({ wp, folder }) => {
-    if (!readPolicy(paths).assignments[wp.domain]) throw new Error("its profile was taken away meanwhile, so the plugin was left on");
+  (await inParallel(ready, WORDPRESS_AT_ONCE, async ({ wp, folder, profileId }) => {
+    if (readPolicy(paths).assignments[wp.domain] !== profileId) throw new Error("its profile changed meanwhile, so the plugin was left on");
     await turnOffPlugin(wpRun, wp, folder);
   })).forEach((result, index) => {
     const { domain, plugin } = ready[index]!.view;

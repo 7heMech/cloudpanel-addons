@@ -98,6 +98,11 @@ $fluent = function () {
   if (($own['key_store'] ?? '') === 'wp_config') {
     $user = defined('FLUENTMAIL_' . $login[2]) ? constant('FLUENTMAIL_' . $login[2]) : '';
     $pass = defined('FLUENTMAIL_' . $login[3]) ? constant('FLUENTMAIL_' . $login[3]) : '';
+    // As the plugin does: a login in wp-config.php goes only to the server named there.
+    foreach (array('host', 'port') as $part) {
+      $bound = 'FLUENTMAIL_SMTP_' . strtoupper($part);
+      if ($mailer === 'smtp' && defined($bound) && strcasecmp(trim((string) constant($bound)), trim((string) ($own[$part] ?? ''))) !== 0) { $pass = ''; }
+    }
   } elseif (!empty($all['use_encrypt']) && ($own['disable_encryption'] ?? '') !== 'yes') {
     if ($pass) { $pass = $unseal($pass); }
     // The access key is encrypted since version 2 of the stored settings.
