@@ -65,7 +65,7 @@ async function revokeKey(button) {
   const user = button.dataset.user;
   const agreed = await confirmAction({
     title: 'Remove security key?',
-    text: user + ' will no longer be able to sign in with "' + button.dataset.name + '". Their password still works.',
+    text: user + ' can no longer sign in with "' + button.dataset.name + '". Their password still works.',
     confirmLabel: 'Remove key',
     danger: true,
   });

@@ -34,7 +34,9 @@ async function snapshotFinished(domain, job) {
   if (CLP_ROOT.querySelector('dialog[open]')) return notify('Snapshot of ' + domain + ' saved to ' + path, 'ok');
   document.getElementById('snapshot-title').textContent = 'Snapshot of ' + domain + ' created';
   document.getElementById('snapshot-path').textContent = path;
-  document.getElementById('snapshot-dialog').showModal();
+  const dialog = document.getElementById('snapshot-dialog');
+  dialog.showModal();
+  dialog.querySelector('.copy-button').focus();
 }
 
 function paintWorking(reply) {
@@ -65,7 +67,7 @@ async function showLogs(domain, port) {
 async function askStop(domain) {
   const agreed = await confirmAction({
     title: 'Stop ' + domain + '?',
-    text: domain + ' is offline until it is started again.',
+    text: 'It is offline until you start it again.',
     confirmLabel: 'Stop',
     danger: true,
   });

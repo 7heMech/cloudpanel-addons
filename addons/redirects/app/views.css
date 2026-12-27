@@ -15,12 +15,11 @@
   .redir-served-cell .hint { white-space: normal; }
 }
 
-.redir-wide-dialog { max-width: 900px; }
-#redir-detail-dialog, #redir-cf-connection-dialog { max-width: 760px; }
+#redir-review-dialog, #redir-found-dialog { max-width: 900px; }
+#redir-detail-dialog { max-width: 760px; }
 p.redir-dialog-note { margin: 16px 0 0; }
 h3.redir-section { margin: 24px 0 12px; }
 .redir-inline select { flex: 1 1 auto; width: 100%; }
-#redir-found-body { margin-bottom: 16px; }
 .redir-found-table .redir-change-detail { overflow-wrap: anywhere; }
 .redir-connect-empty { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }
 .redir-connect-empty .hint { margin: 0; flex: 1 1 320px; }
@@ -37,6 +36,10 @@ h3.redir-section { margin: 24px 0 12px; }
   .redir-table .redir-card-target > [aria-hidden] { margin-left: 4px; }
   .fleet-table.redir-table td.redir-target-cell { flex-basis: 100%; margin-top: -10px; }
   .fleet-table.redir-table td.redir-target-plain { display: none; }
+  .redir-found-table tr { padding-inline: 0; }
+  /* A card here is not picked by a tap, so it keeps its box. */
+  .fleet-table.redir-found-table td.site-select { display: block; width: auto; padding-top: 3px; order: -3; }
+  .fleet-table.redir-found-table td.site-cell { flex-basis: calc(100% - 40px); }
   .fleet-table.redir-table td.redir-target-cell::before, .redir-table .redir-target { display: none; }
   .fleet-table.redir-table td.redir-status { flex-basis: 100%; }
   .fleet-table.redir-table td.redir-served-cell { flex: 1 1 0; order: 1; }

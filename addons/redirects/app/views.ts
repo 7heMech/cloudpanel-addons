@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, FLEET_ROW_SELECTION_JS, fleetFilterHtml, formFieldHtml, plural, sectionShellHtml,
+  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, dialogHeaderHtml, FLEET_ROW_SELECTION_JS, fleetFilterHtml, formFieldHtml, plural, sectionShellHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -221,10 +221,10 @@ function dialogsHtml(state: RedirectsState): string {
     clipboardIcon: CLIPBOARD,
   });
   return `
-  <dialog id="redir-edit-dialog" aria-labelledby="redir-edit-heading"><form id="redir-edit-form" onsubmit="redirSave(event)">
-    <div class="dialog-header"><h2 id="redir-edit-heading">Add redirect</h2></div>
+  <dialog id="redir-edit-dialog" class="dialog-wide" aria-labelledby="redir-edit-heading"><form id="redir-edit-form" onsubmit="redirSave(event)">
+    ${dialogHeaderHtml("redir-edit-heading", "Add redirect")}
     <div class="form-grid">
-      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com">', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
+      ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com" autofocus>', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
       ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" inputmode="url" required autocomplete="off" spellcheck="false" placeholder="example.com">', "A domain or a full address. Without http:// or https://, https is used.")}
       ${field("redir-status", "Status", `<select id="redir-status" name="status">${Object.entries(REDIRECT_STATUS_LABELS).map(([code, label]) => `<option value="${code}">${label}</option>`).join("")}</select>`)}
       <div class="form-field" id="redir-mode-field"><label for="redir-mode-select">Serve through</label>
@@ -238,34 +238,30 @@ function dialogsHtml(state: RedirectsState): string {
     <p class="hint redir-dialog-note" id="redir-where"></p>
     <div class="actions dialog-actions">
       <button class="btn btn-danger redir-dialog-start" id="redir-delete-btn" type="button" onclick="redirDelete()">Delete</button>
-      <button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button>
       <button class="btn btn-primary" type="submit">Save</button>
     </div>
   </form></dialog>
-  <dialog id="redir-detail-dialog" aria-labelledby="redir-detail-heading">
-    <div class="dialog-header"><h2 id="redir-detail-heading">Redirect</h2></div>
+  <dialog id="redir-detail-dialog" class="dialog-wide" aria-labelledby="redir-detail-heading">
+    ${dialogHeaderHtml("redir-detail-heading", "Redirect", "Close")}
     <div id="redir-detail-body"></div>
     <div class="actions dialog-actions">
       <button class="btn redir-dialog-start" id="redir-detail-edit" type="button" onclick="redirEdit(redirShown)">Edit redirect</button>
-      <button class="btn" type="button" onclick="this.closest('dialog').close()">Close</button>
       <button class="btn btn-primary" id="redir-detail-review" type="button" hidden onclick="redirReviewHeld()">Review changes</button>
     </div>
   </dialog>
-  <dialog id="redir-review-dialog" class="redir-wide-dialog" aria-labelledby="redir-review-heading">
-    <div class="dialog-header"><h2 id="redir-review-heading">Review</h2></div>
+  <dialog id="redir-review-dialog" class="dialog-wide" aria-labelledby="redir-review-heading">
+    ${dialogHeaderHtml("redir-review-heading", "Review")}
     <p id="redir-review-text"></p>
     <div id="redir-review-sites"></div>
     <div class="actions dialog-actions">
-      <button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button>
       <button class="btn btn-primary" id="redir-review-confirm" type="button" onclick="redirConfirm()">Confirm</button>
     </div>
   </dialog>
-  <dialog id="redir-found-dialog" class="redir-wide-dialog" aria-labelledby="redir-found-heading"><form id="redir-found-form" onsubmit="redirTakeOver(event)">
-    <div class="dialog-header"><h2 id="redir-found-heading">Redirects in Cloudflare</h2></div>
+  <dialog id="redir-found-dialog" class="dialog-wide" aria-labelledby="redir-found-heading"><form id="redir-found-form" onsubmit="redirTakeOver(event)">
+    ${dialogHeaderHtml("redir-found-heading", "Redirects in Cloudflare")}
     <p class="hint">Whole-domain redirect rules in your Cloudflare zones that Redirects does not manage yet. Taking one over updates its rule in place; it never adds a second.</p>
     <div id="redir-found-body"></div>
     <div class="actions dialog-actions">
-      <button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button>
       <button class="btn btn-primary" id="redir-found-submit" type="submit">Take over selected</button>
     </div>
   </form></dialog>
