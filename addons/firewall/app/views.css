@@ -87,6 +87,8 @@ p.hint.pa-pending { margin: 12px 0 0; }
 .pv-row > .switch { flex-shrink: 0; }
 .pv-row h3 { margin: 0; font-size: 16px; }
 .pv-row .hint { margin: 4px 0 0; }
+.pv-row .hint.tone-note { color: var(--text); }
+.pv-row .tone-note a { text-decoration: underline; text-underline-offset: 3px; }
 .pv-row .hint.tone-warn, .pv-status .hint.tone-warn { color: var(--warn); }
 .pv-status { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pv-status .hint { margin: 0; }

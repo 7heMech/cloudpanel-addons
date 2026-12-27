@@ -294,14 +294,14 @@ const EDGE_REVIEW_DIALOG = `
 const warnLines = (lines: string[]) => lines.map((line) => `<p class="hint tone-warn">${esc(line)}</p>`).join("");
 
 const terminalStill = (view: ConnectedView) => view.terminal
-  ? ` Until then, <a href="${mountPath("terminal")}/">Terminal</a> still gives a root shell to administrators root has allowed.` : "";
+  ? ` <a href="${mountPath("terminal")}/">Terminal</a> works without it.` : "";
 
 const sshSwitch = (view: ConnectedView) => view.rules ? Boolean(view.rules.ssh) : view.sshClosed.length > 0;
 
 /** The ports the addon's rule holds, with its switch on, then those that are closed, with one to open them. */
 function sshRow(provider: Provider, view: ConnectedView): string {
   if (!sshSwitch(view)) return "";
-  const { noun, name, sshFix } = CARD[provider];
+  const { noun, sshFix } = CARD[provider];
   const row = (list: number[], on: boolean, hint: string, spare = false) => {
     const ports = esc(list.join(", "));
     return `
@@ -317,7 +317,7 @@ function sshRow(provider: Provider, view: ConnectedView): string {
   return (held ? row(held.ports, true, shut.length
     ? `<p class="hint tone-warn">Port ${esc(shut.join(", "))} is closed. ${view.rules!.current ? `Allow it on ${page}${sshFix}.` : "The next repair opens it."}${terminalStill(view)}</p>`
     : `<p class="hint">Open to the addresses ${page} allows.${held.spare ? ` A ${noun} of yours opens it too.` : ""}</p>`, held.spare) : "")
-    + (closed.length ? row(closed, false, `<p class="hint tone-warn">Closed at ${name}, so site users cannot connect over SFTP.${terminalStill(view)}</p>`) : "");
+    + (closed.length ? row(closed, false, `<p class="hint tone-note">Closed. Site users need it for SFTP.${terminalStill(view)}</p>`) : "");
 }
 
 function problems(provider: Provider, view: ConnectedView): string {
@@ -327,7 +327,7 @@ function problems(provider: Provider, view: ConnectedView): string {
   const ssh = ports.length
     ? taskNotice({
       title: `SSH is closed on port ${esc(ports.join(", "))}`,
-      text: `Site users cannot connect over SFTP. Allow the port on CloudPanel's <a href="/admin/firewall">Firewall</a> page${CARD[provider].sshFix}.${terminalStill(view)}`,
+      text: `Site users need it for SFTP. Allow the port on CloudPanel's <a href="/admin/firewall">Firewall</a> page${CARD[provider].sshFix}.${terminalStill(view)}`,
     })
     : "";
   const all = blocked + ssh + (view.rangesProblem ? `<div class="notice" role="status">${esc(view.rangesProblem)}</div>` : "");
