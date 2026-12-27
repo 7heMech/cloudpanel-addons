@@ -28,10 +28,10 @@ const mia = account(3, "mia");
 const people = [anna, leo, mia];
 const event = (id: number, name: string, by: string, more: Partial<PanelEvent> = {}): PanelEvent => ({ id, name, by, about: "", at: NOW - 5_000, address: "127.0.0.1", agent: "", ...more });
 
-function after(accounts: PanelAccount[], options: { from?: KnownAccounts | null; events?: PanelEvent[]; on?: AccountMailSwitches; keys?: Record<string, string[]>; now?: number } = {}) {
+function after(accounts: PanelAccount[], options: { from?: KnownAccounts | null; events?: PanelEvent[]; on?: AccountMailSwitches; keys?: Record<string, string[]> | null; now?: number } = {}) {
   const now = options.now ?? NOW;
   const known = options.from === undefined ? compareAccounts(null, { accounts: people, events: [], passkeys: () => [], now }, ALL).known : options.from;
-  return compareAccounts(known, { accounts, events: options.events ?? [], passkeys: ({ user }) => (options.keys?.[user] ?? []).map((pin) => ({ pin, name: `${pin}'s key` })), now }, options.on ?? ALL);
+  return compareAccounts(known, { accounts, events: options.events ?? [], passkeys: ({ user }) => options.keys === null ? null : (options.keys?.[user] ?? []).map((pin) => ({ pin, name: `${pin}'s key` })), now }, options.on ?? ALL);
 }
 const told = (notices: Notice[]) => notices.map((notice) => `${notice.heading} > ${notice.to.map((to) => to.address).join(" ")}`);
 
@@ -50,8 +50,12 @@ test("a changed password, 2FA or passkey goes to the owner, and to the other adm
   expect(told(after([anna, leo, { ...mia, twoFactor: "first" }]).notices)).toEqual(["Your 2FA was turned on > mia@example.com"]);
   const passkey = after(people, { keys: { mia: ["pin"] } });
   expect(told(passkey.notices)).toEqual(["Your account got a new passkey > mia@example.com"]);
-  // A key store that cannot be read once lists none, and does not make old keys new.
-  const unread = after(people, { from: passkey.known });
+  const removed = after(people, { from: passkey.known }).notices;
+  expect(told(removed)).toEqual(["Your account had a passkey removed > mia@example.com"]);
+  expect(removed[0]!.rows).toContainEqual(["Removed passkey", "pin's key"]);
+  // A key store that cannot be read is no change, then or once it can be again.
+  const unread = after(people, { from: passkey.known, keys: null });
+  expect(unread.notices).toEqual([]);
   expect(after(people, { from: unread.known, keys: { mia: ["pin"] } }).notices).toEqual([]);
 });
 
@@ -71,10 +75,16 @@ test("a changed address is told at the old one too, which keeps getting the acco
   const again = after([anna, { ...moved, password: "new" }, mia], { from: first.known, now: NOW + 6 * day });
   expect(told(again.notices)).toContain("Your password was changed > leo@example.com");
   expect(told(after([anna, { ...moved, password: "new" }, mia], { from: first.known, now: NOW + 8 * day }).notices)).not.toContain("Your password was changed > leo@example.com");
+  // Back and forth, each address still gets one copy.
+  const back = after(people, { from: first.known }).known;
+  expect(told(after([anna, moved, mia], { from: back }).notices).filter((line) => line.endsWith("> leo@example.com"))).toHaveLength(1);
   // Changing it over and over does not push the owner's address out.
   let known = first.known;
   for (let turn = 0; turn < 30; turn++) known = after([anna, { ...leo, email: `x${turn}@evil.example` }, mia], { from: known }).known;
-  expect(told(after([anna, { ...leo, email: "last@evil.example", password: "new" }, mia], { from: known }).notices).join()).toContain("leo@example.com");
+  const last = told(after([anna, { ...leo, email: "last@evil.example", password: "new" }, mia], { from: known }).notices).join();
+  expect(last).toContain("leo@example.com");
+  // Nor does a full list leave out the address just replaced.
+  expect(last).toContain("x29@evil.example");
 });
 
 test("a new administrator is told to those there were before, whichever way it came about", () => {
@@ -338,6 +348,41 @@ test("switching one off first sends what was still untold, then tells every admi
   ]);
   expect(b.saved()).toMatchObject({ password: false, admins: false });
   expect(existsSync(join(b.units, "clp-addons-account-mail.timer"))).toBe(false);
+});
+
+test("what the administrators cannot be told first does not happen", async () => {
+  const b = box();
+  b.look();
+  b.world.sendmail = false;
+  b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
+  await expect(act(b, "set-account-mail", { admins: false })).rejects.toThrow("The administrators could not be told first, so nothing was changed: Postfix is down");
+  await expect(act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" })).rejects.toThrow("could not be told first");
+  expect(b.saved()).toMatchObject({ admins: true, from: "security@example.com" });
+  // What did change is still told, and what did not is not.
+  b.world.sendmail = true;
+  b.look(3700);
+  expect(b.subjects()).toEqual(["mia@example.com: Your password on panel.example.com was changed"]);
+});
+
+test("another sender is announced with every email switched off too", async () => {
+  const b = box({ set: { password: false, twoFactor: false, admins: false } });
+  await act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" });
+  expect(b.subjects().filter((line) => line.includes("are being changed")).sort()).toEqual([
+    "anna@example.com: Account emails are being changed on panel.example.com", "leo@example.com: Account emails are being changed on panel.example.com",
+  ]);
+  expect(b.saved().from).toBe("other@example.com");
+});
+
+test("a test that is not accepted puts back the sender there was", async () => {
+  const b = box();
+  b.look();
+  await act(b, "set-account-mail-sender", sender);
+  const smtp = () => JSON.parse(readFileSync(join(b.dir, "smtp.json"), "utf8")).server;
+  expect(smtp()).toEqual({ address: "security@example.com", profileId: null });
+  b.world.verdict = "bounced";
+  await expect(act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" })).rejects.toThrow("The test was refused");
+  expect(smtp().address).toBe("security@example.com");
+  expect(b.saved().from).toBe("security@example.com");
 });
 
 test("another sender needs step-up, tells the administrators through the old one, and root's lock holds it", async () => {

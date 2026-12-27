@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { closedRelay, executeSmtpAction, serverSenderState, setServerSender, unassignedSites, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
+import { carriesServerMail, closedRelay, executeSmtpAction, serverSenderState, setServerSender, unassignedSites, type SmtpActionOptions, type SmtpSiteRow, type SmtpState, type SmtpTestResult } from "../addons/smtp/action";
 import { STEP_UP_ENV } from "../lib/gateway-protocol";
 import { envelopeGrants, siteName, submissionRule, type SmtpRewriteRule } from "../addons/smtp/config";
 import { deliverAsSite, MAX_MESSAGE_BYTES, prepareSubmission, readBoundedSubmission, runSmtpSubmit } from "../addons/smtp/submit";
@@ -780,6 +780,36 @@ test("the server's own address goes through its profile alone, and no site can s
   await setServerSender({ address: "security@agency.example", profileId: "postmark" }, { ...own, enabled: false });
   expect(b.commands).toEqual([]);
   expect(serverSenderState(own).server).not.toBeNull();
+});
+
+test("the server's own address, sent straight, takes no site's route", async () => {
+  const b = box(SITES);
+  const own = { ...b.options, enabled: true };
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
+  await expect(setServerSender({ address: "security@shop.test", profileId: null }, own))
+    .rejects.toThrow("shop.test can send as shop.test, which System Tweaks sends straight from this server: choose the profile that site uses, or another From address");
+  await setServerSender({ address: "security@app.test", profileId: null }, own);
+  expect(serverSenderState(own).server).toEqual({ address: "security@app.test", profileId: null });
+  // Nor later, in a profile or in Don't send, which would swallow it.
+  for (const profileId of ["postmark", "dont-send"]) {
+    await expect(act(b, "assign", { domains: ["app.test"], profileId })).rejects.toThrow("app.test can send as app.test, which System Tweaks sends straight from this server");
+  }
+  expect(file(b, "transports")).not.toContain("app\\.test");
+});
+
+test("only a profile account emails go through makes switching SMTP Relay off matter to them", async () => {
+  const b = box(SITES);
+  const own = { ...b.options, enabled: true };
+  await act(b, "save-profile", POSTMARK);
+  expect(carriesServerMail(own)).toBe(false);
+  await setServerSender({ address: "security@agency.example", profileId: null }, own);
+  expect(carriesServerMail(own)).toBe(false);
+  await setServerSender({ address: "security@agency.example", profileId: "postmark" }, own);
+  expect(carriesServerMail(own)).toBe(true);
+  expect(carriesServerMail({ ...own, enabled: false })).toBe(false);
+  writeFileSync(b.options.paths!.stateFile!, "{");
+  expect(carriesServerMail(own)).toBe(true);
 });
 
 test("another account for the profile account emails use needs step-up; its name and From do not", async () => {

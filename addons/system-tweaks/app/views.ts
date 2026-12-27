@@ -429,7 +429,7 @@ export function accountMailCards(state: AccountMailState, locked: boolean, now: 
     <div class="card" id="account-emails">
       <div class="card-header"><h2>Account emails</h2></div>${status ? statusLine(status) : ""}
       <div class="tweak-list">${row("password", "Tell people when their password or email address changes", "A new address is told at the old one too.")}${
-  row("twoFactor", "Tell people when their 2FA or passkeys change", "2FA turned on, off or set up again, and a new passkey.")}${
+  row("twoFactor", "Tell people when their 2FA or passkeys change", "2FA turned on, off or set up again, and a passkey added or removed.")}${
   row("admins", "Tell administrators about administrators", "One added or removed, or a change to another one's account.")}${
   row("signIns", "Tell people about a sign-in from a new browser", "Also warns when only the password was right and the 2FA code is still missing.")}
       </div>

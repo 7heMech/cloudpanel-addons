@@ -62,12 +62,13 @@ implicit TLS needs its own transport.
 ## The server's own address
 
 System Tweaks' [account emails](system-tweaks.md#account-emails) can go through a
-profile. `server` in the policy names one exact From address and its profile, and
-is set through `setServerSender`, not a verb. It is routed like a site's
-address, with no site needed, and claims first: a site that could send as it
-through another account is blocked, so a save that would cause that is refused.
-Its profile cannot be deleted, and giving that profile another server or account
-needs [step-up](security.md#step-up).
+profile or straight from this server. `server` in the policy names one exact From
+address and its profile, null for straight, and is set through
+`setServerSender`, not a verb. It is routed like a site's address, with no site
+needed, and claims first: a site that could send as it another way, Don't send
+included, is blocked, so a save that would cause that is refused.
+Its profile cannot be deleted. Giving that profile another server or account, or
+disabling SMTP Relay, needs [step-up](security.md#step-up).
 
 ## The From header
 

@@ -43,7 +43,8 @@ const MAX_EVENTS = 5_000;
 const digest = (kind: string, secret: unknown) => createHash("sha256").update(`clp-addons account mail ${kind}\0${secret}`).digest("hex");
 
 export function readPanelAccounts(panelDb: string, afterEvent: number): PanelAccounts {
-  return withPanelDb(panelDb, (db) => {
+  // One transaction, so a change is never seen without the event that names who made it.
+  return withPanelDb(panelDb, (db) => db.transaction(() => {
     const rows = db.query<Record<string, unknown>, []>(
       `SELECT u.id, u.user_name, u.email, u.role, u.status, u.password, u.mfa, u.mfa_secret, u.updated_at, t.name AS timezone
          FROM user u LEFT JOIN timezone t ON t.id = u.timezone_id`,
@@ -64,7 +65,7 @@ export function readPanelAccounts(panelDb: string, afterEvent: number): PanelAcc
       })),
       ...readEvents(db, afterEvent),
     };
-  });
+  })());
 }
 
 /** Without a readable log only the name behind a change and sign-ins go missing. */

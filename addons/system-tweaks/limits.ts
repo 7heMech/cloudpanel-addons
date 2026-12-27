@@ -36,5 +36,7 @@ export const LOCK_SETTINGS_GATEWAY_TIMEOUT_MS = COMMAND_MS + 3 * REAL_IP_GATEWAY
 export const ACCOUNT_MAIL_TEST_MS = 20_000;
 /** How long the notice of a new sender may take to leave through the old one. */
 export const ACCOUNT_MAIL_ANNOUNCE_MS = 8_000;
-/** Both of those, SMTP Relay's change to Postfix and its undoing, lock waiting and the reply. */
-export const ACCOUNT_MAIL_GATEWAY_TIMEOUT_MS = ACCOUNT_MAIL_TEST_MS + ACCOUNT_MAIL_ANNOUNCE_MS + 4 * COMMAND_MS;
+/** How long handing the last emails to Postfix may take before a change, all of them together. */
+export const ACCOUNT_MAIL_HANDOVER_MS = 20_000;
+/** All of those, the command each may overrun by, SMTP Relay's change to Postfix and its undoing, lock waiting and the reply. */
+export const ACCOUNT_MAIL_GATEWAY_TIMEOUT_MS = ACCOUNT_MAIL_TEST_MS + ACCOUNT_MAIL_ANNOUNCE_MS + ACCOUNT_MAIL_HANDOVER_MS + 7 * COMMAND_MS;

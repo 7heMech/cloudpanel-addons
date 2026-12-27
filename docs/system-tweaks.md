@@ -398,7 +398,8 @@ with `grep -rniE 'PasswordAuth|KbdInteractive|PermitRootLogin' /etc/ssh/sshd_con
 
 Emails people when their CloudPanel password, email address, 2FA or passkeys
 change, and administrators when one is added, removed or changed. It works for
-changes made in CloudPanel and with `clpctl`, within about a minute.
+changes made in CloudPanel and with `clpctl`, within about a minute. A change
+undone again before then sends none.
 
 1. Create a profile in [SMTP Relay](smtp-relay.md) if you have a mail service.
    Without one the emails leave straight from this server, and many land in spam.
@@ -414,10 +415,12 @@ had the password. Signing in with a passkey sends none.
 When an email address changes, the old one is told too and keeps getting that
 account's emails for seven days. Switching an email off or changing the sender
 asks for your 2FA code or a passkey, and every administrator gets a last email.
+Nothing changes when that email cannot be sent. Disabling SMTP Relay asks too
+while the emails go through it.
 
 **Last emails** shows what was sent and what a mail server refused. A refused one
-also appears under **Action needed** in Setup until a later one to that address
-arrives. To see the timer, run `systemctl status clp-addons-account-mail.timer`.
+also appears under **Action needed** in Setup for up to seven days, or until a
+later one to that address arrives. To see the timer, run `systemctl status clp-addons-account-mail.timer`.
 
 ## clpctl restrictions
 

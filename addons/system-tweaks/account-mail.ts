@@ -19,14 +19,14 @@ import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } fro
 import { panelUserUid } from "../../lib/sso-auth";
 import { daemonReload } from "../../lib/systemd";
 import { isTrustedFile, OWNER_ONLY, regularText } from "../../lib/trusted-file";
-import { accountPasskeys } from "../security-keys/sign-ins";
+import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
 import {
   ACCOUNT_MAIL_SWITCHES, administrators, compareAccounts, WHY_ADMIN, type AccountMailSwitches, type KnownAccounts, type Notice, type Recipient,
 } from "./account-changes";
 import { accountMessage, plain } from "./account-message";
-import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
+import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
 import { readPanelAccounts } from "./panel-accounts";
 import { tweak, type TweakContext } from "./tweak";
 
@@ -194,10 +194,14 @@ function queue(ctx: Context, state: State, from: string, notice: Notice): Stored
   return queued;
 }
 
-/** Hands waiting emails to Postfix, which keeps trying for five days, and saves after each so none is lost or sent twice. */
-function handOver(ctx: Context, state: State, from: string): void {
-  const due = state.mail.filter((mail) => mail.message !== undefined && mail.next <= ctx.now).reverse().slice(0, HANDOVERS_PER_RUN);
-  for (const mail of due) {
+/**
+ * Hands waiting emails to Postfix, which keeps trying for five days, and saves
+ * after each so none is lost or sent twice. With `until`, all of them, up to then.
+ */
+function handOver(ctx: Context, state: State, from: string, until?: number): void {
+  const waiting = state.mail.filter((mail) => mail.message !== undefined).reverse();
+  for (const mail of until === undefined ? waiting.filter((each) => each.next <= ctx.now).slice(0, HANDOVERS_PER_RUN) : waiting) {
+    if (until !== undefined && Date.now() > until) break;
     const result = ctx.run(ctx.paths.sendmail, ["-i", "-f", from, "--", mail.to], mail.message);
     mail.tries++;
     if (result.ok) {
@@ -231,6 +235,7 @@ function settle(ctx: Context, state: State): void {
 // --- Looking ---------------------------------------------------------------
 
 function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
+  const passkeys = passkeyStore(ctx.paths.securityKeys, ctx.paths.rootUid);
   let read: ReturnType<typeof readPanelAccounts>;
   try {
     read = readPanelAccounts(ctx.paths.panelDb, state.known ? state.lastEvent : 0);
@@ -241,7 +246,7 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
   }
   delete state.unreadable;
   const { known, notices } = compareAccounts(state.known, {
-    ...read, now: ctx.now, passkeys: (account) => accountPasskeys(ctx.paths.securityKeys, account.user, account.id, ctx.paths.rootUid),
+    ...read, now: ctx.now, passkeys: (account) => passkeys?.(account.user, account.id) ?? null,
   }, on);
   state.known = known;
   state.lastEvent = read.lastEvent;
@@ -249,10 +254,14 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
 }
 
 function check(ctx: Context, state: State, settings: AccountMailSettings): void {
-  for (const notice of look(ctx, state, settings)) queue(ctx, state, settings.from, notice);
-  writeState(ctx, state);
+  notice(ctx, state, settings);
   handOver(ctx, state, settings.from);
   settle(ctx, state);
+  writeState(ctx, state);
+}
+
+function notice(ctx: Context, state: State, settings: AccountMailSettings): void {
+  for (const each of look(ctx, state, settings)) queue(ctx, state, settings.from, each);
   writeState(ctx, state);
 }
 
@@ -274,26 +283,34 @@ function startAfresh(ctx: Context): void {
   });
 }
 
-/** Sends what is still to be told, then this to every administrator, before a change that could stop it. */
-function lastWord(ctx: Context, settings: AccountMailSettings, notice: Pick<Notice, "title" | "subject" | "heading" | "rows">, waitMs = 0): void {
-  if (!active(settings)) return;
-  try {
-    const sent = underLock(ctx, () => {
-      const state = readState(ctx);
-      check(ctx, state, settings);
-      const mails = queue(ctx, state, settings.from, {
-        ...notice, at: ctx.now, why: WHY_ADMIN, to: administrators(state.known ?? {}, ctx.now),
-        advice: "If nobody you know did this, set new passwords for the administrators and check the users in the Admin Area.",
-      });
-      writeState(ctx, state);
-      handOver(ctx, state, settings.from);
-      return mails.filter((mail) => mail.state === "waiting" && mail.message === undefined);
+/**
+ * Sends what is still to be told, then this to every administrator, before a
+ * change that could stop it. Throws when Postfix did not take them all.
+ */
+function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice, "title" | "subject" | "heading" | "rows">, waitMs = 0): void {
+  const sent = underLock(ctx, () => {
+    const state = readState(ctx);
+    notice(ctx, state, settings);
+    const mails = queue(ctx, state, settings.from, {
+      ...last, at: ctx.now, why: WHY_ADMIN, to: administrators(state.known ?? {}, ctx.now),
+      advice: "If nobody you know did this, set new passwords for the administrators and check the users in the Admin Area.",
     });
-    // Postfix picks the way out when it first tries, so that has to come before the change.
-    const until = Date.now() + waitMs;
-    for (const mail of sent) awaitMailVerdict(ctx.run, mail.id, mail.at, Math.max(0, until - Date.now()));
-  } catch (error) {
-    log.warn(`account emails could not tell the administrators of this change: ${errorMessage(error)}`);
+    writeState(ctx, state);
+    handOver(ctx, state, settings.from, Date.now() + ACCOUNT_MAIL_HANDOVER_MS);
+    const stuck = state.mail.find((mail) => mail.message !== undefined);
+    if (stuck) {
+      // The change is off, so what would tell of it must not go out later.
+      state.mail = state.mail.filter((mail) => !mails.includes(mail) || mail.message === undefined);
+      writeState(ctx, state);
+      failAction(`The administrators could not be told first, so nothing was changed: ${stuck.detail || "Postfix took too long"}`);
+    }
+    return mails.filter((mail) => mail.state === "waiting");
+  });
+  // Postfix picks the way out when it first tries, so that has to come before the change.
+  const until = Date.now() + waitMs;
+  for (const mail of sent) {
+    if (Date.now() >= until) break;
+    awaitMailVerdict(ctx.run, mail.id, mail.at, until - Date.now());
   }
 }
 
@@ -365,6 +382,8 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
   const { server, enabled, profiles } = serverSenderState(ctx.smtp);
   const through = (id: string | null | undefined) => profiles.find((profile) => profile.id === id)?.name ?? "This server";
   const changed = before.from !== from || (enabled ? server?.profileId ?? null : null) !== profileId;
+  // While SMTP Relay is off, a test of the sender there is keeps the profile it goes back to.
+  const wanted = changed || !server ? { address: from, profileId } : { ...server, address: from };
   if (before.from && changed) refusal();
   const to = testRecipient(ctx, user);
   if (before.from && changed) {
@@ -373,28 +392,34 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
       rows: [["From", from], ["Through", through(profileId)]],
     }, ACCOUNT_MAIL_ANNOUNCE_MS);
   }
-  if (changed) await setServerSender(profileId ? { address: from, profileId } : null, ctx.smtp);
+  const at = Date.now();
+  const id = `clp-account.${crypto.randomUUID()}@${from.slice(from.lastIndexOf("@") + 1)}`;
+  let said: string;
+  await setServerSender(wanted, ctx.smtp);
   try {
-    const at = Date.now();
-    const id = `clp-account.${crypto.randomUUID()}@${from.slice(from.lastIndexOf("@") + 1)}`;
     const message = accountMessage({
       subject: ["Account emails work on", ""], heading: "Account emails work", rows: [["Sent through", through(profileId)]], at, advice: "", why: WHY_ADMIN,
     }, to, { from, panel: ctx.panel }, id);
     requireSuccess(ctx.run(ctx.paths.sendmail, ["-i", "-f", from, "--", to.address], message), "Postfix did not take the test");
     const verdict = awaitMailVerdict(ctx.run, id, at, locked.options.accountMail?.testWaitMs ?? ACCOUNT_MAIL_TEST_MS);
-    const said = plain(verdict.detail);
+    said = plain(verdict.detail);
     if (verdict.state === "bounced") failAction(`The test was refused, so nothing was saved: ${said}`);
     if (verdict.state === "deferred") failAction(`The test was not accepted yet, so nothing was saved. Try again in a few minutes. ${said}`);
     if (verdict.state === "queued") failAction("The test was not accepted in time, so nothing was saved. Try again in a few minutes.");
     save(ctx, locked, { ...before, from });
+  } catch (error) {
+    await setServerSender(server, ctx.smtp);
+    throw error;
+  }
+  // Saved by now, so a list that cannot be written undoes nothing.
+  try {
     underLock(ctx, () => {
       const state = readState(ctx);
       state.mail.unshift({ id, title: "Test", to: to.address, at, state: "sent", detail: said, tries: 0, next: 0 });
       writeState(ctx, state);
     });
   } catch (error) {
-    if (changed) await setServerSender(server, ctx.smtp);
-    throw error;
+    log.warn(`account emails could not list the test: ${errorMessage(error)}`);
   }
 }
 
@@ -499,10 +524,16 @@ export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: Accoun
   withdraw: {
     run: ({ options, settings }) => {
       const ctx = context(options.accountMail);
-      lastWord(ctx, settings.accountMail, {
-        title: "Account emails switched off", subject: ["Account emails were switched off on", ""], heading: "Account emails were switched off",
-        rows: [["Reason", "System Tweaks was disabled"]],
-      });
+      try {
+        if (active(settings.accountMail)) {
+          lastWord(ctx, settings.accountMail, {
+            title: "Account emails switched off", subject: ["Account emails were switched off on", ""], heading: "Account emails were switched off",
+            rows: [["Reason", "System Tweaks was disabled"]],
+          });
+        }
+      } catch (error) {
+        log.warn(`account emails could not tell the administrators that they stop: ${errorMessage(error)}`);
+      }
       applyTimer(ctx, false);
     },
     warning: (error) => `the account emails timer is still there: ${error}; run systemctl disable --now ${TIMER}`,

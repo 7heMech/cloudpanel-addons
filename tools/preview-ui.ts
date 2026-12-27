@@ -1612,6 +1612,7 @@ function systemTweaksPreviewMutation(path: string, source: URL, body: Record<str
     }
     systemTweaksPreviewMutation("/addons/system-tweaks/api/login-jails", source, { panel: true, ssh: true });
     Object.assign(state, systemTweaksPreview);
+    if (state.accountMail.from) Object.assign(state.accountMail, { password: true, twoFactor: true, admins: true });
     systemTweaksPreview = state;
     return Response.json({ ok: true, html: systemTweaksDashboardView(state, Date.now(), "locked") });
   } else if (path.endsWith("/upload-guard")) {

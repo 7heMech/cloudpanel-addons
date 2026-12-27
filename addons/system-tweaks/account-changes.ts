@@ -25,8 +25,7 @@ export interface KnownAccount {
   password: string;
   twoFactor: string | null;
   timezone: string;
-  /** Every passkey ever seen, so a store that cannot be read once makes none new. */
-  passkeys: string[];
+  passkeys: Passkey[];
   /** Addresses it had, which still get its mail until then. */
   former: { address: string; until: number }[];
   /** Browsers it signed in with, and when last. */
@@ -56,7 +55,7 @@ const MAX_FORMER = 10;
 const MAX_BROWSERS = 50;
 const BROWSER_MS = 180 * 24 * 3600_000;
 
-type Change = "password" | "email" | "2fa-on" | "2fa-off" | "2fa-new" | "passkey";
+type Change = "password" | "email" | "2fa-on" | "2fa-off" | "2fa-new" | "passkey" | "passkey-gone";
 const CHANGES: Record<Change, { of: "password" | "twoFactor"; what: string; happened: string; short: string }> = {
   password: { of: "password", what: "password", happened: "was changed", short: "Password changed" },
   email: { of: "password", what: "email address", happened: "was changed", short: "Email address changed" },
@@ -64,6 +63,7 @@ const CHANGES: Record<Change, { of: "password" | "twoFactor"; what: string; happ
   "2fa-off": { of: "twoFactor", what: "2FA", happened: "was turned off", short: "2FA turned off" },
   "2fa-new": { of: "twoFactor", what: "2FA", happened: "was set up again", short: "2FA set up again" },
   passkey: { of: "twoFactor", what: "account", happened: "got a new passkey", short: "New passkey" },
+  "passkey-gone": { of: "twoFactor", what: "account", happened: "had a passkey removed", short: "Passkey removed" },
 };
 
 const OWNER_ADVICE = "If this was not you, tell your administrator now.";
@@ -111,30 +111,36 @@ function unique(list: Recipient[]): Recipient[] {
 /** What the next look compares with. */
 function remember(account: PanelAccount, before: KnownAccount | undefined, passkeys: Passkey[], now: number): KnownAccount {
   const moved = before && before.email && !same(before.email, account.email);
-  const former = [...before?.former ?? [], ...moved ? [{ address: before.email, until: now + FORMER_MS }] : []];
+  // One entry an address, or it would get every email twice.
+  const former = new Map<string, { address: string; until: number }>();
+  for (const each of [...before?.former ?? [], ...moved ? [{ address: before.email, until: now + FORMER_MS }] : []]) former.set(each.address.toLowerCase(), each);
   return {
     user: account.user, email: account.email, admin: isAdmin(account), password: account.password, twoFactor: account.twoFactor,
     timezone: account.timezone,
-    passkeys: [...new Set([...before?.passkeys ?? [], ...passkeys.map((key) => key.pin)])],
+    passkeys: passkeys.map(({ pin, name }) => ({ pin, name })),
     // The oldest stay: changing the address again and again must not push out the owner's.
-    former: former.filter(({ until }) => until > now).slice(0, MAX_FORMER),
+    former: [...former.values()].filter(({ until }) => until > now).slice(0, MAX_FORMER),
     browsers: before?.browsers ?? {},
   };
 }
+
+const missing = (from: readonly Passkey[], others: readonly Passkey[]) => others.filter((key) => !from.some(({ pin }) => pin === key.pin));
 
 function changesOf(before: KnownAccount, now: PanelAccount, passkeys: Passkey[]): Change[] {
   return [
     ...before.password !== now.password ? ["password" as const] : [],
     ...!same(before.email, now.email) ? ["email" as const] : [],
     ...before.twoFactor === now.twoFactor ? [] : [now.twoFactor === null ? "2fa-off" as const : before.twoFactor === null ? "2fa-on" as const : "2fa-new" as const],
-    ...passkeys.some((key) => !before.passkeys.includes(key.pin)) ? ["passkey" as const] : [],
+    ...missing(before.passkeys, passkeys).length ? ["passkey" as const] : [],
+    ...missing(passkeys, before.passkeys).length ? ["passkey-gone" as const] : [],
   ];
 }
 
 export interface Look {
   accounts: PanelAccount[];
   events: PanelEvent[];
-  passkeys(account: PanelAccount): Passkey[];
+  /** The account's passkeys now, or null when they cannot be read, which is no change. */
+  passkeys(account: PanelAccount): Passkey[] | null;
   now: number;
 }
 
@@ -145,7 +151,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
   const keys = new Map<string, Passkey[]>();
   for (const account of look.accounts) {
     const id = String(account.id);
-    keys.set(id, look.passkeys(account));
+    keys.set(id, look.passkeys(account) ?? known?.[id]?.passkeys ?? []);
     next[id] = remember(account, known?.[id], keys.get(id)!, now);
   }
   const notices: Notice[] = [];
@@ -176,7 +182,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
         notices.push(...removed(id, before, account.active ? "Has another role now" : "Switched off", at(account), by(user, "ADMIN_USER_UPDATE")));
       }
       const changes = changesOf(before, account, keys.get(id)!);
-      const added = keys.get(id)!.filter((key) => !before.passkeys.includes(key.pin)).map((key) => key.name);
+      const names = (list: Passkey[]) => list.map((key) => key.name).join(", ");
       const words = (list: Change[], whose: string, who: string): Pick<Notice, "title" | "subject" | "heading" | "rows"> => {
         const one = list.length === 1 ? CHANGES[list[0]!] : { what: "account", happened: "was changed", short: "Account changed" };
         return {
@@ -185,7 +191,8 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
             ...who ? [["Account", who] as [string, string]] : [],
             ...list.length > 1 ? [["Changed", list.map((change) => CHANGES[change].short).join(", ")] as [string, string]] : [],
             ...list.includes("email") ? [["New address", account.email] as [string, string]] : [],
-            ...list.includes("passkey") ? [["Passkey", added.join(", ")] as [string, string]] : [],
+            ...list.includes("passkey") ? [["Passkey", names(missing(before.passkeys, keys.get(id)!))] as [string, string]] : [],
+            ...list.includes("passkey-gone") ? [["Removed passkey", names(missing(keys.get(id)!, before.passkeys))] as [string, string]] : [],
             ...by(user, "ADMIN_USER_UPDATE"),
           ],
         };
@@ -196,6 +203,8 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
         const base = { ...words(own, "Your", user), at: at(account), advice: before.admin ? ADMIN_OWNER_ADVICE : OWNER_ADVICE };
         notices.push({ ...base, why: WHY_OWNER, to: to.filter((each) => !each.former) });
         const former = to.filter((each) => each.former);
+        // Told of the change itself even when the list of former addresses is full.
+        if (own.includes("email") && before.email && !to.some((each) => same(each.address, before.email))) former.push({ address: before.email, timezone: account.timezone, former: true });
         if (former.length) notices.push({ ...base, why: WHY_FORMER, to: former });
       }
       if (changes.length && before.admin && on.admins) {

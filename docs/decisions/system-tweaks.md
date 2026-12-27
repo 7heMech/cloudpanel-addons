@@ -544,10 +544,11 @@ adds who made a change in the Admin Area, and the sign-ins.
 `panel-accounts.ts` holds everything known of those tables, `account-changes.ts`
 decides who is told what without touching the server, and `account-message.ts`
 writes the email. An unreadable or empty table changes nothing and is reported
-after ten minutes. The first look only remembers.
+after ten minutes, and passkeys that cannot be read count as unchanged. The first
+look only remembers.
 
-Not seen: an account root adds and deletes between two looks, and who made a
-change outside the Admin Area. CloudPanel writes its sign-in event before it asks
+Not seen: what is done and undone between two looks, such as an account added and
+deleted, and who made a change outside the Admin Area. CloudPanel writes its sign-in event before it asks
 for the 2FA code and none for a passkey, so a sign-in email can mean only the
 password was right, and a passkey sign-in sends none. Behind a proxy or tunnel
 every event can carry the server's own address, so only the browser and system,
@@ -559,13 +560,18 @@ The owner is told of their own account, at the address it has. Administrators ar
 told when one is added, removed, or changed, except of themselves. "Who is an
 administrator" is read from the last look, so removing one does not silence them
 and one just added is not told. A changed address keeps getting its account's
-email for seven days, and changing it again does not push the first one out.
+email for seven days, and changing it again does not push the first one out. For
+an administrator that includes the emails about other administrators, since those
+tell the owner of a taken account what is done with it.
 
 Switching one off needs [step-up](security.md#step-up) and root's lock refuses
 it. First the changes not told yet go out, then a last email to every
-administrator; disabling System Tweaks does the same. Another sender needs
-step-up too and is announced through the old one, and so does another server or
-account for the SMTP Relay profile in use, since it could swallow the emails.
+administrator. Another sender needs step-up too and is announced through the old
+one, even with every email off. If Postfix does not take all of those within 20
+seconds, nothing changes. Disabling System Tweaks sends them as well but goes on
+without. Another server or account for the SMTP Relay profile in use, and
+disabling SMTP Relay while a profile is in use, need step-up, since either could
+swallow the emails.
 Under root's lock the sender cannot change, but the first one can be set up. An
 administrator can still break delivery inside the mail service itself.
 

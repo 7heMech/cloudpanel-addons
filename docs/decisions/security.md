@@ -280,7 +280,8 @@ default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
 packages, asks too, though no lock holds them. Raising delegated non-admin
 access via `manager:access-save` (`raise-access`) also requires step-up, as does
 another sender for [account emails](system-tweaks.md#account-emails), or another
-server or account for its SMTP Relay profile (`change`), while
+server or account for its SMTP Relay profile (`change`), and disabling SMTP Relay
+while they go through it, which the gateway reads from its policy, while
 lowering or revoking delegated grants stays free. A site's Cloudflare only is
 CloudPanel's own setting, so its site form and vhost editor still turn it off
 without step-up; only the addon's path asks. The schedule, the reboot option

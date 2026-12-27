@@ -81,11 +81,12 @@ interface SmtpPolicy {
   /** Extra domains an administrator let a site send as. */
   grants: Record<string, string[]>;
   knownSiteIds: number[];
-  /** The address root's own mail is sent as, and its profile: System Tweaks' account emails. */
+  /** The address root's own mail is sent as: System Tweaks' account emails. */
   server?: ServerSender;
 }
 
-export interface ServerSender { address: string; profileId: string }
+/** Its profile, or null for straight from this server, which no site's route may change. */
+export interface ServerSender { address: string; profileId: string | null }
 
 export interface SmtpProfileView {
   id: string;
@@ -230,7 +231,7 @@ function stablePolicy(policy: SmtpPolicy): SmtpPolicy {
     grants: Object.fromEntries(Object.entries(policy.grants)
       .filter(([, domains]) => domains.length > 0).sort(([a], [b]) => compareAscii(a, b))),
     knownSiteIds: [...new Set(policy.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
-    ...(policy.server && ids.has(policy.server.profileId) ? { server: policy.server } : {}),
+    ...(policy.server && (policy.server.profileId === null || ids.has(policy.server.profileId)) ? { server: policy.server } : {}),
   };
 }
 
@@ -261,7 +262,7 @@ function readPolicy(paths: SmtpPaths): SmtpPolicy {
       assignments: Object.fromEntries(Object.entries(source.assignments).map(([domain, id]) => [smtpDomain(domain), parseProfileId(id)])),
       grants: Object.fromEntries(Object.entries(source.grants).map(([domain, list]) => [smtpDomain(domain), parseGrants(list)])),
       knownSiteIds: source.knownSiteIds,
-      ...(source.server ? { server: { address: smtpAddress(source.server.address), profileId: parseProfileId(source.server.profileId) } } : {}),
+      ...(source.server ? { server: { address: smtpAddress(source.server.address), profileId: source.server.profileId === null ? null : parseProfileId(source.server.profileId) } } : {}),
     });
   } catch (error) {
     if (error instanceof ActionFailure) throw error;
@@ -428,12 +429,12 @@ interface Route {
   /** Envelope senders this site's login may use, as `@domain` or an exact address. */
   envelopes: string[];
   /** Why the site's login may send only as its bare name: it could send as `as`, which `owner` sends through `profile`. */
-  blocked: { as: string; owner: string; profile: string } | null;
+  blocked: { as: string; owner: string; profile: string | null } | null;
 }
 
 const domainOf = (pattern: string): string => pattern.slice(pattern.lastIndexOf("@") + 1);
 const blockReason = ({ site, blocked }: Route): string =>
-  `${site.domain} can send as ${blocked!.as}, which ${blocked!.owner} sends through the ${blocked!.profile} profile`;
+  `${site.domain} can send as ${blocked!.as}, which ${blocked!.owner} sends ${blocked!.profile === null ? "straight from this server" : `through the ${blocked!.profile} profile`}`;
 
 /**
  * Each site's rule and envelope senders. A site that could send through
@@ -458,14 +459,17 @@ function routesFor(policy: SmtpPolicy, sites: SmtpSiteRow[]): Route[] {
   // Sites sharing a fixed From all claim the same address; the first one stands for them.
   const claimed = new Set<string>();
   // The server's own address first, so no site can send as it through another account.
-  const own = serverProfile(policy);
-  if (own) claims.set(domainOf(own.address), [[own.address, { site: { domain: "System Tweaks" }, profile: own.profile } as Route]]);
+  const { server } = policy;
+  if (server) {
+    const profile = server.profileId === null ? null : serverProfile(policy)?.profile;
+    if (profile !== undefined) claims.set(domainOf(server.address), [[server.address, { site: { domain: "System Tweaks" }, profile } as Route]]);
+  }
   for (const route of [...routes.filter((route) => route.profile), ...routes.filter((route) => !route.profile)]) {
     for (const pattern of route.envelopes) {
-      const clash = (claims.get(domainOf(pattern)) ?? []).find(([claimed, owner]) => owner.profile!.id !== route.profile?.id &&
+      const clash = (claims.get(domainOf(pattern)) ?? []).find(([claimed, owner]) => owner.profile?.id !== route.profile?.id &&
         (claimed === pattern || claimed.startsWith("@") || pattern.startsWith("@")));
       if (!clash) continue;
-      route.blocked = { as: pattern.replace(/^@/, ""), owner: clash[1].site.domain, profile: clash[1].profile!.name };
+      route.blocked = { as: pattern.replace(/^@/, ""), owner: clash[1].site.domain, profile: clash[1].profile?.name ?? null };
       route.profile = null;
       route.envelopes = [];
       break;
@@ -947,7 +951,7 @@ function stateOf(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteS
         domain: site.domain, user: site.user, type: site.type, phpVersion: site.phpVersion,
         profileId: profiles.get(policy.assignments[site.domain] ?? "")?.id ?? null,
         sender: route.profile ? route.profile.sender.replaceAll("{site}", route.rule.site) : null,
-        blocked: route.blocked && `${route.blocked.owner} sends as ${route.blocked.as} through ${route.blocked.profile}`,
+        blocked: route.blocked && `${route.blocked.owner} sends as ${route.blocked.as} ${route.blocked.profile === null ? "straight from this server" : `through ${route.blocked.profile}`}`,
         bypass: route.profile !== null && poolSetsSendmail(paths, site) !== null,
         grants: policy.grants[site.domain] ?? [],
       };
@@ -1200,22 +1204,30 @@ export function serverSenderState(options: ServerSenderOptions = {}): { enabled:
   };
 }
 
-/** Sends mail from `server.address` through its profile, or with null straight from this server. */
+/** Makes `server` the address root's own mail is sent as, or with null forgets it. */
 export async function setServerSender(server: ServerSender | null, options: ServerSenderOptions = {}): Promise<void> {
   const paths = { ...DEFAULT_SMTP_PATHS, ...options.paths };
   const run = options.run ?? runCommand;
   await withFileLock(paths.lockFile, 30, "SMTP configuration is busy", async () => {
     const saved = readPolicy(paths);
     if (JSON.stringify(saved.server ?? null) === JSON.stringify(server)) return;
-    if (server && !findProfile(saved, server.profileId).relay) failAction("choose a profile that sends mail");
+    if (server && server.profileId !== null && !findProfile(saved, server.profileId).relay) failAction("choose a profile that sends mail");
     const change = ({ server: _, ...policy }: SmtpPolicy): SmtpPolicy => server ? { ...policy, server } : policy;
     if (!smtpEnabled(options)) return writePolicy(paths, change(saved));
     const { sites } = panelSites(paths, options.sites);
     const copies = readCopyHolds(holdStore(paths, run));
     const policy = withRefusedCopies(saved, copies, sites);
+    const blocked = server?.profileId === null ? newBlock(policy, change(policy), sites) : null;
+    if (blocked) failAction(`${blocked}: choose the profile that site uses, or another From address`);
     commit(paths, policy, change(policy), sites, run, saved);
     takeOverCopies(paths, copies, sites, run, policy);
   });
+}
+
+/** Whether switching SMTP Relay off would move account emails to another way out; a policy it cannot read counts as yes. */
+export function carriesServerMail(options: ServerSenderOptions = {}): boolean {
+  if (!smtpEnabled(options)) return false;
+  try { return (serverSenderState(options).server?.profileId ?? null) !== null; } catch { return true; }
 }
 
 export async function runSmtpAction(argv: string[], options: SmtpActionOptions = {}): Promise<number> {
