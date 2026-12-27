@@ -1148,7 +1148,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
   // current policy or sites is checked under it.
   const profile = verb === "save-profile" ? profileRequest(body) : null;
   const assignment = verb === "assign" ? assignRequest(body) : null;
-  const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: parseGrants(body.domains ?? []), name: body.fromName === undefined ? null : fromName(body.fromName) } : null;
+  const grants = verb === "save-grants" ? { domain: smtpDomain(body.domain), domains: body.domains === undefined ? null : parseGrants(body.domains), name: body.fromName === undefined ? null : fromName(body.fromName) } : null;
   const target = verb === "delete-profile" ? parseProfileId(body.id)
     : verb === "set-default" ? (body.profileId == null ? null : parseProfileId(body.profileId)) : null;
   if (verb === "test") { smtpDomain(body.domain); smtpAddress(body.recipient); if (body.from) smtpAddress(body.from); }
@@ -1198,7 +1198,7 @@ export async function executeSmtpAction(argv: string[], options: SmtpActionOptio
     }
     if (grants) {
       requireSite(sites, grants.domain);
-      next.grants[grants.domain] = grants.domains;
+      if (grants.domains !== null) next.grants[grants.domain] = grants.domains;
       if (grants.name !== null) next.names[grants.domain] = grants.name;
     }
     commit(paths, policy, next, sites, run, saved);

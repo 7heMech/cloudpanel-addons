@@ -203,7 +203,10 @@ function smtpSaveGrants(event) {
   event.preventDefault();
   smtpAddDomains();
   const fields = smtpFields(event.currentTarget);
-  smtpPost('/api/grants', { domain: fields.domain, domains: smtpDomains, fromName: fields.fromName },
+  const before = (smtpSite(fields.domain) || {}).grants || [];
+  // Left out when unchanged, so saving a name does not bring back a domain removed in another tab.
+  const same = JSON.stringify(smtpDomains.slice().sort()) === JSON.stringify(before.slice().sort());
+  smtpPost('/api/grants', { domain: fields.domain, domains: same ? undefined : smtpDomains, fromName: fields.fromName },
     'Saved the sender for ' + fields.domain + '.');
 }
 

@@ -46,6 +46,10 @@ test("a site's From name is used where the app set none or WordPress's own", () 
   expect(from('One "&" Co', "From: WordPress <wordpress@example.com>")).toBe('From: "One \\"&\\" Co" <noreply@example.com>');
   expect(from("One", "Subject: x")).toBe('From: "One" <noreply@example.com>');
   expect(from("One", "From: Shop <orders@example.com>")).toBe("From: Shop <noreply@example.com>");
+  expect(from("One", 'From: "" <orders@example.com>')).toBe('From: "One" <noreply@example.com>');
+  // Where the bare domain is a site of its own, WordPress still leaves out the www.
+  const www = submit(rule("noreply@{site}", ["www.example.com"], "www.example.com"), "From: WordPress <wordpress@example.com>");
+  expect(www.text).not.toContain("Reply-To");
   const long = "Църква Ренесанс и приятели от целия град 🎉";
   const encoded = from(long, "Subject: x");
   expect(encoded.match(/=\?UTF-8\?B\?[^?]+\?=/g)!.every((word) => word.length <= 75)).toBe(true);
@@ -446,6 +450,8 @@ test("a From name is kept for the site, reaches its rule, and goes with the site
   expect(dashboardContent(await act(b, "list") as SmtpState)).toContain("From name: One &lt;b&gt; Co");
   await act(b, "save-grants", { domain: "www.example.com", domains: ["news.test"] });
   expect(await name()).toBe("One <b> Co");
+  const { sites } = await act(b, "save-grants", { domain: "www.example.com", fromName: "Two" }) as SmtpState;
+  expect(sites.find((site) => site.domain === "www.example.com")).toMatchObject({ fromName: "Two", grants: ["news.test"] });
   await expect(act(b, "save-grants", { domain: "www.example.com", domains: [], fromName: "x".repeat(101) })).rejects.toThrow("at most 100");
   b.options.sites = SITES.filter((site) => site.domain !== "www.example.com");
   await act(b, "reconcile");
