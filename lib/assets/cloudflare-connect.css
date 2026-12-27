@@ -3,14 +3,31 @@
 .card-footer .hint { margin: 0; }
 .dns-clamp, .redir-clamp, .fw-edge-clamp { display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
-.dns-steps { margin: 0; padding-left: 22px; }
-.dns-steps > li { margin-bottom: 24px; }
-.dns-steps > li:last-child { margin-bottom: 0; }
-.dns-steps p { margin: 6px 0 12px; }
-.dns-token-grid { margin-top: 12px; }
-.cf-scope-picks { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 6px; }
-.cf-scope-pick { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; cursor: pointer; }
-.cf-scope-pick input { margin: 0; }
+/* In a connect popup: the button that leads to the provider, and the field for what comes back, beside its button. */
+:is(.dialog-link, .dialog-field) > .btn { min-height: 44px; }
+.dialog-link > .btn { width: 100%; }
+.dialog-field { display: flex; align-items: flex-end; gap: 10px; margin-top: 20px; }
+.dialog-field .form-field { flex: 1; }
+[id$="-connection-dialog"] { max-width: 560px; }
+p.cf-line { margin: 0 0 7px; }
+.cf-scope-picks { margin: 0 0 16px; border: 1px solid var(--border); border-radius: 4px; }
+.cf-scope-pick { position: relative; display: flex; gap: 10px; margin: 0; padding: 7px 12px; cursor: pointer; }
+.cf-scope-pick + .cf-scope-pick { border-top: 1px solid var(--border); }
+.cf-scope-pick .hint { display: inline-block; margin: 0; }
+.cf-scope-pick input { position: absolute; opacity: 0; }
+.cf-scope-pick:hover { background: var(--surface); }
+.cf-scope-pick:has(:checked) { background: rgb(38 125 221 / 12%); }
+.cf-scope-pick::after { content: ""; flex: 0 0 16px; height: 16px; align-self: center; margin-left: auto;
+  -webkit-mask: var(--clp-check) center / 16px no-repeat; mask: var(--clp-check) center / 16px no-repeat; }
+.cf-scope-pick:has(:checked)::after { background: var(--primary); }
+.cf-scope-pick:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+.cf-perms { margin: 0 0 12px; color: var(--muted); }
+.cf-perms summary { cursor: pointer; }
+.cf-perms summary:hover { color: var(--text); }
+.cf-perms p { margin: 4px 0 0; color: var(--text); }
+.cf-field .cf-name { flex: 0 1 180px; }
+.dns-copy.cf-ips { margin: 0 0 16px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 4px; font-size: 13px; }
+.cf-ips .dns-clip { margin-left: auto; padding: 7px; }
 .dns-copy { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .dns-copy code { overflow-wrap: anywhere; }
 .dns-clip { display: inline-flex; flex-shrink: 0; padding: 4px; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; }
@@ -90,6 +107,7 @@
 .dns-review-site, .redir-review-item { padding: 16px 0 4px; border-top: 1px solid var(--border); }
 .dns-review-site:first-child, .redir-review-item:first-child { border-top: 0; padding-top: 0; }
 .dns-review-site h3, .redir-review-item h3 { margin: 0 0 8px; overflow-wrap: anywhere; }
+:is(.dns-review-site, .redir-review-item):last-child > :last-child { margin-bottom: 0; }
 #dns-review-text, #redir-review-text { margin: 0 0 20px; }
 .dns-facts, .redir-facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 16px; margin: 0 0 20px; }
 .dns-facts dt, .redir-facts dt { color: var(--muted); }
@@ -114,6 +132,10 @@
   .dns-log-table .dns-log-when .hint, .redir-log-table .redir-log-when .hint { display: inline-block; }
 }
 @media (max-width: 760px) {
+  .cf-field { flex-wrap: wrap; gap: 14px 10px; }
+  .cf-field .cf-name { flex: 0 0 100%; }
+  .cf-scope-pick { min-height: 44px; align-items: center; }
+  .cf-ips .dns-clip { margin-block: -4px; padding: 14px; }
   .dns-setting-row { flex-direction: column; align-items: stretch; }
   .dns-setting-row > .actions { flex-wrap: wrap; }
   .card-footer { flex-direction: column; align-items: stretch; }

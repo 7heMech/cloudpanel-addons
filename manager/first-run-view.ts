@@ -121,7 +121,7 @@ export function firstRunHtml(view: SetupView, release: string, user = ""): strin
     ...entries.length ? [updatePage(view, entries, version, first)] : first ? [guidesPage(view)] : [],
   ];
   if (!pages.length) return "";
-  return `<dialog class="guide-pop" id="clp-guide-pop" aria-labelledby="clp-guide-${pages[0]!.id}" data-release="${esc(release)}" data-user="${esc(user)}">
+  return `<dialog class="guide-pop dialog-wide" id="clp-guide-pop" aria-labelledby="clp-guide-${pages[0]!.id}" data-release="${esc(release)}" data-user="${esc(user)}">
     ${pages.map(pageHtml).join("")}
   </dialog>`;
 }

@@ -255,8 +255,9 @@ test("the Connect Cloudflare dialog opens with the picked scopes ticked and asks
   const node = () => ({ hidden: false, textContent: "", href: "" });
   const boxes = [...html.matchAll(/id="(x-scope-\w+)" data-cf-scope="(\w+)"/g)].map(([, id, scope]) => ({ id: id!, checked: false, dataset: { cfScope: scope! } }));
   expect(boxes.map((box) => box.dataset.cfScope)).toEqual([...TOKEN_SCOPES]);
+  const connect = node();
   const fields: Record<string, object> = { id: {}, label: {}, token: {} };
-  const form = { reset() { for (const box of boxes) box.checked = false; }, elements: { namedItem: (name: string) => fields[name] }, querySelector: node };
+  const form = { reset() { for (const box of boxes) box.checked = false; }, elements: { namedItem: (name: string) => fields[name] }, querySelectorAll: () => [connect] };
   const nodes: Record<string, object> = {
     "x-connection-dialog": { dataset: { cfTemplates: JSON.stringify(templates) }, querySelector: () => null, querySelectorAll: () => boxes },
     "x-connection-form": form, "x-token-permissions": node(), "x-token-link": node(), "x-connection-heading": node(),
@@ -269,11 +270,13 @@ test("the Connect Cloudflare dialog opens with the picked scopes ticked and asks
 
   fill("x", { id: "", picks });
   expect(ticked()).toEqual(["dns"]);
+  expect(connect.textContent).toBe("Connect");
   expect(asked()).toBe(templates.dns.permissions.join(", "));
   expect(asked()).not.toMatch(/Access|Tunnel/);
   // Replacing the token Cloudflare Access is on through keeps asking for it.
   fill("x", { id: "cf-a", connection: { label: "Agency" }, picks });
   expect(ticked()).toEqual(["dns", "panelGate"]);
+  expect(connect.textContent).toBe("Save");
   // The control that sets the tunnel up asks for that.
   fill("x", { id: "", picks, scopes: ["panelTunnel"] });
   expect(ticked()).toEqual(["panelTunnel"]);

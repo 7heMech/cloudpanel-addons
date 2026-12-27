@@ -1,6 +1,6 @@
 /* The second-factor prompt the root terminal and step-up share, in the login form's layout and the same at every width. */
 .factor-dialog { max-width: 400px; margin-top: min(16vh, 136px); padding: 24px; }
-.factor-form .dialog-header { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 20px; padding: 0; border: 0; }
+.factor-form .dialog-header { position: static; display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 20px; padding: 0; border: 0; }
 .factor-form .dialog-header h2 { font-size: 18px; }
 /* Plain text in line with the edge, with a finger's room around it. */
 .factor-form .dialog-header .btn { margin: -12px; padding: 12px; border: 0; background: none; color: var(--muted); }
@@ -24,7 +24,7 @@ input.factor-code:not([type="checkbox"]) { position: absolute; inset: 0 auto 0 0
   .factor-boxes:focus-within .on { outline: 2px solid Highlight; }
 }
 /* Below the buttons, as at login, so showing it never moves them. */
-.factor-row > .factor-error { margin: 12px 0 0; color: var(--bad); font-size: 14px; line-height: 20px; }
+.factor-row > .factor-error { margin: 12px 0 0; padding: 10px 12px; border-radius: 4px; background: rgb(220 53 69 / 16%); color: var(--text); font-size: 14px; line-height: 20px; }
 .factor-error:empty { display: none; }
 /* With no code to type, the passkey is the main button. */
 .factor-passkey-only :is(.factor-boxes, [type="submit"]) { display: none; }

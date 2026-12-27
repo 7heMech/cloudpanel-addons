@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
+  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
   fleetFilterHtml, filterWord, formFieldHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
 import { compareNatural } from "../../../lib/compare";
@@ -715,9 +715,6 @@ const ADD_DOMAIN = '<button class="btn" type="button" onclick="dnsAddDomain()">A
 
 const field = formFieldHtml;
 
-const actions = (save: string): string =>
-  `<div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="btn btn-primary" type="submit">${save}</button></div>`;
-
 const switchField = (name: string, label: string, hint: string, wrapId = ""): string =>
   `<label class="dns-switch-row"${wrapId ? ` id="${wrapId}"` : ""}><span class="switch"><input type="checkbox" name="${name}"><span></span></span><span><strong>${label}</strong>${hint ? `<span class="hint">${hint}</span>` : ""}</span></label>`;
 
@@ -728,12 +725,12 @@ const PLACEHOLDERS: [string, string, boolean][] = [
 ];
 
 /** The dialogs sit outside the repainted content, so a repaint never closes one. */
-const DIALOGS = `
-  <dialog id="dns-profile-dialog" class="dns-wide-dialog" aria-labelledby="dns-profile-heading"><form id="dns-profile-form" onsubmit="dnsSaveProfile(event)">
-    <div class="dialog-header"><h2 id="dns-profile-heading">New profile</h2></div>
+export const DIALOGS = `
+  <dialog id="dns-profile-dialog" class="dialog-wide" aria-labelledby="dns-profile-heading"><form id="dns-profile-form" onsubmit="dnsSaveProfile(event)">
+    ${dialogHeaderHtml("dns-profile-heading", "New profile")}
     <input type="hidden" name="id">
     <input type="hidden" name="role" value="http">
-    <div class="form-grid">${field("dns-profile-name", "Name", '<input id="dns-profile-name" name="name" required maxlength="40" autocomplete="off" placeholder="Web">')}</div>
+    <div class="form-grid">${field("dns-profile-name", "Name", '<input id="dns-profile-name" name="name" required maxlength="40" autocomplete="off" placeholder="Web" autofocus>')}</div>
     <div class="dns-section-head"><h3>Records</h3>
       <div class="actions"><label class="dns-check"><input type="checkbox" id="dns-advanced" onchange="dnsRenderRows()"> TTL and apex only</label>
         <select id="dns-preset" aria-label="Add rows from a preset" onchange="dnsAddPreset(this)"></select>
@@ -757,29 +754,29 @@ const DIALOGS = `
       ${switchField("replaceDmarc", "Also replace DMARC that domains already have", "DNS then sets the level and report address, and puts back later edits.", "dns-dmarc-replace")}</div>
     <div id="dns-mailcow-section" hidden><h3 class="dns-section">Mailcow</h3>
     ${switchField("mailcow", "Set up each domain in Mailcow", "Adds the domain if it is missing, gives it a DKIM key, and lets the shared mailbox send as it. A Mailcow domain is never deleted.")}</div>
-    ${actions("Save profile")}
+    ${dialogSubmitHtml("Save profile")}
   </form></dialog>
-  <dialog id="dns-domain-dialog" aria-labelledby="dns-domain-heading"><form id="dns-domain-form" onsubmit="dnsSaveDomain(event)">
-    <div class="dialog-header"><h2 id="dns-domain-heading">Add domain</h2></div>
+  <dialog id="dns-domain-dialog" class="dialog-wide" aria-labelledby="dns-domain-heading"><form id="dns-domain-form" onsubmit="dnsSaveDomain(event)">
+    ${dialogHeaderHtml("dns-domain-heading", "Add domain")}
     <p class="hint">A domain with no CloudPanel site, such as one that only sends mail. If a site is created at it later, the site takes it over.</p>
-    <div class="form-grid">${field("dns-domain-name", "Domain", '<input id="dns-domain-name" name="domain" required autocomplete="off" spellcheck="false" placeholder="example.org">', "", true)}
+    <div class="form-grid">${field("dns-domain-name", "Domain", '<input id="dns-domain-name" name="domain" required autocomplete="off" spellcheck="false" placeholder="example.org" autofocus>', "", true)}
       ${field("dns-domain-http", "HTTP", '<select id="dns-domain-http" name="httpProfileId"></select>')}
       ${field("dns-domain-mail", "Mail", '<select id="dns-domain-mail" name="mailProfileId"></select>')}</div>
-    ${actions("Add domain")}
+    ${dialogSubmitHtml("Add domain")}
   </form></dialog>
-  <dialog id="dns-review-dialog" class="dns-wide-dialog" aria-labelledby="dns-review-heading">
-    <div class="dialog-header"><h2 id="dns-review-heading">Review</h2></div>
+  <dialog id="dns-review-dialog" class="dialog-wide" aria-labelledby="dns-review-heading">
+    ${dialogHeaderHtml("dns-review-heading", "Review")}
     <p id="dns-review-text"></p>
     <div id="dns-review-sites"></div>
-    <div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="btn btn-primary" id="dns-review-confirm" type="button" onclick="dnsConfirm()">Confirm</button></div>
+    <div class="actions dialog-actions"><button class="btn btn-primary" id="dns-review-confirm" type="button" onclick="dnsConfirm()">Confirm</button></div>
   </dialog>
-  <dialog id="dns-site-dialog" aria-labelledby="dns-site-heading">
-    <div class="dialog-header"><h2 id="dns-site-heading">Site</h2></div>
+  <dialog id="dns-site-dialog" class="dialog-wide" aria-labelledby="dns-site-heading">
+    ${dialogHeaderHtml("dns-site-heading", "Site", "Close")}
     <div id="dns-site-body"></div>
-    <div class="actions dialog-actions"><button class="btn btn-danger dns-dialog-start" id="dns-site-remove" type="button" hidden onclick="dnsRemoveDomain(dnsSiteShown)">Remove domain</button><button class="btn" type="button" onclick="this.closest('dialog').close()">Close</button><button class="btn btn-primary" id="dns-site-apply" type="button" onclick="dnsApplySite()">Apply now</button></div>
+    <div class="actions dialog-actions"><button class="btn btn-danger dns-dialog-start" id="dns-site-remove" type="button" hidden onclick="dnsRemoveDomain(dnsSiteShown)">Remove domain</button><button class="btn btn-primary" id="dns-site-apply" type="button" onclick="dnsApplySite()">Apply now</button></div>
   </dialog>
   <dialog id="dns-connection-dialog" aria-labelledby="dns-connection-heading"><form id="dns-connection-form" onsubmit="dnsSaveConnection(event)">
-    <div class="dialog-header"><h2 id="dns-connection-heading">Connect DNS</h2></div>
+    ${dialogHeaderHtml("dns-connection-heading", "Connect DNS")}
     <input type="hidden" name="id">
     <input type="hidden" name="provider" value="cloudflare">
     <div class="dns-provider-tabs" id="dns-provider-tabs" role="tablist" aria-label="DNS provider">
@@ -791,8 +788,8 @@ const DIALOGS = `
     </div>
     <div id="dns-provider-powerdns" hidden>
       <div class="form-grid">
-        ${field("dns-pdns-url", "API URL", '<input id="dns-pdns-url" name="url" autocomplete="off" spellcheck="false" placeholder="https://ns1.example.com or http://127.0.0.1:8081">', "HTTPS for public hosts; plain HTTP is allowed for localhost, RFC 1918, Tailscale and IPv6 ULA.")}
-        ${field("dns-pdns-key", "API key", '<input id="dns-pdns-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false">', "The api-key configured on your PowerDNS Authoritative server.")}
+        ${field("dns-pdns-url", "API URL", '<input id="dns-pdns-url" name="url" autocomplete="off" spellcheck="false" placeholder="https://ns1.example.com or http://127.0.0.1:8081">', "HTTPS for public hosts; plain HTTP is allowed for localhost, RFC 1918, Tailscale and IPv6 ULA.", true)}
+        ${field("dns-pdns-key", "API key", '<input id="dns-pdns-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false">', "The api-key configured on your PowerDNS Authoritative server.", true)}
         ${field("dns-pdns-label", "Name", '<input id="dns-pdns-label" name="pdnsLabel" maxlength="40" autocomplete="off" placeholder="Primary NS">', "Optional.")}
         ${field("dns-pdns-server", "Server ID", '<input id="dns-pdns-server" name="serverId" maxlength="64" autocomplete="off" placeholder="localhost">', "Usually localhost.")}
         ${field("dns-pdns-ttl", "Default TTL (seconds)", '<input id="dns-pdns-ttl" name="defaultTtl" type="number" min="60" max="86400" inputmode="numeric" value="300">', "Used for profile rows whose TTL is set to Auto.")}
@@ -803,16 +800,16 @@ const DIALOGS = `
           ${field("dns-pdns-ns", "Nameservers", '<textarea id="dns-pdns-ns" name="nameservers" rows="2" placeholder="ns1.example.net&#10;ns2.example.net"></textarea>', "One nameserver hostname per line.", true)}
         </div>
       </div>
+      <div class="actions dialog-actions"><button class="btn btn-primary" type="submit" data-connect>Connect</button></div>
     </div>
-    ${actions("Connect")}
   </form></dialog>
-  <dialog id="dns-mailcow-dialog" aria-labelledby="dns-mailcow-heading"><form id="dns-mailcow-form" onsubmit="dnsSaveMailcow(event)">
-    <div class="dialog-header"><h2 id="dns-mailcow-heading">Connect Mailcow</h2></div>
+  <dialog id="dns-mailcow-dialog" class="dialog-wide" aria-labelledby="dns-mailcow-heading"><form id="dns-mailcow-form" onsubmit="dnsSaveMailcow(event)">
+    ${dialogHeaderHtml("dns-mailcow-heading", "Connect Mailcow")}
     <div class="form-grid">
       <div class="form-field" id="dns-mailcow-relay-field" hidden><label for="dns-mailcow-relay">Fill from SMTP Relay</label>
-        <select id="dns-mailcow-relay" onchange="dnsFillFromRelay()"></select>
+        <select id="dns-mailcow-relay" autofocus onchange="dnsFillFromRelay()"></select>
         <div class="hint">Takes the hostname and mailbox of an SMTP Relay profile.</div></div>
-      ${field("dns-mailcow-url", "Hostname", '<input id="dns-mailcow-url" name="url" required placeholder="mail.example.com" autocomplete="off" spellcheck="false">', "Mailcow's web address, and what <code>{mailcow.host}</code> is: the MX and autodiscover target.")}
+      ${field("dns-mailcow-url", "Hostname", '<input id="dns-mailcow-url" name="url" required placeholder="mail.example.com" autocomplete="off" spellcheck="false" autofocus>', "Mailcow's web address, and what <code>{mailcow.host}</code> is: the MX and autodiscover target.")}
       ${field("dns-mailcow-key", "API key", '<input id="dns-mailcow-key" name="key" type="password" autocomplete="new-password" spellcheck="false">', "In Mailcow, under System → Configuration → Access → Administrators → API, add a key with Read-Write Access, allowed from this server's IP only.")}
       ${field("dns-mailcow-mailbox", "Shared mailbox", '<input id="dns-mailcow-mailbox" name="sharedMailbox" type="email" autocomplete="off" placeholder="relay@example.com">', "Optional. An existing mailbox allowed to send as every domain, such as SMTP Relay's.")}
       ${field("dns-mailcow-dkim", "DKIM key", '<select id="dns-mailcow-dkim" name="dkimMode" onchange="dnsSyncDkim()"><option value="generate">A new key for each domain</option><option value="share">The key of another domain</option></select>')}
@@ -823,13 +820,13 @@ const DIALOGS = `
         <input id="dns-mailcow-source" name="dkimSource" autocomplete="off" placeholder="example.com"></div>
     </div>
     <p class="hint dns-dialog-note">A domain that already has a key in Mailcow keeps it. DNS publishes whatever key Mailcow holds.</p>
-    ${actions("Connect")}
+    ${dialogSubmitHtml("Connect")}
   </form></dialog>
-  <dialog id="dns-server-dialog" aria-labelledby="dns-server-heading"><form id="dns-server-form" onsubmit="dnsSaveServer(event)">
-    <div class="dialog-header"><h2 id="dns-server-heading">Server addresses</h2></div>
+  <dialog id="dns-server-dialog" class="dialog-wide" aria-labelledby="dns-server-heading"><form id="dns-server-form" onsubmit="dnsSaveServer(event)">
+    ${dialogHeaderHtml("dns-server-heading", "Server addresses")}
     <div class="form-grid">
-      ${field("dns-server-ipv4", "IPv4", '<input id="dns-server-ipv4" name="ipv4" autocomplete="off">', "Leave empty to use the detected address.")}
+      ${field("dns-server-ipv4", "IPv4", '<input id="dns-server-ipv4" name="ipv4" autocomplete="off" autofocus>', "Leave empty to use the detected address.")}
       ${field("dns-server-ipv6", "IPv6", '<input id="dns-server-ipv6" name="ipv6" autocomplete="off">', "Leave empty to use the detected address. Without one, AAAA rows are left out and stale AAAA records removed.")}
     </div>
-    ${actions("Save")}
+    ${dialogSubmitHtml("Save")}
   </form></dialog>`;

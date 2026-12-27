@@ -16,17 +16,17 @@ dialog.guide-pop { max-width: 580px; }
 dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden; }
 .guide-page { display: flex; flex: 0 1 auto; flex-direction: column; min-height: 0; }
 .guide-page[hidden] { display: none; }
-.guide-head { display: flex; flex: 0 0 auto; align-items: flex-start; gap: 12px; padding-top: 22px; padding-bottom: 20px; }
+.guide-head { flex: 0 0 auto; align-items: flex-start; gap: 12px; }
 .guide-head-text { flex: 1 1 auto; min-width: 0; }
 .guide-head:not(:has(.guide-sub)) { align-items: center; }
 .guide-head:not(:has(.guide-sub)) .guide-x { margin-top: 0; }
 .guide-title:focus { outline: 0; }
 .guide-step { margin: 0 0 3px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .guide-sub { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
-.guide-body { --guide-end: 25px; flex: 0 1 auto; min-height: 0; overflow: auto; margin: -25px -30px; padding: 25px 30px 0; scroll-padding: 25px; }
+.guide-body { --guide-end: 14px; flex: 0 1 auto; min-height: 0; overflow: auto; margin: 0 calc(-1 * var(--pad)); padding: 4px var(--pad) 0; scroll-padding: 20px; }
 /* The room under a page's last line. While there is more to scroll to, it stays
    at the bottom edge and fades out what is cut off there. */
-.guide-body::after { content: ""; display: block; position: sticky; bottom: 0; height: var(--guide-end); margin: 0 -30px;
+.guide-body::after { content: ""; display: block; position: sticky; bottom: 0; height: var(--guide-end); margin: 0 calc(-1 * var(--pad));
   background: linear-gradient(transparent, var(--panel)); pointer-events: none; }
 .guide-text { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
 .guide-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
@@ -55,7 +55,7 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
 .guide-count { color: var(--muted); font-size: 13px; }
 .guide-go { width: 12px; height: 12px; align-self: center; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .guide-row:hover .guide-go { stroke: var(--accent); }
-.guide-body > .guide-list:first-child:not(.guide-actions) { margin-top: -12px; }
+.guide-body > .guide-list:first-child:not(.guide-actions) { margin-top: -8px; }
 .guide-actions { margin-bottom: 8px; padding: 0 14px; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
 .guide-actions + .guide-note { margin: 0 0 8px; }
 
@@ -64,7 +64,6 @@ dialog.guide-pop[open] { display: flex; flex-direction: column; overflow: hidden
    header's. */
 dialog.guide-pop:has(.guide-page:not([hidden]) .guide-picks) { max-width: 720px; }
 .guide-page:has(.guide-picks) .guide-sub { max-width: 520px; }
-.guide-body:has(> .guide-picks) { --guide-end: 18px; padding-top: 18px; }
 .guide-picks { --pick-out: 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr)); gap: 10px;
   margin: 0 calc(-1 * var(--pick-out)); }
 .guide-pick { position: relative; margin: 0; padding: 12px calc(var(--pick-out) - 1px); border: 1px solid var(--button-border); border-radius: 6px;
@@ -88,7 +87,7 @@ dialog.guide-pop:has(.guide-page:not([hidden]) .guide-picks) { max-width: 720px;
   .guide-pick:has(input:checked)::before { content: ""; position: absolute; inset: -1px; border: 3px solid Highlight; border-radius: inherit; pointer-events: none; }
 }
 
-.guide-foot { flex: 0 0 auto; align-items: center; }
+.guide-foot { flex: 0 0 auto; margin-top: 0; padding-top: 8px; }
 
 /* The width of the page, which keeps its own last row clear of it. Below the
    pages' own menus and dropdowns, so one opened just above it is not cut off. */
@@ -103,14 +102,8 @@ html.dark .guide-bar { box-shadow: 0 -6px 18px rgb(0 0 0 / 40%); }
 .guide-bar .btn { flex: 0 0 auto; }
 .guide-bar .guide-x { margin: 0; }
 
-/* From here down a dialog has less padding, which the page reaches out through. */
-@media (max-width: 940px) {
-  .guide-body { --guide-end: 20px; margin: -20px; padding: 20px 20px 0; scroll-padding: 20px; }
-  .guide-body::after { margin: 0 -20px; }
-  .guide-picks { --pick-out: 10px; gap: 8px; }
-}
 @media (max-width: 760px) {
-  .guide-head { padding-top: 16px; padding-bottom: 14px; }
+  .guide-picks { --pick-out: 10px; gap: 8px; }
   .guide-row small { -webkit-line-clamp: 3; }
   .guide-foot { gap: 8px; }
   .guide-foot .btn { padding-left: 12px; padding-right: 12px; }

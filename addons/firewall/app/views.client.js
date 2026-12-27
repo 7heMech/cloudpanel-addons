@@ -283,22 +283,21 @@ function fwEditCloudflare(id, scope) {
     id: id, connection: connection, serverIps: data.serverIps, picks: picks,
     scopes: scope && picks ? picks.page.filter(function (each) { return each !== 'edge'; }).concat(scope) : undefined,
   });
-  if (filled) filled.dialog.showModal();
+  if (filled) openDialog('fw-cf-connection-dialog');
 }
 
 async function fwSaveCloudflare(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const dialog = CLP_ROOT.getElementById('fw-cf-connection-dialog');
-  const err = dialog && dialog.querySelector('[data-error]');
-  if (err) { err.hidden = true; err.textContent = ''; }
+  clearDialogError();
   const sent = await busyPost('/addons/api/cloudflare', {
     id: form.elements.namedItem('id').value || null,
     label: form.elements.namedItem('label').value,
     token: form.elements.namedItem('token').value,
   });
   if (sent.error) {
-    if (dialog && dialog.open && err) { err.textContent = sent.error; err.hidden = false; return; }
+    if (dialog && dialog.open) return showDialogError(dialog, sent.error);
     notify('Could not save Cloudflare connection: ' + sent.error, 'error');
     return;
   }
@@ -311,7 +310,7 @@ async function fwRemoveCloudflare(id) {
   const connection = (fwCloudflareData().connections || []).find(function (c) { return c.id === id; });
   const accepted = await confirmAction({
     title: 'Remove ' + (connection ? connection.label : 'Cloudflare connection') + '?',
-    text: 'Its token is deleted from this server. DNS and Firewall stop using it; the token stays valid in Cloudflare until you delete it there.',
+    text: 'DNS and Firewall stop using it. Its token stays valid until you delete it in Cloudflare.',
     confirmLabel: 'Remove', danger: true,
   });
   if (!accepted) return;
@@ -380,7 +379,7 @@ function resetHetznerConnect(dialog) {
 async function removeHetznerToken() {
   const accepted = await confirmAction({
     title: 'Remove the Hetzner token?',
-    text: 'Firewall stops reading Hetzner. The token stays valid in Hetzner until you delete it there.',
+    text: 'It stays valid until you delete it in Hetzner.',
     confirmLabel: 'Remove', danger: true,
   });
   if (!accepted) return;
@@ -472,7 +471,7 @@ async function startNetcupConnect() {
 async function removeNetcupSignIn() {
   const accepted = await confirmAction({
     title: 'Disconnect netcup?',
-    text: 'Firewall stops reading netcup, and asks netcup to revoke the sign-in.',
+    text: 'Firewall also asks netcup to revoke the sign-in.',
     confirmLabel: 'Disconnect', danger: true,
   });
   if (!accepted) return;
@@ -520,8 +519,10 @@ function showReview(review) {
   }
   const warn = byId('hz-review-warn');
   warn.textContent = '';
-  review.warnings.forEach(function (line) { warn.appendChild(fwEl('p', '', line)); });
-  if (review.closes && review.closes.length) {
+  const closing = Boolean(review.closes && review.closes.length);
+  // What introduces the closing ports comes last, as their heading.
+  review.warnings.forEach(function (line, index) { warn.appendChild(fwEl(closing && index === review.warnings.length - 1 ? 'strong' : 'p', '', line)); });
+  if (closing) {
     const closes = fwEl('ul');
     review.closes.forEach(function (line) { closes.appendChild(fwEl('li', '', line)); });
     warn.appendChild(closes);
@@ -542,7 +543,8 @@ function showReview(review) {
   sync();
   dialog.returnValue = '';
   dialog.showModal();
-  if (review.typed) typed.focus();
+  // Always in view, so a long review stays at its start.
+  if (review.typed) typed.focus({ preventScroll: true });
   return new Promise(function (resolve) {
     dialog.addEventListener('close', function () { resolve(dialog.returnValue === 'accept'); }, { once: true });
   });
@@ -755,7 +757,7 @@ function fwSaveEdge(approve) {
 async function fwPauseEdge() {
   const accepted = await confirmAction({
     title: 'Pause automatic Cloudflare edge defaults?',
-    text: 'Existing zones stay as they are. The zones of new sites will not get edge defaults until you approve them again.',
+    text: 'Existing zones stay as they are. The zones of new sites get none until you approve them again.',
     confirmLabel: 'Pause',
     danger: false,
   });

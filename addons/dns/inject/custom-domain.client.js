@@ -176,29 +176,25 @@
     var head = el('div', 'clp-dns-cd-dialog-head');
     var titleEl = el('h5');
     titleEl.id = 'clp-dns-cd-dialog-title';
-    var closeBtn = el('button', 'btn-close');
-    closeBtn.type = 'button';
-    closeBtn.setAttribute('aria-label', 'Close');
+    var cancelBtn = el('button', 'clp-dns-cd-cancel', 'Cancel');
+    cancelBtn.type = 'button';
     head.appendChild(titleEl);
-    head.appendChild(closeBtn);
+    head.appendChild(cancelBtn);
 
-    var bodyEl = el('div', 'clp-dns-cd-dialog-body');
-    var dialogError = el('div', 'alert alert-danger clp-dns-cd-dialog-error');
+    var bodyEl = el('div');
+    var dialogError = el('div', 'clp-dns-cd-dialog-error');
     dialogError.setAttribute('role', 'alert');
     dialogError.hidden = true;
     var dialogText = el('p', 'clp-dns-cd-dialog-text');
     var planBox = el('div', 'clp-dns-cd-plan');
-    bodyEl.appendChild(dialogError);
     bodyEl.appendChild(dialogText);
     bodyEl.appendChild(planBox);
 
     var foot = el('div', 'clp-dns-cd-dialog-foot');
-    var cancelBtn = el('button', 'btn btn-gray', 'Cancel');
-    cancelBtn.type = 'button';
     var confirmBtn = el('button', 'btn btn-primary', 'Write DNS and save');
     confirmBtn.type = 'button';
-    foot.appendChild(cancelBtn);
     foot.appendChild(confirmBtn);
+    foot.appendChild(dialogError);
 
     dialog.appendChild(head);
     dialog.appendChild(bodyEl);
@@ -267,7 +263,6 @@
       dialogBusy = on;
       confirmBtn.disabled = on;
       cancelBtn.disabled = on;
-      closeBtn.disabled = on;
     }
 
     function syncFromInput(forceAuto) {
@@ -392,7 +387,6 @@
     input.addEventListener('change', function () { syncFromInput(false); });
     checkbox.addEventListener('change', function () { syncFromInput(false); });
 
-    closeBtn.addEventListener('click', closeDialog);
     cancelBtn.addEventListener('click', closeDialog);
     dialog.addEventListener('cancel', function (event) {
       if (dialogBusy) {
