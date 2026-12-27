@@ -99,13 +99,14 @@
   .smtp-sites { display:flex; flex-direction:column; }
   .smtp-sites > * { min-width:0; }
   .smtp-sites > .toolbar, .smtp-sites > .toolbar > div:first-child { display:none; }
-  .smtp-sites:has(tr[aria-selected="true"]) > .card-header.toolbar { order:1; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px 10px;
-    position:sticky; top:auto; bottom:var(--pick-bottom, 0px); z-index:5; margin:0; padding:10px 20px 12px; border-top:1px solid var(--border); border-bottom:0; border-radius:0 0 4px 4px; background:var(--surface); box-shadow:none; }
-  .smtp-sites > .toolbar > .fleet-selection { display:contents; }
-  .smtp-sites #select-all-btn { min-height:44px; font-size:14px; }
-  .smtp-sites > .toolbar > .fleet-selection ~ .bulk-assign { grid-column:1 / -1; display:flex; flex-wrap:nowrap; gap:10px; }
-  .bulk-assign > * { min-height:44px; }
-  .bulk-assign > select { font-weight:400; }
+  .smtp-sites:has(tr[aria-selected="true"]) > .card-header.toolbar { order:1; display:grid; grid-template-columns:minmax(0,1fr) 84px; align-items:center; gap:2px 8px;
+    position:sticky; top:auto; bottom:var(--pick-bottom, 0px); z-index:5; margin:0; padding:4px 20px 12px; border-top:1px solid var(--border); border-bottom:0; border-radius:0 0 4px 4px; background:var(--surface); box-shadow:none; }
+  .smtp-sites > .toolbar > .fleet-selection, .smtp-sites > .toolbar > .fleet-selection ~ .bulk-assign { display:contents; }
+  .smtp-sites > .toolbar :is(select, .btn) { width:100%; min-width:0; min-height:44px; margin:0; font-size:14px; }
+  /* Plain text, centred over Assign, which is what the bar is for. */
+  .smtp-sites #select-all-btn { padding:0; border-color:transparent; background:none; color:var(--text); }
+  .smtp-sites #assign-selected { padding:0; border-color:var(--primary); background:var(--primary); color:#fff; }
+  .smtp-sites .bulk-assign > select { padding-left:12px; padding-right:28px; background-position:right 10px center; font-size:16px; font-weight:400; text-overflow:ellipsis; }
   .smtp-sites > .fleet-filter { flex-wrap:wrap; gap:10px; padding:14px 20px; }
   .smtp-sites > .fleet-filter > input { flex:1 1 0; min-width:0; }
   .smtp-sites .fleet-show { flex:0 1 auto; max-width:50%; }
