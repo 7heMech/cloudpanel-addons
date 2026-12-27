@@ -217,6 +217,10 @@ attaches `clp-addons-open-web` where no firewall of yours allows them. A port
 your own firewall closed on purpose stays closed. With the switch off and no
 firewall of yours, the addon takes all of its firewalls off.
 
+**SSH on port 22** shows when a firewall of yours is attached and none lets SSH
+in. Turning it on opens the port to the addresses CloudPanel's Firewall page
+allows, and nothing else.
+
 Port 8443 has no switch: it follows [Panel access](#panel-access). While
 Panel access is not Open, none of the addon's firewalls let anyone reach it. At
 Open, `clp-addons-open-panel` opens it again where it was open before. If
@@ -267,7 +271,7 @@ or IPv6), and says so when no server there has it. **Connect again** and
 sign-in.
 
 The firewall must be set up and on for the server in SCP (**Firewall →
-Configure**). The switch and port 8443 work as on Hetzner, with policies named
+Configure**). The switches and port 8443 work as on Hetzner, with policies named
 `clp-addons-cloudflare-web`, `clp-addons-open-web` and `clp-addons-open-panel`;
 they go after your own policies on the server. Once any policy has an inbound rule, netcup drops what
 no policy allows, and the review lists what closes. The addon's policies

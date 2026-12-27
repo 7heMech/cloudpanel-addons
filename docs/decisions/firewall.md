@@ -648,6 +648,19 @@ attached firewalls' rules, so its allowed ports stay open). The ufw watcher
 queries Hetzner only when `rulesHash` in `hetzner.json` changes; repair checks
 every 15 minutes.
 
+Beside operator firewalls, which may close CloudPanel's other ports on purpose,
+only SSH is offered: when nothing attached admits one of sshd's ports, the
+provider's card shows an SSH switch, and `sshPlan` attaches the same firewall
+holding that port alone, for the sources CloudPanel's page allows. It opens only
+ports an active `ssh.socket` or else sshd's configuration names, since one a user
+forwards with `ssh -R` looks like sshd's in `ss`. A `clp-addons-ports` label, or the policy's description at
+netcup, keeps which ports, so repair never works them out again. Once no operator
+firewall is left, repair gives it the rest of CloudPanel's rules and drops the
+mark. The mark is written before the rules, so a change that stops between them
+is what repair finishes. Turning it on is refused where CloudPanel's page does not open SSH either,
+or a netcup policy drops it first. Turning it off takes no typed name: the same
+switch, which the panel still reaches, opens SSH again.
+
 ### Attaching and keeping current
 
 Role firewalls attach by server ID, never label selectors. First attachment
@@ -674,14 +687,15 @@ that 8443 follows Panel access going to Open.
 Root computes a digested review on preview and re-verifies on confirmation:
 
 - **Closing ports.** Compares reachability before and after across `sshd`
-  ports from `ss`, `sshd -T`, or fallback 22, listening `proftpd` and
+  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
   root. TCP 8443 closing behind Panel access does not count. Unreadable
   CloudPanel rules refuse turning the switch on.
 - **Sites and no-effect warnings.** Lists site and custom-domain hostnames
-  resolving outside Cloudflare, never claiming full coverage when any fails to
-  resolve, and names any other attached firewall leaving ports open past
+  resolving outside Cloudflare. Those without a DNS record are listed apart, as
+  nothing changes for them, but for the `www1.` name CloudPanel adds to a site by
+  itself. It names any other attached firewall leaving ports open past
   Cloudflare.
 - **DNS lookups.** `resolve.ts` asks the nameservers in `/etc/resolv.conf` for A
   and AAAA records over UDP, then over TCP when the answer is truncated (`TC=1`)
