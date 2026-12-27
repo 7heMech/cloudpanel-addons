@@ -497,6 +497,9 @@ describe("safeguards", () => {
     const server = await connected(fake);
     const done = await turn(server, true);
     expect("notice" in done && done.notice).toBe("clp-addons-cloudflare-web is on this server, but has no effect yet: 443 is still open to anyone through policy web-anyone.");
+    expect(netcupSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
+    await syncNetcup("repair", server.options);
+    expect(netcupSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
   });
 
   test("a refused write changes nothing on the server", async () => {

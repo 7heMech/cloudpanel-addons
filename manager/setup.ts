@@ -1,7 +1,7 @@
 // Setup, as root reads it: what the enabled addons need fixed now, each
 // enabled addon's steps checked against the server, a disabled addon's steps
 // offered with Enable, and the guides each administrator started and what they
-// skipped or marked as done in them.
+// skipped in them.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { ADDONS, ADDON_NAMES, addonEnabled, addonNews } from "../addons/catalog";
 import { detectAddresses } from "../lib/addresses";
@@ -20,7 +20,7 @@ import { usageSharingStatus } from "../lib/usage-share";
 import type { CheckRequest } from "../lib/update-check";
 import { DELEGATABLE_ADDONS } from "../lib/delegated-addons";
 import { LOCKABLE_ADDONS } from "../lib/root-locks";
-import { guideItems, manualStepIds, openGuides } from "./setup-guides";
+import { guideItems, openGuides } from "./setup-guides";
 import { personalStepUpNotice, stepUpNotices } from "./step-up";
 import { proxyHostFromRequest, validProxyHost } from "../lib/request-origin";
 
@@ -39,6 +39,8 @@ export interface SetupItem {
   id: string;
   title: string;
   href: string;
+  /** The button's words when `href` is another addon's page. */
+  linkLabel?: string;
   why?: string;
   /** Declared prerequisite step ids, preserved even after prerequisites complete so path ordering stays stable. */
   requires?: string[];
@@ -85,8 +87,6 @@ export interface SetupView {
   guides?: string[];
   /** Step ids this administrator skipped, so request-time unblocking still honors skips. */
   skippedIds?: string[];
-  /** Steps no check can judge that this administrator marked as done. */
-  markedIds?: string[];
   /** Root's usage-sharing answer and the daily check's body as this server would send it. */
   usageSharing?: { answered: boolean; enabled: boolean; lastSentAt: string | null; payload: CheckRequest };
   /** Where this administrator left the pop-up a release opens with. */
@@ -108,7 +108,7 @@ export interface FirstRunState {
   closed?: true;
 }
 
-interface UserPrefs { guides?: string[]; skipped?: string[]; marked?: string[]; firstRun?: FirstRunState }
+interface UserPrefs { guides?: string[]; skipped?: string[]; firstRun?: FirstRunState }
 type Prefs = Record<string, UserPrefs>;
 
 /** CloudPanel's own Remote Backups, which no addon sets up. */
@@ -267,11 +267,12 @@ export async function setupSteps(
       return "error" in result ? { state: "todo", reason: `Could not be checked: ${result.error}` } : result.value;
     };
     const found = off && !step.whileOff && !step.hostSpecific ? off : await checked();
-    const result = off && (found.state === "todo" || (step.whileOff === "na" && found.state !== "na")) ? off : found;
+    const result = off && (found.state === "todo" || (step.whileOff !== true && found.state !== "na")) ? off : found;
     if (step.hostSpecific && result.state === "na" && !result.listed) return null;
     const item: SetupItem = {
       id: step.id, title: step.title, href: result.href ?? step.href,
       ...(step.why ? { why: step.why } : {}),
+      ...(result.linkLabel ? { linkLabel: result.linkLabel } : {}),
       ...(step.requires?.length ? { requires: step.requires } : {}),
       addon: addon && { name: addon.name, title: addon.title, enabled: addon.enabled },
       state: result.state === "todo" && skipped.has(step.id) ? "skipped" : result.state,
@@ -297,12 +298,12 @@ export async function setupSteps(
   });
 }
 
-/** Only what this release keeps: a release candidate also stored Hide, and the pop-up's Ask later. */
+/** Only what this release keeps: 2.5.0 also stored the steps marked as done by hand. */
 function userPrefs(stored: unknown): UserPrefs {
   if (!stored || typeof stored !== "object") return {};
-  const { guides, skipped, marked, firstRun } = stored as Record<string, unknown>;
+  const { guides, skipped, firstRun } = stored as Record<string, unknown>;
   const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
-  return idPrefs({ guides: ids(guides), skipped: ids(skipped), marked: ids(marked) }, storedFirstRun(firstRun));
+  return idPrefs({ guides: ids(guides), skipped: ids(skipped) }, storedFirstRun(firstRun));
 }
 
 function storedFirstRun(stored: unknown): FirstRunState | undefined {
@@ -316,7 +317,7 @@ function storedFirstRun(stored: unknown): FirstRunState | undefined {
   };
 }
 
-function idPrefs(lists: Record<"guides" | "skipped" | "marked", Iterable<string>>, firstRun?: FirstRunState): UserPrefs {
+function idPrefs(lists: Record<"guides" | "skipped", Iterable<string>>, firstRun?: FirstRunState): UserPrefs {
   const kept = Object.entries(lists).flatMap(([key, ids]) => {
     const sorted = [...new Set(ids)].sort();
     return sorted.length ? [[key, sorted] as const] : [];
@@ -346,7 +347,7 @@ export function switchSetup(on: boolean, file = SETUP_OFF_FILE): boolean {
   return true;
 }
 
-const CACHE_VERSION = 4;
+const CACHE_VERSION = 5;
 interface Checked { v?: number; gen?: number; at: number; actions: ActionItem[]; steps: SetupItem[]; context?: SetupContext; enabledAddons?: string[] }
 
 const generationFile = (file: string): string => `${file}.gen`;
@@ -421,7 +422,9 @@ export async function setupView(
   const enabled = source ? {} : { enabledAddons: Object.values(ADDONS).filter((spec) => addonEnabled(spec)).map((spec) => spec.name) };
   if (setupOff(offFile)) return { off: true, actions: [], steps: [], ...enabled, ...jobActive };
   const compute = async () => {
-    const [actions, steps] = await Promise.all([actionItems(source, options), setupSteps({}, source, options)]);
+    // Setup itself asks fresh; a lookup outside this server is repeated sooner then.
+    const asked = { ...options, ...cache.fresh ? { fresh: true } : {} };
+    const [actions, steps] = await Promise.all([actionItems(source, asked), setupSteps({}, source, asked)]);
     return {
       actions,
       steps,
@@ -444,7 +447,6 @@ export async function setupView(
     ...(checked.enabledAddons ? { enabledAddons: checked.enabledAddons } : {}),
     ...(prefs.guides ? { guides: prefs.guides } : {}),
     ...(prefs.skipped ? { skippedIds: prefs.skipped } : {}),
-    ...(prefs.marked ? { markedIds: prefs.marked } : {}),
     ...(usageSharing ? { usageSharing } : {}),
     ...(prefs.firstRun ? { firstRun: prefs.firstRun } : {}),
     checkedAt: checked.at,
@@ -611,15 +613,15 @@ export function applyRequestOrigin(view: SetupView, proxyHost: string | null): S
   return { ...view, steps, context };
 }
 
-export type SetupChange = { skip: string } | { unskip: string } | { mark: string } | { unmark: string }
+export type SetupChange = { skip: string } | { unskip: string }
   | StartedGuides | { stop: string }
   /** Guides found finished in `given`; anything the administrator changed since wins. */
-  | { finished: string[]; given: Pick<SetupView, "guides" | "skippedIds" | "markedIds"> }
+  | { finished: string[]; given: Pick<SetupView, "guides" | "skippedIds"> }
   /** The pop-up dealt with, and the guides picked in it. */
   | { firstRun: "seen"; ids: string[]; release: string } & Partial<StartedGuides>
   | { firstRun: "close"; ids: string[]; release: string; ifUnchanged: FirstRunState | null } | { firstRun: "reset" };
 
-/** `reopen`: the steps whose skip or mark goes, so a guide with nothing open starts over. */
+/** `reopen`: the steps whose skip goes, so a guide with nothing open starts over. */
 export interface StartedGuides { start: string[]; reopen: string[] }
 
 export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS_FILE): void {
@@ -629,15 +631,12 @@ export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS
     let firstRun = mine.firstRun;
     const guides = new Set(mine.guides);
     const skipped = new Set(mine.skipped);
-    const marked = new Set(mine.marked);
     if ("skip" in change) skipped.add(change.skip);
     else if ("unskip" in change) skipped.delete(change.unskip);
-    else if ("mark" in change) marked.add(change.mark);
-    else if ("unmark" in change) marked.delete(change.unmark);
     else if ("stop" in change) guides.delete(change.stop);
     else if ("finished" in change) {
-      const { guides: started, skippedIds, markedIds } = change.given;
-      if (JSON.stringify([mine.guides, mine.skipped, mine.marked]) !== JSON.stringify([started, skippedIds, markedIds])) return;
+      const { guides: started, skippedIds } = change.given;
+      if (JSON.stringify([mine.guides, mine.skipped]) !== JSON.stringify([started, skippedIds])) return;
       for (const id of change.finished) guides.delete(id);
     }
     else if ("firstRun" in change) {
@@ -647,12 +646,9 @@ export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS
     }
     if ("start" in change) {
       for (const id of change.start ?? []) guides.add(id);
-      for (const id of change.reopen ?? []) {
-        skipped.delete(id);
-        marked.delete(id);
-      }
+      for (const id of change.reopen ?? []) skipped.delete(id);
     }
-    const kept = idPrefs({ guides, skipped, marked }, firstRun);
+    const kept = idPrefs({ guides, skipped }, firstRun);
     if (Object.keys(kept).length) prefs[user] = kept;
     else delete prefs[user];
     writeFileAtomic(file, `${JSON.stringify(prefs)}\n`, { mode: 0o600, createParent: true });
@@ -661,5 +657,5 @@ export function changeSetupPrefs(user: string, change: SetupChange, file = PREFS
 
 /** Every step id an addon, CloudPanel or a guide declares, so a skip names a real one. */
 export function setupStepIds(source: SetupSource = catalogSource()): string[] {
-  return [...[...source.core, ...source.addons.flatMap((addon) => addon.steps)].map((step) => step.id), ...manualStepIds()];
+  return [...source.core, ...source.addons.flatMap((addon) => addon.steps)].map((step) => step.id);
 }

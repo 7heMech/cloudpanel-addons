@@ -97,6 +97,7 @@ import { firstRunHtml, returnBarHtml } from "../manager/first-run-view";
 import { SETUP_GUIDE } from "../lib/app-ui";
 import SETUP_GUIDE_LOADER from "../lib/assets/setup-guide-loader.client.js" with { type: "text" };
 import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "../manager/setup-guides";
+import type { SetupCheck } from "../lib/addon-definition";
 import { applyRequestOrigin, asksUsageSharing, CORE_SETUP, viewerBadge, type ActionItem, type SetupItem, type SetupView } from "../manager/setup";
 import { ID_PLACEHOLDER } from "../lib/usage-share";
 import { ADDONS, addonList } from "../addons/catalog";
@@ -2901,12 +2902,16 @@ function phpPreviewMutation(path: string, source: URL, body: Record<string, any>
 }
 
 /** What the checks find on the preview's server, in the addons' own steps; one left out here is not listed, as on another host. */
-const SETUP_PREVIEW_FOUND: Record<string, { state: "todo" | "done"; reason: string }> = {
+const SETUP_PREVIEW_FOUND: Record<string, SetupCheck> = {
   "remote-backups": { state: "todo", reason: "Sites are backed up on this server only" },
   "dns-connection": { state: "done", reason: "Cloudflare: Agency" },
   "panel-hostname": { state: "todo", reason: "Enter k7m2p9x4.example.com under Admin → Settings → Custom Domain in CloudPanel" },
   "dns-automatic": { state: "todo", reason: "DNS asks before it changes records" },
-  "netcup-firewall": { state: "todo", reason: "Sites also answer visitors who go around Cloudflare" },
+  "netcup-firewall": { state: "todo", reason: "Visitors who go around Cloudflare still reach this server" },
+  "sites-proxied": { state: "todo", reason: "blog.example.com and shop.example.org do not go through Cloudflare", href: "/addons/dns/#sites", linkLabel: "Open DNS" },
+  "sites-cloudflare-only": { state: "todo", reason: "www.example.com and docs.example.org also answer visitors who go around Cloudflare" },
+  "smtp-sites": { state: "todo", reason: "blog.example.com, docs.example.org, shop.example.org and 2 more send straight from this server" },
+  "wordpress-plugins": { state: "todo", reason: "No plugins are chosen" },
   "cloudflare-edge": { state: "todo", reason: "Review and approve Cloudflare edge defaults once so new zones inherit them automatically" },
   "panel-gate": { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" },
   passkeys: { state: "todo", reason: "No administrator has a security key yet" },
@@ -2949,6 +2954,9 @@ const SETUP_PREVIEW_2FA: ActionItem = {
 const SETUP_PREVIEW_DONE: Record<string, string> = {
   "dns-connection": "Cloudflare: Agency",
   "panel-hostname": "CloudPanel answers at panel.example.com", "login-jails": "Failed panel logins are banned", updates: "Security updates install automatically",
+  "sites-proxied": "Every site with a DNS record goes through Cloudflare; 2 hostnames have none",
+  "sites-cloudflare-only": "The netcup firewall does this for every site", "smtp-sites": "Every site is in a mail profile",
+  "wordpress-plugins": "New WordPress sites get Yoast SEO and CLP Varnish Cache",
   "netcup-firewall": "Only Cloudflare reaches the sites", "panel-gate": "CloudPanel answers only through panel.example.com", "cloudflare-edge": "Full (strict), Always Use HTTPS",
   passkeys: "admin has a security key", "remote-backups": "On, to amazon_s3",
   "dns-automatic": "New sites get Web's records", "auto-ssl": "New sites get a Let's Encrypt certificate",
@@ -2966,13 +2974,12 @@ const setupPreviewPrefs: {
   /** Null until a button changes them, which `?guides=` sets for the page. */
   guides: Set<string> | null;
   skipped: Set<string>;
-  marked: Set<string>;
   usageSharing: { answered: boolean; enabled: boolean } | null;
   usageSharingParam: string | null;
   /** `?firstrun` shows the release's pop-up until it is answered. */
   firstRunDone: boolean;
   firstRunAgain: boolean;
-} = { guides: null, skipped: new Set<string>(["updates"]), marked: new Set<string>(), usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
+} = { guides: null, skipped: new Set<string>(["updates"]), usageSharing: null, usageSharingParam: null, firstRunDone: false, firstRunAgain: false };
 
 /**
  * Setup opens with no guide started; ?guides=secure,mail starts those.
@@ -3062,7 +3069,6 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     enabledAddons,
     guides: [...setupPreviewPrefs.guides ?? (page.get("guides") ?? "").split(",").filter(Boolean)].sort(),
     skippedIds: [...setupPreviewPrefs.skipped].sort(),
-    markedIds: [...setupPreviewPrefs.marked].sort(),
     ...(scenario === "off" ? {} : { usageSharing }),
     news: { since: page.get("since") ?? (page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE), seen: [] },
     context: {
@@ -3115,14 +3121,12 @@ async function setupPreview(req: Request, url: URL): Promise<Response | null> {
     if (page.has("fail")) return Response.json({ ok: false, error: "the gateway did not answer" }, { status: 502 });
     if (typeof body.skip === "string") setupPreviewPrefs.skipped.add(body.skip);
     if (typeof body.unskip === "string") setupPreviewPrefs.skipped.delete(body.unskip);
-    if (typeof body.mark === "string") setupPreviewPrefs.marked.add(body.mark);
-    if (typeof body.unmark === "string") setupPreviewPrefs.marked.delete(body.unmark);
     const before = setupPreviewView(page);
     const started = [body.start].flat().flatMap((id) => typeof id === "string" ? setupGuide(id) ?? [] : []);
     const guides = setupPreviewPrefs.guides = new Set(before.guides);
     for (const guide of started) {
       const items = guideItems(before, guide);
-      if (!hasOpenStep(items)) for (const { id } of items) { setupPreviewPrefs.skipped.delete(id); setupPreviewPrefs.marked.delete(id); }
+      if (!hasOpenStep(items)) for (const { id } of items) setupPreviewPrefs.skipped.delete(id);
       guides.add(guide.id);
     }
     if (typeof body.stop === "string") guides.delete(body.stop);

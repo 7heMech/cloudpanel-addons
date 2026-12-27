@@ -15,12 +15,15 @@ import { El, newPage } from "./page-dom";
 let page = "";
 let empty = "";
 let setup = "";
+let started = "";
 let updates = "";
 
 beforeAll(async () => {
   page = await indexPage(["instatic"]).text();
   empty = await indexPage([]).text();
   setup = await setupPage({ off: false, actions: [], steps: [], guides: [] }).text();
+  const step = { id: "updates", title: "Updates", href: "/", addon: null, state: "todo" as const, reason: "r" };
+  started = await setupPage({ off: false, actions: [], steps: [step], guides: ["secure"] }).text();
   updates = await updatePage(null, "2.5.0").text();
 });
 
@@ -369,7 +372,7 @@ describe("acting on a card", () => {
 
   test("a job whose card is not on the page gets one above the cards", async () => {
     const missing = await notFoundPage().text();
-    for (const [html, first] of [[page, "H1 heading"], [setup, "Setup's line"], [updates, "H1 of Updates"], [missing, "Page not found"]] as const) {
+    for (const [html, first] of [[page, "H1 heading"], [setup, "Setup's own heading"], [started, "Setup's line"], [updates, "H1 of Updates"], [missing, "Page not found"]] as const) {
       const { page: tab, document } = newPage();
       tab.body.innerHTML = html.slice(html.indexOf("<main>"), html.indexOf("</main>"));
       const card = cardFunctions({ CLP_ROOT: document, document }).managerJobCard(null, "somewhere-else", true) as unknown as El;

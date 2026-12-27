@@ -22,9 +22,9 @@ import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, contains, DEFAULT_HOST_PATHS, firmwareVendor, followLine,
   changePending, formatSyncSummary, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, parseCidr, planFor,
   readCloudflareRangesFrom, readPanelRules, readRangesAndPanel, readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION,
-  rulesName, rulesWanted, serverRules, SITES_SWITCH, sshMissing, sshPlan, sshPorts, sshPortsToOpen, staleGateClosed, switchNotice, withoutPanelSwitch,
+  rulesName, rulesWanted, seenOnly, seenSwitch, serverRules, SITES_SWITCH, sshMissing, sshPlan, sshPorts, sshPortsToOpen, staleGateClosed, switchNotice, withoutPanelSwitch,
   type Access, type Cidr, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
-  type HostPaths, type Kept, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
+  type HostPaths, type Kept, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type SeenSwitch, type ServerRule,
 } from "./cloud-firewall";
 import {
   NETCUP_HOST, NetcupApi, NetcupAuth, NetcupError, TASK_FAILED, validRefreshToken,
@@ -649,7 +649,7 @@ export function netcupSetupState(options: NetcupOptions = {}): CloudSetupState {
   const paths = pathsOf(options);
   const token = readToken(paths) !== null;
   const stored = token ? readSync(paths) : {};
-  return { cloud: isNetcup(paths.vendor) || token, token, seen: stored.seen ? { web: stored.seen.web } : {}, seenAt: stored.seenAt ?? null };
+  return { cloud: isNetcup(paths.vendor) || token, token, seen: seenOnly(stored.seen), seenAt: stored.seenAt ?? null };
 }
 
 /** Whether a sign-in is saved, whatever netcup.json says. */
@@ -657,9 +657,9 @@ export function netcupConnected(options: NetcupOptions = {}): boolean {
   return readToken(pathsOf(options)) !== null;
 }
 
-function seenOf(firewall: NetcupFirewall): { web: boolean } {
+function seenOf(firewall: NetcupFirewall, others: Guard[], ranges: CloudflareRanges | null, before: SeenSwitch | undefined): SeenSwitch {
   const user = firewall.active ? firewall.userPolicies ?? [] : [];
-  return { web: owned(user, "web").length > 0 };
+  return seenSwitch(owned(user, "web").length > 0, others, ranges, before);
 }
 
 function heldOf(firewall: NetcupFirewall): boolean {
@@ -699,7 +699,7 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
     const planning = planContext(scene, ranges?.ranges ?? [], panel, options);
     await withNetcupLock(paths, async () => {
       const stored = readSync(paths);
-      if (readToken(paths) && stored.userId === accountId && (stored.seenAt ?? 0) < now) writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: now });
+      if (readToken(paths) && stored.userId === accountId && (stored.seenAt ?? 0) < now) writeSync(paths, { seen: seenOf(firewall, [...otherGuards, ...(scene.open.web ? [scene.guard(scene.open.web)] : [])], ranges, stored.seen), held: heldOf(firewall), seenAt: now });
     }, 0).catch(() => {});
     return {
       state: "connected", serverId: target.serverId, serverName: target.serverName, roles: { web },
@@ -1186,7 +1186,7 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   }
   // What the plan leaves on this server, which the time sync and the Setup checklist read.
   writeSync(ctx.paths, {
-    dropsAnyway: ctx.dropsAnyway, seen: { web: plan.cloudflare.has("web") }, held: plan.cloudflare.size + plan.open.size > 0,
+    dropsAnyway: ctx.dropsAnyway, seen: seenSwitch(plan.cloudflare.has("web"), ctx.others.map(ctx.guard), list, readSync(ctx.paths).seen), held: plan.cloudflare.size + plan.open.size > 0,
     seenAt: ctx.now, gateClosed: words.gateClosed || undefined, pendingAt: undefined,
   });
   if (plan.rules && mirror && (netcupSignature(mirror.rules) !== netcupSignature(plan.rules.rules) || String(sshOnlyOf(mirror)) !== String(sshOnlyOf(plan.rules)))) {
@@ -1444,7 +1444,8 @@ export async function syncNetcup(mode: "repair" | "rules", options: NetcupOption
           await api.setFirewall(target.serverId, target.mac, keep, copiedIds(firewall));
           stale = extra.length;
         }
-        writeSync(paths, { seen: seenOf(firewall), held: heldOf(firewall), seenAt: nowOf(options) });
+        const scene = sceneOf(paths, options, target, firewall);
+        writeSync(paths, { seen: seenOf(firewall, scene.others.map(scene.guard), list, stored.seen), held: heldOf(firewall), seenAt: nowOf(options) });
         let panel: PanelRules | null = null;
         try { panel = readPanelRules(paths); } catch (error) { failures.push(`netcup policies: ${errorMessage(error)}; ${rulesName(target.serverId)} was not changed`); }
         const current = { ...firewall, userPolicies: user.filter((policy) => !extra.includes(policy)) };

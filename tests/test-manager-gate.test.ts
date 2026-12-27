@@ -831,22 +831,20 @@ test("opening Setup closes a release with nothing due, and leaves unanswered usa
   expect((still!.body as { popup: string }).popup).toInclude('data-guide-page="consent"');
 });
 
-test("starting, stopping and marking reach root, and a finished guide is forgotten there", () => {
+test("starting and stopping reach root, and a finished guide is forgotten there", () => {
   const csrf = { Origin: "https://panel.example", Host: "panel.example", Cookie: "clp_addons_csrf=gate-test", "X-CLP-Addons-CSRF": "gate-test" };
   const tunnel = { "X-Forwarded-Host": "clp.example.com", "X-Forwarded-Proto": "https" };
   const post = (body: unknown, headers = {}) => ({ path: "/addons/api/setup", method: "POST", headers: { ...csrf, ...headers }, body: JSON.stringify(body) });
   const step = { id: "panel-hostname", title: "CloudPanel's domain", href: "/admin/settings", addon: null, state: "todo", reason: "r" };
   const view = { ok: true, data: { off: false, guides: ["domain"], actions: [], steps: [step] } };
   const pref = "gateway manager setup-pref --user=ops";
-  const [start, stop, mark, unmark, hide, direct, proxied, page, proxiedPage] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
-    post({ start: "domain" }, tunnel), post({ stop: "domain" }), post({ mark: "staging-copy" }), post({ unmark: "staging-copy" }), post({ hidden: true }),
+  const [start, stop, hide, direct, proxied, page, proxiedPage] = probe({ user: "ops", roles: ["ROLE_ADMIN"] }, [
+    post({ start: "domain" }, tunnel), post({ stop: "domain" }), post({ hidden: true }),
     { path: "/addons/api/setup" }, { path: "/addons/api/setup", headers: tunnel },
     { path: "/addons/setup" }, { path: "/addons/setup", headers: tunnel },
   ], false, { "manager:setup": view, "manager:setup-pref": view });
   expect(start!.reached).toContain(`${pref} --start=domain --proxy-host=clp.example.com`);
   expect(stop!.reached).toContain(`${pref} --stop=domain`);
-  expect(mark!.reached).toContain(`${pref} --mark=staging-copy`);
-  expect(unmark!.reached).toContain(`${pref} --unmark=staging-copy`);
   expect(hide!.status).toBe(400);
   expect(direct!.reached).not.toContain(`${pref} --finished=1`);
   expect(direct!.body).toMatchObject({ data: { badge: { steps: 1 } } });
