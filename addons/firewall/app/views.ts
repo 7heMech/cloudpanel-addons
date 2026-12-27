@@ -221,18 +221,22 @@ const CARD: Record<Provider, { name: string; title: string; intro: string; noun:
   },
 };
 
-/** DNS's Connect Cloudflare dialog, for Hetzner. */
+/**
+ * Hetzner has no sign-in for other apps, so a token is pasted. The link leaves
+ * the focus on the field, for a paste on coming back, which connects by itself.
+ */
 function connectDialog(serverName: string | null, replacing: boolean): string {
   const holder = serverName ? `<strong>${esc(serverName)}</strong>` : "this server";
   return `
-  <dialog id="hz-connect-dialog" aria-labelledby="hz-connect-heading" onclose="resetHetznerConnect(this)"><form id="hetzner-token-form" onsubmit="connectHetzner(event)">
+  <dialog id="hz-connect-dialog" aria-labelledby="hz-connect-heading" onclose="resetHetznerConnect(this)" onpaste="pasteHetznerToken(event)"><form id="hetzner-token-form" onsubmit="connectHetzner(event)">
     <div class="dialog-header"><h2 id="hz-connect-heading">${replacing ? "Replace the Hetzner token" : "Connect Hetzner"}</h2></div>
     <ol class="hz-steps">
       <li><strong>Create a token in this server's project</strong>
-        <p class="hint">Open the project that holds ${holder}, then Security → API tokens → Generate API token. Choose Read &amp; Write.</p>
-        <a class="btn" href="${HETZNER_CONSOLE}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Hetzner Console ↗</a></li>
-      <li><strong>Paste it here</strong>
-        <div class="form-field hz-token-field"><label for="hetzner-token">API token</label>
+        <p class="hint">Open the project that holds ${holder}, then Security → API tokens → Generate API token. Give it any description and choose Read &amp; Write.</p>
+        <a class="btn" href="${HETZNER_CONSOLE}" onclick="CLP_ROOT.getElementById('hetzner-token').focus()" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Hetzner Console ↗</a></li>
+      <li><label for="hetzner-token"><strong>Paste the token here</strong></label>
+        <p class="hint" id="hz-connect-status" role="status">This dialog closes once Hetzner accepts it.</p>
+        <div class="form-field hz-token-field">
           <input id="hetzner-token" name="token" type="password" autocomplete="new-password" spellcheck="false" required></div></li>
     </ol>
     <div class="alert hz-connect-error" id="hz-connect-error" role="alert" hidden></div>

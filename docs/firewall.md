@@ -193,10 +193,13 @@ Choose **Connect Hetzner** on the card:
 
 1. **Open Hetzner Console**, open the project that holds this server (the
    dialog names it), then **Security → API tokens → Generate API token**, with
-   **Read & Write**. Hetzner has no link that fills the form in, and none that
-   opens one project's tokens without knowing its id.
-2. Paste the token and choose **Connect**. The page never shows it again;
-   **Replace token** and **Remove token** are on the card.
+   any description and **Read & Write**. Hetzner has no sign-in for other apps
+   like netcup's, no link that fills the form in, and none that opens one
+   project's tokens without knowing its id.
+2. Back in the dialog, paste the token. It connects by itself, and the dialog
+   closes once Hetzner accepts it; a read-only token or one from another
+   project is refused there. The page never shows it again; **Replace token**
+   and **Remove token** are on the card.
 
 Once any firewall is attached, Hetzner drops whatever no attached firewall
 allows. On a server with no firewall of yours, turning the switch on also

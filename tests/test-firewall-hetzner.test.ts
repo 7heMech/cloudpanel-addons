@@ -1552,6 +1552,56 @@ describe("the token", () => {
     expect(JSON.stringify(view)).not.toContain(TOKEN);
   });
 
+  test("with Read alone is refused before it is saved, and checking that creates nothing", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = box(fake);
+    fake.readOnly = true;
+    expect(await refusal(connectHetzner({ token: TOKEN }, server.options))).toBe("This token is read-only; generate another with Read & Write");
+    expect(existsSync(join(server.dir, "state", "hetzner-token.json"))).toBe(false);
+    fake.readOnly = false;
+    await connectHetzner({ token: TOKEN }, server.options);
+    expect(fake.firewalls).toEqual([]);
+  });
+
+  test("connects as soon as a whole one is pasted, once, and the dialog keeps a refusal", async () => {
+    const source = readFileSync(join(import.meta.dir, "../addons/firewall/app/views.client.js"), "utf8");
+    const posts: { body: string; answer: (reply: unknown) => void; refuse: (error: Error) => void }[] = [];
+    const dialog = { open: true, close() { this.open = false; } };
+    const input = { value: "", focus() {} };
+    const status = { textContent: "Waiting" };
+    const problem = { hidden: true, textContent: "" };
+    const elements: Record<string, unknown> = { "hetzner-token": input, "hz-connect-dialog": dialog, "hz-connect-status": status, "hz-connect-error": problem };
+    const notices: string[] = [];
+    const { paste } = new Function("call", "busy", "notify", "clearNotice", "repaint", "CLP_ROOT", "document",
+      `function paintFleetSelection() {}\n${source}\nrepaint = async function () { return { ok: true }; };\nreturn { paste: pasteHetznerToken };`)(
+      (_path: string, options: { body: string }) => new Promise((answer, refuse) => { posts.push({ body: options.body, answer, refuse }); }),
+      () => {}, (message: string) => notices.push(message), () => {}, null,
+      { getElementById: (id: string) => elements[id] ?? null }, { readyState: "complete", addEventListener() {} },
+    ) as { paste: (event: unknown) => Promise<void> | undefined };
+    const event = (text: string) => ({ prevented: false, clipboardData: { getData: () => text }, preventDefault() { this.prevented = true; } });
+
+    const partial = event("not a token");
+    paste(partial);
+    expect(partial.prevented).toBe(false);
+    expect(posts).toHaveLength(0);
+
+    const refused = paste(event(` ${TOKEN}\n`));
+    paste(event(TOKEN));
+    expect(posts.map((post) => JSON.parse(post.body))).toEqual([{ token: TOKEN }]);
+    expect(status.textContent).toContain("Checking the token");
+    posts[0]!.refuse(new Error("This token is read-only"));
+    await refused;
+    expect(dialog.open).toBe(true);
+    expect(status.textContent).toBe("Waiting");
+    expect(problem).toEqual({ hidden: false, textContent: "This token is read-only" });
+
+    const accepted = paste(event(TOKEN));
+    posts[1]!.answer({ data: { notice: "Connected." } });
+    await accepted;
+    expect(dialog.open).toBe(false);
+    expect(notices).toEqual(["Connected."]);
+  });
+
   test("before a token, the card names the server so the operator finds its project", async () => {
     const server = box(new FakeHetzner(TOKEN));
     expect(await hetznerView(server.options)).toEqual({ state: "disconnected", serverId: SERVER, serverName: "cp-fra-1" });
