@@ -619,6 +619,11 @@ describe("safeguards", () => {
     const view = await netcupView(server.options);
     expect(view.state === "connected" && view.blocked).toBe("netcup's firewall is off for this server, so no policy has any effect. Turn it on under Firewall in SCP.");
     expect(await refusal(setNetcupSites(true, undefined, server.options))).toContain("Turn it on under Firewall in SCP first");
+    // Nothing is closed while no policy has any effect.
+    fake.policy("office", [ssh("9000")], [SERVER]);
+    fake.policy("clp-addons-cloudflare-web", netcupRules("web", RANGES), [SERVER], "Managed by clp-addons, Cloudflare list of 1");
+    const off = await netcupView(server.options);
+    expect(off.state === "connected" && off.sshClosed).toEqual([]);
   });
 
   test("no message carries a token", async () => {
@@ -1507,6 +1512,30 @@ describe("the policy for CloudPanel's rules", () => {
     expect(await syncNetcup("repair", server.options)).toBeNull();
     const last = await view();
     expect(last).toEqual({ closed: [], rules: { name: "clp-addons-rules-512345", current: true } });
+  });
+
+  test("the SSH switch follows a moved port by updating its policy alone, and says so when netcup refuses that", async () => {
+    const fake = new FakeNetcup();
+    fake.policy("office", [ssh("9000")], [SERVER]);
+    const server = await connected(fake);
+    await turn(server, true);
+    await setNetcupSsh(true, server.options);
+    const db = new Database(join(server.dir, "panel.db"));
+    db.exec("INSERT INTO firewall_rule (port_range, source) VALUES ('8022', '0.0.0.0/0')");
+    db.close();
+    server.options.run = (command) => ({ ok: command === "sshd", stdout: "port 8022\n", stderr: "" });
+    const api = server.options.fetch!;
+    server.options.fetch = async (url, init) => init?.method === "PUT" && String(url).includes("/firewall-policies/")
+      ? new Response(JSON.stringify({ code: "validation", message: "no" }), { status: 422 }) : api(url, init);
+    const writes = fake.writes().length;
+    const failure = await refusal(setNetcupSsh(true, server.options));
+    expect(failure).toContain("Nothing on this server was changed");
+    expect(failure).not.toContain("repair tries again");
+    expect(fake.writes()).toHaveLength(writes);
+    server.options.fetch = api;
+    expect(await setNetcupSsh(true, server.options)).toEqual({ notice: "netcup lets SSH in again." });
+    expect(fake.writes().slice(writes).map((call) => call.path.includes("/firewall-policies/"))).toEqual([true]);
+    expect(mirrorOf(fake)!.rules!.map((rule) => rule.destinationPorts)).toEqual(["8022"]);
   });
 
   test("the SSH switch refuses where a policy of the operator's drops SSH first", async () => {

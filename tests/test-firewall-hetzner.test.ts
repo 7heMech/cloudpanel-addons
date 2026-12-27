@@ -13,6 +13,7 @@ import { followPanelGate } from "../addons/firewall/server-access";
 import { withFileLock } from "../lib/file-lock";
 import { dashboardView } from "../addons/firewall/app/views";
 import { HetznerApi, hetznerServerId } from "../addons/firewall/hetzner-api";
+import type { CommandResult } from "../lib/command";
 import type { HetznerRule } from "../addons/firewall/hetzner-api";
 import { providerReply } from "../addons/firewall/app/views";
 import { FakeHetzner } from "./fixtures/hetzner-api";
@@ -508,6 +509,21 @@ describe("safeguards", () => {
     });
     expect(sshPorts(elsewhere)).toEqual([2222]);
     expect(sshPortsToOpen(elsewhere)).toEqual([2222]);
+    // GatewayPorts lets a user forward a port to every address.
+    const gateway = (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss" ? [22, 8080].map((port) => `LISTEN 0 128 0.0.0.0:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\n",
+    });
+    expect(sshPorts(gateway)).toEqual([22]);
+  });
+
+  test("an active ssh.socket says SSH's port, which sshd's configuration does not know and sshd -T cannot print before the first login", () => {
+    const socket = (state: string, sshd: CommandResult) => (command: string): CommandResult => command === "systemctl"
+      ? { ok: true, stderr: "", stdout: `Listen=0.0.0.0:2222 (Stream)\nListen=[::]:2222 (Stream)\nActiveState=${state}\n` }
+      : command === "ss" ? { ok: true, stderr: "", stdout: `LISTEN 0 4096 0.0.0.0:2222 0.0.0.0:* users:(("systemd",pid=1,fd=50))\n` } : sshd;
+    const failed = { ok: false, stdout: "", stderr: "Missing privilege separation directory: /run/sshd" };
+    expect(sshPorts(socket("active", failed))).toEqual([2222]);
+    expect(sshPortsToOpen(socket("active", { ok: true, stdout: "port 22\n", stderr: "" }))).toEqual([2222]);
+    expect(sshPorts(socket("inactive", { ok: true, stdout: "port 22\n", stderr: "" }))).toEqual([22]);
   });
 
   test("the sites switch names every hostname that reaches this server outside Cloudflare, aliases and the panel's included", async () => {
@@ -872,13 +888,39 @@ describe("the firewall for CloudPanel's rules", () => {
       ? new Response(JSON.stringify({ error: { code: "conflict", message: "conflict" } }), { status: 409 }) : api(url, init);
     expect(await refusal(setHetznerSsh(true, server.options))).toContain("Nothing was attached or taken off");
     expect(mirrorOf(fake)!.rules.map((rule) => rule.port)).toEqual(["2222"]);
+
+    // Refused rules put the label back; where that fails too it is said, and repair finishes what was asked.
+    let labelled = 0;
+    const refuse = () => new Response(JSON.stringify({ error: { code: "conflict", message: "conflict" } }), { status: 409 });
+    const rulesRefused = (back: boolean): NonNullable<HetznerOptions["fetch"]> => async (url, init) =>
+      String(url).endsWith("/actions/set_rules") || (!back && init?.method === "PUT" && labelled++ > 0) ? refuse() : api(url, init);
+    server.options.fetch = rulesRefused(true);
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("was put back");
+    expect(mirrorOf(fake)!.labels["clp-addons-ports"]).toBe("2222");
+    server.options.fetch = rulesRefused(false);
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("Putting back what the change had done failed too");
     server.options.fetch = api;
+    await syncHetzner("repair", server.options);
+    expect([mirrorOf(fake)!.labels["clp-addons-ports"], mirrorOf(fake)!.rules.map((rule) => rule.port)]).toEqual(["8022", ["8022"]]);
+    server.options.run = listens([22, 2222]);
+    await setHetznerSsh(true, server.options);
 
     // The operator's firewall opening it too is said, and turning the switch off then closes nothing.
     server.options.run = listens([22, 2222]);
     office.rules = [...office.rules, anyone("2222")];
     expect(await view()).toEqual({ closed: [], ssh: { ports: [2222], spare: true } });
     expect(await setHetznerSsh(false, server.options)).toEqual({ notice: "The addon's SSH rule is off; a firewall of yours still lets SSH in." });
+  });
+
+  test("a change made once the operator's firewall is gone clears the SSH-only mark, though the rules are the same", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = await connected(fake);
+    await turn(server, true);
+    // As the SSH switch left it beside a firewall of the operator's, which is gone now.
+    mirrorOf(fake)!.labels["clp-addons-ports"] = "22";
+    gate(server, true);
+    expect(await followGateHetzner(server.options)).toContain("clp-addons-open-panel taken off");
+    expect(mirrorOf(fake)!.labels["clp-addons-ports"]).toBeUndefined();
   });
 
   test("turning the sites switch off names SSH among what closes with the firewall the SSH switch put on", async () => {
@@ -1632,6 +1674,22 @@ describe("the dashboard tabs", () => {
       { ...view, rangesProblem: "Cloudflare's ranges in /etc/nginx/cloudflare/ips are missing" },
       { ...view, blocked: "Hetzner's firewall is off" },
     ]) expect(panel(page(unsure), "sites")).not.toContain("already admits only Cloudflare");
+  });
+
+  test("the SSH rows keep the addon's rule switchable beside a port that is closed, and claim only what is open", async () => {
+    const view = await hetznerView((await connected(new FakeHetzner(TOKEN))).options);
+    if (view.state !== "connected") throw new Error("expected a connection");
+    const card = (sshClosed: number[], ports: number[]) => {
+      const html = page({ ...view, sshClosed, rules: { name: "clp-addons-rules-512345", current: true, ssh: { ports, spare: false } } });
+      return { html, rows: [...html.matchAll(/data-ports="([^"]+)"\s+(checked)?/g)].map((match) => [match[1], Boolean(match[2])]) };
+    };
+    expect(card([], [22]).rows).toEqual([["22", true]]);
+    expect(card([], [22]).html).toContain("keeps SSH open");
+    expect(card([8022], [22]).rows).toEqual([["22", true], ["8022", false]]);
+    const gone = card([22], [22]);
+    expect(gone.rows).toEqual([["22", true]]);
+    expect(gone.html).toContain("Port 22 is closed: CloudPanel's");
+    expect(gone.html).not.toContain("keeps SSH open");
   });
 
   test("a provider not read yet shows its switch as last seen, and its answer brings the card, the note and the tab's mark", async () => {

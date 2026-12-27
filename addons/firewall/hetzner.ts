@@ -504,9 +504,10 @@ function rulesWanted(ctx: { api: HetznerApi; serverId: number }, rules: HetznerR
     name: rulesName(ctx.serverId),
     find: (firewalls) => firewalls.filter((firewall) => isRulesOf(firewall, ctx.serverId)).sort((a, b) => a.id - b.id)[0],
     create: () => ctx.api.create(rulesName(ctx.serverId), rulesLabels(ctx.serverId, sshOnly), rules, ctx.serverId),
+    // The label first: rules that then fail are what the next repair brings in line with it.
     bringCurrent: async (firewall) => {
-      if (rulesSignature(firewall.rules) !== rulesSignature(rules)) await ctx.api.setRules(firewall.id, rules);
       if (String(sshOnlyOf(firewall)) !== String(sshOnly)) await ctx.api.setLabels(firewall.id, rulesLabels(ctx.serverId, sshOnly));
+      if (rulesSignature(firewall.rules) !== rulesSignature(rules)) await ctx.api.setRules(firewall.id, rules);
     },
   };
 }
@@ -607,22 +608,15 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
     };
   };
   const mirror = ctx.rules;
-  const rewriting: Step[] = plan.rules && mirror && rulesSignature(plan.rules.rules) !== rulesSignature(mirror.rules) ? [{
-    what: `update ${mirror.name}`, attaches: false,
-    run: async () => {
-      try {
-        await rulesWanted(ctx, plan.rules!.rules, sshOnlyOf(plan.rules)).bringCurrent(mirror);
-      } catch (error) {
-        // The label can be refused after the rules were written.
-        if (refusedByHetzner(error)) await ctx.api.setRules(mirror.id, mirror.rules).catch(() => {});
-        throw error;
-      }
-    },
-    undo: async (api) => {
-      await api.setRules(mirror.id, mirror.rules);
-      if (String(sshOnlyOf(mirror)) !== String(sshOnlyOf(plan.rules))) await api.setLabels(mirror.id, mirror.labels);
-    },
-  }] : [];
+  const rewrite = (run: (api: HetznerApi) => Promise<void>, undo: (api: HetznerApi) => Promise<void>): Step =>
+    ({ what: `update ${mirror!.name}`, attaches: false, run: () => run(ctx.api), undo });
+  // The label first, as in `rulesWanted`.
+  const rewriting: Step[] = plan.rules && mirror ? [
+    ...(String(sshOnlyOf(mirror)) !== String(sshOnlyOf(plan.rules)) ? [rewrite(
+      (api) => api.setLabels(mirror.id, rulesLabels(ctx.serverId, sshOnlyOf(plan.rules))), (api) => api.setLabels(mirror.id, mirror.labels))] : []),
+    ...(rulesSignature(mirror.rules) !== rulesSignature(plan.rules.rules) ? [rewrite(
+      (api) => api.setRules(mirror.id, plan.rules!.rules), (api) => api.setRules(mirror.id, mirror.rules))] : []),
+  ] : [];
   const removing = (firewall: HetznerFirewall): Step => ({
     what: `detach ${firewall.name}`, attaches: false,
     run: async () => { await takeOff(ctx, firewall); attached.delete(firewall.name); },

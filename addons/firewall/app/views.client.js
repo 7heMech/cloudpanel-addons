@@ -585,10 +585,13 @@ async function setCloudSsh(input, provider) {
     title: 'Open SSH?',
     text: 'The addresses CloudPanel\'s Firewall page allows can connect to ' + port + ' again.',
     confirmLabel: 'Open SSH',
+  } : input.dataset.spare ? {
+    title: 'Turn off the addon\'s SSH rule?',
+    text: 'A ' + input.dataset.spare + ' of yours still opens ' + port + ', so SSH stays open as that allows it.',
+    confirmLabel: 'Turn off',
   } : {
     title: 'Close SSH?',
-    text: input.hasAttribute('data-spare') ? 'Your own firewall still opens ' + port + ', so SSH stays open as that allows it.'
-      : 'Nobody can connect to ' + port + ' any more, so site users lose SFTP. You can open it here again.',
+    text: 'Nobody can connect to ' + port + ' any more, so site users lose SFTP. You can open it here again.',
     confirmLabel: 'Close SSH', danger: true,
   });
   if (!accepted) return;

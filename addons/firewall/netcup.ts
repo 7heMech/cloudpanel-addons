@@ -711,7 +711,7 @@ export async function netcupView(options: NetcupOptions = {}): Promise<NetcupVie
         ...(planning.sshOnly ? { ssh: { ports: planning.sshOnly, spare: !sshMissing(planning.sshOnly, otherGuards).length } } : {}),
       } : null,
       terminal: existsSync(paths.terminalConfig),
-      sshClosed: user.some((policy) => ownerOf(policy)) ? sshMissing(sshPorts(options.run), [...otherGuards, ...(mirror ? [scene.guard(mirror)] : [])]) : [],
+      sshClosed: firewall.active && user.some((policy) => ownerOf(policy)) ? sshMissing(sshPorts(options.run), [...otherGuards, ...(mirror ? [scene.guard(mirror)] : [])]) : [],
       rangesProblem,
       blocked: firewall.active ? null : `${OFF}.`,
     };
@@ -1172,10 +1172,13 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   } catch (error) {
     failAction(`${failureText(ctx.clean, error, "read this server's policies again")}. No policy was put on or taken off this server.`);
   }
+  const assigned = [...operators, ...addons];
+  // Only the rules policy's content changes, so there is nothing to assign.
+  const same = String(assigned) === String(user.map((policy) => policy.id)) && !changePending(readSync(ctx.paths), ctx.now);
   // Recorded first: netcup may close 8443 even when the write fails to say it did.
   if (words.gateClosed) writeSync(ctx.paths, { gateClosed: true });
   try {
-    await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, [...operators, ...addons], copiedIds(ctx.firewall));
+    if (!same) await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, assigned, copiedIds(ctx.firewall));
   } catch (error) {
     if (words.gateClosed && refusedByNetcup(error)) writeSync(ctx.paths, { gateClosed: ctx.gateClosed || undefined });
     else if (!refusedByNetcup(error) && !(error instanceof NetcupError && TASK_FAILED.has(error.code))) writeSync(ctx.paths, { pendingAt: ctx.now });
@@ -1186,11 +1189,13 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
     dropsAnyway: ctx.dropsAnyway, seen: { web: plan.cloudflare.has("web") }, held: plan.cloudflare.size + plan.open.size > 0,
     seenAt: ctx.now, gateClosed: words.gateClosed || undefined, pendingAt: undefined,
   });
-  if (plan.rules && mirror && netcupSignature(mirror.rules) !== netcupSignature(plan.rules.rules)) {
+  if (plan.rules && mirror && (netcupSignature(mirror.rules) !== netcupSignature(plan.rules.rules) || String(sshOnlyOf(mirror)) !== String(sshOnlyOf(plan.rules)))) {
     try {
       await rewrite(ctx.api, ctx.target.userId, mirror, plan.rules.description ?? RULES_POLICY_DESCRIPTION, plan.rules.rules ?? []);
     } catch (error) {
-      failAction(`${words.done}, but ${failureText(ctx.clean, error, `update ${mirror.name}`).replace(/^C/, "c")}; repair tries again.`);
+      const failure = failureText(ctx.clean, error, `update ${mirror.name}`);
+      failAction(same ? `${failure}. ${refusedByNetcup(error) ? "Nothing on this server was changed" : "netcup may still carry it out; reload the page in a minute"}.`
+        : `${words.done}, but ${failure.replace(/^C/, "c")}; repair tries again.`);
     }
   }
 }

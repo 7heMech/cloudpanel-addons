@@ -298,18 +298,26 @@ const terminalStill = (view: ConnectedView) => view.terminal
 
 const sshSwitch = (view: ConnectedView) => view.rules ? Boolean(view.rules.ssh) : view.sshClosed.length > 0;
 
+/** The ports the addon's rule holds, with its switch on, then those that are closed, with one to open them. */
 function sshRow(provider: Provider, view: ConnectedView): string {
   if (!sshSwitch(view)) return "";
-  const open = !view.sshClosed.length;
-  const ports = (open ? view.rules!.ssh!.ports : view.sshClosed).join(", ");
-  const spare = open && view.rules!.ssh!.spare;
-  return `
+  const { noun, name } = CARD[provider];
+  const row = (list: number[], on: boolean, hint: string, spare = false) => {
+    const ports = esc(list.join(", "));
+    return `
       <div class="pv-row">
-        <div><h3>SSH on port ${esc(ports)}</h3>${open
-          ? `<p class="hint">Open to the addresses CloudPanel's <a href="/admin/firewall">Firewall</a> page allows.${spare ? ` A ${CARD[provider].noun} of yours opens it too.` : ""}</p>`
-          : `<p class="hint tone-warn">Closed at ${CARD[provider].name}, so site users cannot connect over SFTP.${terminalStill(view)}</p>`}</div>
-        <label class="switch"><input type="checkbox" aria-label="SSH on port ${esc(ports)}" data-ports="${esc(ports)}"${spare ? " data-spare" : ""} ${open ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloudSsh(this, '${provider}')"><span></span></label>
+        <div><h3>SSH on port ${ports}</h3>${hint}</div>
+        <label class="switch"><input type="checkbox" aria-label="SSH on port ${ports}" data-ports="${ports}"${spare ? ` data-spare="${noun}"` : ""} ${on ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloudSsh(this, '${provider}')"><span></span></label>
       </div>`;
+  };
+  const held = view.rules?.ssh;
+  const page = `CloudPanel's <a href="/admin/firewall">Firewall</a> page`;
+  const shut = held?.ports.filter((port) => view.sshClosed.includes(port)) ?? [];
+  const closed = view.sshClosed.filter((port) => !shut.includes(port));
+  return (held ? row(held.ports, true, shut.length
+    ? `<p class="hint tone-warn">Port ${esc(shut.join(", "))} is closed: ${page} has no rule for it.${terminalStill(view)}</p>`
+    : `<p class="hint">Open to the addresses ${page} allows.${held.spare ? ` A ${noun} of yours opens it too.` : ""}</p>`, held.spare) : "")
+    + (closed.length ? row(closed, false, `<p class="hint tone-warn">Closed at ${name}, so site users cannot connect over SFTP.${terminalStill(view)}</p>`) : "");
 }
 
 function problems(provider: Provider, view: ConnectedView): string {
@@ -341,7 +349,8 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
   const attached = [...(info.on && info.firewall ? [info.firewall] : []), ...view.others].map(fwName);
   const others = attached.length ? ` On it: ${attached.join(", ")}.` : "";
   const open = info.open && !info.on ? ` ${fwName(info.open)} keeps ports 80 and 443 open to anyone.` : "";
-  const rules = view.rules ? ` ${fwName(view.rules.name)} keeps ${view.rules.ssh ? "SSH" : "CloudPanel's Firewall rules"} open.` : "";
+  const keeps = view.rules && (view.rules.ssh ? view.rules.ssh.ports.some((port) => !view.sshClosed.includes(port)) && "SSH" : "CloudPanel's Firewall rules");
+  const rules = keeps ? ` ${fwName(view.rules!.name)} keeps ${keeps} open.` : "";
   const panel = view.panel.open
     ? ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>: ${fwName(view.panel.open)} lets anyone reach it.`
     : ` Port 8443 follows <a href="#panel-gate-card">Panel access</a>.`;

@@ -466,11 +466,22 @@ export function sshMissing(ports: number[], others: Guard[]): number[] {
 
 // --- This server ------------------------------------------------------------
 
-/** The ports in sshd's own configuration, where `ListenAddress` overrides `Port`; none when it cannot be read. */
+/**
+ * The ports SSH is configured to listen on: those of an active `ssh.socket`,
+ * as on Ubuntu 24.04, where `sshd -T` fails until the first login after a boot
+ * and does not know a port set on the socket. Otherwise sshd's own, where
+ * `ListenAddress` overrides `Port`. None when neither can be read.
+ */
 function configuredSshPorts(run: (command: string, args: string[]) => CommandResult): number[] {
+  const socket = run("systemctl", ["show", "ssh.socket", "-p", "ActiveState", "-p", "Listen"]);
+  const read = (text: string, line: RegExp) => [...new Set([...text.matchAll(line)].map((match) => Number(match[1])))];
+  if (socket.ok && /^ActiveState=active$/m.test(socket.stdout)) {
+    const ports = read(socket.stdout, /^Listen=\S*:(\d{1,5}) \(Stream\)$/gm);
+    if (ports.length) return ports;
+  }
   const config = run("sshd", ["-T"]);
   if (!config.ok) return [];
-  const listed = (line: RegExp) => [...new Set([...config.stdout.matchAll(line)].map((match) => Number(match[1])))];
+  const listed = (line: RegExp) => read(config.stdout, line);
   const addresses = listed(/^listenaddress \S*:(\d{1,5})(?:\s.*)?$/gm);
   return addresses.length ? addresses : listed(/^port (\d{1,5})$/gm);
 }
@@ -478,21 +489,23 @@ function configuredSshPorts(run: (command: string, args: string[]) => CommandRes
 /**
  * The TCP ports sshd listens on: those `ss` shows as sshd's, or as systemd's
  * for a socket-activated one; the configured ones when it shows none. A port
- * a user forwards with `ssh -R` is sshd's in `ss` too, on loopback, where only
- * a configured port counts.
+ * a user forwards with `ssh -R` is sshd's in `ss` too, so one that is not
+ * configured counts only where no configured one listens, and never on loopback.
  */
 export function sshPorts(run: (command: string, args: string[]) => CommandResult = (command, args) => runCommand(command, args, 10_000)): number[] {
   const configured = configuredSshPorts(run);
   const ports = new Set<number>();
+  const others = new Set<number>();
   const ss = run("ss", ["-Htlnp"]);
   for (const line of ss.ok ? ss.stdout.split("\n") : []) {
     const [, address = "", digits] = /^(.*):(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "") ?? [];
     const port = Number(digits);
     const own = /\("sshd",pid=/.test(line);
     if (!(port > 0 && port < 65536) || (!own && !/\("systemd",pid=/.test(line))) continue;
-    if (configured.includes(port) || (own && !/^(127\.|\[::1\])/.test(address))) ports.add(port);
+    if (configured.includes(port)) ports.add(port);
+    else if (own && !/^(127\.|\[::1\]|\[::ffff:127\.)/.test(address)) others.add(port);
   }
-  return (ports.size ? [...ports] : configured).sort((a, b) => a - b);
+  return (ports.size ? [...ports] : others.size ? [...others] : configured).sort((a, b) => a - b);
 }
 
 /** The ports the SSH switch may open, only ever ones sshd's configuration names. */
@@ -819,8 +832,9 @@ export function sshPlan<F>(
   if (!standIn) failAction(`Refused: CloudPanel's Firewall rules could not be read. Check ${PANEL_FIREWALL_PAGE}, then try again.`);
   const unlisted = sshMissing(needed, [ctx.guard(standIn)]);
   if (unlisted.length) failAction(`CloudPanel's own firewall does not open SSH on ${named(unlisted)} either. Add a rule for it under ${PANEL_FIREWALL_PAGE} first.`);
+  if (ctx.rules && !ctx.sshOnly) failAction(`${ctx.guard(ctx.rules).name} differs from CloudPanel's Firewall rules, which open SSH; the next repair brings it up to date`);
   const after = plan(standIn);
-  if ((ctx.rules && !ctx.sshOnly) || sshMissing(needed, after.after.map(ctx.guard)).length) {
+  if (sshMissing(needed, after.after.map(ctx.guard)).length) {
     failAction(`Another ${words.noun} on this server blocks SSH on ${named(needed)} before the addon's could open it; change it at ${words.provider}.`);
   }
   return { plan: after, notice: `${words.provider} lets SSH in again.` };
