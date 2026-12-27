@@ -213,7 +213,7 @@ test("a press asks early for the panel's pages, and for no link that does someth
 
 test("a press that opens nothing here drops the page it asked for", async () => {
   const source = await Bun.file(join(import.meta.dir, "../lib/assets/forget-press.client.js")).text();
-  const press = (clicked: { ctrlKey?: boolean; defaultPrevented?: boolean } | null, supported = true) => {
+  const press = (clicked: { ctrlKey?: boolean; altKey?: boolean; defaultPrevented?: boolean } | null, supported = true, target = "") => {
     const listeners: Record<string, (event: object) => void> = {};
     let removed = 0;
     const added: string[] = [];
@@ -228,13 +228,15 @@ test("a press that opens nothing here drops the page it asked for", async () => 
       // The click arrives between the release and the timer.
       (run: () => void) => { if (clicked) listeners.click!(clicked); run(); }, { supports: () => supported });
     if (!supported) return [Object.keys(listeners).length, added];
-    listeners.pointerdown!({ target: { closest: () => ({ target: "" }) } });
+    listeners.pointerdown!({ target: { closest: () => ({ target }) } });
     listeners.pointerup!({});
     return [removed, added];
   };
   expect(press({})).toEqual([0, []]);
   expect(press(null)).toEqual([1, ["rules"]]);
   expect(press({ ctrlKey: true })).toEqual([1, ["rules"]]);
+  expect(press({ altKey: true })).toEqual([1, ["rules"]]);
   expect(press({ defaultPrevented: true })).toEqual([1, ["rules"]]);
+  expect(press({}, true, "_blank")).toEqual([1, ["rules"]]);
   expect(press(null, false)).toEqual([0, []]);
 });

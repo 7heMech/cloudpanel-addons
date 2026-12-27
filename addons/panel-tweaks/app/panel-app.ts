@@ -57,5 +57,5 @@ export async function handlePanelAppFile(req: Request, name: string): Promise<Re
   }
   if (!appearance.app) return null;
   return file(req, JSON.stringify(panelAppManifest(req, appearance.icons)), "application/manifest+json",
-    { "Cache-Control": "private, max-age=60" });
+    { "Cache-Control": "private, max-age=60", Vary: "Cookie" });
 }
