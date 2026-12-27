@@ -21,6 +21,7 @@
 - [Git Deploy](decisions/git.md)
 - [Panel Tweaks](decisions/panel-tweaks.md)
 - [System Tweaks](decisions/system-tweaks.md)
+  - [Account emails](decisions/system-tweaks.md#account-emails): how a change is noticed, who is told, and what keeps an intruder from silencing it
   - [Retiring a mitigation](decisions/system-tweaks.md#retiring-a-mitigation) — per-mitigation checklist for when CloudPanel fixes the root cause
 - [WordPress Tools](decisions/wp-tools.md)
 - [Terminal](decisions/terminal.md)

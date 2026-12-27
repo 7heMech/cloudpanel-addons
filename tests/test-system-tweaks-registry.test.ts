@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { SYSTEM_TWEAKS_HANDLERS } from "../addons/system-tweaks/action";
+import { ACCOUNT_MAIL_TWEAK } from "../addons/system-tweaks/account-mail";
 import { BACKUP_COMPRESSION_TWEAK } from "../addons/system-tweaks/backup-compression";
 import { CLPCTL_GUARD_TWEAK } from "../addons/system-tweaks/clpctl-guard";
 import { DATABASE_TWEAK } from "../addons/system-tweaks/database";
@@ -23,6 +24,7 @@ const NAMES = new Map<object, string>([
   [PHP_POOLS_TWEAK, "PHP pools"], [PHPMYADMIN_TWEAK, "phpMyAdmin"], [FILE_MANAGER_GUARD_TWEAK, "File Manager guard"],
   [PANEL_CERT_TWEAK, "panel cert"], [LOGIN_JAILS_TWEAK, "login jails"], [DATABASE_TWEAK, "database"], [CLPCTL_GUARD_TWEAK, "clpctl guard"],
   [TELEMETRY_TWEAK, "telemetry"], [MOTD_TWEAK, "motd"], [BACKUP_COMPRESSION_TWEAK, "backup compression"], [PANEL_PHP_TWEAK, "panel PHP"],
+  [ACCOUNT_MAIL_TWEAK, "account mail"],
 ]);
 const names = (tweaks: readonly object[]) => tweaks.map((tweak) => NAMES.get(tweak) ?? "unnamed");
 
@@ -40,7 +42,7 @@ test("disabling the addon withdraws panel PHP first, the clpctl guard first unde
     "clpctl guard", "backup compression", "updates", "real IP", "phpMyAdmin", "login jails", "database",
     "File Manager guard", "vhost guard", "PHP pools",
   ]);
-  expect(names(WITHDRAW.last)).toEqual(["telemetry", "motd"]);
+  expect(names(WITHDRAW.last)).toEqual(["telemetry", "motd", "account mail"]);
   // What a later failure puts back at once, since the addon then stays enabled; repair is queued for the rest.
   const putBack = [...WITHDRAW.first, ...WITHDRAW.locked].filter((tweak) => tweak.withdraw.putBack);
   expect(names(putBack)).toEqual(["panel PHP", "clpctl guard"]);
@@ -52,7 +54,7 @@ test("enabling the addon restores panel PHP whatever the rest does, and the pane
     "File Manager guard", "clpctl guard", "backup compression", "telemetry", "motd",
   ]);
   expect(names(RESTORE.always)).toEqual(["panel PHP"]);
-  expect(names(RESTORE.after)).toEqual(["panel cert"]);
+  expect(names(RESTORE.after)).toEqual(["panel cert", "account mail"]);
   // These warn and let the rest come back; every other locked step stops it.
   expect(names(RESTORE.locked.filter((tweak) => tweak.restore.warning))).toEqual(["database", "backup compression", "telemetry", "motd"]);
 });
@@ -61,7 +63,7 @@ test("repair runs its steps in a fixed order, the quick ones under one lock", ()
   expect(REPAIR.map((step) => step.label)).toEqual([
     "/tmp cleanup", null, "phpMyAdmin rules", "vhost guard", "PHP pools", "File Manager guard", "panel certificate",
     "Varnish backends", "clpctl wrapper guard", "stored site settings", "panel PHP", "remote backup compression",
-    "CloudPanel telemetry", "SSH login message",
+    "CloudPanel telemetry", "SSH login message", "account emails",
   ]);
   expect(REPAIR[1]).toBe(UPKEEP);
   expect(REPAIR.filter((step) => !step.locked).map((step) => step.label)).toEqual(["/tmp cleanup", "stored site settings", "panel PHP"]);
@@ -70,7 +72,7 @@ test("repair runs its steps in a fixed order, the quick ones under one lock", ()
 test("Lock settings turns the protections on in this order, MySQL last", () => {
   expect(names(LOCK_SETTINGS.first)).toEqual([
     "upload guard", "real IP", "phpMyAdmin", "panel cert", "vhost guard", "PHP pools", "File Manager guard", "clpctl guard",
-    "telemetry", "login jails",
+    "telemetry", "login jails", "account mail",
   ]);
   expect(names(LOCK_SETTINGS.last)).toEqual(["database"]);
 });

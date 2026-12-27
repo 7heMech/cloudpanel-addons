@@ -167,7 +167,7 @@ smtp:assign                        admin
 smtp:delete-profile                admin
 smtp:list                          admin
 smtp:save-grants                   admin
-smtp:save-profile                  admin
+smtp:save-profile                  admin step-up change
 smtp:set-default                   admin
 smtp:test                          admin
 stager:clone                       delegated-write
@@ -183,6 +183,8 @@ stager:watch-job                   delegated-read stream
 system-tweaks:install-fail2ban     admin
 system-tweaks:install-updates      admin
 system-tweaks:lock-settings        admin
+system-tweaks:set-account-mail     admin step-up off
+system-tweaks:set-account-mail-sender admin step-up change
 system-tweaks:set-backup-compression admin
 system-tweaks:set-clpctl-guard     admin step-up off
 system-tweaks:set-database-loopback admin step-up off

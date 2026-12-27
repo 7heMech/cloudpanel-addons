@@ -7,8 +7,8 @@ in [Firewall](firewall.md#protocols).
 
 ## The page
 
-Five `.section-shell` sections organize the addon: Updates, Hardening, Failed
-logins, Remote backups, and SSH login. Because every mutation replies with the
+Six `.section-shell` sections organize the addon: Updates, Hardening, Failed
+logins, Account emails, Remote backups, and SSH login. Because every mutation replies with the
 full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
@@ -45,7 +45,8 @@ protections.
 
 **Lock settings** runs the single `lock-settings` verb under the settings lock.
 It enables every Hardening and Failed logins switch, including opt-in MySQL
-loopback and the SSH jail, then sets [root's lock](security.md#root-locks) on
+loopback and the SSH jail, and the account emails that start on once they are
+set up, then sets [root's lock](security.md#root-locks) on
 System Tweaks. It aborts before mutating if the lock file is untrusted or if
 fail2ban is missing or masked. MySQL runs last and only after every other
 switch succeeds so its restart is never wasted on a refused lock. Partial
@@ -523,6 +524,69 @@ and never edits `sshd_config`. Jails require `fail2ban`, `python3-systemd`, and
 fail2ban and SSH jail state on toggle-off or disable. `unban` accepts only
 these three jails and an IP. Legacy shared-Nginx layouts skip the panel jail.
 
+## Account emails
+
+CloudPanel mails nobody. Four switches email people about their account:
+passwords and email addresses, 2FA and passkeys, administrators, and sign-ins
+from a new browser. The last is off by default; the others start once a test
+from the chosen sender was accepted.
+
+### Noticing a change
+
+`clp-addons-account-mail.timer` runs `clp-addons account-mail` a minute after
+the last run. It compares CloudPanel's `user` table and Security Keys' passkeys
+with the last look, so it sees a change made in CloudPanel, with `clpctl` or by
+an addon alike, and a slow or failed email never holds up a sign-in or a change.
+CloudPanel's own `event` table would not do: it has no row for a password, email
+address or 2FA someone changes on their own account, nor for `clpctl`. It only
+adds who made a change in the Admin Area, and the sign-ins.
+
+`panel-accounts.ts` holds everything known of those tables, `account-changes.ts`
+decides who is told what without touching the server, and `account-message.ts`
+writes the email. An unreadable or empty table changes nothing and is reported
+after ten minutes. The first look only remembers.
+
+Not seen: an account root adds and deletes between two looks, and who made a
+change outside the Admin Area. CloudPanel writes its sign-in event before it asks
+for the 2FA code and none for a passkey, so a sign-in email can mean only the
+password was right, and a passkey sign-in sends none. Behind a proxy or tunnel
+every event can carry the server's own address, so only the browser and system,
+without versions, tell sign-ins apart. An address is named when it is public.
+
+### Who is told
+
+The owner is told of their own account, at the address it has. Administrators are
+told when one is added, removed, or changed, except of themselves. "Who is an
+administrator" is read from the last look, so removing one does not silence them
+and one just added is not told. A changed address keeps getting its account's
+email for seven days, and changing it again does not push the first one out.
+
+Switching one off needs [step-up](security.md#step-up) and root's lock refuses
+it. First the changes not told yet go out, then a last email to every
+administrator; disabling System Tweaks does the same. Another sender needs
+step-up too and is announced through the old one, and so does another server or
+account for the SMTP Relay profile in use, since it could swallow the emails.
+Under root's lock the sender cannot change, but the first one can be set up. An
+administrator can still break delivery inside the mail service itself.
+
+### Sending
+
+`sendmail` queues each email in Postfix, which retries for five days. With an
+[SMTP Relay](smtp.md#the-servers-own-address) profile it goes through that
+account, otherwise straight from this server. A sender is saved only after
+another server accepted a test to the administrator who asked.
+
+`account-mail.json` in the state directory, root's alone, keeps digests of
+password hashes and 2FA secrets, never the values, and the last 20 emails with
+Postfix's verdict from the mail log. An email is saved before Postfix gets it, so
+a crash can repeat one but not lose it. The newest email to an address in use that
+was refused, or has waited an hour, is Action needed in Setup.
+
+Names, addresses and browsers in an email are other people's text: each becomes
+one line without control or direction characters, is escaped in HTML and encoded
+in headers, and a recipient must be one plain address. No email has a link, a
+password or a code.
+
 ## Database exposure
 
 CloudPanel's MySQL and MariaDB listen on `*` ports `3306` and `33060` and grant
@@ -597,12 +661,12 @@ Phase failure semantics:
   backup compression run before other protections so missing originals or
   edited backup code abort before disabling anything else. Any locked failure
   re-installs `putBack` protections such as the hardened `clpctl` wrapper and
-  kicks off repair immediately. Telemetry and the SSH login message run last
-  and only warn.
+  kicks off repair immediately. Telemetry, the SSH login message and account
+  emails run last and only warn.
 - **Restore in `RESTORE`.** Runs under the lock, stopping on failure except for
   MySQL, backup compression, telemetry, and the SSH login message, which warn
   and defer to repair. Panel PHP runs in `always`, and the panel certificate
-  runs in `after` with warning-only failure.
+  and account emails run in `after` with warning-only failure.
 
 ## Retiring a mitigation
 

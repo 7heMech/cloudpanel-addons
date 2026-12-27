@@ -278,7 +278,9 @@ lowers the SSL/TLS mode, turns Always Use HTTPS off or lets another address skip
 the WAF, a site's Cloudflare only or its
 default for new sites, or automatic updates or their Nginx, MySQL or CloudPanel
 packages, asks too, though no lock holds them. Raising delegated non-admin
-access via `manager:access-save` (`raise-access`) also requires step-up, while
+access via `manager:access-save` (`raise-access`) also requires step-up, as does
+another sender for [account emails](system-tweaks.md#account-emails), or another
+server or account for its SMTP Relay profile (`change`), while
 lowering or revoking delegated grants stays free. A site's Cloudflare only is
 CloudPanel's own setting, so its site form and vhost editor still turn it off
 without step-up; only the addon's path asks. The schedule, the reboot option
@@ -297,7 +299,7 @@ step-up verb with the request's CloudPanel session (`gatewaySession` in
 `lib/gateway-client.ts`); the gateway checks it is an active administrator's
 and whether it passed step-up in the last five minutes, and refuses a request
 without one. The panel's PHP (`older`), delegated access saves
-(`raise-access`), and Panel access and the edge defaults (`lower`) are the rules the gateway cannot
+(`raise-access`), account emails' sender (`change`), and Panel access and the edge defaults (`lower`) are the rules the gateway cannot
 decide alone, so it passes its answer to the action in `CLP_ADDONS_STEP_UP`,
 and each action refuses a move to an older PHP version, a widened access
 policy, a lower Panel access level or a lowered zone without it. A

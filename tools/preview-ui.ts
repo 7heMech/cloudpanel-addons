@@ -1251,7 +1251,7 @@ let systemTweaksPreview: SystemTweaksState | null = null;
 // shown, =keys with the passkey button the preview's IP address hides.
 let previewStepUpUntil = 0;
 const PREVIEW_WEAKENING = new Set([
-  ...Object.entries(SYSTEM_TWEAKS_VERBS).flatMap(([verb, declared]) => "stepUp" in declared && declared.stepUp !== "older" ? [`/addons/system-tweaks/api/${verb.slice(4)}`] : []),
+  ...Object.entries(SYSTEM_TWEAKS_VERBS).flatMap(([verb, declared]) => "stepUp" in declared && declared.stepUp !== "older" && declared.stepUp !== "change" ? [`/addons/system-tweaks/api/${verb.slice(4)}`] : []),
   "/addons/firewall/api/visitor-ip", "/addons/firewall/api/panel-gate", "/addons/firewall/api/hetzner/switch", "/addons/firewall/api/netcup/switch",
   "/addons/firewall/api/sites", "/addons/firewall/api/policy",
 ]);
@@ -1336,6 +1336,25 @@ function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimits
     oom: { inPlace: chosen.oom },
     varnishMb: 512,
     memcachedMb: 64,
+  };
+}
+
+/** ?mail=none is before the first test, =failed an email that was refused, =relayoff with SMTP Relay off. */
+function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
+  const mode = url.searchParams.get("mail");
+  const now = Date.now();
+  const hours = (count: number) => now - count * 3_600_000;
+  const failed = mode === "failed";
+  return {
+    password: true, twoFactor: true, admins: true, signIns: false, from: mode === "none" ? "" : "security@example.com",
+    profileId: mode === "none" || mode === "relayoff" ? null : "postmark", profiles: mode === "relayoff" ? [] : [{ id: "postmark", name: "Postmark" }, { id: "agency", name: "Agency mailbox" }],
+    ...mode === "relayoff" && { relayOff: true as const }, running: mode !== "none", leftover: false, problem: "",
+    mail: mode === "none" ? [] : [
+      ...failed ? [{ title: "Password changed: leo", to: "leo@example.net", at: hours(2), state: "failed" as const, detail: "host mx.example.net[203.0.113.25] said: 550 5.1.1 User unknown (in reply to RCPT TO command)" }] : [],
+      { title: "New administrator: mike", to: "anna@example.com", at: hours(49), state: "sent", detail: "" },
+      { title: "2FA turned off: leo", to: "leo@example.net", at: hours(120), state: "sent", detail: "" },
+      { title: "Test", to: "anna@example.com", at: hours(200), state: "sent", detail: "" },
+    ],
   };
 }
 
@@ -1439,6 +1458,7 @@ function systemTweaksPreviewState(url: URL): SystemTweaksState {
         ? { enabled: true, active: false, applicable: false, wrapper: "unknown", reason: "/usr/bin/clpctlWrapper is not a CloudPanel wrapper this version was built against, so it is left in place" }
         : { enabled: true, active: true, applicable: true, wrapper: "ours" },
     telemetry: { enabled: url.searchParams.get("telemetry") !== "off", agent: true, blocked: url.searchParams.get("telemetry") !== "off", problem: "" },
+    accountMail: accountMailPreviewState(url),
     motd: { enabled: url.searchParams.get("motd") !== "off", script: url.searchParams.get("motd") !== "off", banner: url.searchParams.get("motd") === "off" },
     uploadProgress: {
       guard,
@@ -1562,6 +1582,14 @@ function systemTweaksPreviewMutation(path: string, source: URL, body: Record<str
       : { enabled: false, active: false, applicable: true, wrapper: "known-original" };
   } else if (path.endsWith("/telemetry")) {
     state.telemetry = { enabled: body.enabled === true, agent: true, blocked: body.enabled === true, problem: "" };
+  } else if (path.endsWith("/account-mail")) {
+    Object.assign(state.accountMail, body);
+  } else if (path.endsWith("/account-mail-sender")) {
+    if (String(body.from).endsWith(".invalid")) {
+      return Response.json({ ok: false, error: "The test was refused, so nothing was saved: Host or domain name not found" }, { status: 400 });
+    }
+    Object.assign(state.accountMail, { from: body.from, profileId: body.profileId, running: true });
+    state.accountMail.mail.unshift({ title: "Test", to: "anna@example.com", at: Date.now(), state: "sent", detail: "" });
   } else if (path.endsWith("/motd")) {
     state.motd = { enabled: body.enabled === true, script: body.enabled === true, banner: body.enabled !== true };
   } else if (path.endsWith("/real-ip")) {

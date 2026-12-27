@@ -4,7 +4,8 @@ import type { SmtpState, SmtpTestResult } from "./action";
 
 export const SMTP_VERBS = {
   list: { web: "admin" },
-  "save-profile": { web: "admin" },
+  // Another server or account for the profile System Tweaks' account emails go through.
+  "save-profile": { web: "admin", stepUp: "change" },
   "delete-profile": { web: "admin" },
   assign: { web: "admin" },
   "set-default": { web: "admin" },

@@ -19,6 +19,8 @@ import {
   LOCK_SETTINGS, REPAIR, RESTORE, STATE, TWEAKS, UPKEEP, WITHDRAW, type SystemTweaksSettings, type SystemTweaksState, type TweakOptions,
 } from "./registry";
 import type { SystemTweaksVerb, TweakContext, VerbContext } from "./tweak";
+import type { ActionNeeded } from "../../lib/addon-definition";
+import { accountMailNeeds, checkAccounts } from "./account-mail";
 import { BACKUP_COMPRESSION_TWEAK } from "./backup-compression";
 import { MOTD_TWEAK } from "./motd";
 import { PHPMYADMIN_TWEAK } from "./phpmyadmin";
@@ -465,6 +467,17 @@ export function systemTweaksPhpPools(options: SystemTweaksOptions = {}, beforeRe
   // Switched off meanwhile: the switch-off may have removed the table before this loaded it.
   if (!readSettings(paths).isolatePhpPools) removePoolIsolation(options.phpPools);
   return changed;
+}
+
+/** Setup's Action needed: an account email that did not arrive, or accounts that cannot be read. */
+export function systemTweaksAccountMailNeeds(options: SystemTweaksOptions = {}): ActionNeeded[] {
+  return accountMailNeeds(readSettings(pathsFor(options)).accountMail, options.accountMail);
+}
+
+/** What the account emails' timer runs every minute; it does not wait on the settings lock. */
+export function runAccountMailCommand(argv: string[]): void {
+  if (argv.length) fatal("account-mail takes no arguments");
+  checkAccounts(readSettings(pathsFor({})).accountMail);
 }
 
 export function runSyncPhpPoolsCommand(argv: string[]): void {

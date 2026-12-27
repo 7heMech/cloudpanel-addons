@@ -20,7 +20,7 @@ export const DEFAULT_GATEWAY_TIMEOUT_MS = 60_000;
 export const MIN_GATEWAY_TIMEOUT_MS = 1_000;
 export const MAX_GATEWAY_TIMEOUT_MS = 3_600_000;
 
-/** What a locked addon's verb may still do from the web: switch on, or move to a newer version. */
+/** What a locked addon's verb may still do from the web: switch on, or, as its action decides, move to a newer version or set up what is not set up yet. */
 export type LockDirection = "on" | "newer";
 
 /**
@@ -32,6 +32,7 @@ export type LockDirection = "on" | "newer";
  * `older`, decided by the action, which alone knows the version running now;
  * `raise-access`, decided by the action, which alone knows the current delegated access policy;
  * `lower`, decided by the action, which alone knows what is in force now;
+ * `change`, decided by the action, for a choice that is neither on nor off;
  * `disable-lockable`, disabling an addon root could lock.
  */
 export type StepUpRule =
@@ -41,6 +42,7 @@ export type StepUpRule =
   | "older"
   | "raise-access"
   | "lower"
+  | "change"
   | "disable-lockable";
 
 /** Who may ask root for a verb from the web. */

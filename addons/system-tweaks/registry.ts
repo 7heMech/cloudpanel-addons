@@ -2,6 +2,7 @@
 // differ on purpose and are written out, not derived: see the comment on each.
 import { errorMessage } from "../../lib/errors";
 import { clearAbandonedTmpFiles, type TmpCleanupOptions } from "../../lib/tmp-cleanup";
+import { ACCOUNT_MAIL_TWEAK } from "./account-mail";
 import { BACKUP_COMPRESSION_TWEAK } from "./backup-compression";
 import { CLPCTL_GUARD_TWEAK } from "./clpctl-guard";
 import { DATABASE_TWEAK } from "./database";
@@ -23,7 +24,7 @@ import { VHOST_GUARD_TWEAK } from "./vhost-guard";
 export const TWEAKS = [
   UPDATES_TWEAK, UPLOAD_GUARD_TWEAK, REAL_IP_TWEAK, VHOST_GUARD_TWEAK, PHP_POOLS_TWEAK, PHPMYADMIN_TWEAK, FILE_MANAGER_GUARD_TWEAK,
   PANEL_CERT_TWEAK, LOGIN_JAILS_TWEAK, DATABASE_TWEAK, CLPCTL_GUARD_TWEAK, TELEMETRY_TWEAK, MOTD_TWEAK, BACKUP_COMPRESSION_TWEAK,
-  PANEL_PHP_TWEAK,
+  PANEL_PHP_TWEAK, ACCOUNT_MAIL_TWEAK,
 ] as const;
 
 type Flat<T> = { [K in keyof T]: T[K] };
@@ -42,7 +43,7 @@ type Tweak = (typeof TWEAKS)[number];
 export const STATE: readonly Tweak[] = [
   UPDATES_TWEAK, UPLOAD_GUARD_TWEAK, REAL_IP_TWEAK, PHPMYADMIN_TWEAK, PANEL_CERT_TWEAK, VHOST_GUARD_TWEAK,
   PHP_POOLS_TWEAK, FILE_MANAGER_GUARD_TWEAK, CLPCTL_GUARD_TWEAK, PANEL_PHP_TWEAK, LOGIN_JAILS_TWEAK, DATABASE_TWEAK,
-  BACKUP_COMPRESSION_TWEAK, TELEMETRY_TWEAK, MOTD_TWEAK,
+  BACKUP_COMPRESSION_TWEAK, TELEMETRY_TWEAK, MOTD_TWEAK, ACCOUNT_MAIL_TWEAK,
 ];
 
 /** The Hardening card's rows, in the page's order; the other cards are the page's own. */
@@ -104,6 +105,7 @@ export const REPAIR: readonly RepairStep<SystemTweaksSettings, TweakOptions>[] =
   BACKUP_COMPRESSION_TWEAK.repair.command,
   TELEMETRY_TWEAK.repair.block,
   MOTD_TWEAK.repair.message,
+  ACCOUNT_MAIL_TWEAK.repair.timer,
 ];
 
 type Withdrawing = Tweak & { withdraw: WithdrawStep<SystemTweaksSettings, TweakOptions> };
@@ -133,7 +135,7 @@ export const WITHDRAW: {
     FILE_MANAGER_GUARD_TWEAK, VHOST_GUARD_TWEAK, PHP_POOLS_TWEAK,
   ],
   // None of these keeps the addon on: each failure is only a warning.
-  last: [TELEMETRY_TWEAK, MOTD_TWEAK],
+  last: [TELEMETRY_TWEAK, MOTD_TWEAK, ACCOUNT_MAIL_TWEAK],
 };
 
 /**
@@ -155,7 +157,7 @@ export const RESTORE: {
     BACKUP_COMPRESSION_TWEAK, TELEMETRY_TWEAK, MOTD_TWEAK,
   ],
   always: [PANEL_PHP_TWEAK],
-  after: [PANEL_CERT_TWEAK],
+  after: [PANEL_CERT_TWEAK, ACCOUNT_MAIL_TWEAK],
 };
 
 type Locking = Extract<Tweak, { switch: unknown }> | Extract<Tweak, { lockOn: unknown }>;
@@ -168,7 +170,7 @@ type Locking = Extract<Tweak, { switch: unknown }> | Extract<Tweak, { lockOn: un
 export const LOCK_SETTINGS: { first: readonly Locking[]; last: readonly Locking[] } = {
   first: [
     UPLOAD_GUARD_TWEAK, REAL_IP_TWEAK, PHPMYADMIN_TWEAK, PANEL_CERT_TWEAK, VHOST_GUARD_TWEAK, PHP_POOLS_TWEAK,
-    FILE_MANAGER_GUARD_TWEAK, CLPCTL_GUARD_TWEAK, TELEMETRY_TWEAK, LOGIN_JAILS_TWEAK,
+    FILE_MANAGER_GUARD_TWEAK, CLPCTL_GUARD_TWEAK, TELEMETRY_TWEAK, LOGIN_JAILS_TWEAK, ACCOUNT_MAIL_TWEAK,
   ],
   last: [DATABASE_TWEAK],
 };
