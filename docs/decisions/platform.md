@@ -700,9 +700,11 @@ check and a one-minute pre-skip server cache; opening `/addons/setup` checks
 fresh. The one exception looks up the sites' hostnames in DNS, for whether they
 go through Cloudflare: `addons/firewall/site-dns.ts` waits at most 3 seconds,
 keeps each answer 10 minutes, asks again after 20 seconds for a hostname that is
-not proxied while Setup is open, and names what it could not look up yet. `clp-addons setup off` writes
-`/etc/clp-addons/setup-off`, which ends the checks, the guides and the pop-up
-for everyone; `setup on` removes it. Setup stays in the menu and then opens a page
+not proxied while Setup is open, and names what it could not look up yet. It
+never asks for Cloudflare only on a site with a wildcard or regular expression
+among its names. `clp-addons setup off` writes `/etc/clp-addons/setup-off`,
+which ends the checks, the guides and the pop-up for everyone; `setup on`
+removes it. Setup stays in the menu and then opens a page
 saying how to turn Setup on, and unread release notices still light the badge.
 
 The pop-up and the bar back to Setup are a shadow root mounted on addon pages
@@ -838,7 +840,7 @@ them. The job clears root's `setup-checks.json` before it reads as ended, so the
 next request keeps the new state even when no page watched the job. Clearing
 also advances `setup-checks.json.gen`: checks begun under an older generation
 are not written, and a cached answer from one is not read. Root reads the
-administrator's guides, skips and marks after the checks, so a change saved meanwhile
+administrator's guides and skips after the checks, so a change saved meanwhile
 counts.
 
 While root has not answered the usage-sharing prompt, where `answered ===

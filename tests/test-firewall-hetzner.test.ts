@@ -557,6 +557,12 @@ describe("safeguards", () => {
     expect(hetznerSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
     await syncHetzner("repair", server.options);
     expect(hetznerSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
+    // Without Cloudflare's list there is no telling, so what was seen before stands.
+    const ranges = readFileSync(join(server.dir, "ips"), "utf8");
+    rmSync(join(server.dir, "ips"));
+    await hetznerView({ ...server.options, now: () => Date.now() + 1000 });
+    expect(hetznerSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
+    writeFileSync(join(server.dir, "ips"), ranges, { mode: 0o644 });
     // A source inside Cloudflare's ranges does not count.
     fake.firewalls[0]!.rules = [ssh(), { direction: "in", protocol: "tcp", port: "443", source_ips: ["104.16.0.0/16"] }];
     const quiet = await hetznerView(server.options);

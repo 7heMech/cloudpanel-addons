@@ -563,23 +563,28 @@ export interface HostOptions {
 }
 
 /** Every hostname the sites answer to. */
-const siteHostnames = (paths: HostPaths): string[] => [...new Set([...hostnamesBySite(paths).values()].flat())];
+const siteHostnames = (paths: HostPaths): string[] => [...new Set([...hostnamesBySite(paths).values()].flatMap(({ hosts }) => hosts))];
 
-/** Each site's own hostnames: its domain and the other names its vhost's server_name lists. */
-export function hostnamesBySite(paths: HostPaths): Map<string, string[]> {
+/** `patterns`: the wildcards and regular expressions, which cannot be looked up. */
+export interface SiteHostnames { hosts: string[]; patterns: string[] }
+
+/** What each site answers to: its domain and the other names its vhost's server_name lists. */
+export function hostnamesBySite(paths: HostPaths): Map<string, SiteHostnames> {
   if (!existsSync(paths.panelDb)) return new Map();
   const domains = withPanelDb(paths.panelDb, (db) => db.query("SELECT domain_name FROM site ORDER BY domain_name").all()
     .map((row) => String((row as { domain_name: unknown }).domain_name).toLowerCase()));
   return new Map(domains.map((domain) => {
     const hosts = new Set([domain]);
-    const vhost = trustedText(`${paths.nginxSitesDir}/${domain}.conf`, paths.rootUid);
-    for (const match of vhost?.matchAll(/^[ \t]*server_name[ \t]+([^;]+);/gm) ?? []) {
+    const patterns = new Set<string>();
+    const vhost = trustedText(`${paths.nginxSitesDir}/${domain}.conf`, paths.rootUid)?.replace(/(^|\s)#.*$/gm, "$1");
+    for (const match of vhost?.matchAll(/(?:^|[\s;{}])server_name\s+([^;]+);/g) ?? []) {
       for (const name of match[1]!.trim().split(/\s+/)) {
-        const host = name.toLowerCase();
-        if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) && !parseCidr(host)) hosts.add(host);
+        const host = name.replace(/^(["'])(.*)\1$/, "$2").toLowerCase().replace(/\.$/, "");
+        if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) { if (!parseCidr(host)) hosts.add(host); }
+        else if (/[*~]|^\./.test(host)) patterns.add(host);
       }
     }
-    return [domain, [...hosts]];
+    return [domain, { hosts: [...hosts], patterns: [...patterns] }];
   }));
 }
 
@@ -1134,8 +1139,9 @@ export function followLine<F>(ctx: PlanContext<F>, plan: Plan<F>, provider: stri
 /** The sites switch, and whether another firewall there still lets everyone reach the sites while it is on. */
 export interface SeenSwitch { web?: boolean; stillOpen?: true }
 
-export const seenSwitch = (web: boolean, others: Guard[], list: CloudflareRanges | null): SeenSwitch =>
-  ({ web, ...(web && list && openToOthers("web", others, list.ranges).length ? { stillOpen: true as const } : {}) });
+/** Without Cloudflare's list, what was seen before stands. */
+export const seenSwitch = (web: boolean, others: Guard[], list: CloudflareRanges | null, before?: SeenSwitch): SeenSwitch =>
+  ({ web, ...(web && (list ? openToOthers("web", others, list.ranges).length : before?.stillOpen) ? { stillOpen: true as const } : {}) });
 
 /** Without the panel switch 2.2.0's release candidates also kept. */
 export const seenOnly = (seen: SeenSwitch | undefined): SeenSwitch => seen ? { web: seen.web, ...(seen.stillOpen ? { stillOpen: true } : {}) } : {};

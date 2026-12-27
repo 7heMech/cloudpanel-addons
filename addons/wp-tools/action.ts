@@ -1338,7 +1338,9 @@ function automaticPlugins(paths: WpToolsActionPaths): string[] {
 export function newSitePlugins(options: WpToolsActionOptions = {}): string[] {
   const paths = pathsFor(options);
   const titles: Record<string, string> = { [CLP_VARNISH_PLUGIN]: "CLP Varnish Cache", [MAINWP_CHILD_PLUGIN]: "MainWP Child" };
-  return [...storedDefaults(paths).server.map((plugin) => plugin.name), ...automaticPlugins(paths).map((slug) => titles[slug] ?? slug)];
+  const automatic = automaticPlugins(paths);
+  const chosen = storedDefaults(paths).server.filter((plugin) => !automatic.includes(plugin.slug.toLowerCase()));
+  return [...chosen.map((plugin) => plugin.name), ...automatic.map((slug) => titles[slug] ?? slug)];
 }
 
 

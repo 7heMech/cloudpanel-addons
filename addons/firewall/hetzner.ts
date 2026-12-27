@@ -286,7 +286,7 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
     // saved, so a read racing its removal does not bring hetzner.json back; and only when nothing recorded
     // since this read began, whose view would be newer.
     await withHetznerLock(paths, async () => {
-      if (readToken(paths) && (readSync(paths).seenAt ?? 0) < now) remember(paths, seenSwitch(web.on, ctx.others.map(guardOf), ranges), now);
+      if (readToken(paths) && (readSync(paths).seenAt ?? 0) < now) remember(paths, seenSwitch(web.on, [...ctx.others, ...(ctx.open.web ? [ctx.open.web] : [])].map(guardOf), ranges, readSync(paths).seen), now);
     }, 0).catch(() => {});
     const mirror = ctx.rules;
     return {
@@ -683,6 +683,8 @@ export async function setHetznerSites(
         if (error instanceof ActionFailure) throw error;
         hetznerFailure(ctx.api, error, `detach ${stale.name}`);
       }
+      const { list } = readRangesAndPanel(() => readCloudflareRanges(options), paths, false);
+      remember(paths, seenSwitch(true, ctx.others.map(guardOf), list, readSync(paths).seen), (options.now ?? Date.now)());
       return { notice: `${SITES_SWITCH} is on; ${stale.name} was still attached and is now off.` };
     }
     if (enabled && on) return { notice: `${SITES_SWITCH} is already on.` };
@@ -695,7 +697,7 @@ export async function setHetznerSites(
     if (review) return { review };
     await apply(ctx, plan, list, gateClosedAfter(planning, plan));
     if (enabled) writeSync(paths, { rangesHash: list!.hash });
-    remember(paths, seenSwitch(plan.cloudflare.has("web"), ctx.others.map(guardOf), list), (options.now ?? Date.now)());
+    remember(paths, seenSwitch(plan.cloudflare.has("web"), ctx.others.map(guardOf), list, readSync(paths).seen), (options.now ?? Date.now)());
     return { notice: switchNotice(enabled, ctx.others.map(guardOf), list?.ranges ?? null, WORDS, "is attached") };
   });
   // A confirmed change keeps the Panel gate as it read it until 8443 here is planned and carried out.

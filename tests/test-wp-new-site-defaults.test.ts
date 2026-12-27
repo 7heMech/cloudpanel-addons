@@ -890,4 +890,8 @@ test("Setup is told what a new site gets: the server's default and what automati
   expect(newSitePlugins(options())).toEqual([]);
   await act(["new-site-defaults"], { plugins: [yoast, forms] });
   expect(newSitePlugins(options())).toEqual(["Yoast SEO", "Contact Form 7"]);
+  // One that automation came to install too is named once.
+  await act(["new-site-defaults"], { plugins: [yoast, { slug: "mainwp-child", name: "MainWP Child", activate: true }] });
+  writeFileSync(join(root, "mainwp.json"), JSON.stringify({ ...emptyMainwpState(), enabled: true }), { mode: 0o600 });
+  expect(newSitePlugins(options())).toEqual(["Yoast SEO", "MainWP Child"]);
 });

@@ -30,7 +30,7 @@ beforeEach(() => {
       ranges: join(dir, "ranges"), panelDb: join(dir, "db.sq3"), nginxSitesDir: join(dir, "nginx"), stateFile: join(dir, "state/site-dns.json"),
       customDomain: join(dir, "none"), customDomainVhost: join(dir, "none"), rootUid: process.getuid!(), panelUid: process.getuid!(),
     },
-    now: () => now, withPanel: () => false,
+    now: () => now, withPanel: () => false, standIns: new Set(),
     resolve: async (host) => {
       asked.push(host);
       const answer = dns[host] ?? [];
@@ -41,11 +41,11 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-function site(domain: string, aliases: string[] = [], only = false): void {
+function site(domain: string, aliases: string[] = [], only = false, vhost = `server {\n  server_name ${[domain, ...aliases].join(" ")};\n}\n`): void {
   const db = new Database(join(dir, "db.sq3"));
   db.run("INSERT INTO site (domain_name, allow_traffic_from_cloudflare_only) VALUES (?, ?)", [domain, only ? 1 : 0]);
   db.close();
-  writeFileSync(join(dir, `nginx/${domain}.conf`), `server {\n  server_name ${[domain, ...aliases].join(" ")};\n}\n`, { mode: 0o644 });
+  writeFileSync(join(dir, `nginx/${domain}.conf`), vhost, { mode: 0o644 });
 }
 
 describe("whether the sites go through Cloudflare", () => {
@@ -93,11 +93,46 @@ describe("whether the sites go through Cloudflare", () => {
 
   test("stops waiting after its budget and goes on with the rest at the next check", async () => {
     for (let n = 0; n < 9; n++) site(`s${n}.test`);
-    const slow = { ...options, budgetMs: 20, resolve: async (host: string) => { asked.push(host); await Bun.sleep(host < "s6" ? 0 : 60); return CLOUDFLARE; } };
-    expect(await sitesProxiedCheck(slow)).toEqual({ state: "todo", reason: "The DNS of s6.test, s7.test and s8.test could not be checked yet" });
+    // Six hang, as many as are asked at once, and the other three get no turn.
+    const hang = { ...options, fresh: true, budgetMs: 20, resolve: async (host: string) => { asked.push(host); await Bun.sleep(host < "s6" ? 200 : 0); return CLOUDFLARE; } };
+    expect((await sitesProxiedCheck(hang)).reason).toBe("The DNS of s0.test, s1.test, s2.test and 6 more could not be checked yet");
     asked = [];
-    expect((await sitesProxiedCheck({ ...slow, budgetMs: 2_000 })).state).toBe("done");
-    expect(asked.sort()).toEqual(["s6.test", "s7.test", "s8.test"]);
+    expect((await sitesProxiedCheck(hang)).reason).toBe("The DNS of s0.test, s1.test, s2.test and 3 more could not be checked yet");
+    expect(asked).toEqual(["s6.test", "s7.test", "s8.test"]);
+    // Asked again only after a while, so they do not hold up every page.
+    asked = [];
+    await sitesProxiedCheck(hang);
+    expect(asked).toEqual([]);
+    now += 20_000;
+    expect((await sitesProxiedCheck({ ...hang, budgetMs: 2_000 })).state).toBe("done");
+  });
+
+  test("keeps what another process looked up meanwhile", async () => {
+    site("a.test");
+    site("b.test");
+    const file = join(dir, "state/site-dns.json");
+    const meanwhile = { ...options, resolve: async (host: string) => {
+      if (host === "b.test") writeFileSync(file, JSON.stringify({ hosts: { "b.test": { destination: "cloudflare", at: now + 1 } } }), { mode: 0o600 });
+      return host === "a.test" ? CLOUDFLARE : DIRECT;
+    } };
+    expect((await sitesProxiedCheck(meanwhile)).state).toBe("done");
+  });
+
+  test("CloudPanel's own domain on Cloudflare does not stand for sites without DNS", async () => {
+    site("a.test");
+    writeFileSync(join(dir, "domain"), "panel.test\n");
+    dns = { "panel.test": CLOUDFLARE };
+    const withPanel = { ...options, withPanel: () => true, paths: { ...options.paths, customDomain: join(dir, "domain"), customDomainVhost: join(dir, "domain") } };
+    expect(await sitesProxiedCheck(withPanel)).toEqual({ state: "todo", reason: "No site has a DNS record yet" });
+    dns = { "a.test": CLOUDFLARE, "panel.test": DIRECT };
+    now += 10 * 60_000;
+    expect((await sitesProxiedCheck(withPanel)).reason).toBe("panel.test (CloudPanel) does not go through Cloudflare");
+  });
+
+  test("a missing list of Cloudflare's addresses is said plainly", async () => {
+    site("a.test");
+    rmSync(join(dir, "ranges"));
+    await expect(sitesProxiedCheck(options)).rejects.toThrow("CloudPanel's list of Cloudflare's addresses could not be read");
   });
 });
 
@@ -122,6 +157,26 @@ describe("whether sites behind Cloudflare refuse other visitors", () => {
     asked = [];
     expect(await cloudflareOnlyCheck(options, "netcup firewall")).toEqual({ state: "done", reason: "The netcup firewall does this for every site" });
     expect(asked).toEqual([]);
+  });
+
+  test("reads every way a vhost names a hostname, and never asks it of a site with one it cannot look up", async () => {
+    site("dot.test", [], false, "server { server_name dot.test direct.dot.test.; }\n");
+    site("lines.test", [], false, 'server {\n  server_name\n    lines.test # old.lines.test\n    "direct.lines.test";\n}\n');
+    site("wild.test", ["*.wild.test"]);
+    dns = { "dot.test": CLOUDFLARE, "direct.dot.test": DIRECT, "lines.test": CLOUDFLARE, "direct.lines.test": DIRECT, "wild.test": CLOUDFLARE };
+    expect((await sitesProxiedCheck(options)).reason).toBe("direct.dot.test and direct.lines.test do not go through Cloudflare");
+    expect(asked).not.toContain("old.lines.test");
+    expect(await cloudflareOnlyCheck(options, null)).toEqual({ state: "todo", reason: "Check the DNS of *.wild.test first: only sites with every hostname on Cloudflare can refuse other visitors" });
+    now += 10 * 60_000;
+    dns = { ...dns, "direct.dot.test": CLOUDFLARE, "direct.lines.test": CLOUDFLARE };
+    expect(await sitesProxiedCheck(options)).toEqual({ state: "done", reason: "Every site with a DNS record goes through Cloudflare; *.wild.test cannot be looked up" });
+    expect((await cloudflareOnlyCheck(options, null)).reason).toBe("dot.test and lines.test also answer visitors who go around Cloudflare");
+  });
+
+  test("leaves out a stand-in for a redirect, which Firewall does not list", async () => {
+    site("moved.test");
+    dns = { "moved.test": CLOUDFLARE };
+    expect(await cloudflareOnlyCheck({ ...options, standIns: new Set(["moved.test"]) }, null)).toEqual({ state: "na", reason: "No sites yet" });
   });
 
   test("both steps, asked at once, look each hostname up once", async () => {
