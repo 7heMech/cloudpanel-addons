@@ -522,6 +522,7 @@ test("Today and Yesterday follow the UTC calendar, not 24-hour spans", () => {
 });
 
 test("the login page offers the passkey under User Name, and the button takes over from that offer", async () => {
+  let storage = true;
   const source = await Bun.file(`${import.meta.dir}/../addons/security-keys/inject/login.client.js`).text();
   const calls: string[] = [];
   const asked: { mediation?: string; signal?: AbortSignal; answer: (credential: unknown) => void; fail: (error: Error) => void }[] = [];
@@ -534,8 +535,7 @@ test("the login page offers the passkey under User Name, and the button takes ov
   const alertBox = { textContent: "", hidden: true };
   const box = { hidden: true, parentElement: { querySelector: () => ({ closest: () => row }) }, querySelector: () => button };
   const page = {
-    hidden: false,
-    focused: true,
+    focused: false,
     hasFocus: () => page.focused,
     getElementById: (id: string) => id === "clp-passkey" ? box : alertBox,
     querySelector: () => ({ setAttribute: (name: string, value: string) => { attributes[name] = value; } }),
@@ -544,7 +544,10 @@ test("the login page offers the passkey under User Name, and the button takes ov
   new Function("document", "window", "PublicKeyCredential", "navigator", "localStorage", "location", "fetch", "setInterval", "setTimeout", "postJson", "keysUsable", "keyError", "fromB64", "toB64", source)(
     page, { PublicKeyCredential: passkeys, addEventListener: (name: string, run: () => void) => { listeners[name] = run; } }, passkeys,
     { credentials: { get: (options: { mediation?: string; signal?: AbortSignal }) => new Promise((answer, fail) => { asked.push({ ...options, answer, fail }); }) } },
-    { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } },
+    {
+      getItem: (key: string) => { if (!storage) throw new Error("storage is off"); return stored.get(key) ?? null; },
+      setItem: (key: string, value: string) => { if (!storage) throw new Error("storage is off"); stored.set(key, value); },
+    },
     { replace: (url: string) => calls.push(`go ${url}`) }, async (url: string) => ({ ok: true, url: `${url} done` }), (run: () => void) => { listeners.tick = run; }, (run: () => void) => run(),
     async (path: string) => { calls.push(path.slice(path.lastIndexOf("/") + 1)); return { challenge: "c", redirect: "/autologin" }; },
     () => true, (error: Error) => error.message, (value: string) => value, (value: string) => value,
@@ -552,6 +555,11 @@ test("the login page offers the passkey under User Name, and the button takes ov
   await Bun.sleep(1);
   expect(box.hidden).toBe(false);
   expect(attributes.autocomplete).toBe("username webauthn");
+  // Opened behind another window, it leaves that one's challenge alone until it has focus.
+  expect(calls).toEqual([]);
+  page.focused = true;
+  listeners.focus!();
+  await Bun.sleep(1);
   expect(asked.map((request) => request.mediation)).toEqual(["conditional"]);
 
   // Another window's request replaced the shared cookie, so this one asks again once it has focus; with nothing changed it does not.
@@ -569,6 +577,8 @@ test("the login page offers the passkey under User Name, and the button takes ov
   expect(asked[0]!.signal!.aborted).toBe(true);
   expect(asked.map((request) => request.mediation)).toEqual(["conditional", "conditional"]);
 
+  // From here the browser's storage is off, which sign-in does not need.
+  storage = false;
   click();
   await Bun.sleep(1);
   expect(asked[1]!.signal!.aborted).toBe(true);

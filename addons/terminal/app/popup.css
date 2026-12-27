@@ -12,7 +12,8 @@ body.clp-tool-window { position: fixed; left: 0; right: 0; top: var(--term-visib
 /* The logo ends in a word too, so a rule keeps it from reading on into the name. */
 .term-domain::before { content: ""; display: inline-block; width: 1px; height: 16px; margin: 0 12px 0 4px; vertical-align: -3px; background: var(--border); }
 .term-domain { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--heading); }
-.term-user { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+/* A word's space from the name, as the two read as one line. */
+.term-user { flex: 0 1 auto; min-width: 0; margin-left: -4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .term-user.is-root { flex-shrink: 0; }
 .term-bar .badge { flex: 0 0 auto; }
 .term-tools { display: flex; align-items: center; gap: 2px; margin-left: auto; }

@@ -20,10 +20,13 @@ if (box && keysUsable()) {
   // a time and a stamp tells a tab that another has asked since.
   var stamp = "";
   var asking = Promise.resolve();
+  var askedElsewhere = function () {
+    try { return localStorage.getItem("clp-passkey-asked") !== stamp; } catch (error) { return false; }
+  };
   var ask = function () {
     asking = asking.catch(function () {}).then(function () {
       stamp = Date.now() + ":" + Math.random();
-      localStorage.setItem("clp-passkey-asked", stamp);
+      try { localStorage.setItem("clp-passkey-asked", stamp); } catch (error) { /* Storage is off; sign-in works without it. */ }
       return postJson("ADDON_URL/login/options");
     });
     return asking;
@@ -72,7 +75,12 @@ if (box && keysUsable()) {
       name.setAttribute("autocomplete", "username webauthn");
       offer = function () {
         withdraw();
-        if (document.hidden || button.disabled) return;
+        if (button.disabled) return;
+        // Another window may be signing in; without a stamp, this one offers once it has focus.
+        if (!document.hasFocus()) {
+          stamp = "";
+          return;
+        }
         var request = waiting = new AbortController();
         ask().then(function (options) {
           if (request.signal.aborted) return null;
@@ -92,7 +100,7 @@ if (box && keysUsable()) {
       // own. Never without focus: another window, or the browser's passkey prompt, may have it.
       var renew = function () {
         if (!document.hasFocus()) return;
-        if (!stamp || parseInt(stamp, 10) < Date.now() - 240000 || localStorage.getItem("clp-passkey-asked") !== stamp) offer();
+        if (!stamp || parseInt(stamp, 10) < Date.now() - 240000 || askedElsewhere()) offer();
       };
       setInterval(renew, 30000);
       // A moment later, so a passkey just confirmed in that prompt is taken first.
