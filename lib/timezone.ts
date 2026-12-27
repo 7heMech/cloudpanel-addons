@@ -1,4 +1,5 @@
-import { readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { runCommand } from "./command";
 
 const ZONEINFO_MARK = "zoneinfo/";
 const UTC_ALIASES = new Set([
@@ -60,4 +61,11 @@ export function systemTimezone(
     if (fromFile) return fromFile;
   } catch { /* absent on non-Debian layouts */ }
   return "UTC";
+}
+
+/** A time as people in that zone read it, "27 December 2026, 15:00 (Europe/Berlin)"; in UTC where the server does not know the zone. */
+export function timeInZone(at: number, zone: string): string {
+  const known = VALID_ZONE.test(zone) && existsSync(`/usr/share/zoneinfo/${zone}`) ? zone : "UTC";
+  const result = runCommand("date", ["-d", `@${Math.floor(at / 1000)}`, "+%-d %B %Y, %H:%M"], 5_000, { TZ: `:${known}`, LC_ALL: "C" });
+  return result.ok ? `${result.stdout.trim()} (${known.replaceAll("_", " ")})` : new Date(at).toUTCString();
 }

@@ -1,5 +1,6 @@
 // Writes an account email. Every name, address and browser in it is text
 // somebody else chose, so each header takes one clean line and HTML is escaped.
+import { timeInZone } from "../../lib/timezone";
 import type { Notice, Recipient } from "./account-changes";
 
 export interface Sender {
@@ -29,12 +30,6 @@ function header(text: string): string {
   return words.map((word) => `=?UTF-8?B?${Buffer.from(word).toString("base64")}?=`).join("\r\n ");
 }
 
-export function when(at: number, timezone: string): string {
-  const format = (timeZone: string) => new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeStyle: "short", timeZone }).format(at).replace(" at ", ", ");
-  try { return `${format(timezone)} (${timezone.replaceAll("_", " ")})`; }
-  catch { return `${format("UTC")} (UTC)`; }
-}
-
 export function subjectOf({ subject: [before, after] }: Pick<Notice, "subject">, panel: string): string {
   return `${before} ${panel}${after ? ` ${after}` : ""}`;
 }
@@ -43,7 +38,7 @@ export function subjectOf({ subject: [before, after] }: Pick<Notice, "subject">,
 export function accountMessage(notice: Omit<Notice, "to" | "title">, to: Recipient, sender: Sender, messageId: string, now = Date.now()): string {
   const panel = plain(sender.panel, 253);
   const heading = plain(notice.heading);
-  const rows = [...notice.rows, ["When", when(notice.at, to.timezone)]].map(([label, value]) => [label!, plain(value!)] as const);
+  const rows = [...notice.rows, ["When", timeInZone(notice.at, to.timezone)]].map(([label, value]) => [label!, plain(value!)] as const);
   const why = `${notice.why} ${panel}.`;
   const text = [heading, "", ...rows.map(([label, value]) => `${label}: ${value}`), "", ...notice.advice ? [notice.advice, ""] : [], why, ""].join("\n");
   const html = `<!DOCTYPE html>

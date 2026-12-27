@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "../lib/command";
 import { compareAscii, compareNatural } from "../lib/compare";
-import { systemTimezone } from "../lib/timezone";
+import { systemTimezone, timeInZone } from "../lib/timezone";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -100,4 +100,11 @@ describe("runCommand UTF-8 BOM preservation", () => {
     expect(result.ok).toBe(true);
     expect(result.stdout).toBe("\uFEFFhello");
   });
+});
+
+test("a time reads as in its zone, and in UTC where the zone is unknown", () => {
+  const at = Date.UTC(2026, 6, 5, 21, 7, 30);
+  expect(timeInZone(at, "Europe/Berlin")).toBe("5 July 2026, 23:07 (Europe/Berlin)");
+  expect(timeInZone(at, "America/New_York")).toBe("5 July 2026, 17:07 (America/New York)");
+  for (const zone of ["nowhere", "", "../../../etc/passwd", "Europe/Berlin\n"]) expect(timeInZone(at, zone)).toBe("5 July 2026, 21:07 (UTC)");
 });
