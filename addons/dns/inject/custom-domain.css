@@ -13,7 +13,7 @@
 .clp-dns-cd-random { white-space: nowrap; }
 
 /* The shape of the addon pages' popups (lib/assets/app-ui.css), whose styles do not reach this page. */
-.clp-dns-cd-dialog { width: calc(100% - 32px); max-width: 480px; margin-top: 8vh; max-height: calc(92vh - 20px); padding: 0 24px; overflow: auto;
+.clp-dns-cd-dialog { width: calc(100% - 32px); max-width: 480px; margin-top: 8vh; max-height: calc(92vh - 20px); max-height: calc(92dvh - 20px); padding: 0 24px; overflow: auto;
   border: 1px solid #dee2e6; border-radius: 5px; background: #fff; color: #212529; font-size: 14px; line-height: 1.5; }
 .clp-dns-cd-dialog::backdrop { background: rgba(0, 0, 0, .5); }
 .clp-dns-cd-dialog-head, .clp-dns-cd-dialog-foot { position: sticky; z-index: 1; background: inherit; }
@@ -26,7 +26,7 @@
 .clp-dns-cd-dialog-foot .btn { width: 100%; min-height: 44px; }
 .clp-dns-cd-dialog-error { margin-top: 12px; padding: 10px 12px; border-radius: 4px; background: rgba(220, 53, 69, .16); overflow-wrap: anywhere; }
 .clp-dns-cd-dialog-error[hidden] { display: none; }
-@media (max-width: 760px) { .clp-dns-cd-dialog { width: calc(100% - 20px); margin-top: 20px; max-height: calc(100vh - 40px); padding: 0 20px; } }
+@media (max-width: 760px) { .clp-dns-cd-dialog { width: calc(100% - 20px); margin-top: 20px; max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); padding: 0 20px; } }
 .clp-dns-cd-changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .clp-dns-cd-changes li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.45; }
 .clp-dns-cd-change-body { min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }

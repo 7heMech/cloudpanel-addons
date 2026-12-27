@@ -17,7 +17,7 @@
 .smtp-tokens { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0 0 12px; }
 .smtp-tokens dd { margin:0; }
 .smtp-from-help p.hint { margin:0; }
-.smtp-test-result { margin-top:20px; }
+.smtp-test-result { flex:0 0 100%; margin-top:2px; }
 .smtp-test-result strong { display:block; font-weight:600; }
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }

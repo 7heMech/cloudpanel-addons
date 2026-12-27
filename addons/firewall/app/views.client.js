@@ -543,7 +543,8 @@ function showReview(review) {
   sync();
   dialog.returnValue = '';
   dialog.showModal();
-  if (review.typed) typed.focus();
+  // Always in view, so a long review stays at its start.
+  if (review.typed) typed.focus({ preventScroll: true });
   return new Promise(function (resolve) {
     dialog.addEventListener('close', function () { resolve(dialog.returnValue === 'accept'); }, { once: true });
   });

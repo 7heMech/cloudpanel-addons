@@ -692,7 +692,6 @@ function dnsSaveConnection(event) {
 
 async function dnsRemoveConnection(id) {
   const connection = dnsState.connections.find(function (candidate) { return candidate.id === id; });
-  const isPdns = connection && connection.provider === 'powerdns';
   const accepted = await confirmAction({
     title: 'Remove ' + connection.label + '?',
     text: 'Zones only it reaches stop being managed. Their records stay.',

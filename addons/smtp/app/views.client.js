@@ -196,7 +196,7 @@ async function smtpSendTest(event) {
     result.className = 'smtp-test-result';
   } catch (error) {
     result.textContent = error.message;
-    result.className = 'smtp-test-result tone-bad';
+    result.className = 'alert dialog-error';
   } finally {
     result.hidden = false;
     busy(false);

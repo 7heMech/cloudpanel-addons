@@ -204,7 +204,7 @@ export function dashboardContent(state: SmtpState): string {
         ${field("smtp-test-from", "From the app asks for", '<input id="smtp-test-from" name="from" type="email" autocomplete="off" placeholder="wordpress@example.com">',
           "Optional. The result shows what the profile's From makes of it.")}
       </div>
-      <div id="smtp-test-result" class="smtp-test-result" role="status" hidden></div>
-      ${dialogSubmitHtml("Send test")}
+      <div class="actions dialog-actions"><button class="btn btn-primary" type="submit">Send test</button>
+        <div id="smtp-test-result" class="smtp-test-result" role="status" hidden></div></div>
     </form></dialog>`;
 }

@@ -1,6 +1,6 @@
 /* The second-factor prompt the root terminal and step-up share, in the login form's layout and the same at every width. */
 .factor-dialog { max-width: 400px; margin-top: min(16vh, 136px); padding: 24px; }
-.factor-form .dialog-header { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 20px; padding: 0; border: 0; }
+.factor-form .dialog-header { position: static; display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 20px; padding: 0; border: 0; }
 .factor-form .dialog-header h2 { font-size: 18px; }
 /* Plain text in line with the edge, with a finger's room around it. */
 .factor-form .dialog-header .btn { margin: -12px; padding: 12px; border: 0; background: none; color: var(--muted); }
