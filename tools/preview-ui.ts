@@ -1258,7 +1258,11 @@ const PREVIEW_WEAKENING = new Set([
 
 async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
   if (req.method !== "POST") return null;
-  if (url.pathname === "/addons/api/step-up/options") return Response.json({ ok: true, data: { challenge: "preview", keys: ["preview"] } });
+  if (url.pathname === "/addons/api/step-up/options") {
+    // `?step-up=code` offers no passkey, `?step-up=keys-only` takes no code.
+    const state = refererUrl(req, url).searchParams.get("step-up");
+    return Response.json({ ok: true, data: { challenge: "preview", keys: state === "code" ? [] : ["preview"], ...state === "keys-only" ? { code: false } : {} } });
+  }
   if (url.pathname === "/addons/api/step-up/verify") {
     previewStepUpUntil = Date.now() + STEP_UP_TTL_MS;
     return Response.json({ ok: true, data: { until: previewStepUpUntil } });
@@ -1274,8 +1278,7 @@ async function stepUpPreview(req: Request, url: URL): Promise<Response | null> {
 function previewTheme(html: string, url: URL): string {
   const stepUp = url.searchParams.get("step-up");
   if (stepUp !== null) {
-    const extra = stepUp === "error" ? "document.getElementById('clp-step-up-error').textContent='Invalid code. Try the next code.';"
-      : stepUp === "keys" ? "setTimeout(function(){document.getElementById('clp-step-up-passkey').hidden=false},50);" : "";
+    const extra = stepUp === "error" ? "document.getElementById('clp-step-up-error').textContent='Invalid code. Try the next code.';" : "";
     html = onDomReady(html, `clpStepUp().catch(function(){});${extra}`);
   }
   const open = url.searchParams.get("open");
@@ -1824,8 +1827,8 @@ ${body}
 
 function panelLoginStub(dark: boolean): string {
   const block = SECURITY_KEYS_TARGETS.find((target) => target.slug === "login-button")!.snippet("/addons/security-keys");
-  return panelPageStub("Log In", "", ["frontend/login.css"], `<div class="login-container">
-  <div class="logo"><a title="CloudPanel" href="/login"><img alt="CloudPanel" src="/assets/images/logo.svg" height="75"></a></div>
+  return panelPageStub("Log In", "", ["bootstrap-utilities.min.css", "frontend/login.css"], `<div class="login-container">
+  <div class="logo"><a title="CloudPanel" href="/login"><img alt="CloudPanel" src="/assets/images/cloudpanel-cloud.svg" height="75"></a></div>
   <div class="login-form-container">
     <div class="form-container">
       <form action="/login" method="post">
@@ -1835,6 +1838,8 @@ function panelLoginStub(dark: boolean): string {
       </form>${block.replace("{% verbatim %}", "").replace("{% endverbatim %}", "")}
     </div>
   </div>
+  <div class="footer-container"><div class="language-selector d-flex"><label for="localeSelector">Language:</label>
+    <form name="localeSelector"><select id="localeSelector" name="locale" class="form-select form-select-sm"><option>English</option></select></form></div></div>
 </div>`, dark);
 }
 
@@ -2216,9 +2221,10 @@ function terminalPreview(req: Request, url: URL): Response | null {
     const granted = new URL(req.headers.get("referer") ?? "http://x/").searchParams.has("root");
     return Response.json({ ok: true, data: { granted, problem: null } });
   }
-  // The root popup's verification: `?state=passkey` offers a passkey too.
+  // The root popup's verification: `?state=passkey` offers a passkey too, `?state=untrusted` says why it does not.
   if (path === "/addons/terminal/api/root-auth-options") {
-    return Response.json({ ok: true, data: { challenge: "cHJldmlldw", keys: terminalPreviewState === "passkey" ? ["cHJldmlldw"] : [] } });
+    return Response.json({ ok: true, data: { challenge: "cHJldmlldw", keys: terminalPreviewState === "passkey" ? ["cHJldmlldw"] : [],
+      ...terminalPreviewState === "untrusted" ? { untrusted: true } : {} } });
   }
   if (path === "/addons/terminal/api/root-auth-verify") {
     return Response.json({ ok: true, data: { ticket: "preview-ticket" } });
@@ -3355,7 +3361,7 @@ const server = Bun.serve({
     }
     if (["/", "/dashboard"].includes(path)) return Response.redirect("/addons/");
     if (path.startsWith("/addons/terminal/sites/") || path === "/addons/terminal/root" || path.startsWith("/addons/terminal/assets/")) {
-      return terminalHandle(req, path.slice("/addons/terminal".length));
+      return terminalHandle(req, path.slice("/addons/terminal".length), null, undefined, { user: "admin", roles: ["ROLE_ADMIN"] });
     }
     if (path === "/sites") return htmlReply(withPanelGuide(panelSitesStub(panelTweaksPreviewState(url), url.searchParams.has("dark"), url)));
     if (path === "/addons/api/update") {
