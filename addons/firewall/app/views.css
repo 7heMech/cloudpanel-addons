@@ -125,7 +125,7 @@ p.nc-connect-status { margin: 16px 0 0; }
   .fw-edge-approved::before { content: ""; display: inline-block; width: 4px; height: 4px; margin-right: 10px; border-radius: 50%; background: currentColor; vertical-align: 3px; }
 }
 .card-header p.fw-edge-status-hint { margin: 6px 0 0; }
-.fw-edge-header-actions, #fw-edge-zones-card > .card-header .actions { flex-shrink: 0; flex-wrap: nowrap; }
+.fw-edge-header-actions { flex-shrink: 0; flex-wrap: nowrap; }
 #fw-edge-zones-card > .card-header { align-items: flex-start; gap: 12px 16px; }
 #fw-edge-zones-card > .card-header .hint { margin: 4px 0 0; }
 #fw-edge-zones-card > .toolbar { align-items: center; }
@@ -165,11 +165,71 @@ p.nc-connect-status { margin: 16px 0 0; }
 #fw-edge-review-dialog .btn-danger { background: var(--bad); border-color: var(--bad); color: var(--panel); }
 @media (max-width: 940px) {
   #fw-edge-card > .card-header { flex-wrap: wrap; }
-  .fw-edge-zone-table td.site-cell { flex: 1 1 100%; width: 100%; }
-  .fw-edge-zone-table td[data-label="Status"], .fw-edge-zone-table td[data-label="Current edge"] { flex: 1 1 100%; width: 100%; }
   .fw-edge-clamp { -webkit-line-clamp: none; }
   .fw-edge-choice { max-width: 100%; width: 100%; }
   .fw-edge-log-time { width: auto; }
+}
+/* On a computer the two groups of the head stand in one line, as before. */
+.fw-edge-zones-title, .fw-edge-zones-picks { display: contents; }
+.fw-edge-more, .fw-edge-zone-state { display: none; }
+@media (min-width: 941px) {
+  .fw-edge-zones-title > :first-child { flex: 1 1 300px; min-width: 0; }
+  #fw-edge-picked { margin-left: auto; }
+  .fw-edge-zones-title > .btn { order: 1; }
+  #fw-edge-review-picked { order: 2; margin-left: -6px; }
+}
+@media (max-width: 940px) {
+  /* The title stays above the list; what acts on picked zones is the card's foot and
+     stays at the bottom of the screen while the list passes. */
+  #fw-edge-zones-card { display: flex; flex-direction: column; }
+  #fw-edge-zones-card > .card-header { display: contents; }
+  .fw-edge-zones-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 12px 20px; }
+  .fw-edge-zones-title > div { display: contents; }
+  #fw-edge-zones-card .fw-edge-zones-title .hint { grid-column: 1 / -1; order: 1; margin: 0; }
+  #fw-edge-zones-card > .card-header .btn { flex: none; min-height: 44px; padding: 6px 14px; font-size: 14px; }
+  .fw-edge-zones-picks { position: sticky; bottom: var(--guide-bar, 0px); z-index: 5; order: 1; display: flex; flex-wrap: wrap; align-items: center;
+    gap: 6px 12px; padding: 10px 20px; border-top: 1px solid var(--border); border-radius: 0 0 4px 4px; background: var(--panel); }
+  html.dark .fw-edge-zones-title, html.dark .fw-edge-zones-picks { background: var(--surface); }
+  #fw-edge-review-picked { margin-left: auto; }
+  #fw-edge-picked { order: 0; font-size: 0; }
+  #fw-edge-picked[data-short=""] { display: none; }
+  #fw-edge-picked::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 14px; }
+  #fw-edge-pick-all-btn { order: -1; }
+
+  /* A zone on a phone: name and status, why, then where it is and what it has, with Review beside them.
+     The cells give their parts to the row's grid; the order says what matters first. */
+  .fw-edge-zone-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row dense; gap: 0 12px; padding: 12px 20px; }
+  .fw-edge-zone-table td:is(.site-cell, [data-label="Status"]) { display: contents; }
+  .fw-edge-zone-table td[data-label]::before { content: none; }
+  .fw-edge-zone-table td .hint { margin: 0; font-size: 13px; line-height: 20px; }
+  .fw-edge-zone-table strong { font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
+  .fw-edge-zone-table .badge { display: none; }
+  .fw-edge-zone-name { grid-column: 1 / -1; }
+  .fw-edge-zone-state { display: inline; margin-left: 4px; font-size: 14px; font-weight: 400; white-space: nowrap; }
+  .fw-edge-zone-state.tone-ok { color: var(--muted); }
+  .fw-edge-zone-table [data-label="Status"] > .hint { grid-column: 1 / -1; order: 1; margin-top: 2px; font-size: 14px; color: var(--text); }
+  .fw-edge-zone-table .site-cell > .hint { grid-column: 1; order: 2; margin-top: 2px; }
+  .fw-edge-zone-table td[data-label="Current edge"] { grid-column: 1; order: 3; color: var(--muted); font-size: 13px; line-height: 20px; }
+  .fw-edge-zone-table td.action-cell { grid-column: 2; grid-row: span 2; order: 4; place-self: end; margin-top: 8px; }
+  .fw-edge-zone-table td.action-cell:has(select) { grid-column: 1 / -1; grid-row: auto; justify-self: stretch; }
+  .fw-edge-zone-table td.action-cell > :is(.btn, select) { min-height: 44px; }
+  /* On the tint the usual grey is too faint. */
+  .fw-edge-zone-table tr[aria-selected="true"] { --muted: color-mix(in srgb, var(--text) 45%, gray); }
+  /* A zone in sync has the defaults above, so it is one line until it is opened. */
+  .fw-edge-zone-table tr:has(> td > .fw-edge-more) { position: relative; }
+  .fw-edge-more { position: absolute; inset: 0; display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer; }
+  .fw-edge-more:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+  .fw-edge-zone-name:has(~ .fw-edge-more)::after { content: " ▸"; color: var(--muted); font-weight: 400; }
+  .fw-edge-zone-name:has(~ .fw-edge-more[aria-expanded="true"])::after { content: " ▾"; }
+  .fw-edge-zone-table tr:has(.fw-edge-more[aria-expanded="false"]) :is(.site-cell > .hint, [data-label="Current edge"]) { display: none; }
+}
+@media (max-width: 360px) {
+  /* Too narrow for the count between the buttons: it gets a line above them. */
+  #fw-edge-picked { order: -2; flex: 1 0 100%; }
+  /* Too narrow for the settings beside Review: they get the full width under it. */
+  .fw-edge-zone-table .site-cell > .hint { align-self: center; }
+  .fw-edge-zone-table td.action-cell:not(:has(select)) { grid-row: auto; order: 2; margin-top: 4px; }
+  .fw-edge-zone-table td[data-label="Current edge"] { grid-column: 1 / -1; }
 }
 .card-header p.cf-intro { margin-bottom: 0; }
 .card-header .hint.tone-warn { color: var(--warn); }

@@ -39,7 +39,9 @@ them. What an unavailable Panel access level needs is plain text with its
 button; amber is for something wrong with the level in force. Unconnected
 Cloudflare edge shows a focused first-run connect card. Its zone list puts
 conflicts and zones to review first, then errors, pending and in sync, each by
-name. Bulk selection confirms changed-site counts and warns when enabling on
+name. On a phone a zone in sync is one line until it is opened, and Select all
+and Review selected stay at the bottom of the screen, above Setup's guide bar.
+Bulk selection confirms changed-site counts and warns when enabling on
 unproxied sites, while per-site switches apply immediately. A site change
 repaints only the Cloudflare-only card, without asking Cloudflare or the
 providers again. Controls stay disabled until a fresh server repaint returns;
