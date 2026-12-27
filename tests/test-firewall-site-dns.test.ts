@@ -118,6 +118,18 @@ describe("whether the sites go through Cloudflare", () => {
     expect((await sitesProxiedCheck(meanwhile)).state).toBe("done");
   });
 
+  test("asks again and keeps the new answer after the clock was set back", async () => {
+    site("a.test");
+    dns = { "a.test": DIRECT };
+    await sitesProxiedCheck(options);
+    now -= 60 * 60_000;
+    dns = { "a.test": CLOUDFLARE };
+    expect((await sitesProxiedCheck(options)).state).toBe("done");
+    asked = [];
+    await sitesProxiedCheck(options);
+    expect(asked).toEqual([]);
+  });
+
   test("CloudPanel's own domain on Cloudflare does not stand for sites without DNS", async () => {
     site("a.test");
     writeFileSync(join(dir, "domain"), "panel.test\n");

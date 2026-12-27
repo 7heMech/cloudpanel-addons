@@ -601,10 +601,10 @@ Setup page ask.
 `/addons/setup` asks what the administrator wants to do and offers five guides
 from `manager/setup-guides.ts`, Secure this server first, because hardening
 needs no domain or account elsewhere. They are a menu, not a checklist: each is a
-tile that starts the guide, with its title and a dash for each step, green once
-done, and no count of steps, since not picking one leaves nothing undone. Those with
-nothing left to do are below the tiles, under Already set up or Skipped. The
-descriptions are for the first-run pop-up only. A started guide's card
+tile that starts the guide, with its title and a dash for each step that applies,
+green once done, and no count of steps, since not picking one leaves nothing
+undone. Those with nothing left to do are below the tiles, under Already set up or
+Skipped. The descriptions are for the first-run pop-up only. A started guide's card
 counts nothing either; each step has its own mark. Setup lists only what is set
 up once, so using an addon day to day, such as making a staging copy, is no
 step. Step names show only once their guide is started, one card per started

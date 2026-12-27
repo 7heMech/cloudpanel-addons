@@ -37,10 +37,12 @@ const KEPT_MS = 10 * 60_000;
 const FRESH_KEPT_MS = 20_000;
 /** Well within what Setup gives a check, and Setup's page waits for it. */
 const BUDGET_MS = 3_000;
+/** For UDP and again for TCP, so the second nameserver still gets its turn when the first is down. */
+const ASK_MS = 700;
 
 /** What the lookups found; `unknown` for one that DNS did not settle in time, and nothing for one there was no time to ask. */
 async function lookUp(hosts: string[], cloudflare: Cidr[], options: SiteDnsOptions): Promise<Map<string, Destination>> {
-  const resolve = options.resolve ?? resolveAddresses;
+  const resolve = options.resolve ?? ((host: string) => resolveAddresses(host, { timeoutMs: ASK_MS }));
   const found = new Map<string, Destination>();
   const waiting = hosts.values();
   let over = false;
@@ -85,12 +87,13 @@ async function readSiteDns(paths: SiteDnsPaths, options: SiteDnsOptions): Promis
   let known: Known = stored;
   if (found.size) {
     withFileLockSync(`${paths.stateFile}.lock`, 5, "another check of the sites' DNS is being saved", () => {
-      // Another process may have looked some up meanwhile.
+      // Another process may have looked some up meanwhile. A time ahead of now that was
+      // there before is from a clock since set back.
       const latest = readKnown(paths);
       known = Object.fromEntries(hosts.flatMap((host) => {
         const destination = found.get(host);
         const last = latest[host];
-        if (!destination || (last && last.at > now && last.destination !== "unknown")) return last ? [[host, last]] : [];
+        if (!destination || (last && last.at > now && last.at !== stored[host]?.at && last.destination !== "unknown")) return last ? [[host, last]] : [];
         // A lookup DNS could not settle leaves what an earlier one found.
         return [[host, { destination: destination === "unknown" ? last?.destination ?? destination : destination, at: now }]];
       }));

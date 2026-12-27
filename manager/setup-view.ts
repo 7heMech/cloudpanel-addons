@@ -364,13 +364,14 @@ function guideEnd(items: SetupItem[]): "finished" | "skipped" | null {
   return items.some((step) => step.state === "done") || !items.some((step) => step.state === "skipped") ? "finished" : "skipped";
 }
 
-/** A guide to pick, all of it one button, with a dash for each step, green once done. */
+/** A guide to pick, all of it one button, with a dash for each step that applies here, green once done. */
 function guideTileHtml(guide: SetupGuide, items: SetupItem[]): string {
   const id = esc(guide.id);
+  const steps = items.filter((step) => step.state !== "na");
   return `<li class="setup-pick" data-setup-pick="${id}">
       <h3><button type="button" data-setup-start="${id}" aria-label="${esc(guide.title)}: start guide" aria-describedby="setup-pick-steps-${id}">${esc(guide.title)}</button></h3>
-      <div class="setup-pick-dashes" aria-hidden="true">${items.map((step) => `<i${step.state === "done" ? ' class="is-done"' : ""}></i>`).join("")}</div>
-      <p class="sr-only" id="setup-pick-steps-${id}">${esc(items.map((step) => step.state === "done" ? `${step.title} (done)` : step.title).join(", "))}</p>
+      <div class="setup-pick-dashes" aria-hidden="true">${steps.map((step) => `<i${step.state === "done" ? ' class="is-done"' : ""}></i>`).join("")}</div>
+      <p class="sr-only" id="setup-pick-steps-${id}">${esc(steps.map((step) => step.state === "done" ? `${step.title} (done)` : step.title).join(", "))}</p>
     </li>`;
 }
 

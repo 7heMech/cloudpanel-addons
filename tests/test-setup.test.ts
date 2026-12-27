@@ -450,6 +450,9 @@ describe("collecting the checklist", () => {
       SETUP_GUIDES[0]!.steps.map((id) => id === "updates" ? '<i class="is-done">' : "<i>"));
     expect(tile).toMatch(/<p class="sr-only" id="setup-pick-steps-secure">[^<]*updates \(done\)/);
     expect(tile).not.toContain("Block repeated failed logins");
+    const partly = setupPanelHtml({ ...base, steps: everyStep.map((step) => step.id === "updates" ? { ...step, state: "na" as const } : step) })
+      .match(/data-setup-pick="secure">[^]*?<\/li>/)![0];
+    expect(partly.match(/<i>/g)).toHaveLength(SETUP_GUIDES[0]!.steps.length - 1);
 
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
