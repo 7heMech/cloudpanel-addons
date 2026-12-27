@@ -904,6 +904,20 @@ describe("the firewall for CloudPanel's rules", () => {
     expect([mirrorOf(fake)!.labels["clp-addons-ports"], mirrorOf(fake)!.rules.map((rule) => rule.port)]).toEqual(["8022", ["8022"]]);
     server.options.run = listens([22, 2222]);
     await setHetznerSsh(true, server.options);
+    expect(mirrorOf(fake)!.labels["clp-addons-ports"]).toBe("2222");
+
+    // Rules Hetzner took without saying so in time keep their label, so repair does not close the new port again.
+    server.options.run = (command) => ({ ok: true, stderr: "", stdout: command === "ss" ? "" : "port 8022\n" });
+    server.options.fetch = async (url, init) => {
+      const reply = await api(url, init);
+      return String(url).endsWith("/actions/set_rules") ? new Response("", { status: 502 }) : reply;
+    };
+    expect(await refusal(setHetznerSsh(true, server.options))).toContain("Hetzner may still carry it out");
+    server.options.fetch = api;
+    await syncHetzner("repair", server.options);
+    expect([mirrorOf(fake)!.labels["clp-addons-ports"], mirrorOf(fake)!.rules.map((rule) => rule.port)]).toEqual(["8022", ["8022"]]);
+    server.options.run = listens([22, 2222]);
+    await setHetznerSsh(true, server.options);
 
     // The operator's firewall opening it too is said, and turning the switch off then closes nothing.
     server.options.run = listens([22, 2222]);
@@ -1679,8 +1693,8 @@ describe("the dashboard tabs", () => {
   test("the SSH rows keep the addon's rule switchable beside a port that is closed, and claim only what is open", async () => {
     const view = await hetznerView((await connected(new FakeHetzner(TOKEN))).options);
     if (view.state !== "connected") throw new Error("expected a connection");
-    const card = (sshClosed: number[], ports: number[]) => {
-      const html = page({ ...view, sshClosed, rules: { name: "clp-addons-rules-512345", current: true, ssh: { ports, spare: false } } });
+    const card = (sshClosed: number[], ports: number[], current = true) => {
+      const html = page({ ...view, sshClosed, rules: { name: "clp-addons-rules-512345", current, ssh: { ports, spare: false } } });
       return { html, rows: [...html.matchAll(/data-ports="([^"]+)"\s+(checked)?/g)].map((match) => [match[1], Boolean(match[2])]) };
     };
     expect(card([], [22]).rows).toEqual([["22", true]]);
@@ -1688,7 +1702,8 @@ describe("the dashboard tabs", () => {
     expect(card([8022], [22]).rows).toEqual([["22", true], ["8022", false]]);
     const gone = card([22], [22]);
     expect(gone.rows).toEqual([["22", true]]);
-    expect(gone.html).toContain("Port 22 is closed: CloudPanel's");
+    expect(gone.html).toContain("Port 22 is closed. Allow it on CloudPanel's");
+    expect(card([22], [22], false).html).toContain("Port 22 is closed. The next repair opens it.");
     expect(gone.html).not.toContain("keeps SSH open");
   });
 

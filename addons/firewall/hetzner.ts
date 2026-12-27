@@ -579,7 +579,7 @@ async function deleteIfUnused(api: HetznerApi, id: number): Promise<boolean> {
   }
 }
 
-interface Step { what: string; run: () => Promise<void>; undo: (api: HetznerApi) => Promise<void>; attaches: boolean }
+interface Step { what: string; run: () => Promise<void>; undo: (api: HetznerApi) => Promise<void>; attaches: boolean; label?: true }
 
 /**
  * Carries out a plan one firewall at a time. The firewall for CloudPanel's own
@@ -589,7 +589,7 @@ interface Step { what: string; run: () => Promise<void>; undo: (api: HetznerApi)
  * off first and a refused attach follows them. A step Hetzner refused puts
  * back what the earlier ones did, with time of its own; one it may still carry
  * out puts back only what came off, since taking off what went on could close
- * what the plan keeps open. `gateClosed` is recorded before anything changes,
+ * what the plan keeps open, and leaves a new label for repair to follow. `gateClosed` is recorded before anything changes,
  * and put back only once nothing did. It is also recorded while the plan's open
  * firewall for 8443 has yet to go on, so repair still adds it when the change
  * stops half way and an attached firewall closes the port.
@@ -613,7 +613,7 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
   // The label first, as in `rulesWanted`.
   const rewriting: Step[] = plan.rules && mirror ? [
     ...(String(sshOnlyOf(mirror)) !== String(sshOnlyOf(plan.rules)) ? [rewrite(
-      (api) => api.setLabels(mirror.id, rulesLabels(ctx.serverId, sshOnlyOf(plan.rules))), (api) => api.setLabels(mirror.id, mirror.labels))] : []),
+      (api) => api.setLabels(mirror.id, rulesLabels(ctx.serverId, sshOnlyOf(plan.rules))), (api) => api.setLabels(mirror.id, mirror.labels))].map((step): Step => ({ ...step, label: true })) : []),
     ...(rulesSignature(mirror.rules) !== rulesSignature(plan.rules.rules) ? [rewrite(
       (api) => api.setRules(mirror.id, plan.rules!.rules), (api) => api.setRules(mirror.id, mirror.rules))] : []),
   ] : [];
@@ -646,7 +646,7 @@ async function apply(ctx: Context, plan: Plan<HetznerFirewall>, list: Cloudflare
       const failed: string[] = [];
       let pending = !refused;
       // attach() may have created or rewritten a firewall it then could not apply; repair deletes one nothing uses.
-      for (const back of done.reverse().filter((each) => refused || !each.attaches)) {
+      for (const back of done.reverse().filter((each) => refused || !(each.attaches || each.label))) {
         try { await back.undo(rollback); } catch (undoError) {
           failed.push(failureText(rollback, undoError, back.what));
           pending ||= !(refusedByHetzner(undoError) || undoError instanceof ActionFailure);

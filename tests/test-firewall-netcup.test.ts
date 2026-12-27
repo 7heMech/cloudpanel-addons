@@ -1527,11 +1527,18 @@ describe("the policy for CloudPanel's rules", () => {
     const api = server.options.fetch!;
     server.options.fetch = async (url, init) => init?.method === "PUT" && String(url).includes("/firewall-policies/")
       ? new Response(JSON.stringify({ code: "validation", message: "no" }), { status: 422 }) : api(url, init);
-    const writes = fake.writes().length;
+    let writes = fake.writes().length;
     const failure = await refusal(setNetcupSsh(true, server.options));
     expect(failure).toContain("Nothing on this server was changed");
     expect(failure).not.toContain("repair tries again");
     expect(fake.writes()).toHaveLength(writes);
+    // The same where an earlier change is still pending, so the policies are assigned again first.
+    const syncFile = join(server.dir, "state", "netcup.json");
+    writeFileSync(syncFile, JSON.stringify({ ...JSON.parse(readFileSync(syncFile, "utf8")), pendingAt: Date.now() }), { mode: 0o600 });
+    const pending = await refusal(setNetcupSsh(true, server.options));
+    expect(pending).not.toContain("lets SSH in again");
+    expect(pending).not.toContain("repair tries again");
+    writes = fake.writes().length;
     server.options.fetch = api;
     expect(await setNetcupSsh(true, server.options)).toEqual({ notice: "netcup lets SSH in again." });
     expect(fake.writes().slice(writes).map((call) => call.path.includes("/firewall-policies/"))).toEqual([true]);
@@ -1545,6 +1552,16 @@ describe("the policy for CloudPanel's rules", () => {
     await turn(server, true);
     expect(await refusal(setNetcupSsh(true, server.options))).toContain("Another policy on this server blocks SSH on port 22");
     expect(fake.userPolicies()).toEqual(["no-ssh", "clp-addons-cloudflare-web"]);
+    // Also beside the policy with all of CloudPanel's rules, which is as it should be.
+    const rules = await (async () => {
+      const bare = new FakeNetcup();
+      const box = await connected(bare);
+      await turn(box, true);
+      const first = bare.policy("no-ssh", [{ ...ssh(), action: "DROP" }], [SERVER]);
+      bare.servers[0]!.firewall.user = [first.id, ...bare.servers[0]!.firewall.user.filter((id) => id !== first.id)] as never;
+      return refusal(setNetcupSsh(true, box.options));
+    })();
+    expect(rules).toContain("Another policy on this server blocks SSH on port 22");
   });
 
   test("comes off with the last switch in the same write, and stays in the account for next time", async () => {

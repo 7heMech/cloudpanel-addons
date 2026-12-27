@@ -832,11 +832,11 @@ export function sshPlan<F>(
   if (!standIn) failAction(`Refused: CloudPanel's Firewall rules could not be read. Check ${PANEL_FIREWALL_PAGE}, then try again.`);
   const unlisted = sshMissing(needed, [ctx.guard(standIn)]);
   if (unlisted.length) failAction(`CloudPanel's own firewall does not open SSH on ${named(unlisted)} either. Add a rule for it under ${PANEL_FIREWALL_PAGE} first.`);
-  if (ctx.rules && !ctx.sshOnly) failAction(`${ctx.guard(ctx.rules).name} differs from CloudPanel's Firewall rules, which open SSH; the next repair brings it up to date`);
   const after = plan(standIn);
   if (sshMissing(needed, after.after.map(ctx.guard)).length) {
     failAction(`Another ${words.noun} on this server blocks SSH on ${named(needed)} before the addon's could open it; change it at ${words.provider}.`);
   }
+  if (ctx.rules && !ctx.sshOnly) failAction(`${ctx.guard(ctx.rules).name} differs from CloudPanel's Firewall rules, which open SSH; the next repair brings it up to date`);
   return { plan: after, notice: `${words.provider} lets SSH in again.` };
 }
 

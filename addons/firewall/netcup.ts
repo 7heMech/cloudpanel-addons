@@ -1172,13 +1172,13 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
   } catch (error) {
     failAction(`${failureText(ctx.clean, error, "read this server's policies again")}. No policy was put on or taken off this server.`);
   }
-  const assigned = [...operators, ...addons];
+  const wantedIds = [...operators, ...addons];
   // Only the rules policy's content changes, so there is nothing to assign.
-  const same = String(assigned) === String(user.map((policy) => policy.id)) && !changePending(readSync(ctx.paths), ctx.now);
+  const same = String(wantedIds) === String(user.map((policy) => policy.id)) && !changePending(readSync(ctx.paths), ctx.now);
   // Recorded first: netcup may close 8443 even when the write fails to say it did.
   if (words.gateClosed) writeSync(ctx.paths, { gateClosed: true });
   try {
-    if (!same) await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, assigned, copiedIds(ctx.firewall));
+    if (!same) await ctx.api.setFirewall(ctx.target.serverId, ctx.target.mac, wantedIds, copiedIds(ctx.firewall));
   } catch (error) {
     if (words.gateClosed && refusedByNetcup(error)) writeSync(ctx.paths, { gateClosed: ctx.gateClosed || undefined });
     else if (!refusedByNetcup(error) && !(error instanceof NetcupError && TASK_FAILED.has(error.code))) writeSync(ctx.paths, { pendingAt: ctx.now });
@@ -1193,9 +1193,8 @@ async function apply(ctx: Context, plan: Plan<Attached>, list: CloudflareRanges 
     try {
       await rewrite(ctx.api, ctx.target.userId, mirror, plan.rules.description ?? RULES_POLICY_DESCRIPTION, plan.rules.rules ?? []);
     } catch (error) {
-      const failure = failureText(ctx.clean, error, `update ${mirror.name}`);
-      failAction(same ? `${failure}. ${refusedByNetcup(error) ? "Nothing on this server was changed" : "netcup may still carry it out; reload the page in a minute"}.`
-        : `${words.done}, but ${failure.replace(/^C/, "c")}; repair tries again.`);
+      if (same || words.rulesOnly) failAction(writeFailure(ctx.clean, error, `update ${mirror.name}`));
+      failAction(`${words.done}, but ${failureText(ctx.clean, error, `update ${mirror.name}`).replace(/^C/, "c")}; repair tries again.`);
     }
   }
 }
@@ -1208,6 +1207,8 @@ interface ApplyWords {
   /** What is true once the write held, for a later failure. */
   done: string;
   gateClosed: boolean;
+  /** New rules in the policy are all the change is for. */
+  rulesOnly?: boolean;
 }
 
 /**
@@ -1268,7 +1269,7 @@ export async function setNetcupSsh(enabled: boolean, options: NetcupOptions = {}
     const name = rulesName(ctx.serverId);
     await apply(ctx, plan, null, {
       refresh: null, doing: enabled ? `put ${name} on this server` : `take ${name} off this server`,
-      done: notice.replace(/\.$/, ""), gateClosed: planning.gateClosed,
+      done: notice.replace(/\.$/, ""), gateClosed: planning.gateClosed, rulesOnly: enabled && ctx.rules !== null,
     });
     return { notice };
   }, 60);

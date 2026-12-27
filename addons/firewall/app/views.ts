@@ -301,7 +301,7 @@ const sshSwitch = (view: ConnectedView) => view.rules ? Boolean(view.rules.ssh) 
 /** The ports the addon's rule holds, with its switch on, then those that are closed, with one to open them. */
 function sshRow(provider: Provider, view: ConnectedView): string {
   if (!sshSwitch(view)) return "";
-  const { noun, name } = CARD[provider];
+  const { noun, name, sshFix } = CARD[provider];
   const row = (list: number[], on: boolean, hint: string, spare = false) => {
     const ports = esc(list.join(", "));
     return `
@@ -315,7 +315,7 @@ function sshRow(provider: Provider, view: ConnectedView): string {
   const shut = held?.ports.filter((port) => view.sshClosed.includes(port)) ?? [];
   const closed = view.sshClosed.filter((port) => !shut.includes(port));
   return (held ? row(held.ports, true, shut.length
-    ? `<p class="hint tone-warn">Port ${esc(shut.join(", "))} is closed: ${page} has no rule for it.${terminalStill(view)}</p>`
+    ? `<p class="hint tone-warn">Port ${esc(shut.join(", "))} is closed. ${view.rules!.current ? `Allow it on ${page}${sshFix}.` : "The next repair opens it."}${terminalStill(view)}</p>`
     : `<p class="hint">Open to the addresses ${page} allows.${held.spare ? ` A ${noun} of yours opens it too.` : ""}</p>`, held.spare) : "")
     + (closed.length ? row(closed, false, `<p class="hint tone-warn">Closed at ${name}, so site users cannot connect over SFTP.${terminalStill(view)}</p>`) : "");
 }
