@@ -132,20 +132,78 @@ function smtpSite(domain) {
   return smtpState.sites.find(function (item) { return item.domain === domain; });
 }
 
+let smtpDomains = [];
+
 function smtpEditGrants(domain) {
   const form = CLP_ROOT.getElementById('smtp-grants-form');
+  const site = smtpSite(domain) || {};
   form.elements.namedItem('domain').value = domain;
-  form.elements.namedItem('domains').value = (smtpSite(domain) || { grants: [] }).grants.join('\n');
-  form.elements.namedItem('fromName').value = (smtpSite(domain) || {}).fromName || '';
+  form.elements.namedItem('domains').value = '';
+  form.elements.namedItem('fromName').value = site.fromName || '';
+  smtpDomains = (site.grants || []).slice();
+  smtpPaintDomains();
   CLP_ROOT.getElementById('smtp-grants-heading').textContent = 'Sender for ' + domain;
   CLP_ROOT.getElementById('smtp-grants-dialog').showModal();
 }
 
+/** Domains to suggest: DNS zones and other sites, without what another profile sends. The domains this one is under come first. */
+function smtpSuggestions(domain) {
+  const own = smtpSite(domain) || {};
+  const bare = function (name) { return name.replace(/^www\./, ''); };
+  const taken = new Set([domain, bare(domain)].concat(smtpDomains));
+  const names = new Set(smtpState.zones);
+  smtpState.sites.forEach(function (site) {
+    if (site.profileId && site.profileId !== own.profileId) [site.domain, bare(site.domain)].concat(site.grants).forEach(function (name) { taken.add(name); });
+    else names.add(bare(site.domain));
+  });
+  const above = function (name) { return domain.endsWith('.' + name) ? 0 : 1; };
+  return Array.from(names).filter(function (name) { return !taken.has(name); })
+    .sort(function (a, b) { return above(a) - above(b) || (a < b ? -1 : 1); });
+}
+
+function smtpPaintDomains() {
+  const form = CLP_ROOT.getElementById('smtp-grants-form');
+  CLP_ROOT.getElementById('smtp-domains').innerHTML = smtpDomains.map(function (name) {
+    return '<li><span>' + escHtml(name) + '</span><button class="btn" type="button" data-domain="' + escHtml(name) + '" aria-label="Remove ' + escHtml(name) + '" onclick="smtpRemoveDomain(this.dataset.domain)">Remove</button></li>';
+  }).join('');
+  CLP_ROOT.getElementById('smtp-domain-list').innerHTML = smtpSuggestions(form.elements.namedItem('domain').value).map(function (name) {
+    return '<option value="' + escHtml(name) + '"></option>';
+  }).join('');
+}
+
+function smtpAddDomains() {
+  const input = CLP_ROOT.getElementById('smtp-grants-domains');
+  smtpDomains = Array.from(new Set(smtpDomains.concat(smtpList(input.value.toLowerCase()))));
+  input.value = '';
+  smtpPaintDomains();
+  input.focus();
+}
+
+function smtpRemoveDomain(name) {
+  smtpDomains = smtpDomains.filter(function (domain) { return domain !== name; });
+  smtpPaintDomains();
+  CLP_ROOT.getElementById('smtp-grants-domains').focus();
+}
+
+/** Picking a suggestion adds it; typing one out does not, as it may go on. */
+function smtpDomainPicked(event) {
+  if (event.inputType && event.inputType !== 'insertReplacementText') return;
+  const value = event.currentTarget.value;
+  if (Array.from(CLP_ROOT.getElementById('smtp-domain-list').options).some(function (option) { return option.value === value; })) smtpAddDomains();
+}
+
+/** Enter adds what is typed, and saves once nothing is. */
+function smtpDomainKey(event) {
+  if (event.key !== 'Enter' || !event.currentTarget.value.trim()) return;
+  event.preventDefault();
+  smtpAddDomains();
+}
+
 function smtpSaveGrants(event) {
   event.preventDefault();
+  smtpAddDomains();
   const fields = smtpFields(event.currentTarget);
-  const domains = smtpList(fields.domains);
-  smtpPost('/api/grants', { domain: fields.domain, domains: domains, fromName: fields.fromName },
+  smtpPost('/api/grants', { domain: fields.domain, domains: smtpDomains, fromName: fields.fromName },
     'Saved the sender for ' + fields.domain + '.');
 }
 

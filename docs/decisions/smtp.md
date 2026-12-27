@@ -132,11 +132,13 @@ Each site's Mail choice reads as what happens to its mail: Relay through a
 profile, Don't handle, or Discard (never delivered). Profiles lists the
 profiles that have an SMTP server, with where new sites' mail goes in its
 header. A `dont-send` default is called out above the tabs, since new sites'
-mail would be discarded. A site's extra sending domains
-show under its name and its From name under From; the Sender dialog on its row
-holds both. Why a site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
-by Mail puts those first. From says in words what the app decides, as in Any
-name at example.com, and is empty for a site that is Not handled, Discarded,
+mail would be discarded. A site's extra sending domains show under its name and
+its From name under From; the Sender dialog on its row holds both. It suggests
+the zones DNS and Cloudflare last read (`lib/dns-zones.ts`) and the other sites,
+without what another profile sends. Why a site is Blocked or Bypassed stands in
+amber under its Mail choice, and sorting by Mail puts those first. From says in
+words what the app decides, as in Any name at example.com, and is empty for a
+site that is Not handled, Discarded,
 Blocked or Bypassed; the template itself shows under Profiles. Test is
 offered only for a site whose mail reaches a relay.
 

@@ -11,8 +11,9 @@
  * `sendmail_path` in each PHP version's conf.d, which only rewrites the From
  * header. Postfix cannot fix a From on another domain without a milter.
  */
-import { addonStateDir, CLI_BIN, PANEL_DB } from "../../lib/paths";
+import { addonStateDir, CLI_BIN, CLOUDFLARE_STATE_DIR, PANEL_DB } from "../../lib/paths";
 import { compareAscii } from "../../lib/compare";
+import { knownZones } from "../../lib/dns-zones";
 import { SMTP_VERBS, type SmtpVerbResults } from "./verbs";
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync,
@@ -110,6 +111,8 @@ export interface SmtpState {
   defaultProfileId: string | null;
   sites: SmtpSiteView[];
   skipped: { domain: string; reason: string }[];
+  /** DNS zones to suggest as sending domains. */
+  zones: string[];
 }
 interface SmtpDelivery {
   /** What Postfix's first attempt did, or `queued` when it had not tried within the wait. */
@@ -141,6 +144,9 @@ export interface SmtpPaths {
   ruleDir: string;
   postfixDir: string;
   sendmailLink: string;
+  /** Where the zones to suggest were last read from. */
+  cloudflareDir: string;
+  dnsDir: string;
   runuser: string;
   rootUid: number;
 }
@@ -167,6 +173,8 @@ export const DEFAULT_SMTP_PATHS: SmtpPaths = {
   ruleDir: RULE_DIR,
   postfixDir: "/etc/postfix",
   sendmailLink: "/usr/local/bin/sendmail",
+  cloudflareDir: CLOUDFLARE_STATE_DIR,
+  dnsDir: addonStateDir("dns"),
   runuser: "/usr/sbin/runuser",
   rootUid: 0,
 };
@@ -952,6 +960,7 @@ function stateOf(paths: SmtpPaths, policy: SmtpPolicy, { sites, skipped }: SiteS
       };
     }),
     skipped: skipped.map(({ domain, reason }) => ({ domain, reason })),
+    zones: knownZones(paths),
   };
 }
 

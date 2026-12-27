@@ -214,7 +214,7 @@ function box(sites: SmtpSiteRow[]): Box {
     paths: {
       phpRoot, fpmBinDir, postfixDir, ruleDir, sendmailLink,
       stateFile: join(dir, "state.json"), originalFile: join(dir, "original.json"), lockFile: join(dir, "lock", "smtp.lock"),
-      runuser: "/bin/true", rootUid: process.getuid!(),
+      cloudflareDir: join(dir, "cloudflare"), dnsDir: join(dir, "dns"), runuser: "/bin/true", rootUid: process.getuid!(),
     },
     sites,
     run,
@@ -793,4 +793,27 @@ test("the test dialog leads with what the SMTP server did, then its reason", () 
   expect(client.smtpTestOutcome({ ...base, sender: "noreply@example.com", replyTo: "wordpress@example.com", delivery: { state: "sent", detail: "250 OK" } }))
     .toMatchObject({ verdict: "Delivered", from: "The app asked for wordpress@example.com and it was sent as noreply@example.com, with Reply-To wordpress@example.com." });
   expect(client.smtpTestOutcome({ ...base, delivery: { state: "queued", detail: "" } }).verdict).toBe("Still queued");
+});
+
+test("the Sender dialog suggests DNS zones and sites that no other profile sends", async () => {
+  const b = box(SITES);
+  const write = (path: string, value: unknown) => { mkdirSync(join(b.dir, path, ".."), { recursive: true }); writeFileSync(join(b.dir, path), JSON.stringify(value), { mode: 0o600 }); };
+  write("dns/status.json", { connections: [{ id: "pdns-1", zoneNames: ["power.test"] }, { id: "old", zoneNames: ["gone.test"] }, null] });
+  expect((await act(b, "list") as SmtpState).zones).toEqual(["gone.test", "power.test"]);
+  // Once Cloudflare's own store is there, DNS's older copy of it does not count.
+  write("cloudflare/connections.json", { version: 1, connections: [] });
+  write("cloudflare/status.json", { connections: [{ id: "cf", accounts: [], zoneNames: ["example.com", "agency.test"] }] });
+  const state = await act(b, "list") as SmtpState;
+  expect(state.zones).toEqual(["agency.test", "example.com", "power.test"]);
+  writeFileSync(join(b.dir, "dns/status.json"), "{");
+  expect((await act(b, "list") as SmtpState).zones).toEqual(["agency.test", "example.com"]);
+
+  const site = (domain: string, profileId: string | null, grants: string[] = []) => ({ domain, profileId, grants });
+  const page = { zones: ["agency.test", "example.com", "taken.test", "news.test"], sites: [
+    site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), site("www.taken.test", "b", ["news.test"]),
+  ] };
+  const suggest = new Function("CLP_ROOT", `${SMTP_CLIENT}\nreturn smtpSuggestions;`)({
+    getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,
+  }) as (domain: string) => string[];
+  expect(suggest("app.example.com")).toEqual(["example.com", "agency.test", "free.test", "shop.test"]);
 });

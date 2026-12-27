@@ -14,6 +14,7 @@ import { withFileLockSync } from "../lib/file-lock";
 import { panelCustomDomainCertificate } from "../lib/panel-custom-domain";
 import { withPanelDb } from "../lib/panel-db";
 import { addonStateDir, CONFIG_DIR, PANEL_DB } from "../lib/paths";
+import { knownZones } from "../lib/dns-zones";
 import { readState } from "../lib/root-state";
 import { panelUserUid } from "../lib/sso-auth";
 import { usageSharingStatus } from "../lib/usage-share";
@@ -154,7 +155,7 @@ function readSetupContext(): SetupContext {
   let dnsConnected = false;
   let dnsAutomatic = false;
   let dnsPanelHost: string | null = null;
-  let dnsZones: string[] = [];
+  const dnsZones = knownZones();
   let overrideIpv4 = "";
   let overrideIpv6 = "";
   let sharedCf = false;
@@ -163,7 +164,6 @@ function readSetupContext(): SetupContext {
     if (sharedCf) {
       const cf = readCloudflareStore();
       dnsConnected = cf.connections.some((connection) => Boolean(cf.tokens[connection.id]));
-      dnsZones = [...new Set(cf.reports.flatMap((connection) => connection.zoneNames ?? []))].sort();
     }
   } catch { /* shared Cloudflare state unreadable; DNS's own policy is still read */ }
   try {
@@ -176,12 +176,6 @@ function readSetupContext(): SetupContext {
         dnsConnected = (!sharedCf && policy.connections.some((connection) => Boolean(secrets.cloudflare[connection.id])))
           || (policy.powerdns ?? []).some((connection) => Boolean(secrets.powerdns?.[connection.id]));
       }
-      const status = readState<{ connections?: ({ id?: string; zoneNames?: string[] } | null)[] }>(`${dir}/status.json`, 0, () => ({}));
-      const pdnsIds = new Set((policy.powerdns ?? []).map((connection) => connection.id));
-      const statusZones = (status.connections ?? [])
-        .filter((connection) => Boolean(connection) && (!sharedCf || (typeof connection?.id === "string" && pdnsIds.has(connection.id))))
-        .flatMap((connection) => connection?.zoneNames ?? []);
-      if (statusZones.length) dnsZones = [...new Set([...dnsZones, ...statusZones])].sort();
       dnsAutomatic = policy.automatic;
       dnsPanelHost = policy.panelHost;
       overrideIpv4 = policy.server.ipv4.trim();

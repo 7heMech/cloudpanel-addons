@@ -636,6 +636,7 @@ function smtpPreviewState(url: URL): SmtpState {
       ...more,
     ],
     skipped: setup || url.searchParams.has("empty") ? [] : [{ domain: "old.example.com", reason: "it has no Unix account" }],
+    zones: ["church.example", "client.org", "example.com", "example.net", "example.org"],
   };
 }
 

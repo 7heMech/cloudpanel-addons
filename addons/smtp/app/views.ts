@@ -196,8 +196,10 @@ export function dashboardContent(state: SmtpState): string {
       <div class="form-grid">
         ${field("smtp-grants-name", "From name", '<input id="smtp-grants-name" name="fromName" maxlength="100" autocomplete="off" placeholder="WordPress">',
           "Used when the app sets none. Without it, WordPress mail comes from \"WordPress\".", true)}
-        ${field("smtp-grants-domains", "Also sends as", '<textarea id="smtp-grants-domains" name="domains" rows="4" placeholder="example.com"></textarea>',
-          "One domain per line. A site always sends as its own domain; add any other its apps send as, such as example.com for app.example.com. No site in another profile can send as it.", true)}
+        ${field("smtp-grants-domains", "Also sends as", `<ul class="smtp-domains" id="smtp-domains"></ul>
+          <div class="smtp-domain-add"><input id="smtp-grants-domains" name="domains" list="smtp-domain-list" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="example.com" oninput="smtpDomainPicked(event)" onkeydown="smtpDomainKey(event)"><button class="btn" type="button" onclick="smtpAddDomains()">Add</button></div>
+          <datalist id="smtp-domain-list"></datalist>`,
+          "A site always sends as its own domain. Add any other its apps send as, such as example.com for app.example.com. No site in another profile can send as it.", true)}
       </div>
       ${dialogActions("Save")}
     </form></dialog>
