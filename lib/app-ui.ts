@@ -494,10 +494,11 @@ export function logosHtml(logos: PanelLogos | null): string {
     ? `<source media="(max-width: 760px)" srcset="${esc(mark[theme]!)}">` : ""}<img class="clp-addon-logo clp-addon-logo-custom" src="${esc(header[theme]!)}" alt="Home" height="31"></picture>`).join("\n");
 }
 
+/** CloudPanel's own icon unless Theme & Branding has one. */
 export function faviconHtml(logos: PanelLogos | null): string {
-  if (!logos?.favicon) return "";
-  const type = logos.favicon.endsWith(".svg") ? "image/svg+xml" : logos.favicon.endsWith(".ico") ? "image/x-icon" : "image/png";
-  return `<link rel="icon" type="${type}" href="${esc(logos.favicon)}">\n`;
+  const icon = logos?.favicon || "/assets/images/favicon.svg";
+  const type = icon.endsWith(".svg") ? "image/svg+xml" : icon.endsWith(".ico") ? "image/x-icon" : "image/png";
+  return `<link rel="icon" type="${type}" href="${esc(icon)}">\n`;
 }
 
 const PAGE_NAMES = { access: "Access", setup: "Setup", updates: "Updates" } as const;

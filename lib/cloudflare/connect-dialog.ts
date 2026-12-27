@@ -28,26 +28,41 @@ const heldBadge = (row: AccessView["rows"][number]): string => {
   return '<span class="hint">Unknown</span>';
 };
 
+/** Cloudflare's own error text may end in its own punctuation. */
+export const endedSentence = (text: string): string => /[.!?…]$/.test(text) ? text : `${text}.`;
+
 export function cloudflareAccessProblems(access: AccessView): string {
-  if (access.note) return esc(access.note);
+  if (access.note) return esc(endedSentence(access.note.trim()));
   const missing = access.rows.filter((row) => !row.optional && (row.held === "no" || row.held === "some")).map((row) => row.label);
   if (!missing.length) return "";
   return `Lacks ${esc(missing.join(", "))}`;
 }
 
-/** Expandable table of what a shared Cloudflare token holds. */
-export function cloudflareAccessDetailsHtml(id: string, access: AccessView, status: string, prefix = "cf"): string {
-  const rowHtml = (row: AccessView["rows"][number]) =>
-    `<div class="dns-access-row" role="row"><span class="dns-access-perm" role="cell">${esc(row.label)}</span><span class="dns-access-use hint" role="cell">${esc(row.usedFor)}</span><span class="dns-access-held" role="cell">${heldBadge(row)}</span></div>`;
-  const optional = access.rows.filter((row) => row.optional);
-  const rows = access.rows.filter((row) => !row.optional).map(rowHtml).join("") + (optional.length
-    ? `<div class="dns-access-row dns-access-cols dns-access-section" role="row"><span role="columnheader">Optional</span><span role="columnheader">Enables</span><span></span></div>${optional.map(rowHtml).join("")}`
-    : "");
-  const problems = cloudflareAccessProblems(access);
-  return `<details class="dns-access-details" id="${esc(prefix)}-access-${esc(id)}"><summary><span class="hint">${status} · <span class="dns-access-toggle">Permissions</span></span>${problems ? `<span class="dns-access-problems">${problems}</span>` : ""}</summary>
+/**
+ * The connection's status line, which opens the table of what its token holds;
+ * optional permissions follow under their own heading. Of a token that cannot
+ * read itself only what Cloudflare refused is known, so nothing opens without that.
+ */
+export function accessDisclosureHtml(id: string, access: AccessView, status: string, problems: string, rowHtml: (row: AccessView["rows"][number]) => string): string {
+  const known = access.reach === null ? access.rows.filter((row) => row.held !== "unknown") : access.rows;
+  const edit = `<a href="${esc(access.editUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Edit in Cloudflare ↗</a>`;
+  if (!known.length) return `<span class="hint">${status}</span><span class="dns-access-problems">${problems} ${edit}</span>`;
+  const required = known.filter((row) => !row.optional);
+  const optional = known.filter((row) => row.optional);
+  const heads = (section: string, name: string, use: string, held: string) =>
+    `<div class="dns-access-row dns-access-cols${section}" role="row"><span role="columnheader">${name}</span><span role="columnheader">${use}</span>${held}</div>`;
+  const token = '<span role="columnheader">This token</span>';
+  const rows = (required.length ? heads("", "Permission", "Used for", token) + required.map(rowHtml).join("") : "")
+    + (optional.length ? heads(required.length ? " dns-access-section" : "", "Optional", "Enables", required.length ? "<span></span>" : token) + optional.map(rowHtml).join("") : "");
+  return `<details class="dns-access-details" id="${esc(id)}"><summary><span class="hint">${status} · <span class="dns-access-toggle">Permissions</span></span>${problems ? `<span class="dns-access-problems">${problems}</span>` : ""}</summary>
     <div class="dns-access"><div class="dns-access-grid" role="table" aria-label="Token permissions">
-      <div class="dns-access-row dns-access-cols" role="row"><span role="columnheader">Permission</span><span role="columnheader">Used for</span><span role="columnheader">This token</span></div>${rows}</div>
-      <p class="dns-access-foot hint"><a href="${esc(access.editUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Edit in Cloudflare ↗</a></p></div></details>`;
+      ${rows}</div>
+      <p class="dns-access-foot hint">${edit}</p></div></details>`;
+}
+
+export function cloudflareAccessDetailsHtml(id: string, access: AccessView, status: string, prefix = "cf"): string {
+  return accessDisclosureHtml(`${prefix}-access-${id}`, access, status, cloudflareAccessProblems(access), (row) =>
+    `<div class="dns-access-row" role="row"><span class="dns-access-perm" role="cell">${esc(row.label)}</span><span class="dns-access-use hint" role="cell">${esc(row.usedFor)}</span><span class="dns-access-held" role="cell">${heldBadge(row)}</span></div>`);
 }
 
 export function cloudflareConnectionRowHtml(
