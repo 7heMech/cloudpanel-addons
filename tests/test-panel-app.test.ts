@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { join } from "node:path";
 import { BRANDING_ASSET_PREFIX, handleBrandingAsset } from "../addons/panel-tweaks/app/branding-asset";
 import { panelAppSnippet } from "../addons/panel-tweaks/inject/panel-app";
@@ -114,26 +114,45 @@ test("nothing is answered without root's word, or to anything but a read", async
   expect(await get("app-worker.js")).toBeNull();
 });
 
-test("an answer asked for before a change is neither waited for nor kept", async () => {
+test("whoever waited for an answer from before a change gets the one after it", async () => {
   forgetPanelLogos();
   const old = Promise.withResolvers<void>();
-  const first = refreshPanelLogos(true, async () => { await old.promise; return { ok: true, data: { logos: null, app: false, icons: [] } }; });
+  let asked = 0;
+  const first = refreshPanelLogos(true, async () => {
+    const app = ++asked > 1;
+    if (!app) await old.promise;
+    return { ok: true, data: { logos: null, app, icons: [] } };
+  });
   forgetPanelLogos();
-  await refreshPanelLogos(true, async () => ({ ok: true, data: { logos: null, app: true, icons: [] } }));
-  expect(panelAppOn()).toBe(true);
   old.resolve();
   await first;
-  expect(panelAppOn()).toBe(true);
+  expect([asked, panelAppOn()]).toEqual([2, true]);
+});
+
+test("a question that fails at once does not stop the next one", async () => {
+  forgetPanelLogos();
+  await refreshPanelLogos(true, () => { throw new Error("no socket"); });
+  expect(panelAppOn()).toBe(false);
+  setSystemTime(Date.now() + 6_000);
+  try {
+    await refreshPanelLogos(true, async () => ({ ok: true, data: { logos: null, app: true, icons: [] } }));
+    expect(panelAppOn()).toBe(true);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("the window's colour follows the panel's theme switch", async () => {
   const classes = new Set<string>();
   const meta = { content: "" };
   let changed = () => {};
+  const observed: unknown[] = [];
+  const documentElement = { classList: { contains: (name: string) => classes.has(name) } };
   const source = await Bun.file(join(import.meta.dir, "../lib/assets/theme-color.client.js")).text();
   new Function("document", "MutationObserver", source)(
-    { documentElement: { classList: { contains: (name: string) => classes.has(name) } }, querySelector: () => meta },
-    class { constructor(listener: () => void) { changed = listener; } observe() {} });
+    { documentElement, querySelector: () => meta },
+    class { constructor(listener: () => void) { changed = listener; } observe(...args: unknown[]) { observed.push(...args); } });
+  expect(observed).toEqual([documentElement, { attributeFilter: ["class"] }]);
   expect(meta.content).toBe("#ffffff");
   classes.add("dark");
   changed();

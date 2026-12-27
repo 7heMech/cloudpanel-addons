@@ -203,6 +203,16 @@ export function applyBranding(paths: BrandingPaths, body: Record<string, unknown
 /** Chrome offers to install an app only with an icon at least this wide. */
 const MIN_APP_ICON_PX = 192;
 
+/** The file, or null: a save may delete it at any moment. */
+function trustedAsset(paths: BrandingPaths, name: string): Buffer | null {
+  const path = join(paths.brandingDir, name);
+  try {
+    return isTrustedFile(lstatSync(path), paths.rootUid) ? readFileSync(path) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The side of a square PNG, or 0. */
 function squarePngSide(bytes: Buffer): number {
   if (bytes.length < 24 || bytes.toString("latin1", 12, 16) !== "IHDR") return 0;
@@ -218,11 +228,15 @@ function squarePngSide(bytes: Buffer): number {
 export function appIcons(paths: BrandingPaths, logos: Branding["logos"]): PanelAppIcon[] {
   const icons: PanelAppIcon[] = [];
   for (const name of [logos.markLight, logos.markDark, logos.favicon]) {
-    if (name.endsWith(".svg") && !icons.length) icons.push({ src: name, sizes: "any", type: CONTENT_TYPES.svg! });
-    if (!name.endsWith(".png")) continue;
-    const path = join(paths.brandingDir, name);
-    if (!existsSync(path) || !isTrustedFile(lstatSync(path), paths.rootUid)) continue;
-    const side = squarePngSide(readFileSync(path));
+    const svg = name.endsWith(".svg");
+    if (svg ? icons.length : !name.endsWith(".png")) continue;
+    const bytes = trustedAsset(paths, name);
+    if (!bytes) continue;
+    if (svg) {
+      icons.push({ src: name, sizes: "any", type: CONTENT_TYPES.svg! });
+      continue;
+    }
+    const side = squarePngSide(bytes);
     if (side >= MIN_APP_ICON_PX) return [...icons, { src: name, sizes: `${side}x${side}`, type: CONTENT_TYPES.png! }];
   }
   return icons;
@@ -231,7 +245,6 @@ export function appIcons(paths: BrandingPaths, logos: Branding["logos"]): PanelA
 export function brandingAsset(paths: BrandingPaths, name: string): { type: string; data: string } {
   if (!ASSET_NAME_RE.test(name)) failAction("that is not a branding image");
   if (!Object.values(readBranding(paths).logos).includes(name)) failAction("no such branding image");
-  const path = join(paths.brandingDir, name);
-  if (!existsSync(path) || !isTrustedFile(lstatSync(path), paths.rootUid)) failAction("no such branding image");
-  return { type: assetContentType(name), data: readFileSync(path).toString("base64") };
+  const bytes = trustedAsset(paths, name) ?? failAction("no such branding image");
+  return { type: assetContentType(name), data: bytes.toString("base64") };
 }

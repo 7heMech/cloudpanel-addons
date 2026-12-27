@@ -179,9 +179,9 @@ test("the blocks go into all three layouts and the footer, none of them required
 });
 
 /** Enough of a PNG for its size to be read. */
-function png(width: number, height: number): string {
+function png(width: number, height: number, chunk = "IHDR"): string {
   const bytes = Buffer.concat([Buffer.from(PNG, "base64").subarray(0, 8), Buffer.alloc(25)]);
-  bytes.write("IHDR", 12, "latin1");
+  bytes.write(chunk, 12, "latin1");
   bytes.writeUInt32BE(width, 16);
   bytes.writeUInt32BE(height, 20);
   return bytes.toString("base64");
@@ -197,12 +197,16 @@ test("the installed app's icon is the mark, else the favicon, with a PNG beside 
   const favicon = await put("favicon", png(512, 512));
   const wanted = { src: favicon, sizes: "512x512", type: "image/png" };
   expect(await icons()).toEqual([wanted]);
-  for (const unfit of [png(400, 200), png(64, 64), PNG]) {
+  for (const unfit of [png(400, 200), png(64, 64), png(256, 256, "tEXt"), PNG]) {
     await put("markLight", unfit);
     expect(await icons()).toEqual([wanted]);
   }
   const drawn = await put("markLight", SVG);
   expect(await icons()).toEqual([{ src: drawn, sizes: "any", type: "image/svg+xml" }, wanted]);
+  const other = await put("markDark", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64"));
+  rmSync(join(dir, "branding", drawn));
+  // A slot whose file is gone does not hide the next one.
+  expect(await icons()).toEqual([{ src: other, sizes: "any", type: "image/svg+xml" }, wanted]);
   const mark = await put("markLight", png(256, 256));
   expect(await icons()).toEqual([{ src: mark, sizes: "256x256", type: "image/png" }]);
   await act(["set-tweaks"], { panelApp: false });

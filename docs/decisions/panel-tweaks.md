@@ -263,7 +263,7 @@ A service worker shows a page of ours when the device has no connection. It
 stores nothing: panel pages are private and change constantly. While the device
 is online it leaves every request to the browser, so sign-in prompts,
 redirects and certificate warnings are the browser's own. Only the installed app
-registers it, so other visits do not pay for starting it. It is served with
+registers it, so a browser without the app never gets it. It is served with
 `Service-Worker-Allowed: /` because it sits below the addon's path. While the
 switch is off, its URL answers a worker that removes itself. Disabling the
 whole addon leaves the worker in browsers that have it, where it still does

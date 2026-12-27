@@ -66,11 +66,20 @@ export async function refreshPanelLogos(enabled: boolean, ask: typeof askRoot = 
   if (cached && Date.now() < cached.until) return;
   refreshing ??= (async () => {
     const started = generation;
-    // CloudPanel's own logo until the next try, when there is no answer.
-    const result = await ask().catch(() => null);
-    if (started !== generation) return;
-    const appearance = result?.ok ? result.data ?? null : null;
-    cached = { until: Date.now() + (appearance ? TTL_MS : FAILED_TTL_MS), logos: logosFromSlots(appearance?.logos ?? null), appearance };
+    let logos: PanelLogos | null = null;
+    let appearance: PanelAppearance | null = null;
+    try {
+      const result = await ask();
+      if (result.ok && result.data) {
+        logos = logosFromSlots(result.data.logos);
+        appearance = result.data;
+      }
+    } catch {
+      // CloudPanel's own logo until the next try.
+    }
+    // Changed meanwhile, so whoever waited gets the new answer.
+    if (started !== generation) return refreshPanelLogos(true, ask);
+    cached = { until: Date.now() + (appearance ? TTL_MS : FAILED_TTL_MS), logos, appearance };
     refreshing = null;
   })();
   await refreshing;
