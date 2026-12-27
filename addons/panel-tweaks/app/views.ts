@@ -82,7 +82,7 @@ const COPY: TweakCopy[] = [
     key: "panelApp",
     category: "Panel",
     title: "Install as an app",
-    description: "Lets a browser install CloudPanel as an app, with its own icon and window. Needs a panel domain with a valid certificate.",
+    description: "Lets a browser install CloudPanel as an app, with its own icon and window, and opens pages a little sooner. Needs a panel domain with a valid certificate.",
   },
   {
     key: "deviceTheme",

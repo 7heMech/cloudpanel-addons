@@ -5,15 +5,18 @@ import { PANEL_APP_MANIFEST, type PanelAppIcon } from "../../../lib/panel-app";
 import { panelAppearance } from "../../../lib/panel-logos";
 import { SECURITY_HEADERS, readStaticAssetBytes } from "../../../lib/app-http";
 import ICON_PATH from "./app-icon.png" with { type: "file" };
+import MASKABLE_PATH from "./app-icon-maskable.png" with { type: "file" };
 import WORKER_JS from "./app-worker.client.js" with { type: "text" };
 
-const ICON = "app-icon.png";
+/** CloudPanel's cloud; Android cuts a circle out of the second, so its cloud is smaller. */
+const CLOUDS: Record<string, string> = { "app-icon.png": ICON_PATH, "app-icon-maskable.png": MASKABLE_PATH };
+const CLOUD_BLUE = "#006ad0";
 export const PANEL_APP_WORKER = "app-worker.js";
 const HOST_RE = /^[a-z0-9.:[\]-]{1,253}$/i;
 /** For the browsers that installed the app before it was switched off. */
 const RETIRED_WORKER_JS = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',(e)=>e.waitUntil(self.registration.unregister()));";
 
-const CLOUD: PanelAppIcon = { src: ICON, sizes: "512x512", type: "image/png" };
+const CLOUD: PanelAppIcon = { src: "app-icon.png", sizes: "512x512", type: "image/png" };
 
 export function panelAppManifest(req: Request, own: PanelAppIcon[]): Record<string, unknown> {
   const sent = (req.headers.get("host") ?? "").replace(/:443$/, "");
@@ -21,18 +24,18 @@ export function panelAppManifest(req: Request, own: PanelAppIcon[]): Record<stri
   const dark = /(?:^|;\s*)theme=dark(?:;|$)/.test(req.headers.get("cookie") ?? "");
   return {
     id: "/",
-    // The host tells the panels of several servers apart, under an icon too.
+    // Computers show this one, where the host tells several servers apart.
     name: host ? `CloudPanel ${host}` : "CloudPanel",
-    short_name: host || "CloudPanel",
+    short_name: "CloudPanel",
     start_url: "/",
     scope: "/",
     display: "standalone",
-    theme_color: dark ? "#25282f" : "#ffffff",
-    background_color: dark ? "#0e1217" : "#f9fafb",
+    // Android's splash screen is the icon on these: the cloud's own blue leaves no edge around it.
+    theme_color: !own.length ? CLOUD_BLUE : dark ? "#25282f" : "#ffffff",
+    background_color: !own.length ? CLOUD_BLUE : dark ? "#0e1217" : "#f9fafb",
     icons: own.length
       ? [...own, ...(own.some(({ type }) => type === CLOUD.type) ? [] : [CLOUD])]
-      // Only the cloud is known to fit the circle Android cuts out.
-      : [CLOUD, { ...CLOUD, purpose: "maskable" }],
+      : [CLOUD, { ...CLOUD, src: "app-icon-maskable.png", purpose: "maskable" }],
     shortcuts: [{ name: "Dashboard", url: "/dashboard" }, { name: "Sites", url: "/" }],
   };
 }
@@ -42,7 +45,7 @@ function file(req: Request, body: string | Uint8Array<ArrayBuffer>, type: string
 }
 
 export async function handlePanelAppFile(req: Request, name: string): Promise<Response | null> {
-  if (name === ICON) return file(req, await readStaticAssetBytes(ICON_PATH), "image/png", { "Cache-Control": "public, max-age=86400" });
+  if (Object.hasOwn(CLOUDS, name)) return file(req, await readStaticAssetBytes(CLOUDS[name]!), "image/png", { "Cache-Control": "public, max-age=86400" });
   if (name !== PANEL_APP_MANIFEST && name !== PANEL_APP_WORKER) return null;
   const appearance = await panelAppearance();
   if (!appearance) return null;

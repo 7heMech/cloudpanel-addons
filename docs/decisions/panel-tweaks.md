@@ -235,8 +235,8 @@ the footer stay on CloudPanel's pages: they are written against its markup.
 CloudPanel has no web app manifest, so the switch links one from its three
 layouts and from the addon pages, and a browser then offers to install the
 panel. The manifest covers the whole panel, starts at Sites and carries the
-panel's host in its name and in the label under its icon, which tells several
-servers apart. It is asked for
+panel's host in its name, which tells several servers apart on a computer; the
+label under a phone's icon is too short for it and says CloudPanel. It is asked for
 with cookies, or basic auth and Cloudflare Access would refuse it. Browsers
 install only from HTTPS with a valid certificate, so the panel's own
 self-signed address does not qualify.
@@ -245,9 +245,19 @@ The icon is Theme & Branding's square mark, else its favicon, else CloudPanel's
 cloud. A PNG counts only when square and at least 192px, the least Chrome
 installs with. Computers take an SVG but not every phone does, so an SVG mark is
 followed by the first PNG that counts, or by the cloud, and is never the
-`apple-touch-icon`. Only the cloud is offered as maskable, because it is the only one
-known to fit the circle Android cuts out. `theme-color` follows the panel's
+`apple-touch-icon`. Only the cloud has a maskable version, a smaller one that keeps
+room around it in the circle Android cuts out. Android draws its splash screen
+from the icon and the background colour, so with the cloud that is its blue, and
+with an operator's icon the panel's own background. `theme-color` follows the panel's
 light and dark header.
+
+The same head holds speculation rules: pressing a link to one of the panel's
+main pages asks for it at once, before the click ends. On staging that took the
+time from click to first paint from 218 to 138 ms. It is a list of pages rather
+than every link, because some of CloudPanel's plain links restart a service or
+delete something. It waits for the press rather than for the pointer to rest on
+the link, so a page is never older than the click. CloudPanel's own scripts and
+styles are cached by the browser for 30 days, so the worker keeps no copies.
 
 A service worker shows a page of ours when the device has no connection. It
 stores nothing: panel pages are private and change constantly. While the device

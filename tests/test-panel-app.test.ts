@@ -7,7 +7,7 @@ import { SECURITY_HEADERS } from "../lib/app-http";
 import { renderLayout } from "../lib/app-ui";
 import { forgetPanelLogos, panelAppOn, refreshPanelLogos, type PanelAppearance } from "../lib/panel-logos";
 
-interface Manifest { name: string; short_name: string; start_url: string; scope: string; display: string; theme_color: string; icons: PanelAppearance["icons"] }
+interface Manifest { name: string; short_name: string; start_url: string; scope: string; display: string; theme_color: string; background_color: string; icons: PanelAppearance["icons"] }
 
 /** What root last answered, as the manager keeps it. */
 async function answer(own: Partial<PanelAppearance> = {}): Promise<void> {
@@ -30,9 +30,9 @@ async function manifest(headers: Record<string, string> = {}): Promise<Manifest>
 
 test("the manifest covers the whole panel, names the host and follows the theme", async () => {
   const light = await manifest();
-  expect(light).toMatchObject({ name: "CloudPanel cp.example.com", short_name: "cp.example.com", start_url: "/", scope: "/", display: "standalone", theme_color: "#ffffff" });
-  expect(light.icons.map(({ sizes, purpose }) => [sizes, purpose])).toEqual([["512x512", undefined], ["512x512", "maskable"]]);
-  expect((await manifest({ cookie: "a=b; theme=dark" })).theme_color).toBe("#25282f");
+  expect(light).toMatchObject({ name: "CloudPanel cp.example.com", short_name: "CloudPanel", start_url: "/", scope: "/", display: "standalone", theme_color: "#006ad0", background_color: "#006ad0" });
+  expect(light.icons.map(({ src, sizes, purpose }) => [src, sizes, purpose]))
+    .toEqual([["app-icon.png", "512x512", undefined], ["app-icon-maskable.png", "512x512", "maskable"]]);
   expect((await manifest({ host: "cp.example.com:8443" })).name).toBe("CloudPanel cp.example.com:8443");
   expect((await manifest({ host: "cp.example.com:443" })).name).toBe("CloudPanel cp.example.com");
   expect(await manifest({ host: 'x"<script>' })).toMatchObject({ name: "CloudPanel", short_name: "CloudPanel" });
@@ -45,15 +45,19 @@ test("the operator's icon replaces the cloud, which only stands behind an SVG", 
   expect(await icons([png])).toEqual([png.src]);
   expect(await icons([svg, png])).toEqual([svg.src, png.src]);
   expect(await icons([svg])).toEqual([svg.src, "app-icon.png"]);
+  expect(await manifest()).toMatchObject({ theme_color: "#ffffff", background_color: "#f9fafb" });
+  expect(await manifest({ cookie: "a=b; theme=dark" })).toMatchObject({ theme_color: "#25282f", background_color: "#0e1217" });
 });
 
-test("the icon is a 512px PNG", async () => {
-  const reply = await get("app-icon.png");
-  const bytes = Buffer.from(await reply!.arrayBuffer());
-  expect(bytes.subarray(1, 4).toString()).toBe("PNG");
-  expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([512, 512]);
-  const head = await get("app-icon.png", {}, "HEAD");
-  expect([head!.status, (await head!.arrayBuffer()).byteLength]).toEqual([200, 0]);
+test("both icons are 512px PNGs", async () => {
+  for (const name of ["app-icon.png", "app-icon-maskable.png"]) {
+    const bytes = Buffer.from(await (await get(name))!.arrayBuffer());
+    expect(bytes.subarray(1, 4).toString()).toBe("PNG");
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([512, 512]);
+    const head = await get(name, {}, "HEAD");
+    expect([head!.status, (await head!.arrayBuffer()).byteLength]).toEqual([200, 0]);
+  }
+  expect(await get("constructor")).toBeNull();
 });
 
 interface FakeEvent { request: { mode: string; method: string }; respondWith(reply: Promise<Response>): void }
@@ -168,4 +172,20 @@ test("the addon pages link it too, only while it is switched on", async () => {
   expect(head()).not.toContain(linked);
   await answer({ app: false });
   expect(head()).not.toContain(linked);
+});
+
+test("a press asks early for the panel's pages, and for no link that does something", () => {
+  const rules = JSON.parse(/<script type="speculationrules">(.*?)<\/script>/s.exec(panelAppSnippet(true, "/addons/panel-tweaks"))![1]!) as
+    { prefetch: { where: { and: [{ href_matches: string[] }, { not: { href_matches: string } }] }; eagerness: string }[] };
+  const [{ where: { and: [pages, never] }, eagerness }] = rules.prefetch as [typeof rules.prefetch[number]];
+  expect(eagerness).toBe("conservative");
+  const matches = (path: string) => {
+    const hit = (pattern: string) => new URLPattern({ pathname: pattern }).test(new URL(path, "https://cp.example.com").href);
+    return pages.href_matches.some(hit) && !hit(never.not.href_matches);
+  };
+  for (const path of ["/", "/dashboard", "/site/example.com", "/site/example.com/settings", "/site/example.com/logs", "/admin/users",
+    "/addons/", "/addons/dns", "/addons/dns/", "/addons/git/?domain=example.com"]) expect([path, matches(path)]).toEqual([path, true]);
+  for (const path of ["/logout", "/admin/service/restart/nginx", "/admin/instance/restart", "/admin/user/delete/2", "/site/installed/wordpress",
+    "/site/example.com/file-manager", "/site/example.com/certificate/delete/1", "/site/example.com/page-speed/purge", "/site/example.com/varnish-cache/purge",
+    "/admin/notification/mark/read/1", "/addons/terminal/", "/addons/terminal/root", "/addons/wp-tools/api/login"]) expect([path, matches(path)]).toEqual([path, false]);
 });
