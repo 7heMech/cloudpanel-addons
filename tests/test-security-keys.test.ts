@@ -520,3 +520,88 @@ test("Today and Yesterday follow the UTC calendar, not 24-hour spans", () => {
   expect(used("2026-10-24T00:30:00Z", "2026-10-24T23:30:00Z")).toBe("Today");
   expect(used("2026-10-21T23:59:00Z", "2026-10-24T00:01:00Z")).toBe("3 days ago");
 });
+
+test("the login page offers the passkey under User Name, and the button takes over from that offer", async () => {
+  let storage = true;
+  const source = await Bun.file(`${import.meta.dir}/../addons/security-keys/inject/login.client.js`).text();
+  const calls: string[] = [];
+  const asked: { mediation?: string; signal?: AbortSignal; answer: (credential: unknown) => void; fail: (error: Error) => void }[] = [];
+  const stored = new Map<string, string>();
+  const attributes: Record<string, string> = {};
+  const listeners: Record<string, () => void> = {};
+  let click = () => {};
+  const row = { classList: { add() {} }, append() {} };
+  const button = { disabled: false, addEventListener: (_: string, run: () => void) => { click = run; } };
+  const alertBox = { textContent: "", hidden: true };
+  const box = { hidden: true, parentElement: { querySelector: () => ({ closest: () => row }) }, querySelector: () => button };
+  const page = {
+    focused: false,
+    hasFocus: () => page.focused,
+    getElementById: (id: string) => id === "clp-passkey" ? box : alertBox,
+    querySelector: () => ({ setAttribute: (name: string, value: string) => { attributes[name] = value; } }),
+  };
+  const passkeys = { isConditionalMediationAvailable: async () => true };
+  new Function("document", "window", "PublicKeyCredential", "navigator", "localStorage", "location", "fetch", "setInterval", "setTimeout", "postJson", "keysUsable", "keyError", "fromB64", "toB64", source)(
+    page, { PublicKeyCredential: passkeys, addEventListener: (name: string, run: () => void) => { listeners[name] = run; } }, passkeys,
+    { credentials: { get: (options: { mediation?: string; signal?: AbortSignal }) => new Promise((answer, fail) => { asked.push({ ...options, answer, fail }); }) } },
+    {
+      getItem: (key: string) => { if (!storage) throw new Error("storage is off"); return stored.get(key) ?? null; },
+      setItem: (key: string, value: string) => { if (!storage) throw new Error("storage is off"); stored.set(key, value); },
+    },
+    { replace: (url: string) => calls.push(`go ${url}`) }, async (url: string) => ({ ok: true, url: `${url} done` }), (run: () => void) => { listeners.tick = run; }, (run: () => void) => run(),
+    async (path: string) => { calls.push(path.slice(path.lastIndexOf("/") + 1)); return { challenge: "c", redirect: "/autologin" }; },
+    () => true, (error: Error) => error.message, (value: string) => value, (value: string) => value,
+  );
+  await Bun.sleep(1);
+  expect(box.hidden).toBe(false);
+  expect(attributes.autocomplete).toBe("username webauthn");
+  // Opened behind another window, it leaves that one's challenge alone until it has focus.
+  expect(calls).toEqual([]);
+  page.focused = true;
+  listeners.focus!();
+  await Bun.sleep(1);
+  expect(asked.map((request) => request.mediation)).toEqual(["conditional"]);
+
+  // Another window's request replaced the shared cookie, so this one asks again once it has focus; with nothing changed it does not.
+  listeners.focus!();
+  await Bun.sleep(1);
+  expect(asked).toHaveLength(1);
+  stored.set("clp-passkey-asked", "another window");
+  page.focused = false;
+  listeners.tick!();
+  await Bun.sleep(1);
+  expect(asked).toHaveLength(1);
+  page.focused = true;
+  listeners.focus!();
+  await Bun.sleep(1);
+  expect(asked[0]!.signal!.aborted).toBe(true);
+  expect(asked.map((request) => request.mediation)).toEqual(["conditional", "conditional"]);
+
+  // From here the browser's storage is off, which sign-in does not need.
+  storage = false;
+  click();
+  await Bun.sleep(1);
+  expect(asked[1]!.signal!.aborted).toBe(true);
+  expect(asked[2]!.mediation).toBeUndefined();
+  asked[2]!.fail(new Error("No passkey was used."));
+  await Bun.sleep(1);
+  expect(alertBox).toEqual({ textContent: "No passkey was used.", hidden: false });
+  expect(button.disabled).toBe(false);
+
+  // The offer is back, also after the browser drops it, and choosing from it signs in.
+  expect(asked[3]!.mediation).toBe("conditional");
+  asked[3]!.fail(new Error("cancelled"));
+  await Bun.sleep(1);
+  listeners.tick!();
+  await Bun.sleep(1);
+  listeners.tick!();
+  await Bun.sleep(1);
+  expect(asked[4]!.signal!.aborted).toBe(false);
+  // Without storage nothing says whether another window asked, so back in this one it asks again.
+  listeners.focus!();
+  await Bun.sleep(1);
+  expect(asked[4]!.signal!.aborted).toBe(true);
+  asked[5]!.answer({ id: "key", response: {} });
+  await Bun.sleep(1);
+  expect(calls).toEqual(["options", "options", "options", "options", "options", "options", "verify", "go /autologin done"]);
+});

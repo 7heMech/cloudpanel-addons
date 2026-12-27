@@ -44,7 +44,7 @@ function setupCard(): string {
       <ol class="sk-checklist">
         ${step("sk-step-address", "Open the panel on its hostname", "Browsers refuse security keys on an IP address or a certificate error, so use the domain with a valid certificate.")}
         ${step("", 'Add your own key under <a href="/security">Account → Security</a>', "Every panel user adds their own there; this page lists them all.")}
-        ${step("", "Sign out and choose Sign in with a security key", "The key asks for its PIN, a fingerprint or the device's unlock. Your password keeps working.")}
+        ${step("", "Sign out and choose Use a passkey", "The key asks for its PIN, a fingerprint or the device's unlock. Your password keeps working.")}
       </ol>
     </div>`;
 }
