@@ -566,12 +566,16 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
 
     // A write that fails names its zone.
     await loosen();
+    const asks = (askFirst: string[]) => writeFileSync(configFile, JSON.stringify({ ...JSON.parse(readFileSync(configFile, "utf8")), askFirst, askZones: askFirst }), { mode: 0o600 });
+    asks(["a.example", "b.example"]);
     const failing = (await reviewCloudflareEdgeZones(keys("a.example", "b.example"), env.options)).review!;
     await expect(confirmCloudflareEdge(failing.token, {
       ...env.options,
       fetch: async (address, init) => init.method === "GET" ? env.cf.fetch(address, init)
         : Response.json({ success: false, errors: [{ code: 1, message: "Write refused" }] }, { status: 400 }),
     })).rejects.toThrow(/^Could not apply changes to a\.example: .*Write refused.*\(and 1 more\)\./);
+    // Neither got its change, so both still ask first.
+    expect(readEdgeConfig(env.options)).toMatchObject({ askFirst: ["a.example", "b.example"], askZones: ["a.example", "b.example"] });
 
     // Cloudflare asks to wait after the first zone: the other one needs confirming again.
     await loosen();
@@ -586,6 +590,26 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     });
     expect(notice).toMatch(/^Applied 1 change to 1 zone\. Cloudflare asked this server to wait until .*; 1 zone needs confirming again/);
     expect(states()).toEqual(["synced", "needs_review", "needs_review", "needs_review"]);
+    expect(readEdgeConfig(env.options)).toMatchObject({ askFirst: ["b.example"], askZones: ["b.example"] });
+  });
+
+  test("a review shown again for fewer zones confirms only those, even when the others are back", async () => {
+    const env = makeEnv();
+    const a = env.cf.zone("a.example", env.agency);
+    const b = env.cf.zone("b.example", env.agency);
+    await env.connect();
+    const { review: approval } = await saveCloudflareEdge({ approve: true, defaults: { ...DEFAULT_EDGE_DEFAULTS, ssl: "full" } }, env.options);
+    await confirmCloudflareEdge(approval!.token, env.options);
+    for (const zone of [a, b]) env.cf.settings.set(`${zone.id}:ssl`, "strict");
+    await checkCloudflareEdge(env.options);
+    const { review } = await reviewCloudflareEdgeZones(edgePageView(env.options).zones.map((zone) => zone.zoneKey), env.options);
+    const all = env.cf.zones;
+    env.cf.zones = [a];
+    const again = await confirmCloudflareEdge(review!.token, env.options);
+    expect(again.review?.title).toBe("Confirm changes for a.example");
+    env.cf.zones = all;
+    expect((await confirmCloudflareEdge(again.review!.token, env.options)).notice).toBe("Applied 1 change to a.example.");
+    expect(env.cf.settings.get(`${b.id}:ssl`)).toBe("strict");
   });
 
   test("picking too many zones reviews what the limit allows", async () => {

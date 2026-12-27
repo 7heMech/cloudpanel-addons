@@ -1731,7 +1731,7 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
     { later, wait: waitBeforeConfirming(discovery, evaluated) },
   );
   if (fresh.digest !== pending.digest) {
-    writePending(paths, { ...pending, reviewed: reviewedZones(discovery, evaluated), token: fresh.review.token, digest: fresh.digest, expiresAt: reviewExpiry(discovery.backoff, now()) });
+    writePending(paths, { ...pending, ...(pending.kind === "zone" ? { zoneKeys: evaluated.map(({ discovered }) => discovered.zoneKey) } : {}), reviewed: reviewedZones(discovery, evaluated), token: fresh.review.token, digest: fresh.digest, expiresAt: reviewExpiry(discovery.backoff, now()) });
     return { review: fresh.review };
   }
   if (fresh.review.blocked) {
@@ -1791,7 +1791,9 @@ async function confirmReview(paths: EdgePaths, token: string, options: EdgeOptio
     ? {
       ...config,
       knownZones: [...known].sort(),
-      ...asksAfter(config, discovery, evaluated.filter(({ error, conflicts }) => error === null && !conflicts.length).map(({ discovered }) => discovered.zone.name)),
+      // One whose write failed, or whose guarded changes were not written, is asked about again.
+      ...asksAfter(config, discovery, afterEvaluated.filter(({ error, conflicts, changes }) =>
+        error === null && !conflicts.length && !changes.some(({ destructive, conflict }) => destructive || conflict)).map(({ discovered }) => discovered.zone.name)),
     }
     : {
       ...config,
