@@ -250,4 +250,8 @@ test("an addon page's header draws the uploaded logos, the mark on a phone, and 
   expect(markOnly).toContain(`src="/addons/panel-tweaks/branding/${mark}"`);
   expect(faviconHtml(logosFromSlots({ headerLight: "", headerDark: "", markLight: "", markDark: "", favicon: light! })))
     .toBe(`<link rel="icon" type="image/png" href="/addons/panel-tweaks/branding/${light}">\n`);
+  // Without one of their own, the addon pages show CloudPanel's, as its own pages do.
+  const own = `<link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">\n`;
+  expect(faviconHtml(null)).toBe(own);
+  expect(faviconHtml(logosFromSlots({ headerLight: "", headerDark: "", markLight: mark!, markDark: "", favicon: "" }))).toBe(own);
 });

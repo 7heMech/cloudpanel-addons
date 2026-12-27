@@ -364,7 +364,7 @@ function dnsPreviewState(url: URL): DnsState {
     { id: "cf-2", provider: "cloudflare", label: "Church", active: true, status: "active", accounts: [{ id: "c".repeat(32), name: "Church account" }], zones: 7, error: null, hasToken: true,
       access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.church }, PREVIEW_EDGE_DEFAULTS, true) },
     { id: "cf-3", provider: "cloudflare", label: "Older token", active: true, status: "active", accounts: [{ id: "d".repeat(32), name: "Partner" }], zones: 3, error: null, hasToken: true,
-      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.older, refused: ["Single Redirect: Edit"] }, PREVIEW_EDGE_DEFAULTS, false) },
+      access: dnsPreviewAccess({ token: DNS_PREVIEW_TOKENS.older, refused: url.searchParams.has("refused") ? ["Single Redirect: Edit"] : [] }, PREVIEW_EDGE_DEFAULTS, false) },
   ];
   const allConnections: DnsState["connections"] = setup ? []
     : powerdnsOnly ? [pdnsConnection]
