@@ -5,23 +5,24 @@
 /* Plain text in line with the edge, with a finger's room around it. */
 .factor-form .dialog-header .btn { margin: -12px; padding: 12px; border: 0; background: none; color: var(--muted); }
 .factor-form .dialog-header .btn:hover { color: var(--text); }
-.factor-form .factor-prompt { font-size: 14px; }
-/* A code alone has its button beside it; with a passkey, two equal buttons stand below. */
-.factor-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; }
-.factor-row > .btn { grid-area: 1 / 2; min-width: 100px; min-height: 44px; padding: 8px 12px; white-space: nowrap; }
-.factor-keyed .factor-row { grid-template-columns: 1fr 1fr; }
-.factor-keyed .factor-code { grid-column: 1 / -1; }
-.factor-keyed .factor-row > .btn { grid-area: 3 / auto; margin-top: 18px; }
-/* One real visible input so password managers can detect and autofill one-time codes without opacity: 0 or shadow spans getting in the way. */
-input.factor-code:not([type="checkbox"]) { min-width: 0; min-height: 44px; padding: 6px 14px; font-family: var(--mono); font-size: 18px; letter-spacing: .15em; }
-input.factor-code:not([type="checkbox"]):focus { border-color: var(--accent); }
-/* An error takes the hint's line, so nothing moves. */
-.factor-row > p { grid-area: 2 / 1 / auto / -1; margin: 8px 0 0; color: var(--muted); font-size: 14px; line-height: 20px; }
-.factor-row > .factor-error { color: var(--bad); }
-.factor-error:empty, .factor-row:has(.factor-error:not(:empty)) .factor-hint, .factor-keys-only { display: none; }
+.factor-row { display: flex; flex-wrap: wrap; gap: 0 10px; }
+.factor-row > * { flex: 1 0 100%; }
+.factor-row > .btn { flex: 1 1 0; min-height: 44px; margin-top: 18px; padding: 8px 12px; white-space: nowrap; }
+/* Six drawn boxes behind one real, visible input, which is what a password manager fills: letter-spacing puts each digit
+   in its box, and the input runs past the last one so that digit's spacing never scrolls it, but no further: a password
+   manager's menu is as wide as the input, and stays away where it does not fit the window. */
+.factor-boxes { --step: calc((100cqw + 8px) / 6); container-type: inline-size; position: relative; display: flex; gap: 8px; height: 48px; overflow: clip; overflow-clip-margin: 4px; }
+.factor-boxes i { flex: 1; border: 1px solid var(--input-border); border-radius: 4px; background: var(--input-bg); }
+.factor-boxes:focus-within .on { border-color: var(--accent); box-shadow: 0 0 0 3px rgb(38 125 221 / 15%); }
+input.factor-code:not([type="checkbox"]) { position: absolute; inset: 0 auto 0 0; width: calc(100% + (var(--step) + 8px - 1ch) / 2 + 1px); padding: 0 0 0 calc((var(--step) - 8px - 1ch) / 2);
+  border: 0; background: none; box-shadow: none; font-family: var(--mono); font-size: 22px; letter-spacing: calc(var(--step) - 1ch); }
+/* A browser paints a field it filled, which would cover the boxes. */
+.factor-code:autofill { transition: background-color 99999s; -webkit-text-fill-color: var(--text); }
+/* Below the buttons, as at login, so showing it never moves them. */
+.factor-row > .factor-error { margin: 12px 0 0; color: var(--bad); font-size: 14px; line-height: 20px; }
+.factor-error:empty { display: none; }
 /* With no code to type, the passkey is the main button. */
-.factor-passkey-only .factor-keys-only { display: block; margin: 0; color: var(--muted); }
-.factor-passkey-only :is(.factor-prompt, .factor-code, .factor-hint, [type="submit"]) { display: none; }
-.factor-passkey-only .factor-row > .btn { grid-column: 1 / -1; background: var(--primary); border-color: var(--primary); color: #fff; }
+.factor-passkey-only :is(.factor-boxes, [type="submit"]) { display: none; }
+.factor-passkey-only .factor-row > .btn { margin: 0; background: var(--primary); border-color: var(--primary); color: #fff; }
 /* A phone's keyboard is open from the start, so the dialog stays above it. */
 @media (max-width: 520px) { .factor-dialog { margin-top: 20px; padding: 20px; } }

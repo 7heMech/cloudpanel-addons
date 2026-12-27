@@ -8,6 +8,7 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - One line per setting. What only some people need goes behind a "?" beside the
   title; what nobody needs goes.
+- No line repeats what the title, a field or a button already says.
 - Name a state for what it is, such as Creating, not Running.
 - A line's own words are the link, such as "waiting for health check" opening
   the log, without an extra word beside them. The link is underlined and keeps
@@ -32,8 +33,10 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
 - A sign-in or 2FA form has one shape: the main button and "Use a passkey" equal
-  on one line under the fields, without icons. A 2FA code without a passkey has
-  its button beside the field. Cancel is plain text beside the title.
+  on one line under the fields, without icons. Without a passkey the main button
+  takes the line. Cancel is plain text beside the title.
+- A 2FA code is six boxes with no label or hint. An error stands below the
+  buttons, so nothing moves.
 
 ## Layout
 

@@ -141,7 +141,7 @@ export function popupPage(domain: string | null, user = ""): string {
 </div>
 <div class="term-main" id="term-main">
   ${domain === null ? `<div class="term-ended" id="root-auth" hidden>
-    ${secondFactorFormHtml("root-auth", "Open root terminal", "Open terminal", "card")}
+    ${secondFactorFormHtml("root-auth", "Root terminal 2FA", "Open terminal", "card")}
     <div class="root-auth-untrusted" id="root-auth-untrusted" hidden>
       <p>Your sign-in passkey isn't allowed yet. Allow it as root:</p>
       ${commandBlock(`clp-addons terminal root allow ${user}`)}

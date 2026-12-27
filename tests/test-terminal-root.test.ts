@@ -283,8 +283,8 @@ test("the page's button opens a root shell only for an allowed administrator, an
   expect(popup).toContain("<title>Root terminal</title>");
   expect(popupPage("www.example.com")).toContain("<title>www.example.com terminal</title>");
   expect(popup).toContain('<form class="factor-form card" id="root-auth-form" aria-labelledby="root-auth-title" novalidate>');
-  expect(popup).toContain('<label class="factor-prompt" for="root-auth-code">');
-  expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" required spellcheck="false"');
+  expect(popup).toContain('aria-label="6-digit code from your authenticator app"');
+  expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" required spellcheck="false"');
   expect(popupPage(null, "alice")).toContain("<pre>clp-addons terminal root allow alice</pre>");
   expect(popup).not.toContain("root-auth-boxes");
   expect(popup).not.toContain(".root-auth-code");
@@ -645,9 +645,10 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
     const cancel = { onclick: null as any };
     const errorText = { textContent: "" };
     const untrusted = { hidden: true };
-    const form = { hidden: false, onsubmit: null as any, querySelectorAll: () => [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(...names: string[]): void } };
+    const boxes = Array.from({ length: 6 }, () => ({ on: false, classList: { toggle(_: string, on: boolean) { boxes[boxes.findIndex((box) => box.classList === this)]!.on = on; } } }));
+    const form = { hidden: false, onsubmit: null as any, querySelectorAll: (selector: string) => selector === "i" ? boxes : [submitBtn, key], classList: new Set<string>() as Set<string> & { toggle(name: string, on: boolean): void; remove(name: string): void } };
     form.classList.toggle = (name, on) => { if (on) form.classList.add(name); else form.classList.delete(name); };
-    form.classList.remove = (...names) => { for (const name of names) form.classList.delete(name); };
+    form.classList.remove = (name) => { form.classList.delete(name); };
     const elements: Record<string, any> = {
       "root-auth": overlay, "root-auth-form": form, "root-auth-code": code, "root-auth-key": key,
       "root-auth-cancel": cancel, "root-auth-error": errorText, "root-auth-untrusted": untrusted,
@@ -669,7 +670,7 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
       () => "",
       {},
     ) as () => Promise<string>;
-    return { untrusted, overlay, code, form, cancel, errorText, submitBtn, statuses, requests, verifyRoot };
+    return { boxes, untrusted, overlay, code, form, cancel, errorText, submitBtn, statuses, requests, verifyRoot };
   }
 
   // 1. Submit while /api/root-auth-options is still in flight: prevents native GET, reuses the in-flight options request, normalizes spaces.
@@ -684,6 +685,7 @@ test("verifyRoot binds handlers before options load, normalizes autofilled codes
   early.code.value = "123 456";
   early.code.onchange();
   expect(early.code.value).toBe("123456");
+  expect(early.boxes.map((box) => box.on)).toEqual([false, false, false, false, false, true]);
   early.code.value = "1234567";
   early.code.oninput();
   expect(early.code.value).toBe("123456");
