@@ -20,8 +20,9 @@ if (box && keysUsable()) {
   // a time and a stamp tells a tab that another has asked since.
   var stamp = "";
   var asking = Promise.resolve();
+  // Without storage there is no telling, so it asks again.
   var askedElsewhere = function () {
-    try { return localStorage.getItem("clp-passkey-asked") !== stamp; } catch (error) { return false; }
+    try { return localStorage.getItem("clp-passkey-asked") !== stamp; } catch (error) { return true; }
   };
   var ask = function () {
     asking = asking.catch(function () {}).then(function () {

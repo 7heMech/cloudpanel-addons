@@ -594,7 +594,11 @@ test("the login page offers the passkey under User Name, and the button takes ov
   await Bun.sleep(1);
   listeners.tick!();
   await Bun.sleep(1);
-  asked[4]!.answer({ id: "key", response: {} });
+  // Without storage nothing says whether another window asked, so back in this one it asks again.
+  listeners.focus!();
   await Bun.sleep(1);
-  expect(calls).toEqual(["options", "options", "options", "options", "options", "verify", "go /autologin done"]);
+  expect(asked[4]!.signal!.aborted).toBe(true);
+  asked[5]!.answer({ id: "key", response: {} });
+  await Bun.sleep(1);
+  expect(calls).toEqual(["options", "options", "options", "options", "options", "options", "verify", "go /autologin done"]);
 });
