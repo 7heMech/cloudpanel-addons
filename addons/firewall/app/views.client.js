@@ -712,8 +712,39 @@ async function fwPauseEdge() {
   return fwEdgePost('/api/edge/defaults', { pause: true }, 'Could not pause Cloudflare edge defaults: ');
 }
 
-function fwReviewEdgeZone(zoneKey) {
-  return fwEdgePost('/api/edge/review-zone', { zoneKey: zoneKey }, 'Could not review zone edge changes: ');
+function fwReviewEdgeZones(zoneKeys) {
+  return fwEdgePost('/api/edge/review-zones', { zoneKeys: zoneKeys }, 'Could not review zone edge changes: ');
+}
+
+function fwEdgeBoxes() {
+  return Array.from(CLP_ROOT.querySelectorAll('.fw-edge-zone-table .site-checkbox'));
+}
+
+function fwReviewPickedZones() {
+  return fwReviewEdgeZones(fwEdgeBoxes().filter(function (box) { return box.checked; })
+    .map(function (box) { return box.closest('tr').dataset.zoneKey; }));
+}
+
+function fwPickEdgeZones(checked) {
+  fwEdgeBoxes().forEach(function (box) { box.checked = checked; });
+  fwPaintEdgePicks();
+}
+
+function fwPaintEdgePicks() {
+  const boxes = fwEdgeBoxes();
+  const picked = boxes.filter(function (box) { return box.checked; }).length;
+  const every = picked === boxes.length;
+  boxes.forEach(function (box) { box.closest('tr').setAttribute('aria-selected', String(box.checked)); });
+  const note = CLP_ROOT.getElementById('fw-edge-picked');
+  note.textContent = picked ? picked + ' of ' + boxes.length + ' selected' : 'No zones selected';
+  note.dataset.short = picked ? picked + ' selected' : '';
+  setDisabled(CLP_ROOT.getElementById('fw-edge-review-picked'), picked === 0);
+  const all = CLP_ROOT.getElementById('fw-edge-pick-all');
+  all.checked = every;
+  all.indeterminate = picked > 0 && !every;
+  const allBtn = CLP_ROOT.getElementById('fw-edge-pick-all-btn');
+  allBtn.dataset.every = every ? '1' : '';
+  allBtn.textContent = every ? 'Deselect all' : 'Select all';
 }
 
 function fwChooseEdgeZone(zone, select) {
