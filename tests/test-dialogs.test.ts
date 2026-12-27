@@ -91,6 +91,20 @@ describe("an error in a popup", () => {
     show(dialog, "no");
     expect(dialog.querySelector("form")!.children.at(-1)!.textContent).toBe("no");
   });
+
+  test("moves to the panel in view, after one in the panel that is now hidden", () => {
+    const { root, show } = run(DNS_DIALOGS);
+    const dialog = root.querySelector("#dns-connection-dialog")!;
+    const [cloudflare, powerdns] = ["#dns-provider-cloudflare", "#dns-provider-powerdns"].map((id) => root.querySelector(id)!);
+    cloudflare!.hidden = true;
+    powerdns!.hidden = false;
+    show(dialog, "PowerDNS refused");
+    expect(powerdns!.querySelectorAll(".dialog-error").map((box) => box.textContent)).toEqual(["PowerDNS refused"]);
+    cloudflare!.hidden = false;
+    powerdns!.hidden = true;
+    show(dialog, "Cloudflare refused");
+    expect(dialog.querySelectorAll(".dialog-error").map((box) => [box.textContent, box.closest("[hidden]")])).toEqual([["Cloudflare refused", null]]);
+  });
 });
 
 describe("the confirmation", () => {
@@ -149,7 +163,7 @@ describe("the DNS connection popup", () => {
   Object.assign(form, { elements: { namedItem: named }, reset() {} });
   const buttons = () => form.querySelectorAll("[data-connect]").map((button) => [button.closest("#dns-provider-powerdns") ? "powerdns" : "cloudflare", button.type, button.disabled, button.textContent]);
   const client = new Function("CLP_ROOT", "document", "dnsOpenStub",
-    `function paintFleetSelection() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
+    `function paintFleetSelection() {}\nfunction clearDialogError() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
     document, document, () => {}) as { dnsEditConnection(id: string, provider?: string): void; dnsSelectProvider(provider: string): void };
 
   test("only the shown panel's Connect submits, as Enter presses a form's first submit button", () => {

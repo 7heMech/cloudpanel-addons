@@ -47,8 +47,9 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   at the right on a computer. A third button, such as Delete, stands at the left.
 - A popup is held at the top of the window, so a line that appears makes it grow
   downwards. A long one scrolls between its title and its buttons.
-- An error or a status stands below the button it answers and moves no field or
-  button.
+- An error or a status stands below the button it answers, so it moves no field
+  or button unless the popup already fills the window. It goes when the form is
+  sent again.
 - A form opens with its first field focused, or the link that leads on. A
   yes or no and a review open with Cancel focused, or the field for a typed word.
 - A dangerous button is outlined in red, and filled where a typed word unlocks

@@ -290,6 +290,7 @@ async function fwSaveCloudflare(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const dialog = CLP_ROOT.getElementById('fw-cf-connection-dialog');
+  clearDialogError();
   const sent = await busyPost('/addons/api/cloudflare', {
     id: form.elements.namedItem('id').value || null,
     label: form.elements.namedItem('label').value,

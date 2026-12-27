@@ -490,7 +490,8 @@ Problems and work in progress, queued jobs included, keep their box there, and
 so do Create, Update and Delete, wherever they stand.
 
 Every popup starts with `dialogHeaderHtml`, its title and the word that closes
-it, and ends with `.dialog-actions`; both stay in view while a long one scrolls.
+it, and most end with `.dialog-actions`; both stay in view while a long one
+scrolls. A connect popup has its button beside the field instead.
 A press on the backdrop closes it. `.dialog-wide` is for forms of several columns,
 tables and long reviews. `autofocus` marks a form's first field, since the
 browser would focus Cancel, and `showDialogError` puts an error below the

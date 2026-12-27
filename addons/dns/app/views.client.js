@@ -614,6 +614,7 @@ function dnsSelectProvider(provider) {
   const isEditing = Boolean(form.elements.namedItem('id').value);
   const isPdns = provider === 'powerdns';
   form.elements.namedItem('provider').value = isPdns ? 'powerdns' : 'cloudflare';
+  clearDialogError('dns-dialog-error');
   const cfPanel = CLP_ROOT.getElementById('dns-provider-cloudflare');
   const pdnsPanel = CLP_ROOT.getElementById('dns-provider-powerdns');
   cfPanel.hidden = isPdns;

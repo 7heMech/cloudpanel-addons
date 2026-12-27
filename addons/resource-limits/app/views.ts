@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -293,8 +293,10 @@ export function dashboardView(state: ResourceLimitsState): string {
   ${sectionShellHtml("resource-limits", "Resource Limits sections", tabs, "memory")}
   <dialog id="category-dialog" class="dialog-wide" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">
     ${dialogHeaderHtml("category-dialog-title", "New category")}
-    ${categoryForm(DEFAULT_CATEGORY_PROFILE)}
-    <div class="actions dialog-actions"><button class="btn btn-primary" type="button" onclick="saveCategory()">Save category</button></div>
+    <form novalidate onsubmit="event.preventDefault(); saveCategory()">
+      ${categoryForm(DEFAULT_CATEGORY_PROFILE)}
+      ${dialogSubmitHtml("Save category")}
+    </form>
   </dialog>`;
 }
 

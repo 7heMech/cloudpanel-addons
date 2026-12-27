@@ -189,13 +189,14 @@ async function redirFind(button) {
   if (reply && reply.data && reply.data.found) redirShowFound(reply.data.found);
 }
 
+/** Opens on the first redirect's box, as a phone hides the head of the table with Select all. */
 function redirShowFound(found) {
   redirFound = found.redirects;
   const notes = planProblemsHtml(found.notes);
   CLP_ROOT.getElementById('redir-found-body').innerHTML = notes + (redirFound.length
-    ? '<div class="table-scroll"><table class="fleet-table redir-found-table"><thead><tr><th class="site-select"><input type="checkbox" checked autofocus aria-label="Select all" onchange="redirSelectFound(this.checked)"></th>' +
+    ? '<div class="table-scroll"><table class="fleet-table redir-found-table"><thead><tr><th class="site-select"><input type="checkbox" checked aria-label="Select all" onchange="redirSelectFound(this.checked)"></th>' +
       '<th>Domain</th><th>Redirects to</th><th>Status</th><th>Keep path</th></tr></thead><tbody>' + redirFound.map(function (redirect, index) {
-        return '<tr><td class="site-select"><input type="checkbox" name="take" value="' + index + '" checked aria-label="Take over ' + escHtml(redirect.source) + '"></td>' +
+        return '<tr><td class="site-select"><input type="checkbox" name="take" value="' + index + '" checked' + (index ? '' : ' autofocus') + ' aria-label="Take over ' + escHtml(redirect.source) + '"></td>' +
           '<td class="site-cell"><strong>' + escHtml(redirect.source) + '</strong>' + (redirect.source === redirect.zone ? '<span class="hint">and www</span>' : '') + '</td>' +
           '<td data-label="Redirects to" class="redir-change-detail">' + escHtml(redirect.target) + '</td>' +
           '<td data-label="Status">' + redirect.status + '</td>' +

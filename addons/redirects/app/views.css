@@ -37,6 +37,9 @@ h3.redir-section { margin: 24px 0 12px; }
   .fleet-table.redir-table td.redir-target-cell { flex-basis: 100%; margin-top: -10px; }
   .fleet-table.redir-table td.redir-target-plain { display: none; }
   .redir-found-table tr { padding-inline: 0; }
+  /* A card here is not picked by a tap, so it keeps its box. */
+  .fleet-table.redir-found-table td.site-select { display: block; width: auto; padding-top: 3px; order: -3; }
+  .fleet-table.redir-found-table td.site-cell { flex-basis: calc(100% - 40px); }
   .fleet-table.redir-table td.redir-target-cell::before, .redir-table .redir-target { display: none; }
   .fleet-table.redir-table td.redir-status { flex-basis: 100%; }
   .fleet-table.redir-table td.redir-served-cell { flex: 1 1 0; order: 1; }
