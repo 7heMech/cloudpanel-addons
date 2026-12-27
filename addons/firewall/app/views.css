@@ -183,7 +183,8 @@ p.nc-connect-status { margin: 16px 0 0; }
      stays at the bottom of the screen while the list passes. */
   #fw-edge-zones-card { display: flex; flex-direction: column; }
   #fw-edge-zones-card > .card-header { display: contents; }
-  .fw-edge-zones-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 12px 20px; }
+  .fw-edge-zones-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 12px 20px; border-radius: 3px 3px 0 0; }
+  #fw-edge-zones-card > .empty { border-top: 1px solid var(--border); }
   .fw-edge-zones-title > div { display: contents; }
   #fw-edge-zones-card .fw-edge-zones-title .hint { grid-column: 1 / -1; order: 1; margin: 0; }
   #fw-edge-zones-card > .card-header .btn { flex: none; min-height: 44px; padding: 6px 14px; font-size: 14px; }
@@ -201,6 +202,8 @@ p.nc-connect-status { margin: 16px 0 0; }
   .fw-edge-zone-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-auto-flow: row dense; gap: 0 12px; padding: 12px 20px; }
   .fw-edge-zone-table td:is(.site-cell, [data-label="Status"]) { display: contents; }
   .fw-edge-zone-table td[data-label]::before { content: none; }
+  /* What the keyboard reaches is not left under the foot. */
+  .fw-edge-zone-table :is(tr, button, select) { scroll-margin-bottom: calc(var(--guide-bar, 0px) + 110px); }
   .fw-edge-zone-table td .hint { margin: 0; font-size: 13px; line-height: 20px; }
   .fw-edge-zone-table strong { font-size: 16px; line-height: 24px; overflow-wrap: anywhere; }
   .fw-edge-zone-table .badge { display: none; }
@@ -223,9 +226,11 @@ p.nc-connect-status { margin: 16px 0 0; }
   .fw-edge-zone-name:has(~ .fw-edge-more[aria-expanded="true"])::after { content: " ▾"; }
   .fw-edge-zone-table tr:has(.fw-edge-more[aria-expanded="false"]) :is(.site-cell > .hint, [data-label="Current edge"]) { display: none; }
 }
-@media (max-width: 360px) {
+@media (max-width: 420px) {
   /* Too narrow for the count between the buttons: it gets a line above them. */
   #fw-edge-picked { order: -2; flex: 1 0 100%; }
+}
+@media (max-width: 360px) {
   /* Too narrow for the settings beside Review: they get the full width under it. */
   .fw-edge-zone-table .site-cell > .hint { align-self: center; }
   .fw-edge-zone-table td.action-cell:not(:has(select)) { grid-row: auto; order: 2; margin-top: 4px; }
