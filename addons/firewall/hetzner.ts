@@ -349,6 +349,7 @@ export async function connectHetzner(body: Record<string, unknown>, options: Het
     }
     failAction(`Could not check the token: ${api.clean(errorMessage(error))}`);
   }
+  if (await api.readOnly()) failAction("This token is read-only; generate another with Read & Write");
   return withHetznerLock(paths, async () => {
     writeState(paths.tokenFile, { token }, paths.rootUid);
     writeSync(paths, { serverId, absentUntil: undefined });

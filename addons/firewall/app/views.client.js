@@ -331,15 +331,34 @@ function replyNotice(state) {
   notifyState(state, (state.reply && state.reply.notice) || 'Done.');
 }
 
+let hetznerConnecting = false;
+
+// A whole token pasted anywhere in the dialog replaces what the field holds and connects.
+function pasteHetznerToken(event) {
+  const token = event.clipboardData.getData('text/plain').trim();
+  if (!/^[A-Za-z0-9]{32,128}$/.test(token)) return;
+  event.preventDefault();
+  if (hetznerConnecting) return;
+  CLP_ROOT.getElementById('hetzner-token').value = token;
+  return connectHetzner(event);
+}
+
 // The dialog stays open, with the token, until Hetzner accepts it; closing it clears both.
 async function connectHetzner(event) {
   event.preventDefault();
+  if (hetznerConnecting) return;
   const input = CLP_ROOT.getElementById('hetzner-token');
   const problem = CLP_ROOT.getElementById('hz-connect-error');
+  const status = CLP_ROOT.getElementById('hz-connect-status');
   const token = input.value.trim();
   if (!token) return;
   problem.hidden = true;
+  const waiting = status.textContent;
+  status.textContent = 'Checking the token with Hetzner…';
+  hetznerConnecting = true;
   const sent = await busyPost('/api/hetzner/token', { token: token });
+  hetznerConnecting = false;
+  status.textContent = waiting;
   const dialog = CLP_ROOT.getElementById('hz-connect-dialog');
   if (sent.error) {
     // Escape or the backdrop may have closed it meanwhile.
