@@ -2,6 +2,7 @@
 // ours says about it. Panel Tweaks serves the files and holds the switch.
 
 import { mountPath } from "./mount";
+import FORGET_PRESS_JS from "./assets/forget-press.client.js" with { type: "text" };
 import THEME_COLOR_JS from "./assets/theme-color.client.js" with { type: "text" };
 
 export const PANEL_APP_MANIFEST = "app.webmanifest";
@@ -25,12 +26,12 @@ const PRESSED_PAGES = JSON.stringify({
       ] },
       { not: { href_matches: "/addons/terminal*" } },
     ] },
-    // On press rather than on hover, so what is shown is never older than the click.
+    // On press rather than on hover, so the page is as fresh as the click.
     eagerness: "conservative",
   }],
 });
 
 /** Asked for with the cookies, or Cloudflare Access and basic auth would refuse it. */
 export function panelAppHeadHtml(base = mountPath("panel-tweaks")): string {
-  return `<link rel="manifest" href="${base}/branding/${PANEL_APP_MANIFEST}" crossorigin="use-credentials"><meta name="theme-color" content="#ffffff"><script>${THEME_COLOR_JS}</script><script type="speculationrules">${PRESSED_PAGES}</script>`;
+  return `<link rel="manifest" href="${base}/branding/${PANEL_APP_MANIFEST}" crossorigin="use-credentials"><meta name="theme-color" content="#ffffff"><script>${THEME_COLOR_JS}</script><script type="speculationrules">${PRESSED_PAGES}</script><script>${FORGET_PRESS_JS}</script>`;
 }

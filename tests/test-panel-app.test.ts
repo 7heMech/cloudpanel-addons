@@ -210,3 +210,31 @@ test("a press asks early for the panel's pages, and for no link that does someth
     "/site/example.com/file-manager", "/site/example.com/certificate/delete/1", "/site/example.com/page-speed/purge", "/site/example.com/varnish-cache/purge",
     "/admin/notification/mark/read/1", "/addons/terminal/", "/addons/terminal/root", "/addons/wp-tools/api/login"]) expect([path, matches(path)]).toEqual([path, false]);
 });
+
+test("a press that opens nothing here drops the page it asked for", async () => {
+  const source = await Bun.file(join(import.meta.dir, "../lib/assets/forget-press.client.js")).text();
+  const press = (clicked: { ctrlKey?: boolean; defaultPrevented?: boolean } | null, supported = true) => {
+    const listeners: Record<string, (event: object) => void> = {};
+    let removed = 0;
+    const added: string[] = [];
+    const old = { textContent: "rules", remove: () => { removed++; } };
+    const document = {
+      querySelectorAll: () => [old],
+      createElement: () => ({ type: "", textContent: "" }),
+      head: { append: (script: { textContent: string }) => { added.push(script.textContent); } },
+    };
+    new Function("addEventListener", "document", "setTimeout", "HTMLScriptElement", source)(
+      (type: string, listener: (event: object) => void) => { listeners[type] = listener; }, document,
+      // The click arrives between the release and the timer.
+      (run: () => void) => { if (clicked) listeners.click!(clicked); run(); }, { supports: () => supported });
+    if (!supported) return [Object.keys(listeners).length, added];
+    listeners.pointerdown!({ target: { closest: () => ({ target: "" }) } });
+    listeners.pointerup!({});
+    return [removed, added];
+  };
+  expect(press({})).toEqual([0, []]);
+  expect(press(null)).toEqual([1, ["rules"]]);
+  expect(press({ ctrlKey: true })).toEqual([1, ["rules"]]);
+  expect(press({ defaultPrevented: true })).toEqual([1, ["rules"]]);
+  expect(press(null, false)).toEqual([0, []]);
+});

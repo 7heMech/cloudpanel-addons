@@ -257,7 +257,9 @@ main pages asks for it at once, before the click ends. On staging that took the
 time from click to first paint from 218 to 138 ms. It is a list of pages rather
 than every link, because some of CloudPanel's plain links restart a service or
 delete something. It waits for the press rather than for the pointer to rest on
-the link, so a page is never older than the click. CloudPanel's own scripts and
+the link, so a page is as fresh as the click. A press that opens nothing here,
+dragged away or into a new tab, would leave its copy for a later click, so the
+rules are then taken out and put back, which makes the browser drop it. CloudPanel's own scripts and
 styles are cached by the browser for 30 days, so the worker keeps no copies.
 
 A service worker shows a page of ours when the device has no connection. It
