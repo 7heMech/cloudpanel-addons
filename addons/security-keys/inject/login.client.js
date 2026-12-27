@@ -82,15 +82,21 @@ if (box && keysUsable()) {
           button.disabled = true;
           show("");
           return signIn(credential).catch(failed);
-        }, function () {});
+        }, function () {
+          // Refused or cancelled in the browser: offered again at the next renewal.
+          if (!request.signal.aborted) stamp = "";
+        });
       };
       offer();
-      // Renewed before root's five minutes are up, and once back from a tab that asked for its own.
+      // Renewed before root's five minutes are up, and once back from a window that asked for its
+      // own. Never without focus: another window, or the browser's passkey prompt, may have it.
       var renew = function () {
-        if (parseInt(stamp, 10) < Date.now() - 240000 || localStorage.getItem("clp-passkey-asked") !== stamp) offer();
+        if (!document.hasFocus()) return;
+        if (!stamp || parseInt(stamp, 10) < Date.now() - 240000 || localStorage.getItem("clp-passkey-asked") !== stamp) offer();
       };
       setInterval(renew, 30000);
-      document.addEventListener("visibilitychange", renew);
+      // A moment later, so a passkey just confirmed in that prompt is taken first.
+      window.addEventListener("focus", function () { setTimeout(renew, 500); });
     }).catch(function () {});
   }
 

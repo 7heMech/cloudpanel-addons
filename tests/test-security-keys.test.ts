@@ -535,16 +535,17 @@ test("the login page offers the passkey under User Name, and the button takes ov
   const box = { hidden: true, parentElement: { querySelector: () => ({ closest: () => row }) }, querySelector: () => button };
   const page = {
     hidden: false,
+    focused: true,
+    hasFocus: () => page.focused,
     getElementById: (id: string) => id === "clp-passkey" ? box : alertBox,
     querySelector: () => ({ setAttribute: (name: string, value: string) => { attributes[name] = value; } }),
-    addEventListener: (name: string, run: () => void) => { listeners[name] = run; },
   };
   const passkeys = { isConditionalMediationAvailable: async () => true };
-  new Function("document", "window", "PublicKeyCredential", "navigator", "localStorage", "location", "fetch", "setInterval", "postJson", "keysUsable", "keyError", "fromB64", "toB64", source)(
-    page, { PublicKeyCredential: passkeys }, passkeys,
+  new Function("document", "window", "PublicKeyCredential", "navigator", "localStorage", "location", "fetch", "setInterval", "setTimeout", "postJson", "keysUsable", "keyError", "fromB64", "toB64", source)(
+    page, { PublicKeyCredential: passkeys, addEventListener: (name: string, run: () => void) => { listeners[name] = run; } }, passkeys,
     { credentials: { get: (options: { mediation?: string; signal?: AbortSignal }) => new Promise((answer, fail) => { asked.push({ ...options, answer, fail }); }) } },
     { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => { stored.set(key, value); } },
-    { replace: (url: string) => calls.push(`go ${url}`) }, async (url: string) => ({ ok: true, url: `${url} done` }), () => 0,
+    { replace: (url: string) => calls.push(`go ${url}`) }, async (url: string) => ({ ok: true, url: `${url} done` }), (run: () => void) => { listeners.tick = run; }, (run: () => void) => run(),
     async (path: string) => { calls.push(path.slice(path.lastIndexOf("/") + 1)); return { challenge: "c", redirect: "/autologin" }; },
     () => true, (error: Error) => error.message, (value: string) => value, (value: string) => value,
   );
@@ -553,12 +554,17 @@ test("the login page offers the passkey under User Name, and the button takes ov
   expect(attributes.autocomplete).toBe("username webauthn");
   expect(asked.map((request) => request.mediation)).toEqual(["conditional"]);
 
-  // Another tab's request replaced the shared cookie, so this one asks again; with nothing changed it does not.
-  listeners.visibilitychange!();
+  // Another window's request replaced the shared cookie, so this one asks again once it has focus; with nothing changed it does not.
+  listeners.focus!();
   await Bun.sleep(1);
   expect(asked).toHaveLength(1);
-  stored.set("clp-passkey-asked", "another tab");
-  listeners.visibilitychange!();
+  stored.set("clp-passkey-asked", "another window");
+  page.focused = false;
+  listeners.tick!();
+  await Bun.sleep(1);
+  expect(asked).toHaveLength(1);
+  page.focused = true;
+  listeners.focus!();
   await Bun.sleep(1);
   expect(asked[0]!.signal!.aborted).toBe(true);
   expect(asked.map((request) => request.mediation)).toEqual(["conditional", "conditional"]);
@@ -572,9 +578,13 @@ test("the login page offers the passkey under User Name, and the button takes ov
   expect(alertBox).toEqual({ textContent: "No passkey was used.", hidden: false });
   expect(button.disabled).toBe(false);
 
-  // The offer is back, and choosing from it signs in.
+  // The offer is back, also after the browser drops it, and choosing from it signs in.
   expect(asked[3]!.mediation).toBe("conditional");
-  asked[3]!.answer({ id: "key", response: {} });
+  asked[3]!.fail(new Error("cancelled"));
   await Bun.sleep(1);
-  expect(calls).toEqual(["options", "options", "options", "options", "verify", "go /autologin done"]);
+  listeners.tick!();
+  await Bun.sleep(1);
+  asked[4]!.answer({ id: "key", response: {} });
+  await Bun.sleep(1);
+  expect(calls).toEqual(["options", "options", "options", "options", "options", "verify", "go /autologin done"]);
 });

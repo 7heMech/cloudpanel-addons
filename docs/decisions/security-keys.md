@@ -76,8 +76,9 @@ Every key must verify its user (PIN, biometric or device unlock), so a key on
 its own is still two factors. Keys are discoverable credentials: the login page
 asks for no username, and the key says whose it is. Where the browser can, it
 also lists the passkey under the User Name field, beside saved passwords. That
-offer renews its challenge before it expires, and when another tab has asked
-for one since, because every tab shares the cookie that names it. A sign-in through a key
+offer renews its challenge before it expires, and when another window has asked
+for one since, because they share the cookie that names it; only the window with
+focus does, so it never spoils a sign-in under way in another. A sign-in through a key
 does not prompt for CloudPanel's TOTP, because `/autologin` does not run the
 listener that asks for it; see [Security](security.md#cloudpanel-authentication).
 
