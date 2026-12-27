@@ -481,9 +481,10 @@ describe("the tiles the guides are picked from", () => {
   });
 
   test("reaches exactly to the dialog's edges, which are nearer where a dialog has less padding", () => {
-    // The width each padding of a dialog begins at, in the pop-up's own rules and in those every dialog has.
-    const widths = (css: string, selector: RegExp) => [...css.replace(/\/\*[\s\S]*?\*\//g, "").split(/^@media /m).slice(1)].filter((block) => selector.test(block)).map((block) => block.slice(0, block.indexOf("{")).trim());
-    expect(widths(SETUP_GUIDE_CSS, /\.guide-body \{[^}]*margin: -20px;/)).toEqual(widths(APP_UI_CSS, /\n  dialog \{ padding: 20px;/));
+    // Every dialog's padding is one variable, which a phone makes smaller; the page reaches out by the same.
+    expect([...APP_UI_CSS.matchAll(/^ *dialog \{ --pad: (\d+px);/gm)].map((match) => match[1])).toEqual(["24px", "20px"]);
+    expect(rule(".guide-body").margin).toBe("0 calc(-1 * var(--pad))");
+    expect(rule(".guide-body::after").margin).toBe("0 calc(-1 * var(--pad))");
   });
 
   test("what does not fit fades out at the bottom, and the fade takes no click", () => {
@@ -491,7 +492,7 @@ describe("the tiles the guides are picked from", () => {
     expect([fade.position, fade.bottom, fade["pointer-events"]]).toEqual(["sticky", "0", "none"]);
     // It is the page's own bottom margin, so at the end of the page it covers nothing.
     expect(fade.height).toBe("var(--guide-end)");
-    expect([...SETUP_GUIDE_CSS.matchAll(/\.guide-body \{[^}]*?[; ]padding: ([^;]+);/g)].map((match) => match[1])).toEqual(["25px 30px 0", "20px 20px 0"]);
+    expect([...SETUP_GUIDE_CSS.matchAll(/\.guide-body \{[^}]*?[; ]padding: ([^;]+);/g)].map((match) => match[1])).toEqual(["4px var(--pad) 0"]);
   });
 });
 

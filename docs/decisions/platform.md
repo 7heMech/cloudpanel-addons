@@ -474,8 +474,8 @@ terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
 switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
-`ok`, `info`, `warn`, `bad`, and `plain`, one `<dialog>` confirmation supporting
-optional typed-word confirmation and backdrop close, and one top-layer popover
+`ok`, `info`, `warn`, `bad`, and `plain`, one `<dialog>` shell with a
+confirmation that supports a typed word, and one top-layer popover
 notice holder. The notice holder stacks up to three deduplicated messages,
 dodges the pointer's corner, pauses on hover, keeps errors until dismissed, and
 mirrors text to permanent status and alert live regions for screen readers.
@@ -488,6 +488,15 @@ table, and the phone cards its rows become, a normal state (`ok`, `plain` and
 box, so in a list of dozens of sites the boxes left are the rows to look at.
 Problems and work in progress, queued jobs included, keep their box there, and
 so do Create, Update and Delete, wherever they stand.
+
+Every popup starts with `dialogHeaderHtml`, its title and the word that closes
+it, and ends with `.dialog-actions`; both stay in view while a long one scrolls.
+A press on the backdrop closes it. `.dialog-wide` is for forms of several columns,
+tables and long reviews. `autofocus` marks a form's first field, since the
+browser would focus Cancel, and `showDialogError` puts an error below the
+buttons. DNS's popup on CloudPanel's Settings page has the same shape in its own
+styles, as the shell's do not reach it. The rules of look are in
+[Popups](design.md#popups).
 
 Key layout patterns:
 

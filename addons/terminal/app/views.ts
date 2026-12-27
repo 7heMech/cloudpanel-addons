@@ -1,6 +1,6 @@
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
+  createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
   secondFactorFormHtml, THEME_SWITCH_ICONS,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -48,7 +48,7 @@ type RootAccess = { granted: boolean; problem: string | null };
  * command that allows them, and one whose grant does not hold now is told why,
  * instead of getting a window that fails.
  */
-function rootButton(root: RootAccess, user: string): string {
+function rootButton(root: RootAccess): string {
   if (root.problem !== null) {
     return `
       <button class="btn" type="button" data-refusal="${esc(root.problem)}" onclick="notify(this.dataset.refusal, 'error', { text: 'Account → Security', href: '/security' })">Root terminal</button>`;
@@ -58,18 +58,16 @@ function rootButton(root: RootAccess, user: string): string {
       <button class="btn" type="button" onclick="clpOpenTerminal(CLP_BASE, '', event.shiftKey)">Root terminal</button>`;
   }
   return `
-      <button class="btn" type="button" onclick="const dialog = CLP_ROOT.getElementById('root-allow-dialog'); dialog.showModal(); dialog.querySelector('.copy-button').focus()">Root terminal</button>
-      <dialog id="root-allow-dialog" aria-labelledby="root-allow-title" aria-describedby="root-allow-steps">
-        <div class="dialog-header"><h2 id="root-allow-title">Ask root for access</h2></div>
-        <div id="root-allow-steps">
-          <p>Turn on 2FA for your account first, under <a href="/security">Account → Security</a>.</p>
-          <p>Then root runs this on the server:</p>
-        </div>
-        ${commandBlock(`clp-addons terminal root allow ${user}`)}
-        <form method="dialog" class="actions dialog-actions">
-          <button class="btn" type="submit">Close</button>
-        </form>
-      </dialog>`;
+      <button class="btn" type="button" onclick="const dialog = CLP_ROOT.getElementById('root-allow-dialog'); dialog.showModal(); dialog.querySelector('.copy-button').focus()">Root terminal</button>`;
+}
+
+function rootAllowDialog(user: string): string {
+  return `
+    <dialog id="root-allow-dialog" aria-labelledby="root-allow-title" aria-describedby="root-allow-steps">
+      ${dialogHeaderHtml("root-allow-title", "Ask root for access", "Close")}
+      <p id="root-allow-steps">Turn on 2FA for your account first, under <a href="/security">Account → Security</a>. Then root runs this on the server:</p>
+      ${commandBlock(`clp-addons terminal root allow ${user}`)}
+    </dialog>`;
 }
 
 export function dashboardView(sites: SanitizedSite[], root: RootAccess = { granted: false, problem: null }, user = ""): string {
@@ -94,8 +92,8 @@ export function dashboardView(sites: SanitizedSite[], root: RootAccess = { grant
       <div>
         <h1>Terminal</h1>
         <p>A shell as a site's user, in a window of its own.</p>
-      </div>${rootButton(root, user)}
-    </div>
+      </div>${rootButton(root)}
+    </div>${root.granted || root.problem !== null ? "" : rootAllowDialog(user)}
     <div class="card card-table">
       <div class="card-header"><h2>Sites${sites.length ? `<span class="heading-count" id="fleet-count">${sites.length}</span>` : ""}</h2></div>
       ${table}

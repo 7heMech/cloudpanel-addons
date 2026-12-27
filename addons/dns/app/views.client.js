@@ -571,7 +571,6 @@ function dnsAddDomain() {
   form.elements.namedItem('httpProfileId').innerHTML = options('http', 'DNS-only');
   form.elements.namedItem('mailProfileId').innerHTML = options('mail', 'None');
   dnsOpen('dns-domain-dialog');
-  form.elements.namedItem('domain').focus();
 }
 
 function dnsSaveDomain(event) {
@@ -587,7 +586,7 @@ function dnsSaveDomain(event) {
 async function dnsRemoveDomain(domain) {
   const accepted = await confirmAction({
     title: 'Remove ' + domain + '?',
-    text: 'DNS stops managing it. Its records stay in ' + dnsProviderLabel() + ', listed with the records of deleted sites until you remove or keep them.',
+    text: 'Its records stay in ' + dnsProviderLabel() + ', listed with those of deleted sites until you remove or keep them.',
     confirmLabel: 'Remove', danger: true,
   });
   if (accepted) dnsPost('/api/domains/remove', { domain: domain }, CLP_ROOT.getElementById('dns-site-dialog'));
@@ -621,6 +620,8 @@ function dnsSelectProvider(provider) {
   pdnsPanel.hidden = !isPdns;
   cfPanel.querySelectorAll('input, select, textarea, button').forEach(function (el) { el.disabled = isPdns; });
   pdnsPanel.querySelectorAll('input, select, textarea, button').forEach(function (el) { el.disabled = !isPdns; });
+  // Enter presses a form's first submit button, so the hidden panel's is none.
+  form.querySelectorAll('[data-connect]').forEach(function (button) { button.type = button.closest('[hidden]') ? 'button' : 'submit'; });
   CLP_ROOT.querySelectorAll('#dns-provider-tabs .dns-provider-tab').forEach(function (tab) {
     tab.setAttribute('aria-selected', tab.dataset.provider === (isPdns ? 'powerdns' : 'cloudflare') ? 'true' : 'false');
   });
@@ -658,7 +659,7 @@ function dnsEditConnection(id, preferredProvider) {
   dnsSelectProvider(provider);
   if (connection) CLP_ROOT.getElementById('dns-connection-heading').textContent = 'Edit ' + connection.label;
   dnsOpen('dns-connection-dialog');
-  form.elements.namedItem(provider === 'powerdns' ? 'url' : 'token').focus();
+  if (provider === 'powerdns') form.elements.namedItem('url').focus();
 }
 
 function dnsSaveConnection(event) {
@@ -693,7 +694,7 @@ async function dnsRemoveConnection(id) {
   const isPdns = connection && connection.provider === 'powerdns';
   const accepted = await confirmAction({
     title: 'Remove ' + connection.label + '?',
-    text: (isPdns ? 'Its API key' : 'Its token') + ' is deleted from this server. Zones only it reaches stop being managed; their records stay as they are.',
+    text: 'Zones only it reaches stop being managed. Their records stay.',
     confirmLabel: 'Remove', danger: true,
   });
   if (accepted) dnsPost('/api/connections/remove', { id: id });
@@ -748,7 +749,7 @@ async function dnsRemoveMailcow() {
   const assigned = (dnsState.sites || []).filter(function (site) { return site.mailProfileId && mailcowIds.has(site.mailProfileId); }).length;
   const accepted = await confirmAction({
     title: 'Remove Mailcow?',
-    text: 'Its API key is deleted from this server. Domains with a Mailcow Mail role pause until Mailcow is reconnected or their Mail role changes. DNS records and Mailcow domains stay as they are.',
+    text: 'Domains with a Mailcow Mail role pause until you reconnect it or change their role. DNS records and Mailcow domains stay.',
     details: assigned ? [plural(assigned, 'domain') + ' currently ' + (assigned === 1 ? 'uses' : 'use') + ' Mailcow as ' + (assigned === 1 ? 'its' : 'their') + ' Mail role.'] : [],
     confirmLabel: 'Remove', danger: true,
   });
@@ -854,8 +855,8 @@ async function dnsRemovePanelHost() {
     ? 'PowerDNS'
     : dnsProviderLabel();
   const accepted = await confirmAction({
-    title: 'Remove CloudPanel\'s domain from DNS?',
-    text: 'DNS stops managing ' + dnsState.panelHost.name + '.' + (viaWildcard ? ' ' : ' Any explicit records stay in ' + panelProvider + ', listed with the records of deleted sites, and ') + 'CloudPanel keeps its custom domain.',
+    title: 'Remove ' + dnsState.panelHost.name + ' from DNS?',
+    text: (viaWildcard ? '' : 'Its records stay in ' + panelProvider + ', listed with those of deleted sites. ') + 'CloudPanel keeps its custom domain.',
     confirmLabel: 'Remove', danger: true,
   });
   if (accepted) dnsPost('/api/panel-host', { name: null });

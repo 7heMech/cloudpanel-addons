@@ -332,15 +332,47 @@ p.hint { margin: 0 0 20px; }
 .empty { color: var(--muted); padding: 25px; }
 .card > .empty { padding: 0; }
 .card-table > .empty { padding: 25px; }
-dialog { background: var(--panel); color: var(--text); border: 1px solid var(--border);
-  border-radius: 5px; padding: 30px; max-width: 720px; width: calc(100% - 32px); max-height: calc(100vh - 40px); overflow: auto; }
+/* Popups. Held at the top, so a line that appears below never moves what is above it. */
+dialog { --pad: 24px; background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 5px;
+  width: calc(100% - 32px); max-width: 480px; margin-top: 8vh; max-height: calc(92vh - 20px); padding: var(--pad); overflow: auto; scroll-padding: 64px 0 88px; font-size: 14px; line-height: 1.5; }
 /* The visual viewport, so a phone's collapsing address bar cannot push the
    buttons under it. Ignored where dvh is unknown, which leaves the line above. */
-dialog { max-height: calc(100dvh - 40px); }
+dialog { max-height: calc(92dvh - 20px); }
 dialog::backdrop { background: rgba(0,0,0,0.5); }
-.dialog-header { margin: -30px -30px 25px; padding: 25px 30px; border-bottom: 1px solid var(--border); }
-.dialog-header h2 { margin: 0; overflow-wrap: anywhere; }
-.dialog-actions { justify-content: flex-end; margin: 25px -30px -30px; padding: 25px 30px; border-top: 1px solid var(--border); }
+.dialog-wide { max-width: 720px; }
+/* Both stay in reach while a long popup scrolls between them. */
+.dialog-header, .dialog-actions { position: sticky; z-index: 6; margin: 0 calc(-1 * var(--pad)); padding: 0 var(--pad); background: var(--panel); }
+.dialog-header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+  margin-top: calc(-1 * var(--pad)); padding-block: var(--pad) 16px; top: calc(-1 * var(--pad)); }
+/* A field reached with Tab stops clear of them (scroll-padding above); their own controls are always in view. */
+:is(.dialog-header, .dialog-actions) * { scroll-margin-block: -64px -88px; }
+.dialog-header h2 { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.dialog-actions { bottom: calc(-1 * var(--pad)); align-items: flex-end; justify-content: flex-end; margin-block: 4px calc(-1 * var(--pad)); padding-block: 16px var(--pad); }
+.dialog-actions:not(:has(> :not([hidden]))) { display: none; }
+.dialog-actions .btn { flex: 1 1 0; min-width: max-content; }
+@media (min-width: 761px) { .dialog-wide .dialog-actions .btn { flex: none; } }
+.dialog-actions .form-field { flex: 999 1 170px; }
+/* Outlined for a plain yes; filled where a typed word unlocks it. */
+.dialog-actions .form-field:not([hidden]) ~ .btn-danger { background: var(--bad); border-color: var(--bad); color: var(--panel); }
+/* Plain text in line with the edge, with a finger's room around it. */
+.dialog-cancel { flex: none; margin: -12px -8px; padding: 12px 8px; border: 0; border-radius: 4px; background: none; color: var(--muted); font-size: 14px; line-height: 20px; cursor: pointer; }
+.dialog-cancel:hover { color: var(--text); text-decoration: underline; }
+.dialog-cancel:focus-visible { outline-offset: -2px; }
+dialog .form-field :is(select, input:not([type="checkbox"])), .dialog-actions > .btn { min-height: 44px; }
+dialog label { font-size: 14px; }
+dialog p { margin: 0 0 16px; }
+dialog .empty { padding: 0; }
+/* A highlight, not a box: only its heading has the colour. */
+dialog :is(.notice, .alert) { margin-bottom: 16px; padding: 10px 12px; border: 0; }
+dialog .notice { background: color-mix(in srgb, var(--warn) 11%, transparent); color: var(--text); }
+dialog .notice > strong { display: block; color: var(--warn); font-weight: 600; }
+dialog .notice > p { margin-bottom: 8px; }
+dialog .notice > :last-child { margin-bottom: 0; }
+/* The buttons keep their own distance, whatever stands above them. */
+dialog :has(+ .dialog-actions), dialog :has(+ .dialog-actions) > :last-child { margin-bottom: 0; }
+/* What went wrong, below the buttons. */
+.dialog-actions > .dialog-error { flex: 0 0 100%; margin-top: -2px; }
+dialog .dialog-error { margin: 8px 0 0; padding: 0; background: none; overflow-wrap: anywhere; }
 pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 16px;
   overflow: auto; max-height: 55vh; font-family: var(--mono); font-size: 13px; }
 .is-flashed { outline: 2px solid var(--accent); outline-offset: 2px; animation: clp-flash-ring 1.1s ease-out 2; }
@@ -475,8 +507,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 }
 #clp-confirm-details { margin: 12px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
 #clp-confirm-text { margin: 0; overflow-wrap: anywhere; }
-#clp-confirm-typed-field { margin: 16px 0 0; }
-#clp-confirm-typed-field label { font-size: 14px; overflow-wrap: anywhere; }
+#clp-confirm-typed-field label { overflow-wrap: anywhere; }
 .disclosure > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
 .disclosure > summary::-webkit-details-marker { display: none; }
 .disclosure > summary::after { content: ''; width: 7px; height: 7px; flex: 0 0 7px; margin-left: auto;
@@ -605,6 +636,8 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
    wide tables above that run out of room first. */
 @media (max-width: 760px) {
   .form-grid, .addon-grid { grid-template-columns: minmax(0, 1fr); }
+  dialog { --pad: 20px; width: calc(100% - 20px); margin-top: 20px; max-height: calc(100vh - 40px); }
+  dialog { max-height: calc(100dvh - 40px); }
 }
 @media (max-width: 575px) {
   .card-header:has(> .btn, > .actions) { flex-wrap: wrap; }
@@ -715,12 +748,4 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px;
     color: var(--table-heading); font-size: 12px; font-weight: 700; text-transform: uppercase; }
   .stats { gap: 20px; }
-  /* A phone has no width to give away: the frame tightens and the buttons take
-     the row, so a long label wraps inside a button rather than off the edge. */
-  dialog { padding: 20px; width: calc(100% - 20px); max-height: calc(100vh - 20px); }
-  dialog { max-height: calc(100dvh - 20px); }
-  .dialog-header { margin: -20px -20px 20px; padding: 16px 20px; }
-  .dialog-header h2 { font-size: 20px; }
-  .dialog-actions { margin: 20px -20px -20px; padding: 16px 20px; }
-  .dialog-actions .btn { flex: 1 1 auto; }
 }

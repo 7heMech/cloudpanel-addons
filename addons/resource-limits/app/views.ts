@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
+  createAddonChrome, dialogHeaderHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -139,7 +139,7 @@ function categoryForm(profile: PoolProfile): string {
     <div class="form-grid">
       <div class="form-field form-field-full">
         <label for="category-name">Name</label>
-        <input id="category-name" type="text" maxlength="40" autocomplete="off" placeholder="Standard">
+        <input id="category-name" type="text" maxlength="40" autocomplete="off" placeholder="Standard" autofocus>
       </div>
       <div class="form-field">
         <label for="category-pm">Process manager</label>
@@ -291,13 +291,10 @@ export function dashboardView(state: ResourceLimitsState): string {
       <p>Limits for PHP workers, MySQL and Redis. PHP’s <code>memory_limit</code> and <code>upload_max_filesize</code> are in each site’s Settings tab in CloudPanel.</p></div>
   </div>
   ${sectionShellHtml("resource-limits", "Resource Limits sections", tabs, "memory")}
-  <dialog id="category-dialog" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">
-    <div class="dialog-header"><h2 id="category-dialog-title">New category</h2></div>
+  <dialog id="category-dialog" class="dialog-wide" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">
+    ${dialogHeaderHtml("category-dialog-title", "New category")}
     ${categoryForm(DEFAULT_CATEGORY_PROFILE)}
-    <form method="dialog" class="actions dialog-actions">
-      <button class="btn" value="cancel" type="submit">Cancel</button>
-      <button class="btn btn-primary" type="button" onclick="saveCategory()">Save category</button>
-    </form>
+    <div class="actions dialog-actions"><button class="btn btn-primary" type="button" onclick="saveCategory()">Save category</button></div>
   </dialog>`;
 }
 

@@ -1,7 +1,7 @@
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  badgeHtml, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, plural, sectionShellHtml,
+  badgeHtml, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, plural, sectionShellHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -229,18 +229,20 @@ function connectDialog(serverName: string | null, replacing: boolean): string {
   const holder = serverName ? `<strong>${esc(serverName)}</strong>` : "this server";
   return `
   <dialog id="hz-connect-dialog" aria-labelledby="hz-connect-heading" onclose="resetHetznerConnect(this)" onpaste="pasteHetznerToken(event)"><form id="hetzner-token-form" onsubmit="connectHetzner(event)">
-    <div class="dialog-header"><h2 id="hz-connect-heading">${replacing ? "Replace the Hetzner token" : "Connect Hetzner"}</h2></div>
-    <ol class="hz-steps">
-      <li><strong>Create a token in this server's project</strong>
-        <p class="hint">Open the project that holds ${holder}, then Security → API tokens → Generate API token.<br>Give it any description and choose Read &amp; Write.</p>
-        <a class="btn" href="${HETZNER_CONSOLE}" onclick="CLP_ROOT.getElementById('hetzner-token').focus()" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Hetzner Console ↗</a></li>
-      <li><label for="hetzner-token"><strong>Paste the token here</strong></label>
-        <p class="hint" id="hz-connect-status" role="status">This dialog closes once Hetzner accepts it.</p>
-        <div class="form-field hz-token-field">
-          <input id="hetzner-token" name="token" type="password" autocomplete="new-password" spellcheck="false" required></div></li>
+    ${dialogHeaderHtml("hz-connect-heading", replacing ? "Replace the Hetzner token" : "Connect Hetzner")}
+    <ol class="dialog-steps">
+      <li>Open the project that holds ${holder}</li>
+      <li>Security → API tokens → Generate API token</li>
+      <li>Give it any description and choose Read &amp; Write</li>
     </ol>
-    <div class="alert hz-connect-error" id="hz-connect-error" role="alert" hidden></div>
-    <div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="btn btn-primary" type="submit">Connect</button></div>
+    <div class="dialog-link"><a class="btn btn-primary" href="${HETZNER_CONSOLE}" onclick="CLP_ROOT.getElementById('hetzner-token').focus()" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" autofocus>Open Hetzner Console ↗</a></div>
+    <div class="dialog-field">
+      <div class="form-field"><label for="hetzner-token">API token</label>
+        <input id="hetzner-token" name="token" type="password" autocomplete="new-password" spellcheck="false" required></div>
+      <button class="btn" type="submit">Connect</button>
+    </div>
+    <div class="dialog-note"><div class="alert dialog-error" id="hz-connect-error" role="alert" hidden></div>
+      <p id="hz-connect-status" role="status">Connects as soon as you paste it.</p></div>
   </form></dialog>`;
 }
 
@@ -250,47 +252,46 @@ function connectDialog(serverName: string | null, replacing: boolean): string {
  */
 const NETCUP_DIALOG = `
   <dialog id="nc-connect-dialog" aria-labelledby="nc-connect-heading" onclose="stopNetcupConnect()"><form method="dialog">
-    <div class="dialog-header"><h2 id="nc-connect-heading">Connect netcup</h2></div>
-    <ol class="hz-steps">
-      <li><strong>Sign in to netcup</strong>
-        <p class="hint">Use the customer number of the account that holds this server.</p>
-        <a class="btn" id="nc-connect-link" href="${NETCUP_HOST}/" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open netcup ↗</a>
-        <p class="hint">If netcup asks for a code, enter <strong class="nc-code" id="nc-connect-code"></strong>.</p></li>
-      <li><strong>Grant access</strong>
-        <p class="hint">netcup then asks you to grant access. This dialog closes once you have.</p></li>
+    ${dialogHeaderHtml("nc-connect-heading", "Connect netcup")}
+    <ol class="dialog-steps">
+      <li>Sign in with this server's customer number</li>
+      <li>If netcup asks for a code, enter <strong class="nc-code" id="nc-connect-code"></strong></li>
+      <li>Grant access, and this closes by itself</li>
     </ol>
-    <p class="hint nc-connect-status" id="nc-connect-status" role="status">Waiting for netcup…</p>
-    <div class="alert hz-connect-error" id="nc-connect-error" role="alert" hidden></div>
-    <div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button></div>
+    <div class="dialog-link"><a class="btn btn-primary" id="nc-connect-link" href="${NETCUP_HOST}/" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" autofocus>Open netcup ↗</a></div>
+    <div class="dialog-note"><div class="alert dialog-error" id="nc-connect-error" role="alert" hidden></div>
+      <p id="nc-connect-status" role="status">Waiting for netcup…</p></div>
   </form></dialog>`;
 
 /** The review a cloud firewall switch or a Panel access choice opens. */
 const REVIEW_DIALOG = `
   <dialog id="hz-review" aria-labelledby="hz-review-title"><form method="dialog">
-    <div class="dialog-header"><h2 id="hz-review-title"></h2></div>
-    <p id="hz-review-text"></p>
-    <div id="hz-review-lists"></div>
-    <div class="notice hz-review-warn" id="hz-review-warn" hidden></div>
-    <p class="hint" id="hz-review-way-back" hidden></p>
-    <div class="form-field" id="hz-review-typed-field" hidden>
-      <label for="hz-review-typed">Type <strong id="hz-review-typed-word"></strong> to confirm</label>
-      <input id="hz-review-typed" autocomplete="off" autocapitalize="off" spellcheck="false">
+    ${dialogHeaderHtml("hz-review-title", "")}
+    <div class="fw-review">
+      <p id="hz-review-text"></p>
+      <div id="hz-review-lists"></div>
+      <div class="notice hz-review-warn" id="hz-review-warn" hidden></div>
+      <p class="hint" id="hz-review-way-back" hidden></p>
     </div>
     <div class="actions dialog-actions">
-      <button class="btn" type="button" onclick="this.closest('dialog').close('cancel')">Cancel</button>
+      <div class="form-field" id="hz-review-typed-field" hidden>
+        <label for="hz-review-typed">Type <strong id="hz-review-typed-word"></strong> to confirm</label>
+        <input id="hz-review-typed" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </div>
       <button class="btn btn-primary" id="hz-review-accept" value="accept" type="submit">Turn on</button>
     </div>
   </form></dialog>`;
 
 /** Confirmation dialog for Cloudflare edge defaults approval, updates, and guarded per-zone changes. */
 const EDGE_REVIEW_DIALOG = `
-  <dialog id="fw-edge-review-dialog" class="fw-edge-review-dialog" aria-labelledby="fw-edge-review-title">
-    <div class="dialog-header"><h2 id="fw-edge-review-title">Review Cloudflare edge changes</h2></div>
-    <p id="fw-edge-review-text"></p>
-    <div class="notice fw-edge-review-warnings" id="fw-edge-review-warnings" hidden></div>
-    <div class="fw-edge-review-zones" id="fw-edge-review-zones"></div>
+  <dialog id="fw-edge-review-dialog" class="dialog-wide" aria-labelledby="fw-edge-review-title">
+    ${dialogHeaderHtml("fw-edge-review-title", "Review Cloudflare edge changes")}
+    <div class="fw-review">
+      <p id="fw-edge-review-text"></p>
+      <div class="notice" id="fw-edge-review-warnings" hidden></div>
+      <div class="fw-edge-review-zones" id="fw-edge-review-zones"></div>
+    </div>
     <div class="actions dialog-actions">
-      <button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button>
       <button class="btn btn-primary" id="fw-edge-review-confirm" type="button" onclick="fwConfirmEdge()">Confirm</button>
     </div>
   </dialog>`;

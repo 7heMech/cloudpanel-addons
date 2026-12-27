@@ -3,7 +3,7 @@
  * helpers used by DNS, Redirects, and Firewall pages.
  */
 import { esc } from "../app-http";
-import { plural } from "../app-ui";
+import { dialogHeaderHtml, plural } from "../app-ui";
 import type { AccessView } from "./access";
 import type { CloudflareConnectionView } from "./store";
 import type { TokenTemplates } from "./tokens";
@@ -111,31 +111,36 @@ export function cloudflareConnectionAttention(
   return warn ? "warn" : undefined;
 }
 
-/** The two-step Cloudflare token creation & paste `<ol>` shared by standalone and multi-provider dialogs. `cfFillConnectionDialog` ticks the scopes. */
+/** What a token can be for: its box's id and scope, its name and what that covers. */
+const SCOPE_PICKS: [id: string, scope: string, name: string, covers?: string][] = [
+  ["dns", "dns", "DNS records and zones"],
+  ["redirects", "redirects", "Redirect domains", "Single Redirect rules"],
+  ["edge", "edge", "Cloudflare edge defaults", "SSL/TLS, HTTPS, rules"],
+  ["gate", "panelGate", "Panel access", "Cloudflare Access and origin pulls"],
+  ["tunnel", "panelTunnel", "Cloudflare Tunnel to the panel"],
+];
+
+/** Creating a Cloudflare token and pasting it, shared by standalone and multi-provider dialogs. `cfFillConnectionDialog` ticks the scopes. */
 export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions, "onSubmit"> & { ipsHidden?: boolean }): string {
   const p = esc(options.prefix);
-  return `<ol class="dns-steps">
-      <li id="${p}-token-step"><strong>Create a token in Cloudflare</strong>
-        <div class="cf-scope-picks" role="group" aria-label="Token scopes">
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-dns" data-cf-scope="dns" onchange="cfSyncScope('${p}', this)"><span>DNS records and zones</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-redirects" data-cf-scope="redirects" onchange="cfSyncScope('${p}', this)"><span>Redirect domains (Single Redirect rules)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-edge" data-cf-scope="edge" onchange="cfSyncScope('${p}', this)"><span>Cloudflare edge defaults (SSL/TLS, HTTPS, rules)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-gate" data-cf-scope="panelGate" onchange="cfSyncScope('${p}', this)"><span>Panel access (Cloudflare Access and origin pulls)</span></label>
-          <label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-tunnel" data-cf-scope="panelTunnel" onchange="cfSyncScope('${p}', this)"><span>Cloudflare Tunnel to the panel</span></label>
-        </div>
-        <p class="hint">Check these permissions: <span id="${p}-token-permissions"></span>. Choose the accounts and zones there; All zones also covers zones you add later.</p>
-        <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="hint">Under Client IP Address Filtering, allow only this server:</p>
-          <div class="dns-copy"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
-        <a class="btn" id="${p}-token-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Create token in Cloudflare ↗</a></li>
-      <li><strong>Paste it here</strong>
-        <div class="form-grid dns-token-grid">
-          <div class="form-field"><label for="${p}-connection-token">API token</label>
-            <input id="${p}-connection-token" name="token" type="password" autocomplete="new-password" spellcheck="false"></div>
-          <div class="form-field"><label for="${p}-connection-label">Name</label>
-            <input id="${p}-connection-label" name="label" maxlength="40" autocomplete="off" placeholder="The account names">
-            <div class="hint">Optional.</div></div>
-        </div></li>
-    </ol>`;
+  const picks = SCOPE_PICKS.map(([id, scope, name, covers], index) =>
+    `<label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-${id}" data-cf-scope="${scope}" onchange="cfSyncScope('${p}', this)"${index ? "" : " autofocus"}><span>${name}${covers ? ` <span class="hint">${covers}</span>` : ""}</span></label>`).join("");
+  return `<p class="cf-line" id="${p}-scopes-label">What the token is for</p>
+    <div class="cf-scope-picks" role="group" aria-labelledby="${p}-scopes-label">${picks}</div>
+    <div class="dialog-link" id="${p}-token-step">
+      <p class="cf-line hint">Choose the accounts and zones there. All zones also covers zones you add later.</p>
+      <details class="cf-perms"><summary>Permissions to check</summary><p id="${p}-token-permissions"></p></details>
+      <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="cf-line hint">In Client IP Address Filtering, allow only this server:</p>
+        <div class="dns-copy cf-ips"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
+      <a class="btn" id="${p}-token-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Create token in Cloudflare ↗</a>
+    </div>
+    <div class="dialog-field cf-field">
+      <div class="form-field cf-name"><label for="${p}-connection-label">Name (optional)</label>
+        <input id="${p}-connection-label" name="label" maxlength="40" autocomplete="off" placeholder="The account names"></div>
+      <div class="form-field"><label for="${p}-connection-token">API token</label>
+        <input id="${p}-connection-token" name="token" type="password" autocomplete="new-password" spellcheck="false"></div>
+      <button class="btn btn-primary" type="submit" data-connect>Connect</button>
+    </div>`;
 }
 
 /**
@@ -147,11 +152,9 @@ export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): s
   const p = esc(options.prefix);
   const templatesAttr = options.templates ? ` data-cf-templates="${esc(JSON.stringify(options.templates))}"` : "";
   return `<dialog id="${p}-connection-dialog" aria-labelledby="${p}-connection-heading"${templatesAttr}><form id="${p}-connection-form" onsubmit="${options.onSubmit}">
-    <div class="dialog-header"><h2 id="${p}-connection-heading">Connect Cloudflare</h2></div>
+    ${dialogHeaderHtml(`${p}-connection-heading`, "Connect Cloudflare")}
     <input type="hidden" name="id">
     ${cloudflareConnectStepsHtml(options)}
-    <div class="alert" role="alert" data-error hidden></div>
-    <div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">Cancel</button><button class="btn btn-primary" type="submit">Connect</button></div>
   </form></dialog>`;
 }
 
@@ -202,9 +205,7 @@ function cfFillConnectionDialog(prefix, opts) {
   if (ipNode) ipNode.textContent = ips.join(' ');
   if (ipWrap) ipWrap.hidden = !ips.length;
   CLP_ROOT.getElementById(prefix + '-connection-heading').textContent = connection ? 'Edit ' + connection.label : 'Connect Cloudflare';
-  form.querySelector('[type="submit"]').textContent = connection ? 'Save' : 'Connect';
-  var err = dialog.querySelector('[data-error]');
-  if (err) { err.hidden = true; err.textContent = ''; }
+  form.querySelectorAll('[data-connect]').forEach(function (button) { button.textContent = connection ? 'Save' : 'Connect'; });
   return { dialog: dialog, form: form, token: token };
 }
 `;

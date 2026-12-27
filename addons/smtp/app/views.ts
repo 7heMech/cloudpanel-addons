@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, sectionShellHtml, valueFilters,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, sectionShellHtml, valueFilters,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -133,7 +133,6 @@ export function dashboardContent(state: SmtpState): string {
   const total = state.sites.length;
   const field = (id: string, label: string, control: string, hint = "", full = false) =>
     `<div class="form-field${full ? " form-field-full" : ""}"><label for="${id}">${label}</label>${control}${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
-  const dialogActions = (save: string, close = "Cancel") => `<div class="actions dialog-actions"><button class="btn" type="button" onclick="this.closest('dialog').close()">${close}</button><button class="btn btn-primary" type="submit">${save}</button></div>`;
   const discardDefault = state.defaultProfileId === DONT_SEND
     ? `<div class="notice">New sites start on <strong>Discard</strong>: their mail is never delivered until you choose where it goes.</div>` : "";
   const sitesPanel = `
@@ -177,10 +176,10 @@ export function dashboardContent(state: SmtpState): string {
       <p>Send each site's mail through an SMTP account you choose. A site sends only as its own domains, and only through its own profile.</p></div></div>
     ${setupCard(state, !configured(state))}${discardDefault}
     ${configured(state) ? sectionShellHtml("smtp", "SMTP Relay sections", tabs, "sites") : ""}
-    <dialog id="smtp-profile-dialog" aria-labelledby="smtp-profile-heading"><form id="smtp-profile-form" onsubmit="smtpSaveProfile(event)">
-      <div class="dialog-header"><h2 id="smtp-profile-heading">New profile</h2></div><input type="hidden" name="id">
+    <dialog id="smtp-profile-dialog" class="dialog-wide" aria-labelledby="smtp-profile-heading"><form id="smtp-profile-form" onsubmit="smtpSaveProfile(event)">
+      ${dialogHeaderHtml("smtp-profile-heading", "New profile")}<input type="hidden" name="id">
       <div class="form-grid">
-        ${field("smtp-name", "Name", '<input id="smtp-name" name="name" required maxlength="40" autocomplete="off" placeholder="Postmark">', "", true)}
+        ${field("smtp-name", "Name", '<input id="smtp-name" name="name" required maxlength="40" autocomplete="off" placeholder="Postmark" autofocus>', "", true)}
         ${field("smtp-host", "SMTP hostname", '<input id="smtp-host" name="host" required autocomplete="off" placeholder="smtp.postmarkapp.com" oninput="smtpSyncPassword()">', "Its certificate must be valid for this name.")}
         ${field("smtp-port", "Port", '<input id="smtp-port" name="port" type="number" required min="1" max="65535" value="587">', "587 or 2525, with STARTTLS.")}
         ${field("smtp-username", "Username", '<input id="smtp-username" name="username" required autocomplete="off" oninput="smtpSyncPassword()">')}
@@ -189,26 +188,23 @@ export function dashboardContent(state: SmtpState): string {
       </div>
       <details class="disclosure smtp-from-help"><summary><div><span class="summary-title">How From is chosen</span></div></summary>
         ${TEMPLATE_HELP}</details>
-      ${dialogActions("Save profile")}
+      ${dialogSubmitHtml("Save profile")}
     </form></dialog>
     <dialog id="smtp-grants-dialog" aria-labelledby="smtp-grants-heading"><form id="smtp-grants-form" onsubmit="smtpSaveGrants(event)">
-      <div class="dialog-header"><h2 id="smtp-grants-heading">Extra sending domains</h2></div><input type="hidden" name="domain">
+      ${dialogHeaderHtml("smtp-grants-heading", "Extra sending domains")}<input type="hidden" name="domain">
       <p class="hint">A site always sends as its own domain. Add any other domain its apps send as, such as example.com for app.example.com. Its mail goes through the site's profile, and no site in another profile can send as it.</p>
-      <div class="form-grid">
-        ${field("smtp-grants-domains", "Also sends as", '<textarea id="smtp-grants-domains" name="domains" rows="4" placeholder="example.com"></textarea>',
-          "One domain per line.", true)}
-      </div>
-      ${dialogActions("Save domains")}
+      ${field("smtp-grants-domains", "Also sends as", '<textarea id="smtp-grants-domains" name="domains" rows="4" placeholder="example.com" autofocus></textarea>', "One domain per line.")}
+      ${dialogSubmitHtml("Save domains")}
     </form></dialog>
-    <dialog id="smtp-test-dialog" aria-labelledby="smtp-test-heading"><form id="smtp-test-form" onsubmit="smtpSendTest(event)">
-      <div class="dialog-header"><h2 id="smtp-test-heading">Send a test</h2></div><input type="hidden" name="domain">
+    <dialog id="smtp-test-dialog" class="dialog-wide" aria-labelledby="smtp-test-heading"><form id="smtp-test-form" onsubmit="smtpSendTest(event)">
+      ${dialogHeaderHtml("smtp-test-heading", "Send a test", "Close")}<input type="hidden" name="domain">
       <p class="hint">Sent as the site's own Unix user through the same path as its mail: PHP's <code>mail()</code> for a PHP site, sendmail for any other.</p>
       <div class="form-grid">
-        ${field("smtp-test-recipient", "Recipient", '<input id="smtp-test-recipient" name="recipient" type="email" required placeholder="you@example.com">')}
+        ${field("smtp-test-recipient", "Recipient", '<input id="smtp-test-recipient" name="recipient" type="email" required placeholder="you@example.com" autofocus>')}
         ${field("smtp-test-from", "From the app asks for", '<input id="smtp-test-from" name="from" type="email" autocomplete="off" placeholder="wordpress@example.com">',
           "Optional. The result shows what the profile's From makes of it.")}
       </div>
       <div id="smtp-test-result" class="smtp-test-result" role="status" hidden></div>
-      ${dialogActions("Send test", "Close")}
+      ${dialogSubmitHtml("Send test")}
     </form></dialog>`;
 }

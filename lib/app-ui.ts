@@ -79,6 +79,16 @@ export function formFieldHtml(id: string, label: string, control: string, hint =
   return `<div class="form-field${full ? " form-field-full" : ""}"><label for="${id}">${label}</label>${control}${hint ? `<div class="hint">${hint}</div>` : ""}</div>`;
 }
 
+/** The top of a popup: its title, and beside it the plain word that closes it. `title` is HTML. */
+export function dialogHeaderHtml(id: string, title: string, close = "Cancel"): string {
+  return `<div class="dialog-header"><h2 id="${id}">${title}</h2><button class="dialog-cancel" type="button" onclick="this.closest('dialog').close('cancel')">${close}</button></div>`;
+}
+
+/** The end of a popup's form: its one button. */
+export function dialogSubmitHtml(label: string): string {
+  return `<div class="actions dialog-actions"><button class="btn btn-primary" type="submit">${label}</button></div>`;
+}
+
 const CHANGE_LOG_LABELS: Record<string, string> = { create: "Create", update: "Update", delete: "Delete" };
 
 export interface ChangeLogLine {
@@ -405,17 +415,16 @@ function viewRoot(content: string): string {
 }
 
 const CONFIRM_HTML = `<dialog id="clp-confirm" aria-labelledby="clp-confirm-title">
-  <div class="dialog-header"><h2 id="clp-confirm-title">Are you sure?</h2></div>
+  ${dialogHeaderHtml("clp-confirm-title", "Are you sure?")}
   <p id="clp-confirm-text"></p>
   <ul id="clp-confirm-details" hidden></ul>
-  <div class="form-field" id="clp-confirm-typed-field" hidden>
-    <label for="clp-confirm-typed">Type <strong id="clp-confirm-typed-word"></strong> to confirm</label>
-    <input id="clp-confirm-typed" autocomplete="off" autocapitalize="off" spellcheck="false">
-  </div>
-  <form method="dialog" class="actions dialog-actions">
-    <button class="btn" value="cancel" type="submit">Cancel</button>
+  <div class="actions dialog-actions">
+    <div class="form-field" id="clp-confirm-typed-field" hidden>
+      <label for="clp-confirm-typed">Type <strong id="clp-confirm-typed-word"></strong> to confirm</label>
+      <input id="clp-confirm-typed" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
     <button class="btn btn-primary" id="clp-confirm-accept" type="button">Continue</button>
-  </form>
+  </div>
 </dialog>`;
 
 const BASE_SHADOW_STYLE = shadowStyle(BASE_STYLE);

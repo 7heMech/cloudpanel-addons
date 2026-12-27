@@ -193,7 +193,7 @@ function redirShowFound(found) {
   redirFound = found.redirects;
   const notes = planProblemsHtml(found.notes);
   CLP_ROOT.getElementById('redir-found-body').innerHTML = notes + (redirFound.length
-    ? '<div class="table-scroll"><table class="fleet-table redir-found-table"><thead><tr><th class="site-select"><input type="checkbox" checked aria-label="Select all" onchange="redirSelectFound(this.checked)"></th>' +
+    ? '<div class="table-scroll"><table class="fleet-table redir-found-table"><thead><tr><th class="site-select"><input type="checkbox" checked autofocus aria-label="Select all" onchange="redirSelectFound(this.checked)"></th>' +
       '<th>Domain</th><th>Redirects to</th><th>Status</th><th>Keep path</th></tr></thead><tbody>' + redirFound.map(function (redirect, index) {
         return '<tr><td class="site-select"><input type="checkbox" name="take" value="' + index + '" checked aria-label="Take over ' + escHtml(redirect.source) + '"></td>' +
           '<td class="site-cell"><strong>' + escHtml(redirect.source) + '</strong>' + (redirect.source === redirect.zone ? '<span class="hint">and www</span>' : '') + '</td>' +
@@ -236,7 +236,6 @@ function redirEditConnection(id) {
   });
   if (!filled) return;
   redirOpen('redir-cf-connection-dialog');
-  filled.token.focus();
 }
 
 function redirSaveConnection(event) {
@@ -253,7 +252,7 @@ async function redirRemoveConnection(id) {
   const connection = (redirState.connections || []).find(function (candidate) { return candidate.id === id; });
   const accepted = await confirmAction({
     title: 'Remove ' + (connection ? connection.label : id) + '?',
-    text: 'Its token is deleted from this server. DNS and Firewall share this connection; redirects using it will wait for review before changing.',
+    text: 'DNS and Firewall lose it too. Redirects using it wait for your review before they change.',
     confirmLabel: 'Remove',
     danger: true,
   });
