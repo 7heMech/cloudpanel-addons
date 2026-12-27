@@ -489,6 +489,16 @@ function showReview(review) {
     lists.appendChild(fwEl('h3', 'hz-review-label', section.label));
     lists.appendChild(list);
   });
+  if (review.unresolved && review.unresolved.length) {
+    const more = fwEl('details', 'hz-review-unresolved');
+    more.appendChild(fwEl('summary', '', review.unresolved.length === 1
+      ? '1 hostname has no DNS record, so nothing changes for it'
+      : review.unresolved.length + ' hostnames have no DNS record, so nothing changes for them'));
+    const names = fwEl('ul', 'hz-review-list');
+    review.unresolved.forEach(function (name) { names.appendChild(fwEl('li', '', name)); });
+    more.appendChild(names);
+    lists.appendChild(more);
+  }
   const warn = byId('hz-review-warn');
   warn.textContent = '';
   review.warnings.forEach(function (line) { warn.appendChild(fwEl('p', '', line)); });
@@ -565,6 +575,28 @@ function setCloud(input, provider) {
       return { typed: CLP_ROOT.getElementById('hz-review-typed').value.trim() };
     });
   });
+}
+
+async function setCloudSsh(input, provider) {
+  const enabled = input.checked;
+  input.checked = !enabled;
+  const port = 'port ' + input.dataset.ports;
+  const accepted = await confirmAction(enabled ? {
+    title: 'Open SSH?',
+    text: 'The addresses CloudPanel\'s Firewall page allows can connect to ' + port + ' again.',
+    confirmLabel: 'Open SSH',
+  } : input.dataset.spare ? {
+    title: 'Turn off the addon\'s SSH rule?',
+    text: 'A ' + input.dataset.spare + ' of yours still opens ' + port + ', so SSH stays open as that allows it.',
+    confirmLabel: 'Turn off',
+  } : {
+    title: 'Close SSH?',
+    text: 'Nobody can connect to ' + port + ' any more, so site users lose SFTP. You can open it here again.',
+    confirmLabel: 'Close SSH', danger: true,
+  });
+  if (!accepted) return;
+  const state = await change('/api/' + provider + '/ssh', { enabled: enabled }, 'Could not change SSH: ');
+  if (state) replyNotice(state);
 }
 
 /** A change to Panel access; one that was refused or called off dropped the card's read, so it starts again. */
