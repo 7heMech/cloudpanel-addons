@@ -6,8 +6,9 @@ body.clp-tool-window { position: fixed; left: 0; right: 0; top: var(--term-visib
   height: var(--term-visible-height, 100%); min-height: 0; overflow: hidden; background: var(--panel); }
 .term-bar { flex: 0 0 40px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 12px; min-width: 0;
   background: var(--header-bg); border-bottom: 1px solid var(--border); font-size: 14px; }
-/* The logo file draws its word a pixel low. */
-.term-logo { position: relative; top: -1px; flex: 0 0 auto; width: auto; height: 20px; }
+.term-logo { flex: 0 0 auto; width: auto; max-width: 160px; height: 20px; object-fit: contain; }
+/* CloudPanel's file draws its word a pixel low. */
+.term-logo[width] { position: relative; top: -1px; }
 /* The logo ends in a word too, so a rule keeps it from reading on into the name. */
 .term-domain::before { content: ""; display: inline-block; width: 1px; height: 16px; margin: 0 12px 0 4px; vertical-align: -3px; background: var(--border); }
 .term-domain { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--heading); }

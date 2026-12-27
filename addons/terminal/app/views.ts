@@ -4,6 +4,7 @@ import {
   secondFactorFormHtml, THEME_SWITCH_ICONS,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
+import { panelLogos } from "../../../lib/panel-logos";
 import type { SanitizedSite } from "../../../lib/gateway-protocol";
 
 import { commandBlock } from "../../../lib/notices";
@@ -118,9 +119,14 @@ const KEYS = [
 export function popupPage(domain: string | null, user = ""): string {
   const keys = KEYS.map(([name, label]) =>
     `<button type="button" data-key="${name}"${name === "ctrl" ? ' id="term-ctrl" aria-pressed="false"' : ""}>${label}</button>`).join("");
+  // Theme & Branding's logo, as in the header of every other page.
+  const branding = panelLogos();
+  const own = branding?.header ?? branding?.mark;
+  const logo = (theme: 0 | 1) => `<img class="term-logo clp-addon-logo-${theme ? "dark" : "light"}" ${own
+    ? `src="${esc(own[theme])}" alt=""` : `src="/assets/images/logo${theme ? "-dark" : ""}.svg" alt="CloudPanel" width="100"`} height="20">`;
   const content = `<div class="term-bar">
-  <img class="term-logo clp-addon-logo-light" src="/assets/images/logo.svg" alt="CloudPanel" width="100" height="20">
-  <img class="term-logo clp-addon-logo-dark" src="/assets/images/logo-dark.svg" alt="CloudPanel" width="100" height="20">
+  ${logo(0)}
+  ${logo(1)}
   <span class="term-domain" title="${esc(domain ?? "This server")}">${esc(domain ?? "This server")}</span>
   ${domain === null ? '<span class="term-user is-root" id="term-user">as root</span>' : '<span class="term-user" id="term-user" hidden></span>'}
   <span class="badge tone-warn" id="term-status" role="status">Connecting</span>

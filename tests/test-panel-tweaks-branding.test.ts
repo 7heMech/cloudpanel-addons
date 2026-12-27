@@ -9,7 +9,8 @@ import { PANEL_TWEAKS_TARGETS } from "../addons/panel-tweaks/inject/targets";
 import { BRANDING_ASSET_PREFIX, handleBrandingAsset } from "../addons/panel-tweaks/app/branding-asset";
 import { panelTweaksService } from "../addons/panel-tweaks/app/service";
 import { faviconHtml, logosHtml } from "../lib/app-ui";
-import { logosFromSlots, type PanelAppearance } from "../lib/panel-logos";
+import { forgetPanelLogos, logosFromSlots, refreshPanelLogos, type PanelAppearance } from "../lib/panel-logos";
+import { popupPage } from "../addons/terminal/app/views";
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from("rest")]).toString("base64");
 const SVG = Buffer.from('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>').toString("base64");
@@ -254,4 +255,23 @@ test("an addon page's header draws the uploaded logos, the mark on a phone, and 
   const own = `<link rel="icon" type="image/svg+xml" href="/assets/images/favicon.svg">\n`;
   expect(faviconHtml(null)).toBe(own);
   expect(faviconHtml(logosFromSlots({ headerLight: "", headerDark: "", markLight: mark!, markDark: "", favicon: "" }))).toBe(own);
+});
+
+test("the terminal window's bar draws the uploaded logo, and CloudPanel's without one", async () => {
+  const bar = () => popupPage(null).split('<div class="term-bar">')[1]!.split('<span class="term-domain"')[0]!;
+  const [light, mark] = ["a", "c"].map((c) => `${c.repeat(64)}.png`);
+  const branded = (slots: Partial<NonNullable<PanelAppearance["logos"]>>) => refreshPanelLogos(true, async () =>
+    ({ ok: true, data: { logos: { headerLight: "", headerDark: "", markLight: "", markDark: "", favicon: "", ...slots }, app: false, icons: [] } }));
+  forgetPanelLogos();
+  try {
+    expect(bar()).toContain('src="/assets/images/logo-dark.svg" alt="CloudPanel"');
+    await branded({ headerLight: light!, markLight: mark! });
+    expect(bar()).not.toContain("/assets/images/logo");
+    expect(bar().match(new RegExp(`src="/addons/panel-tweaks/branding/${light}"`, "g"))).toHaveLength(2);
+    forgetPanelLogos();
+    await branded({ markLight: mark! });
+    expect(bar()).toContain(`src="/addons/panel-tweaks/branding/${mark}"`);
+  } finally {
+    forgetPanelLogos();
+  }
 });
