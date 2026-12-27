@@ -119,7 +119,7 @@ The web manager runs as the unprivileged `clp-addons` service account. All host 
 | `firewall` | Root | After CloudPanel rebuilds ufw rules (`clp-addons-firewall.path`) |
 | `anchors` | Root | `clp-addons repair --anchors-only` when CloudPanel rewrites a watched file |
 | `panelBlock` | Root | Marked block in a CloudPanel-owned file reconciled on install, update, repair, toggles, and uninstall |
-| `setup`, `actionNeeded` | Root | Evaluated when an administrator opens addon pages; must read local state only |
+| `setup`, `actionNeeded` | Root | Evaluated when an administrator opens addon pages; reads local state, or bounds and keeps what it looks up |
 | `conffiles` | Root | Released before unattended dpkg upgrades by `clp-addons apt-hook pre` |
 | `commands` | Root when `root: true` | Top-level `clp-addons <command>` invocations; list operator commands in `usage` |
 

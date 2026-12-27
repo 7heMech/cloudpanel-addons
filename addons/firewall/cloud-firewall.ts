@@ -489,9 +489,9 @@ function sshPortsOr22(run?: (command: string, args: string[]) => CommandResult):
 }
 
 /** Where public DNS sends a hostname's visitors; `unknown` when it could not be asked. */
-type Destination = "cloudflare" | "nowhere" | "unknown" | `resolves to ${string}`;
+export type Destination = "cloudflare" | "nowhere" | "unknown" | `resolves to ${string}`;
 
-async function destinationOf(host: string, cloudflare: Cidr[], resolve: (host: string) => Promise<string[]>): Promise<Destination> {
+export async function destinationOf(host: string, cloudflare: Cidr[], resolve: (host: string) => Promise<string[]>): Promise<Destination> {
   const addresses = await resolve(host).catch(() => null);
   if (!addresses) return "unknown";
   if (!addresses.length) return "nowhere";
@@ -504,7 +504,7 @@ async function destinationOf(host: string, cloudflare: Cidr[], resolve: (host: s
 }
 
 /** A small resolver, such as dnsmasq or Unbound on this server, drops what it has no room for. */
-const LOOKUPS_AT_ONCE = 6;
+export const LOOKUPS_AT_ONCE = 6;
 /** Then no further lookup starts, so a dead resolver leaves the change itself time to finish. */
 const LOOKUPS_BUDGET_MS = 45_000;
 
@@ -562,13 +562,16 @@ export interface HostOptions {
   run?: (command: string, args: string[]) => CommandResult;
 }
 
-/** Every hostname the sites answer to: each site's domain and the other names its vhost's server_name lists. */
-function siteHostnames(paths: HostPaths): string[] {
-  if (!existsSync(paths.panelDb)) return [];
+/** Every hostname the sites answer to. */
+const siteHostnames = (paths: HostPaths): string[] => [...new Set([...hostnamesBySite(paths).values()].flat())];
+
+/** Each site's own hostnames: its domain and the other names its vhost's server_name lists. */
+export function hostnamesBySite(paths: HostPaths): Map<string, string[]> {
+  if (!existsSync(paths.panelDb)) return new Map();
   const domains = withPanelDb(paths.panelDb, (db) => db.query("SELECT domain_name FROM site ORDER BY domain_name").all()
     .map((row) => String((row as { domain_name: unknown }).domain_name).toLowerCase()));
-  const hosts = new Set(domains);
-  for (const domain of domains) {
+  return new Map(domains.map((domain) => {
+    const hosts = new Set([domain]);
     const vhost = trustedText(`${paths.nginxSitesDir}/${domain}.conf`, paths.rootUid);
     for (const match of vhost?.matchAll(/^[ \t]*server_name[ \t]+([^;]+);/gm) ?? []) {
       for (const name of match[1]!.trim().split(/\s+/)) {
@@ -576,11 +579,14 @@ function siteHostnames(paths: HostPaths): string[] {
         if (/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) && !parseCidr(host)) hosts.add(host);
       }
     }
-  }
-  return [...hosts];
+    return [domain, [...hosts]];
+  }));
 }
 
-function customDomain(paths: HostPaths): string | undefined {
+/** Whether it is the `www1.` name CloudPanel adds to a site by itself, which nobody gives a DNS record. */
+export const generatedAlias = (host: string, hosts: readonly string[]) => host.startsWith("www1.") && hosts.includes(host.slice(5));
+
+export function customDomain(paths: HostPaths): string | undefined {
   return panelCustomDomain([paths.rootUid, paths.panelUid ?? panelUserUid() ?? paths.rootUid], paths.customDomain, paths.customDomainVhost);
 }
 
@@ -1125,10 +1131,19 @@ export function followLine<F>(ctx: PlanContext<F>, plan: Plan<F>, provider: stri
 
 // --- What the Setup checklist reads -----------------------------------------
 
+/** The sites switch, and whether another firewall there still lets everyone reach the sites while it is on. */
+export interface SeenSwitch { web?: boolean; stillOpen?: true }
+
+export const seenSwitch = (web: boolean, others: Guard[], list: CloudflareRanges | null): SeenSwitch =>
+  ({ web, ...(web && list && openToOthers("web", others, list.ranges).length ? { stillOpen: true as const } : {}) });
+
+/** Without the panel switch 2.2.0's release candidates also kept. */
+export const seenOnly = (seen: SeenSwitch | undefined): SeenSwitch => seen ? { web: seen.web, ...(seen.stillOpen ? { stillOpen: true } : {}) } : {};
+
 /** Whether the sites switch was on when the provider was last read, and when. */
 export interface SeenState {
   rangesHash?: string;
-  seen?: { web?: boolean };
+  seen?: SeenSwitch;
   seenAt?: number;
   /** See `PlanContext.gateClosed`. */
   gateClosed?: boolean;
@@ -1158,7 +1173,7 @@ export function writeSync<T extends SeenState>(file: string, rootUid: number, ch
 /** A provider with a saved credential, before it is asked: `web` is the sites switch as last seen. */
 export interface CloudPendingView { state: "pending"; web: boolean }
 
-export interface CloudSetupState { cloud: boolean; token: boolean; seen: { web?: boolean }; seenAt: number | null }
+export interface CloudSetupState { cloud: boolean; token: boolean; seen: SeenSwitch; seenAt: number | null }
 
 /** The firmware's vendor, which names the provider on its virtual servers; "" when it does not say. */
 export function firmwareVendor(file: string): string {

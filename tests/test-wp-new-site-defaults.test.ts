@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeWpToolsAction, pruneWpJobs, type AccountPluginDefaults, type WpToolsActionOptions } from "../addons/wp-tools/action";
+import { executeWpToolsAction, newSitePlugins, pruneWpJobs, type AccountPluginDefaults, type WpToolsActionOptions } from "../addons/wp-tools/action";
 import { handle } from "../addons/wp-tools/app/index";
 import { wpToolsService } from "../addons/wp-tools/app/service";
 import { emptyMainwpState } from "../addons/wp-tools/mainwp";
@@ -884,4 +884,10 @@ test("jobFinished repaints open default-plugin search results after replacing th
     { name: "Yoast SEO", state: "Added", disabled: true },
     { name: "CLP Varnish Cache", state: "Automatic", disabled: true },
   ]);
+});
+
+test("Setup is told what a new site gets: the server's default and what automation installs", async () => {
+  expect(newSitePlugins(options())).toEqual([]);
+  await act(["new-site-defaults"], { plugins: [yoast, forms] });
+  expect(newSitePlugins(options())).toEqual(["Yoast SEO", "Contact Form 7"]);
 });

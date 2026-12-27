@@ -18,10 +18,10 @@ import { readState, writeState } from "../../lib/root-state";
 import {
   ANYONE, canonicalList, checkSwitchConfirmation, CLOUD_ROLES, DEFAULT_HOST_PATHS, firmwareVendor, followLine, formatSyncSummary,
   changePending, gateClosedAfter, gateClosedNote, gateFollow, heldText, mayRewriteAt, OPEN_DESCRIPTION, panelPortView, planFor, readCloudflareRangesFrom, readPanelRules, readRangesAndPanel,
-  readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, serverRules, SITES_SWITCH,
+  readSync as readSyncFile, roleView, ROLES, RULE_DESCRIPTION, RULES_DESCRIPTION, rulesName, seenOnly, seenSwitch, serverRules, SITES_SWITCH,
   sshMissing, sshPorts, staleGateClosed, switchNotice, withoutPanelSwitch, writeSync as writeSyncFile,
   type Access, type CloudConnectedView, type CloudflareRanges, type CloudReview, type CloudRole, type CloudSetupState, type Guard,
-  type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type ServerRule,
+  type HostPaths, type PanelRules, type Plan, type PlanContext, type ProviderWords, type SeenState, type SeenSwitch, type ServerRule,
 } from "./cloud-firewall";
 import {
   HetznerApi, HetznerError, hetznerHostname, hetznerServerId, refusedByHetzner, validToken, type HetznerFirewall, type HetznerRule, type HetznerServer,
@@ -194,7 +194,7 @@ function writeSync(paths: HetznerPaths, change: Partial<SyncState>): void {
 }
 
 /** Keeps what Hetzner just said about this server's sites switch, and when. */
-function remember(paths: HetznerPaths, seen: { web: boolean }, now: number): void {
+function remember(paths: HetznerPaths, seen: SeenSwitch, now: number): void {
   writeSync(paths, { seen, seenAt: now });
 }
 
@@ -258,7 +258,7 @@ export function hetznerSetupState(options: HetznerOptions = {}): CloudSetupState
   const paths = pathsOf(options);
   const token = readToken(paths) !== null;
   const stored = token ? readSync(paths) : {};
-  return { cloud: firmwareVendor(paths.vendor) === "Hetzner" || token, token, seen: stored.seen ? { web: stored.seen.web } : {}, seenAt: stored.seenAt ?? null };
+  return { cloud: firmwareVendor(paths.vendor) === "Hetzner" || token, token, seen: seenOnly(stored.seen), seenAt: stored.seenAt ?? null };
 }
 
 export async function hetznerView(options: HetznerOptions = {}): Promise<HetznerView> {
@@ -286,7 +286,7 @@ export async function hetznerView(options: HetznerOptions = {}): Promise<Hetzner
     // saved, so a read racing its removal does not bring hetzner.json back; and only when nothing recorded
     // since this read began, whose view would be newer.
     await withHetznerLock(paths, async () => {
-      if (readToken(paths) && (readSync(paths).seenAt ?? 0) < now) remember(paths, { web: web.on }, now);
+      if (readToken(paths) && (readSync(paths).seenAt ?? 0) < now) remember(paths, seenSwitch(web.on, ctx.others.map(guardOf), ranges), now);
     }, 0).catch(() => {});
     const mirror = ctx.rules;
     return {
@@ -695,7 +695,7 @@ export async function setHetznerSites(
     if (review) return { review };
     await apply(ctx, plan, list, gateClosedAfter(planning, plan));
     if (enabled) writeSync(paths, { rangesHash: list!.hash });
-    remember(paths, { web: plan.cloudflare.has("web") }, (options.now ?? Date.now)());
+    remember(paths, seenSwitch(plan.cloudflare.has("web"), ctx.others.map(guardOf), list), (options.now ?? Date.now)());
     return { notice: switchNotice(enabled, ctx.others.map(guardOf), list?.ranges ?? null, WORDS, "is attached") };
   });
   // A confirmed change keeps the Panel gate as it read it until 8443 here is planned and carried out.
@@ -834,10 +834,12 @@ export async function syncHetzner(mode: "repair" | "rules", options: HetznerOpti
         try { panel = readPanelRules(paths); } catch (error) { problems.push(`${errorMessage(error)}; ${rulesName(serverId)} was not changed`); }
         rulesLine = await keepRules(api, serverId, firewalls, attached, panel);
         if (panel && panel.hash !== stored.rulesHash) writeSync(paths, { rulesHash: panel.hash });
-        remember(paths, { web }, (options.now ?? Date.now)());
+        remember(paths, web ? { ...seenOnly(stored.seen), web } : { web }, (options.now ?? Date.now)());
         try {
           const [server, all] = await Promise.all([api.server(serverId), api.firewalls()]);
-          behind = planFollow(contextOf(paths, serverId, api, server, all), options) !== null;
+          const ctx = contextOf(paths, serverId, api, server, all);
+          if (list) remember(paths, seenSwitch(web, ctx.others.map(guardOf), list), (options.now ?? Date.now)());
+          behind = planFollow(ctx, options) !== null;
         } catch (error) {
           problems.push(failureText(api, error, "read this server's firewalls"));
         }

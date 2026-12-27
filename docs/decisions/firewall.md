@@ -705,7 +705,8 @@ the server is unknown, so removal goes ahead and says which firewalls stay
 attached is unknown.
 
 `hetzner.json` caches switch state and `seenAt` under the Hetzner lock for
-offline `hetznerSetupState`. Setup marks `hetzner-firewall` and
+offline `hetznerSetupState`, with `stillOpen` while another attached firewall lets
+others reach the sites, which keeps the step to do. Setup marks `hetzner-firewall` and
 `netcup-firewall` `hostSpecific`, lists them as not applying until
 `usesCloudflare` finds a saved Cloudflare connection or a Cloudflare-only site,
 and raises Action needed when `seenAt` is over

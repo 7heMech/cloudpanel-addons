@@ -175,7 +175,6 @@ function setupAnimateDiff(guide, before) {
     const id = row.dataset.setupStep;
     const now = row.dataset.setupState;
     const prev = before.states[id];
-    if (prev && prev !== now) setupFlash(guide.querySelector('[data-setup-seg="' + CSS.escape(id) + '"]'), 'is-changed', 1000);
     if (prev === 'blocked' && now !== 'blocked') {
       freed.push({ row: row, parent: before.branches[id] || '' });
       if (before.branches[id]) parentsToDraw.add(before.branches[id]);
@@ -311,7 +310,7 @@ function setupNextFocus(root, place, body) {
   const same = place.control && (row || guide || root).querySelector(place.control);
   if (same && same.getClientRects().length) return same;
   if (!guide) return heading;
-  const undone = body && (body.unskip || body.unmark);
+  const undone = body && (body.unskip);
   const next = row && (undone || row.dataset.setupState === 'todo') ? row : guide.querySelector('.is-open') || row;
   return (next && next.querySelector('.setup-step-head')) || guide.querySelector('[data-setup-stop]');
 }
@@ -598,10 +597,10 @@ async function setupHandleClick(event) {
     setupRefresh(null, true, refresh).catch(function (error) { notify(error.message, 'error'); refresh.disabled = false; });
     return;
   }
-  const pref = event.target.closest && event.target.closest('[data-setup-skip], [data-setup-unskip], [data-setup-mark], [data-setup-unmark], [data-setup-start], [data-setup-stop]');
+  const pref = event.target.closest && event.target.closest('[data-setup-skip], [data-setup-unskip], [data-setup-start], [data-setup-stop]');
   if (!pref) return;
   const body = {};
-  ['Skip', 'Unskip', 'Mark', 'Unmark', 'Start', 'Stop'].forEach(function (name) {
+  ['Skip', 'Unskip', 'Start', 'Stop'].forEach(function (name) {
     if (pref.dataset['setup' + name]) body[name.toLowerCase()] = pref.dataset['setup' + name];
   });
   pref.disabled = true;

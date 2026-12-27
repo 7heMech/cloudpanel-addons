@@ -598,21 +598,25 @@ started, Action needed, unread release notices of enabled addons, and, until
 root has an answer, the question about usage sharing, which the pop-up and the
 Setup page ask.
 
-`/addons/setup` asks what the administrator wants to do and lists six guides
+`/addons/setup` asks what the administrator wants to do and lists five guides
 from `manager/setup-guides.ts`, Secure this server first, because hardening
-needs no domain or account elsewhere. Each says in one line what it does, how
-many steps it has, how many are done, and which addons it uses, marking those
-that are off. Its steps show only once it is started, one card per started
-guide. A guide names its steps in order, checked ones by id beside ones marked
-by hand; a test refuses a checked step that no guide names. A step that several
+needs no domain or account elsewhere. The list is a menu, not a checklist: each
+guide has its title, one line on what it does and Start, with no count of steps
+and none in the primary color, since not picking one leaves nothing undone. One
+with nothing left to do goes last, as Already set up. A started guide's card
+counts nothing either; each step has its own mark. Setup lists only what is set
+up once, so using an addon day to day, such as making a staging copy, is no
+step. Steps show only once their guide is started, one card per started
+guide. A guide names its steps in order by id; a test refuses a step that no
+guide names. A step that several
 guides need, such as Connect DNS, is in each. Each guide stands alone: Secure
 this server ends with Remote backups, the only step there that needs an account
-elsewhere, and Test changes before they go live leaves DNS out, as Stager works
-without it. Put your sites behind Cloudflare has the edge defaults before the
+elsewhere. Put your sites behind Cloudflare has the edge defaults before the
 refusal, because they keep certificate renewals working, and Block forged
 visitor IPs, because a forged address gets around the refusal. The step for
 Cloudflare only on each site is done once the Hetzner or netcup step above it is,
-which refuses direct visitors for all of them.
+which refuses direct visitors for all of them, and otherwise asks only for sites
+whose every hostname goes through Cloudflare.
 
 - **Starting** a guide adds it to that administrator's `guides` and enables
   nothing. Several can be started.
@@ -626,33 +630,30 @@ which refuses direct visitors for all of them.
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
   drop the guide from `guides`, unless the administrator changed something
   meanwhile. A step undone later therefore does not start it again; a real
-  problem belongs in Action needed. Its row in the list then says that its
-  steps are done, or with the skipped mark that they were skipped.
+  problem belongs in Action needed. Its row in the list then says Already set
+  up, or Skipped where every step was.
 - **Starting one again** goes on where it was while a step is open. With none
-  open it first clears the skips and marks of its steps.
-- **Steps marked by hand** are those no check can judge from local state, such
-  as whether every site goes through Cloudflare, or whether existing sites were
-  switched to the mail service: a site on Don't handle is stored like one nobody
-  has decided on. They have Mark as done, kept in `marked` for that
-  administrator, once their addon is on. While it is off the mark is kept but
-  does not count. The bar back from the step's own page says to mark it.
+  open it first clears the skips of its steps.
+- **Every step is checked**, and none is marked as done by hand. Where a server
+  is meant to stay as it is, such as a site on Don't handle, which is stored like
+  one nobody has decided on, Skip says so.
 
 After an action the page is drawn anew and the keyboard focus goes to what
-stands in the control's place: after Skip or Mark as done the guide's next open
-step, after undoing either that step, and once a guide ended its row in the
+stands in the control's place: after Skip the guide's next open step, after
+undoing it that step, and once a guide ended its row in the
 list.
 
 The header has no Setup link of its own, so it never gains or loses an item.
 Setup in the [Addons menu](#shared-interface) has the badge of the header's
 Addons link while there is a reason for it in Setup. It says why in its tooltip
-and accessible name: what needs action, else the steps left, counted as the
-guides' own progress counts them and once where several started guides list a
-step. Unread release notices leave it plain, since the addon's row shows them.
+and accessible name: what needs action, else the steps left, each once where
+several started guides list it. Unread release notices leave it plain, since the addon's row shows them.
 The page also names Setup when no addon is on.
 
 Steps are declared on `AddonDefinition.setup` with `id`, `title`, optional
 `why`, `requires`, `hostSpecific`, `whileOff`, `href`, and `check` returning
-`done`, `todo`, or `na` with a reason and optional dynamic `href`. Remote
+`done`, `todo`, or `na` with a reason and optional dynamic `href` and
+`linkLabel`. Remote
 backups lives in `manager/setup.ts`. A step named after the card it opens has
 that card's title, and its button names the addon. A guide also lists every
 prerequisite of its steps, so it can be finished by itself, and `orderSteps`
@@ -682,7 +683,7 @@ notice about the viewer's own account is shown in their own words.
 
 Every check re-runs from local state, so a done step can go back to `todo`
 without undoing skips. `setup.json` in the manager's state directory keeps each
-administrator's `guides`, `skipped`, `marked` and `firstRun`; reading it drops
+administrator's `guides`, `skipped` and `firstRun`; reading it drops
 anything else. A step whose addon is off is open with a link to enable it,
 unless marked `whileOff`; with `whileOff: "na"`, only not applying counts while off.
 `/addons/setup` also provides inline flows for one-click hardening toggles,
@@ -694,9 +695,12 @@ Passkeys, and leaves Panel access Open with a reminder to protect direct port
 8443. Refocusing the tab refreshes the page after a throttle.
 
 Root verbs `manager setup` and `setup-pref` back the page and the guide. Checks
-read local files, SQLite, and local services only, never external networks or
-DNS, with a 10-second limit per check and a one-minute pre-skip server cache;
-opening `/addons/setup` checks fresh. `clp-addons setup off` writes
+read local files, SQLite, and local services only, with a 10-second limit per
+check and a one-minute pre-skip server cache; opening `/addons/setup` checks
+fresh. The one exception looks up the sites' hostnames in DNS, for whether they
+go through Cloudflare: `addons/firewall/site-dns.ts` waits at most 3 seconds,
+keeps each answer 10 minutes, asks again after 20 seconds for a hostname that is
+not proxied while Setup is open, and names what it could not look up yet. `clp-addons setup off` writes
 `/etc/clp-addons/setup-off`, which ends the checks, the guides and the pop-up
 for everyone; `setup on` removes it. Setup stays in the menu and then opens a page
 saying how to turn Setup on, and unread release notices still light the badge.
@@ -714,7 +718,7 @@ administrator who has opened only CloudPanel's pages lacks.
 
 - **After a fresh install** the pop-up has two steps, while root has no answer
   about usage sharing. The first asks that, with Don't share and Share usage as
-  equal buttons. The second, **What do you want to do?**, shows the six guides
+  equal buttons. The second, **What do you want to do?**, shows the five guides
   as tiles, two to a row where they fit. None is picked in advance: without a
   close button, that one would start for whoever only wants to get past the
   question. A tile is the label of a checkbox that lies unseen over all of it,

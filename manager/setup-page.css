@@ -4,7 +4,6 @@
   --setup-warn-band: #fdf9f0;
   --setup-rail: #d3d8de;
   --setup-dash: #aab2bd;
-  --setup-seg-line: #b9c0c9;
   --setup-tint: rgb(0 120 212 / 4%);
   --setup-tint-press: rgb(0 120 212 / 8%);
   --setup-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -14,7 +13,6 @@ html.dark #setup-page-root {
   --setup-warn-band: #26241f;
   --setup-rail: rgb(168 179 207 / 28%);
   --setup-dash: rgb(168 179 207 / 50%);
-  --setup-seg-line: rgb(168 179 207 / 45%);
   --setup-tint: rgb(38 125 221 / 7%);
   --setup-tint-press: rgb(38 125 221 / 12%);
 }
@@ -42,15 +40,7 @@ html.dark #setup-page-root {
 .setup-guide-head .btn { flex: 0 0 auto; }
 .setup-guide-about { min-width: 0; }
 .setup-guide-about h2, .setup-picker h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; }
-.setup-guide-progress { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
-.setup-segs { display: flex; gap: 3px; }
-.setup-seg { display: block; width: 20px; height: 4px; border-radius: 1px; }
-.setup-seg.s-done { background: var(--ok); }
-.setup-seg.s-skipped { background: color-mix(in srgb, var(--muted) 38%, transparent); }
-.setup-seg.s-todo { box-shadow: inset 0 0 0 1px var(--setup-seg-line); }
-.setup-seg.s-blocked { background: repeating-linear-gradient(90deg, var(--setup-seg-line) 0 2px, transparent 2px 4px); }
-.setup-seg.is-changed { animation: setup-seg-changed .9s ease-out; }
-@keyframes setup-seg-changed { 0%, 30% { background-color: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); transform: scaleY(1.75); } }
+.setup-guide-about p { margin: 3px 0 0; font-size: 14px; }
 
 .setup-steps { --pad: 24px; --indent: 30px; --mid: calc(var(--pad) + 12px); --my: 25px;
   list-style: none; margin: 0; padding: 0 0 8px; }
@@ -213,10 +203,10 @@ html.dark #setup-page-root {
 .setup-pick-about { min-width: 0; }
 .setup-pick h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .setup-pick p { margin: 3px 0 0; font-size: 14px; }
-.setup-pick .setup-pick-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin-top: 6px; color: var(--muted); font-size: 13px; }
-.setup-pick-meta .setup-mark { flex: none; width: 16px; height: 16px; margin: 0 -8px 0 0; }
-.setup-pick-meta .setup-mark svg { width: 16px; height: 16px; }
-.setup-off { white-space: nowrap; }
+.setup-pick-about { flex: 1 1 auto; }
+.setup-pick-ended { display: flex; flex: none; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.setup-pick-ended .setup-mark { flex: none; width: 16px; height: 16px; margin: 0; }
+.setup-pick-ended svg { width: 16px; height: 16px; }
 
 @media (max-width: 760px) {
   .setup-share { flex-direction: column; padding: 16px; }
@@ -227,6 +217,8 @@ html.dark #setup-page-root {
   .setup-action-row { grid-template-columns: 24px minmax(0, 1fr); row-gap: 10px; }
   .setup-action-cta { grid-column: 2; }
   .setup-guide-head, .setup-pick, .setup-picker h2 { padding-left: 14px; padding-right: 14px; }
+  .setup-pick[data-setup-ended] { flex-wrap: wrap; }
+  .setup-pick[data-setup-ended] .setup-pick-about { flex-basis: 100%; }
   .setup-steps { --pad: 14px; --indent: 24px; }
   .setup-step { column-gap: 10px; }
   .setup-step-head { gap: 10px; }

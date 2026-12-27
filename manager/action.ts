@@ -54,7 +54,7 @@ import { type OnProgress, Fatal, collectWarnings, log, requireRoot } from "../li
 import { enableNotice } from "../lib/addon-changes";
 import type { PanelHold } from "../lib/panel-holds";
 import { applyRequestOrigin, changeSetupPrefs, clearSetupChecksCache, firstRunIds, firstRunNeedsClosing, setupOff, setupStepIds, setupView, validProxyHost, type SetupChange, type SetupView, type StartedGuides } from "./setup";
-import { finishedGuides, guideItems, hasOpenStep, manualStepIds, setupGuide } from "./setup-guides";
+import { finishedGuides, guideItems, hasOpenStep, setupGuide } from "./setup-guides";
 import { SESSION_BINDING_ENV, SESSION_SEEN_ENV } from "../lib/gateway-protocol";
 import { sessionSignedIn, stepUpAuth, type StepUpPaths } from "./step-up";
 import { saveUsageSharing, settleActivity, usageReport, usageSharingStatus } from "../lib/usage-share";
@@ -810,19 +810,15 @@ export async function runManagerAction(
         if (verb === "setup-pref") {
           const step = flags.skip ?? flags.unskip;
           if (step !== undefined && !setupStepIds().includes(step)) return failReply(`no Setup step '${step}'`, undefined, options.emitReply !== false);
-          const manual = flags.mark ?? flags.unmark;
-          if (manual !== undefined && !manualStepIds().includes(manual)) return failReply(`no Setup step to mark '${manual}'`, undefined, options.emitReply !== false);
           const firstRun = flags["first-run"];
           if (flags.share !== undefined && (firstRun !== "seen" || !/^(true|false)$/.test(flags.share))) return failReply("'--share=true|false' goes with --first-run=seen", undefined, options.emitReply !== false);
           // Else the pop-up's answer would be left out, and usage sharing saved without it.
-          if (firstRun !== undefined && (step ?? manual) !== undefined) return failReply("'--first-run' goes without --skip, --unskip, --mark and --unmark", undefined, options.emitReply !== false);
+          if (firstRun !== undefined && step !== undefined) return failReply("'--first-run' goes without --skip and --unskip", undefined, options.emitReply !== false);
           const release = options.version ?? CLI_VERSION;
           // Off, Setup lists nothing, and "seen" would forget what it listed before.
           if (firstRun !== undefined && setupOff()) return failReply("Setup is off", undefined, options.emitReply !== false);
           const change: SetupChange | false | null = flags.skip !== undefined ? { skip: flags.skip }
             : flags.unskip !== undefined ? { unskip: flags.unskip }
-            : flags.mark !== undefined ? { mark: flags.mark }
-            : flags.unmark !== undefined ? { unmark: flags.unmark }
             : firstRun === "seen" ? await answeredChange(flags.start, user, flags["proxy-host"], release, options)
             : flags.start !== undefined ? startedGuides(await setupAsSeen(user, flags["proxy-host"], options), [flags.start])
             : flags.stop !== undefined ? setupGuide(flags.stop) ? { stop: flags.stop } : null
@@ -830,7 +826,7 @@ export async function runManagerAction(
             : firstRun === "reset" ? { firstRun }
             : firstRun === "close" ? await closingChange(user, flags["proxy-host"], release, options)
             : null;
-          if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --mark, --unmark, --start=<guide>, --stop=<guide>, --finished=1 or --first-run=seen|close|reset", undefined, options.emitReply !== false);
+          if (change === null) return failReply("'setup-pref' needs --skip, --unskip, --start=<guide>, --stop=<guide>, --finished=1 or --first-run=seen|close|reset", undefined, options.emitReply !== false);
           if (change) changeSetupPrefs(user, change, options.setupFile);
           // Last, since it is what ends the first pop-up: if anything before it failed, both steps are asked again.
           if (flags.share !== undefined) saveUsageSharing(flags.share === "true", {}, true);

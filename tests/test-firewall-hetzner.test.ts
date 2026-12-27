@@ -553,10 +553,16 @@ describe("safeguards", () => {
     expect("notice" in done && done.notice).toContain("clp-addons-cloudflare-web is attached, but has no effect yet: 80 is still open to anyone");
     const view = await hetznerView(server.options);
     expect(view.state === "connected" && view.roles.web.stillOpen).toHaveLength(2);
+    // Setup reads it as not done, after a switch, a repair or a page alike.
+    expect(hetznerSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
+    await syncHetzner("repair", server.options);
+    expect(hetznerSetupState(server.options).seen).toEqual({ web: true, stillOpen: true });
     // A source inside Cloudflare's ranges does not count.
     fake.firewalls[0]!.rules = [ssh(), { direction: "in", protocol: "tcp", port: "443", source_ips: ["104.16.0.0/16"] }];
     const quiet = await hetznerView(server.options);
     expect(quiet.state === "connected" && quiet.roles.web.stillOpen).toEqual([]);
+    await syncHetzner("repair", server.options);
+    expect(hetznerSetupState(server.options).seen).toEqual({ web: true });
   });
 
   test("off puts the open firewall in the Cloudflare one's place where nothing else allows the ports", async () => {

@@ -247,8 +247,9 @@ console in Hetzner's console, or remove the firewalls from the server under
 **Firewalls** there.
 
 Setup's guide **Put your sites behind Cloudflare** has a step for the switch,
-here and on a netcup server. With it on, turning on Cloudflare only for each site
-counts as done too. Setup shows **Action needed** when
+here and on a netcup server. It also looks up your sites in DNS, and names those
+that do not go through Cloudflare and those that go through it but still answer
+visitors who go around it. Setup shows **Action needed** when
 Firewall has not been able to read Hetzner with the saved token for an hour.
 
 ## netcup firewall

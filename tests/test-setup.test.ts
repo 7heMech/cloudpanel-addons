@@ -18,9 +18,10 @@ import { HETZNER_QUIET_MS, hetznerActions, hetznerCheck, panelGateCheck, usesClo
 import { newSiteCategoryCheck } from "../addons/resource-limits/setup";
 import { administratorKeys } from "../addons/security-keys/action";
 import { passkeysCheck } from "../addons/security-keys/setup";
-import { newSiteMailCheck, relayCheck } from "../addons/smtp/setup";
+import { existingSitesCheck, newSiteMailCheck, relayCheck } from "../addons/smtp/setup";
 import { isSwitchVerb } from "../addons/system-tweaks/app/service";
 import { loginJailsCheck, panelCertCheck, phpMyAdminCheck, realIpCheck, updatesCheck } from "../addons/system-tweaks/setup";
+import { newSitePluginsCheck } from "../addons/wp-tools/setup";
 import type { LoginJailsStatus } from "../addons/system-tweaks/login-jails";
 import type { SetupStep } from "../lib/addon-definition";
 import { issuedFor, panelCustomDomainCertificate } from "../lib/panel-custom-domain";
@@ -28,7 +29,7 @@ import {
   actionItems, applyRequestOrigin, cachedChecks, CORE_SETUP, changeSetupPrefs, firstRunPending, headerBadge, proxyHostFromRequest,
   readSetupPrefs, remoteBackupsCheck, setupOff, setupStepIds, setupSteps, setupView, switchSetup,
 } from "../manager/setup";
-import { finishedGuides, guideItems, manualStepIds, openGuides, SETUP_GUIDES, setupGuide } from "../manager/setup-guides";
+import { finishedGuides, guideItems, openGuides, SETUP_GUIDES, setupGuide } from "../manager/setup-guides";
 import { compactJson, INLINE_ACTIONS, setupPanelHtml, setupShows } from "../manager/setup-view";
 import { firstRunHtml } from "../manager/first-run-view";
 import * as stepUp from "../manager/step-up";
@@ -46,6 +47,15 @@ function privateFile(path: string, body: unknown): void {
 }
 
 describe("each step's verdict", () => {
+  test("existing sites' mail and new sites' plugins", () => {
+    expect(existingSitesCheck({ total: 0, direct: [] }).state).toBe("na");
+    expect(existingSitesCheck({ total: 2, direct: [] }).state).toBe("done");
+    expect(existingSitesCheck({ total: 2, direct: ["a.test"] })).toEqual({ state: "todo", reason: "a.test sends straight from this server" });
+    expect(existingSitesCheck({ total: 9, direct: ["a.test", "b.test", "c.test", "d.test"] }).reason).toBe("a.test, b.test, c.test and 1 more send straight from this server");
+    expect(newSitePluginsCheck([]).state).toBe("todo");
+    expect(newSitePluginsCheck(["Yoast SEO", "MainWP Child"])).toEqual({ state: "done", reason: "New WordPress sites get Yoast SEO and MainWP Child" });
+  });
+
   test("panel certificate", () => {
     expect(panelCertCheck({ kind: "shared" }).state).toBe("todo");
     expect(panelCertCheck({ kind: "generated" }).state).toBe("done");
@@ -253,7 +263,7 @@ describe("collecting the checklist", () => {
       ...(each.requires ? { requires: each.requires } : {}),
     }));
 
-  test("Setup offers six guides, securing the server first, each with its steps in order", () => {
+  test("Setup offers five guides, securing the server first, each with its steps in order", () => {
     const listed = SETUP_GUIDES.map((guide) => [guide.id, guide.title, guideItems({ off: false, actions: [], steps: everyStep }, guide).map((item) => item.id)]);
     expect(listed).toEqual([
       ["secure", "Secure this server", ["login-jails", "updates", "phpmyadmin", "real-ip", "panel-cert", "remote-backups"]],
@@ -261,41 +271,27 @@ describe("collecting the checklist", () => {
       ["new-sites", "Set up new sites automatically", ["dns-connection", "dns-automatic", "auto-ssl", "php-limits", "wordpress-plugins"]],
       ["mail", "Send site email through a mail service", ["smtp-relay", "smtp-new-sites", "smtp-sites"]],
       ["cloudflare", "Put your sites behind Cloudflare", ["dns-connection", "sites-proxied", "cloudflare-edge", "real-ip", "hetzner-firewall", "netcup-firewall", "sites-cloudflare-only"]],
-      ["staging", "Test changes before they go live", ["staging-copy", "staging-promote"]],
     ]);
     // Elsewhere than at Hetzner or netcup, their firewalls are not in it.
     const elsewhere = everyStep.filter((item) => !/^(hetzner|netcup)-/.test(item.id));
     expect(guideItems({ off: false, actions: [], steps: elsewhere }, setupGuide("cloudflare")!).at(-1)!.id).toBe("sites-cloudflare-only");
   });
 
-  test("Cloudflare only on each site needs no mark once the provider's firewall does it for all, while Firewall is on", () => {
-    const last = (state: SetupItem["state"], enabledAddons: string[]) => guideItems({
-      off: false, actions: [], enabledAddons, steps: everyStep.map((item) => item.id === "hetzner-firewall" ? { ...item, title: "Hetzner Cloud Firewall", state } : item),
-    }, setupGuide("cloudflare")!).at(-1)!;
-    expect(last("done", ["firewall"])).toMatchObject({ id: "sites-cloudflare-only", state: "done", reason: "The Hetzner Cloud Firewall does this for every site" });
-    expect(last("done", ["firewall"]).manual).toBeUndefined();
-    expect(last("todo", ["firewall"])).toMatchObject({ state: "todo", manual: { linkLabel: "Open Firewall" } });
-    expect(last("done", [])).toMatchObject({ state: "todo", reason: "Firewall is off" });
-  });
-
-  test("every checked step is in a guide, under the id a release candidate may have saved a skip by", () => {
-    const listed = new Set(SETUP_GUIDES.flatMap((guide) => guide.steps.filter((each) => typeof each === "string")));
+  test("every step is in a guide, under the id an earlier release may have saved a skip by", () => {
+    const listed = new Set(SETUP_GUIDES.flatMap((guide) => guide.steps));
     expect([...listed].sort()).toEqual(everyStep.map((item) => item.id).sort());
     expect([...listed].sort()).toEqual([
       "auto-ssl", "cloudflare-edge", "dns-automatic", "dns-connection", "hetzner-firewall", "login-jails", "netcup-firewall", "panel-cert", "panel-gate",
-      "panel-hostname", "passkeys", "php-limits", "phpmyadmin", "real-ip", "remote-backups", "smtp-new-sites", "smtp-relay", "updates",
+      "panel-hostname", "passkeys", "php-limits", "phpmyadmin", "real-ip", "remote-backups", "sites-cloudflare-only", "sites-proxied",
+      "smtp-new-sites", "smtp-relay", "smtp-sites", "updates", "wordpress-plugins",
     ]);
   });
 
-  test("every step marked by hand opens a page or card its addon has", () => {
-    const manual = SETUP_GUIDES.flatMap((guide) => guide.steps.filter((each) => typeof each !== "string"));
-    expect(manual.map((each) => each.id)).toEqual(manualStepIds());
-    for (const each of manual) {
-      expect(ADDONS[each.addon]!.title).toBe(each.linkLabel.replace(/^Open /, ""));
-      expect(each.href).toStartWith(`/addons/${each.addon}/`);
-      const anchor = each.href.split("#")[1];
-      if (!anchor) continue;
-      const views = readFileSync(join(import.meta.dir, `../addons/${each.addon}/app/views.ts`), "utf8");
+  test("a step that opens a card or page of its addon finds it there", () => {
+    for (const each of everyStep.filter((item) => /^(sites-|smtp-sites|wordpress-)/.test(item.id))) {
+      const [path, anchor] = each.href.split("#");
+      expect(path).toBe(`/addons/${each.addon!.name}/`);
+      const views = readFileSync(join(import.meta.dir, `../addons/${each.addon!.name}/app/views.ts`), "utf8");
       expect([each.id, views.includes(`id="${anchor}"`) || views.includes(`id: "${anchor}"`)]).toEqual([each.id, true]);
     }
   });
@@ -336,12 +332,11 @@ describe("collecting the checklist", () => {
     expect(html).not.toContain("Open Block failed logins");
   });
 
-  test("guides, skips and marks are kept per administrator", async () => {
+  test("guides and skips are kept per administrator", async () => {
     const file = join(dir, "setup.json");
     const source = { core: [step("updates", () => ({ state: "todo", reason: "r" })), step("passkeys", () => ({ state: "todo", reason: "r" }))], addons: [] };
     changeSetupPrefs("admin", { start: ["secure"], reopen: [] }, file);
     changeSetupPrefs("ops", { start: ["domain"], reopen: [] }, file);
-    changeSetupPrefs("ops", { mark: "staging-copy" }, file);
     changeSetupPrefs("ops", { skip: "updates" }, file);
     const [admin, ops, third] = [await setupView("admin", file, source), await setupView("ops", file, source), await setupView("third", file, source)];
     expect(openGuides(admin).map((guide) => guide.id)).toEqual(["secure"]);
@@ -352,7 +347,6 @@ describe("collecting the checklist", () => {
     expect(setupShows(await setupView("admin", file, source))).toBe(false);
     expect(setupShows(await setupView("ops", file, source))).toBe(true);
     changeSetupPrefs("ops", { unskip: "updates" }, file);
-    changeSetupPrefs("ops", { unmark: "staging-copy" }, file);
     expect(readSetupPrefs(file)).toEqual({ ops: { guides: ["domain"] } });
   });
 
@@ -429,7 +423,7 @@ describe("collecting the checklist", () => {
       const view = await setupView(user, file, source);
       expect([user, view.firstRun]).toEqual([user, kept]);
       expect(view.skippedIds).toEqual(["one"]);
-      const release = { ...view, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
+      const release = { ...view, steps: everyStep, enabledAddons: ["dns"], news: { since: "2.1.3", seen: [] } };
       expect(firstRunPending(release, "2.5.0")).toBe(true);
       expect(setupPanelHtml(release, "2.5.0")).toContain("What do you want to do?");
     }
@@ -439,12 +433,12 @@ describe("collecting the checklist", () => {
 
   test("Setup lists the guides to pick, and shows steps only of a started one", () => {
     const item = { id: "login-jails", title: "One <b>", href: "/addons/x/", addon: { name: "x", title: "X", enabled: false }, reason: "X is off" };
-    const base: SetupView = { off: false, actions: [], steps: [{ ...item, state: "todo" }, { ...item, id: "updates", state: "done", addon: null }], enabledAddons: ["dns"] };
+    const base: SetupView = { off: false, actions: [], steps: [{ ...item, state: "todo" }, { ...item, id: "updates", state: "done", addon: null }, { ...item, id: "smtp-relay", state: "todo" }], enabledAddons: ["dns"] };
     const quiet = setupPanelHtml(base);
     expect(quiet).toContain("What do you want to do?");
-    expect(quiet.match(/data-setup-start=/g)).toHaveLength(5);
-    expect(quiet).toMatch(/data-setup-pick="secure">[\s\S]*?2 steps, 1 done[\s\S]*?Uses X <span class="setup-off">\(off\)<\/span>/);
-    expect(quiet).toMatch(/data-setup-pick="staging">[\s\S]*?Uses Stager <span class="setup-off">\(off\)<\/span>/);
+    expect(quiet.match(/data-setup-start=/g)).toHaveLength(2);
+    // An offer, not a checklist: no count of steps, and none is the one to press.
+    expect(quiet).not.toMatch(/\d steps?\b|btn-primary" type="button" data-setup-start/);
     expect(quiet).not.toContain("data-setup-step=");
     expect(quiet).not.toContain("Enable in Addons");
     expect(quiet).not.toContain("data-setup-refresh");
@@ -452,7 +446,7 @@ describe("collecting the checklist", () => {
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
     expect(open).toContain('data-setup-stop="secure"');
-    expect(open).toContain("1 of 2 steps finished");
+    expect(open).not.toContain("steps finished");
     // Enabling is asked on the Addons page alone, which says what it changes.
     expect(open).toContain('<a class="btn btn-primary" href="/addons/?clp-setup=enable%3Alogin-jails#addon-x" aria-label="Enable in Addons: X">Enable in Addons</a>');
     expect(open).toContain("One &lt;b&gt;");
@@ -461,10 +455,10 @@ describe("collecting the checklist", () => {
 
     const skipped = setupPanelHtml({ ...base, guides: ["secure"], steps: [{ ...item, state: "skipped" }, base.steps[1]!] });
     expect(skipped).not.toContain("data-setup-guide=");
-    expect(skipped).toMatch(/data-setup-pick="secure"[^>]*>[\s\S]*?2 steps, 1 done, the rest skipped/);
+    expect(skipped).toMatch(/data-setup-pick="secure"[^>]*>[\s\S]*?Already set up/);
     expect(skipped).toContain('aria-label="Start again: Secure this server"');
     const done = setupPanelHtml({ ...base, steps: [base.steps[1]!] });
-    expect(done).toContain("All 1 step done");
+    expect(done).toContain("Already set up");
     expect(done).not.toContain('data-setup-start="secure"');
   });
 
@@ -479,30 +473,22 @@ describe("collecting the checklist", () => {
     const all = SETUP_GUIDES.map((guide) => guide.id);
     expect(layout([])).toEqual({ heads: ["What do you want to do?"], rest: all, unfolded: [] });
     expect(layout(["mail"])).toEqual({ heads: ["mail", "Other guides"], rest: all.filter((id) => id !== "mail"), unfolded: [1] });
-    expect(layout(["staging", "domain"])).toEqual({ heads: ["domain", "staging", "Other guides"], rest: ["secure", "new-sites", "mail", "cloudflare"], unfolded: [1, 1] });
+    expect(layout(["mail", "domain"])).toEqual({ heads: ["domain", "mail", "Other guides"], rest: ["secure", "new-sites", "cloudflare"], unfolded: [1, 1] });
     expect(layout([...all].reverse())).toEqual({ heads: all, rest: [], unfolded: all.map(() => 1) });
   });
 
-  test("a step no check can judge is marked as done by hand, once its addon is on", () => {
-    const guided = (over: Partial<SetupView>) => setupPanelHtml({ off: false, actions: [], steps: [], guides: ["staging"], enabledAddons: ["stager"], ...over });
-    const rowOf = (html: string, id: string) => html.split(`data-setup-step="${id}"`)[1]!.split("</li>")[0]!;
-    const open = rowOf(guided({}), "staging-copy");
-    expect(open).toContain('data-setup-mark="staging-copy"');
-    expect(open).toContain('href="/addons/stager/new?clp-setup=staging-copy"');
-    const off = rowOf(guided({ enabledAddons: [] }), "staging-copy");
-    expect(off).toContain('href="/addons/?clp-setup=enable%3Astaging-copy#addon-stager"');
-    expect(off).not.toContain("data-setup-mark");
-    const marked = guided({ markedIds: ["staging-copy"] });
-    expect(rowOf(marked, "staging-copy")).toContain('data-setup-unmark="staging-copy"');
-    expect(marked).toContain("1 of 2 steps finished");
-    const both: SetupView = { off: false, actions: [], steps: [], enabledAddons: ["stager"], guides: ["staging"], markedIds: ["staging-copy"], skippedIds: ["staging-promote"] };
-    expect(finishedGuides(both)).toEqual(["staging"]);
-    expect(finishedGuides({ ...both, skippedIds: [] })).toEqual([]);
-    // Off again, a marked step is to do, and the mark waits for the addon.
-    const switchedOff = rowOf(guided({ markedIds: ["staging-copy"], enabledAddons: [] }), "staging-copy");
-    expect(switchedOff).toContain('href="/addons/?clp-setup=enable%3Astaging-copy#addon-stager"');
-    expect(switchedOff).not.toContain("Marked as done by you");
-    expect(finishedGuides({ ...both, enabledAddons: [] })).toEqual([]);
+  test("a guide with nothing left to do goes last, and an open one before it", () => {
+    const item = (id: string, state: SetupItem["state"]): SetupItem => ({ id, title: id, href: "/", addon: null, state, reason: "r" });
+    const html = setupPanelHtml({ off: false, actions: [], steps: [item("login-jails", "done"), item("smtp-relay", "todo"), item("php-limits", "skipped")] });
+    expect([...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(["mail", "secure", "new-sites"]);
+    expect(html).toMatch(/data-setup-pick="new-sites"[\s\S]*?Skipped/);
+  });
+
+  test("the marks 2.5.0 kept, and its staging guide, count for nothing", () => {
+    const file = join(dir, "setup.json");
+    writeFileSync(file, JSON.stringify({ ops: { guides: ["staging"], marked: ["staging-copy", "sites-proxied"] } }));
+    expect(readSetupPrefs(file)).toEqual({ ops: { guides: ["staging"] } });
+    expect(openGuides({ off: false, actions: [], steps: everyStep, guides: ["staging"] })).toEqual([]);
   });
 
   test("unmet prerequisites lock steps inline behind their prerequisite and hostSpecific na steps are omitted", async () => {
@@ -719,7 +705,7 @@ describe("Action needed", () => {
   test("the list administrators share leaves out a notice about the one who reads it", async () => {
     const checks = join(dir, "checks.json");
     const actions = [{ id: "step-up", title: "New admin eve", reason: "", href: "/admin/users", addon: null, account: "eve" }];
-    privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: [] });
+    privateFile(checks, { v: 5, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: [] });
     const seenBy = async (viewer: string) => (await setupView(viewer, join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks })).actions.map(({ title }) => title);
     expect([await seenBy("alice"), await seenBy("eve")]).toEqual([["New admin eve"], []]);
   });
@@ -731,7 +717,7 @@ describe("Action needed", () => {
         const checks = join(dir, "checks.json");
         const shared = { id: "step-up", title: "New admin intruder", reason: "r", href: "/admin/users", addon: null };
         const see = async (actions: unknown[]) => {
-          privateFile(checks, { v: 4, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
+          privateFile(checks, { v: 5, gen: 0, at: Date.now(), actions, steps: [], enabledAddons: ["system-tweaks"] });
           return setupView("admin", join(dir, "setup.json"), undefined, {}, join(dir, "setup-off"), { file: checks });
         };
         const alone = await see([]);
@@ -911,8 +897,9 @@ describe("Hetzner", () => {
     const used = () => true;
     expect(hetznerCheck({ cloud: true, token: false, seen: {}, seenAt: null }, used).reason).toBe("No Hetzner token is saved");
     expect(hetznerCheck({ cloud: true, token: true, seen: {}, seenAt: null }, used).reason).toBe("Open Firewall to read Hetzner's switch");
-    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }, used).reason).toBe("Sites also answer visitors who go around Cloudflare");
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: false }, seenAt: 1 }, used).reason).toBe("Visitors who go around Cloudflare still reach this server");
     expect(hetznerCheck({ cloud: true, token: true, seen: { web: true }, seenAt: 1 }, used)).toEqual({ state: "done", reason: "Only Cloudflare reaches the sites" });
+    expect(hetznerCheck({ cloud: true, token: true, seen: { web: true, stillOpen: true }, seenAt: 1 }, used)).toEqual({ state: "todo", reason: "Another firewall at Hetzner still lets everyone reach the sites" });
   });
 
   test("without Cloudflare the step stays listed as not applying, and asks for no token", () => {
@@ -1160,6 +1147,7 @@ describe("Setup client and route contracts", () => {
         name: "firewall", title: "Firewall", enabled: false, steps: [
           step("hetzner-firewall", () => ({ state: "na", reason: "not on cloud" }), { hostSpecific: true }),
           step("netcup-firewall", () => ({ state: "todo", reason: "no token" }), { hostSpecific: true }),
+          step("leftover", () => ({ state: "done", reason: "left by an addon that is off" }), { hostSpecific: true }),
         ],
       }, {
         name: "dns", title: "DNS", enabled: true, steps: [
@@ -1171,6 +1159,7 @@ describe("Setup client and route contracts", () => {
     };
     const items = await setupSteps({}, source);
     expect(items.find((entry) => entry.id === "hetzner-firewall")).toBeUndefined();
+    expect(items.find((entry) => entry.id === "leftover")).toMatchObject({ state: "todo", reason: "Firewall is off" });
     expect(items.find((entry) => entry.id === "netcup-firewall")).toMatchObject({ state: "todo", reason: "Firewall is off" });
 
     // The gate requires both: finishing one completes a requirement rather than unlocking it.
@@ -1183,7 +1172,7 @@ describe("Setup client and route contracts", () => {
     changeSetupPrefs("admin", { skip: "dns-connection" }, file);
     changeSetupPrefs("admin", { skip: "panel-hostname" }, file);
     const waitingView = await setupView("admin", file, source);
-    expect(finishedGuides({ ...waitingView, guides: ["domain", "cloudflare"], enabledAddons: ["dns", "firewall"], markedIds: ["sites-proxied", "sites-cloudflare-only"] })).toEqual(["domain", "cloudflare"]);
+    expect(finishedGuides({ ...waitingView, guides: ["domain", "cloudflare"] })).toEqual(["domain", "cloudflare"]);
 
     // A saved skip on a blocked step shows as skipped with Undo.
     changeSetupPrefs("admin", { skip: "panel-gate" }, file);
@@ -1258,7 +1247,7 @@ describe("Setup client and route contracts", () => {
   });
 
   test("usage sharing card renders at top while unanswered and collapses to a bottom toggle once answered", async () => {
-    const step = { id: "one", title: "One", href: "/addons/x/", addon: null, state: "todo" as const, reason: "r" };
+    const step = { id: "updates", title: "One", href: "/addons/x/", addon: null, state: "todo" as const, reason: "r" };
     const payload = {
       version: "2.5.0", channel: "stable" as const, arch: "x64",
       usage: { id: "3f9c1e7a2b6d4058a1c9e0f7b2d4a6c8", cloudpanel: "2.5.4", addons: ["dns", "system-tweaks"], activity: { dns: { list: 3 } } },
