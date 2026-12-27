@@ -232,7 +232,7 @@ function connectDialog(serverName: string | null, replacing: boolean): string {
     <div class="dialog-header"><h2 id="hz-connect-heading">${replacing ? "Replace the Hetzner token" : "Connect Hetzner"}</h2></div>
     <ol class="hz-steps">
       <li><strong>Create a token in this server's project</strong>
-        <p class="hint">Open the project that holds ${holder}, then Security → API tokens → Generate API token. Give it any description and choose Read &amp; Write.</p>
+        <p class="hint">Open the project that holds ${holder}, then Security → API tokens → Generate API token.<br>Give it any description and choose Read &amp; Write.</p>
         <a class="btn" href="${HETZNER_CONSOLE}" onclick="CLP_ROOT.getElementById('hetzner-token').focus()" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Open Hetzner Console ↗</a></li>
       <li><label for="hetzner-token"><strong>Paste the token here</strong></label>
         <p class="hint" id="hz-connect-status" role="status">This dialog closes once Hetzner accepts it.</p>
