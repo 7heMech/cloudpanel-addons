@@ -1,5 +1,5 @@
 #pt-branding:not(:has(#tweak-branding-switch:checked)) .is-sub { display: none; }
-.branding-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px 12px; padding: 0; list-style: none; }
+.branding-tiles { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px 20px; padding: 0; list-style: none; }
 #tweak-customLogo:not(:has(.switch input:checked)) .branding-tiles { opacity: .6; }
 .branding-tile { position: relative; min-width: 0; }
 .branding-tile > label { display: block; margin: 0; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 20px; cursor: pointer; }
