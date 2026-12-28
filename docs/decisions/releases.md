@@ -276,8 +276,13 @@ has Setup off). It recommends no addon.
 An older release cannot read all that a newer one saved, so `install` refuses to
 replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
-which checks what can go back and keeps the replaced binary for a rollback. An
-installed binary that does not run is replaced.
+which checks what can go back and keeps the replaced binary for a rollback. A
+binary that is gone or does not run counts as not installed, whatever the artifact
+manifest it left behind says: `install` replaces it, and refuses a CloudPanel below
+the minimum as on a new server.
+
+The script's body is one `{ }` block, so a `curl | bash` download cut short runs
+nothing.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone

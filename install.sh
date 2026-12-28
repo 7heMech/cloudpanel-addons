@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+{ # Read whole before it runs, so a download cut short does nothing.
 
 REPO="7heMech/cloudpanel-addons"
 CLI_TARGET="/usr/local/bin/clp-addons"
@@ -12,7 +13,6 @@ else
   DIM=""; RED=""; GRN=""; YLW=""; N=""
 fi
 
-say()  { printf '%s\n' "$*"; }
 step() { printf '%s›%s %s\n' "$DIM" "$N" "$*"; }
 ok()   { printf '%s✓%s %s\n' "$GRN" "$N" "$*"; }
 warn() { printf '%s!%s %s\n' "$YLW" "$N" "$*" >&2; }
@@ -59,7 +59,7 @@ if [[ $VERSION == "latest" ]]; then
   BASE="https://github.com/${REPO}/releases/latest/download"
 else
   [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a stable release tag: $VERSION"
-  if installed=$("$CLI_TARGET" --version 2>/dev/null) && [[ v${installed#v} != "$VERSION" ]]; then
+  if installed=$("$CLI_TARGET" --version 2>/dev/null) && [[ -n $installed && v${installed#v} != "$VERSION" ]]; then
     die "clp-addons ${installed#v} is already installed; run clp-addons update --version=${VERSION}"
   fi
   BASE="https://github.com/${REPO}/releases/download/${VERSION}"
@@ -116,3 +116,4 @@ ok "checksum verified"
 # The binary checks the server, then puts itself in place.
 chmod 0755 "${TMP}/${ARTIFACT}"
 "${TMP}/${ARTIFACT}" install "${ADDON_LIST[@]}" --local="$TMP"
+}

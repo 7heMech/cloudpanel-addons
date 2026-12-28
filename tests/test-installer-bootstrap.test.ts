@@ -7,15 +7,15 @@ import { join } from "node:path";
 const ARTIFACTS = ["clp-addons-linux-x64", "clp-addons-linux-arm64"];
 
 function bootstrap(
-  version: string, checksum: "good" | "bad" = "good", addons = "instatic stager", machine = "x86_64",
-  github: "up" | "down" | "missing" = "up", fallback: "up" | "down" = "up",
+  version: string, checksum: "good" | "bad" | "unlisted" = "good", addons = "instatic stager", machine = "x86_64",
+  github: "up" | "down" | "missing" | "busy" = "up", fallback: "up" | "down" = "up",
   /** What the binary already on the box answers to --version, or null for a new box. */
   installed: string | null = null,
   /** `plain` is a release from before the gzipped binary; `other` one whose gzipped file holds other bytes. */
   packed: "same" | "plain" | "other" = "same",
   /** Whether the downloaded binary refuses to install itself. */
   refuses = false,
-): { status: number | null; events: string[]; output: string; replaced: boolean; left: string[] } {
+): { status: number | null; events: string[]; output: string; replaced: boolean; kept: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
     const bin = join(root, "bin");
@@ -33,9 +33,10 @@ function bootstrap(
     const gz = Bun.gzipSync(packed === "other" ? `${binary}# changed\n` : binary);
     const gzSum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", gz, "hex") : sum;
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, `${artifact}.gz`), gz);
-    writeFileSync(join(fixtures, "SHA256SUMS"), ARTIFACTS.map((artifact) => `${sum}  ${artifact}\n${packed === "plain" ? "" : `${gzSum}  ${artifact}.gz\n`}`).join(""));
+    writeFileSync(join(fixtures, "SHA256SUMS"), checksum === "unlisted" ? `${sum}  install.sh\n` : ARTIFACTS.map((artifact) => `${sum}  ${artifact}\n${packed === "plain" ? "" : `${gzSum}  ${artifact}.gz\n`}`).join(""));
     writeFileSync(join(fixtures, "latest"), "v1.2.3\n");
-    if (installed !== null) writeFileSync(join(root, "clp-addons"), `#!/bin/sh\n${installed}\n`, { mode: 0o755 });
+    const before = installed === null ? null : `#!/bin/sh\n${installed}\n`;
+    if (before !== null) writeFileSync(join(root, "clp-addons"), before, { mode: 0o755 });
 
     // The architecture check and the download and install tail of the real
     // script, with fixture bytes in place of downloads.
@@ -45,6 +46,7 @@ function bootstrap(
     const start = source.indexOf('FALLBACK="https://clp.7he.dev/releases"');
     if (archStart === -1 || start === -1) throw new Error("installer architecture or download step was not found");
     const harness = `set -euo pipefail
+{
 REPO=7heMech/cloudpanel-addons
 CLI_TARGET="$TEST_ROOT/clp-addons"
 VERSION=${version}
@@ -66,6 +68,7 @@ curl() {
   done
   printf 'get:%s\\n' "$url" >> "$BOOTSTRAP_LOG"
   [[ $url != https://github.com/* || $TEST_GITHUB != missing ]] || { printf 404; return 22; }
+  [[ $url != https://github.com/* || $TEST_GITHUB != busy ]] || { printf 503; return 22; }
   [[ $url != https://github.com/* || $TEST_GITHUB != down ]] || return 7
   [[ $url != https://clp.7he.dev/* || $TEST_FALLBACK == up ]] || return 22
   if [[ -n $output ]]; then command cp "$TEST_ROOT/fixtures/\${url##*/}" "$output"; else command cat "$TEST_ROOT/fixtures/\${url##*/}"; fi
@@ -81,9 +84,10 @@ curl() {
     });
     const events = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
     const target = join(root, "clp-addons");
+    const after = existsSync(target) ? readFileSync(target, "utf8") : null;
     return {
       status: result.status, events, output: result.stdout + result.stderr,
-      replaced: existsSync(target) && readFileSync(target, "utf8") === binary,
+      replaced: after === binary, kept: after === before,
       left: readdirSync(root).filter((name) => name.startsWith("clp-addons.")),
     };
   } finally {
@@ -104,8 +108,8 @@ test("the latest release comes from GitHub, is checked and handed every addon in
   expect(result.events[2]).toStartWith("clp:install instatic stager --local=");
 });
 
-test("clp.7he.dev serves the latest release when GitHub cannot", () => {
-  const result = bootstrap("latest", "good", "instatic stager", "x86_64", "down");
+test.each(["down", "busy"] as const)("clp.7he.dev serves the latest release when GitHub is %s", (github) => {
+  const result = bootstrap("latest", "good", "instatic stager", "x86_64", github);
   expect(result.status, result.output).toBe(0);
   expect(result.events.slice(0, 4)).toEqual([
     `get:${GITHUB}/latest/download/SHA256SUMS`, `get:${FALLBACK}/latest`, `get:${FALLBACK}/v1.2.3/SHA256SUMS`, `get:${FALLBACK}/v1.2.3/clp-addons-linux-x64.gz`,
@@ -140,11 +144,12 @@ test("a 404 from GitHub is an answer and is not retried from clp.7he.dev", () =>
   expect(installs(result.events)).toEqual([]);
 });
 
-test("a binary that does not match SHA256SUMS is never run, from either source", () => {
-  const result = bootstrap("latest", "bad");
+test.each([["bad", ".gz"], ["unlisted", ""]] as const)("a binary whose checksum is %s is never run, from either source", (checksum, suffix) => {
+  const result = bootstrap("latest", checksum, "", "x86_64", "up", "up", "echo 1.2.2");
   expect(result.status).not.toBe(0);
   expect(installs(result.events)).toEqual([]);
-  expect(result.events).toContain(`get:${FALLBACK}/v1.2.3/clp-addons-linux-x64.gz`);
+  expect(result.kept).toBe(true);
+  expect(result.events).toContain(`get:${FALLBACK}/v1.2.3/clp-addons-linux-x64${suffix}`);
   expect(result.output).toContain("checksum mismatch");
 });
 
@@ -161,13 +166,14 @@ test("a release without a gzipped binary installs from the plain one, and a gzip
 });
 
 test.each([
-  ["echo 1.2.2", false], ["echo v1.2.4", false], ["echo 2.2.0-rc.4", false], ["echo 1.2.3", true], ["exit 1", true], [null, true],
+  ["echo 1.2.2", false], ["echo v1.2.4", false], ["echo 2.2.0-rc.4", false], ["echo 1.2.3", true], ["exit 1", true], ["exit 0", true], [null, true],
 ] as const)("--version over a binary that runs `%s` installs: %p; another version is left to update", (installed, allowed) => {
   const result = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", installed);
   expect(result.status === 0, result.output).toBe(allowed);
   expect(result.replaced).toBe(allowed);
   expect(result.left).toEqual([]);
   if (allowed) return;
+  expect(result.kept).toBe(true);
   expect(result.events).toEqual([]);
   expect(result.output).toContain("run clp-addons update --version=v1.2.3");
 });
@@ -177,7 +183,7 @@ test("a binary that refuses to install leaves the server as it was", () => {
     const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed, "same", true);
     expect(result.status).toBe(1);
     expect(result.output).toContain("needs a newer CloudPanel");
-    expect(result.replaced).toBe(false);
+    expect(result.kept).toBe(true);
     expect(result.left).toEqual([]);
   }
 });
@@ -200,4 +206,12 @@ test("an architecture no release is built for stops before downloading", () => {
   expect(result.status).not.toBe(0);
   expect(result.events).toEqual([]);
   expect(result.output).toContain("unsupported architecture riscv64");
+});
+
+test("a script cut off at any line runs nothing", () => {
+  const lines = readFileSync(join(import.meta.dir, "..", "install.sh"), "utf8").trimEnd().split("\n");
+  const parses = (count: number) => spawnSync("bash", ["-n"], { input: lines.slice(0, count).join("\n") }).status === 0;
+  const opens = lines.findIndex((line) => line.startsWith("{ ")) + 1;
+  expect(lines.slice(0, opens - 1).filter((line) => !/^(#|$)/.test(line))).toEqual(["set -euo pipefail"]);
+  expect(lines.map((_, index) => index + 1).filter((count) => count >= opens && parses(count))).toEqual([lines.length]);
 });

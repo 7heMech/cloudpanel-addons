@@ -5,7 +5,8 @@ import { bootstrapProvision, applyEnable, readEarlierNotes, sayEnabling } from "
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, recordNewsSince } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
-import { ARTIFACT_MANIFEST_PATH } from "../lib/paths";
+import { ARTIFACT_MANIFEST_PATH, CLI_BIN } from "../lib/paths";
+import { tryRun } from "../lib/command";
 import { lstatSync } from "node:fs";
 import { ensureDirs, ensureRequiredUnits, ensureServiceUser } from "./provision";
 import { CLI_VERSION } from "../lib/version";
@@ -19,8 +20,8 @@ import { parseFlags } from "./flags";
 import { changeLock, lockFailure, type LockFiles } from "../lib/lock-addon";
 
 /**
- * What install.sh runs: `--local` hands over the binary it has just installed,
- * so its artifacts are recorded before provisioning, with or without addons.
+ * What install.sh runs: `--local` is where it downloaded this binary, which
+ * puts itself in place before provisioning, with or without addons.
  * Changing version is `update`.
  */
 export async function cmdInstall(argv: string[]): Promise<void> {
@@ -33,7 +34,8 @@ export async function cmdInstall(argv: string[]): Promise<void> {
   const chosen = [...new Set(positional)].map((name) => resolveAddon(name));
   const specs = [...chosen];
   return withOperationLock(`install ${positional.join(", ") || "clp-addons"}`, async () => {
-    const current = installedTag();
+    // The record outlives an uninstall, so it counts only while its binary runs.
+    const current = tryRun(CLI_BIN, ["--version"]).ok ? installedTag() : null;
     const release = CLI_VERSION.replace(/^v/, "");
     // An older release cannot read all that a newer one saved.
     if (current && compareSemver(release, current) < 0) {

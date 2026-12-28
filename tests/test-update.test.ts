@@ -32,6 +32,8 @@ let releaseRange: string | null = null;
 let installedPanel: string | null = "2.5.4-3+clp-bookworm";
 /** The artifact manifest an install reads the installed release from; null when there is none. */
 let installedManifest: string | null = null;
+/** Whether the installed binary answers `--version`; false once it is uninstalled or broken. */
+let installedRuns = true;
 
 /** The operation the lock file names while it is held, if it is held. */
 function lockedOperation(): string | null {
@@ -77,6 +79,7 @@ function resetState(): void {
   releaseRange = null;
   installedPanel = "2.5.4-3+clp-bookworm";
   installedManifest = null;
+  installedRuns = true;
   installedOnBox(true);
 }
 beforeEach(resetState);
@@ -300,6 +303,7 @@ mock.module("../lib/command", () => ({
     return "";
   },
   tryRun: (cmd: string, args: string[]) => {
+    if (cmd === CLI_BIN && args[0] === "--version") return { ok: installedRuns, out: "" };
     calls.push(`tryRun:${cmd} ${args.join(" ")}`);
     if (restartFails && args[0] === "restart") return { ok: false, out: "unit not found" };
     return { ok: true, out: "" };
@@ -776,6 +780,11 @@ test("an update to a release whose minimum CloudPanel is newer than the installe
     expect(calls.some((call) => /^(writeAtomic|link|copy|rename|run):/.test(call))).toBe(false);
   }
 
+  releaseRange = '{"min":"2.6.0","max":"2.6.2","previous":[{"release":"1.2.9","min":"2.5.4"}]}';
+  await expect(cmdUpdate([])).rejects.toThrow(
+    "then try again, or run clp-addons update --version=v1.2.9 for the last release that supports CloudPanel 2.5.4.\nNothing was changed: v1.2.3 is still installed",
+  );
+
   installedPanel = "2.6.0-1+clp-bookworm";
   await cmdUpdate([]);
   expect(calls).toContain(handoffCall("v1.3.0"));
@@ -854,17 +863,33 @@ test("install refuses an unknown addon, and a release older than the installed o
   installedManifest = artifactManifest.replace('"tag":"1.2.3"', '"tag":"1.10.0-rc.1"');
   await expect(cmdInstall(["--local=/tmp/clp-addons-artifacts"])).rejects.toThrow("clp-addons 1.10.0-rc.1 is newer than 1.2.3; to go back, run clp-addons update --version=v1.2.3");
   expect(calls).toEqual([]);
+
+  // What an uninstall or a broken binary leaves behind is not an installed release.
+  installedRuns = false;
+  await cmdInstall(["--local=/tmp/clp-addons-artifacts"]);
+  expect(calls).toContain("loadLocal");
 });
 
 test("install refuses a CloudPanel below the minimum on a new server and over another release, and only warns over the same one", async () => {
-  const { min } = __cloudpanelVersion.CLOUDPANEL_RANGE;
-  // No manifest is a new server.
-  for (const manifest of [null, artifactManifest.replace('"tag":"1.2.3"', '"tag":"1.1.0"')]) {
-    resetState();
-    installedPanel = "2.5.3-1+clp-bookworm";
-    installedManifest = manifest;
-    await expect(cmdInstall(["--local=/tmp/clp-addons-artifacts"])).rejects.toThrow(`nothing was installed: clp-addons 1.2.3 needs CloudPanel ${min} or newer, and this server runs 2.5.3`);
-    expect(calls).toEqual([]);
+  const { min, previous } = __cloudpanelVersion.CLOUDPANEL_RANGE;
+  const older = artifactManifest.replace('"tag":"1.2.3"', '"tag":"1.1.0"');
+  const update = "or run clp-addons update --version=v1.1.5";
+  const install = "install.sh | bash -s -- --version=v1.1.5";
+  __cloudpanelVersion.CLOUDPANEL_RANGE.previous = [{ release: "1.1.5", min: "2.5.0" }];
+  try {
+    // No manifest is a new server, and so is one whose binary is gone, even when it was this release.
+    for (const [manifest, runs, command] of [[null, false, install], [older, true, update], [older, false, install], [artifactManifest, false, install]] as const) {
+      resetState();
+      installedPanel = "2.5.3-1+clp-bookworm";
+      installedManifest = manifest;
+      installedRuns = runs;
+      const refusal = await cmdInstall(["--local=/tmp/clp-addons-artifacts"]).catch((error: Error) => error.message);
+      expect(refusal).toStartWith(`nothing was installed: clp-addons 1.2.3 needs CloudPanel ${min} or newer, and this server runs 2.5.3`);
+      expect(refusal).toContain(command);
+      expect(calls).toEqual([]);
+    }
+  } finally {
+    __cloudpanelVersion.CLOUDPANEL_RANGE.previous = previous;
   }
 
   resetState();
