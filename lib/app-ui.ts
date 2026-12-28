@@ -223,23 +223,26 @@ export function phoneMoreHtml(id: string, label: string): string {
 import FLEET_ROW_SELECTION_JS from "./assets/fleet-row-selection.client.js" with { type: "text" };
 export { FLEET_ROW_SELECTION_JS };
 import ROW_PICKING_JS from "./assets/row-picking.client.js" with { type: "text" };
-/** Goes on the page beside `FLEET_ROW_SELECTION_JS`, with `row-picking.css` in place of `fleet-row-selection.css`. */
+/** Goes on the page before `FLEET_ROW_SELECTION_JS`, for a `.line-table`. */
 export { ROW_PICKING_JS };
 
-/** The head of a table whose rows are picked with a click. What acts on them takes the place of `idle` while any are. */
-export function pickHeadHtml(options: { title: string; count: number; idle?: string; actions: string }): string {
-  return `<div class="pick-head" data-picking><h2>${esc(options.title)} <span class="hint">${options.count}</span></h2>
-      <span class="visually-hidden" role="status"></span>
-      <div class="pick-idle">${options.idle ?? ""}</div>
-      <div class="pick-basket" hidden><span class="pick-count" aria-hidden="true"></span>
-        <button class="btn pick-quiet" type="button" data-pick-all onclick="selectAllSites(true)">Select all</button>
-        <button class="btn pick-quiet" type="button" onclick="clearPicked()">Clear</button>
-        <span class="pick-actions">${options.actions}</span></div></div>`;
+/**
+ * The head of a `.line-table`, with `line-table.css` and `ROW_PICKING_JS`: what
+ * acts on picked rows takes the place of `idle` once Select is pressed. A search
+ * takes the title's place.
+ */
+export function pickHeadHtml(options: { title: string; count: number; filter?: string; idle?: string; actions: string }): string {
+  return `<div class="lines-head" data-picking><h2${options.filter ? ' class="visually-hidden"' : ""}>${esc(options.title)} <span class="hint">${options.count}</span></h2>
+      <span class="visually-hidden" role="status"></span>${options.filter ?? ""}
+      <div class="lines-actions pick-idle">${options.count > 1 ? '<button class="text-btn" id="pick-start" type="button" onclick="setPicking(true)">Select</button>' : ""}${options.idle ?? ""}</div>
+      <div class="lines-actions pick-basket" hidden><span class="pick-count" aria-hidden="true"></span>
+        <button class="text-btn" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button>
+        <button class="text-btn" type="button" onclick="setPicking(false)">Cancel</button>${options.actions}</div></div>`;
 }
 
-/** The checkbox behind a picked row, in its first cell. The row takes `onclick="toggleSiteSelection(event, this)"`. */
-export function pickBoxHtml(domain: string): string {
-  return `<input class="site-checkbox visually-hidden" type="checkbox" autocomplete="off" onchange="paintFleetSelection()" aria-label="Select ${esc(domain)}">`;
+/** The checkbox behind a picked row, in its first cell, out of reach until Select is pressed. */
+export function pickBoxHtml(domain: string, off = false): string {
+  return `<input class="site-checkbox visually-hidden" type="checkbox" autocomplete="off" onchange="paintFleetSelection()" aria-label="Select ${esc(domain)}"${off ? " disabled" : ""}>`;
 }
 
 // Measured against CloudPanel 2.5.1's public demo: dashboard, sites, settings,
