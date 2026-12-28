@@ -162,7 +162,7 @@ async function bulkInstatic(verb, tag) {
     } else {
       notify(plural(done.length, 'site') + ' restarted.', 'ok');
     }
-    setPicking(false);
+    if (!failed.length) setPicking(false);
     watchDashboard();
   } catch (error) {
     notify(error.message, 'error');

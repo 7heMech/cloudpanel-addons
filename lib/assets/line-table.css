@@ -58,7 +58,7 @@
 /* A switch stays, as whether it is on can be why a row is picked. */
 .is-picking .line-end > :not(.switch) { visibility: hidden; }
 .is-picking .line-table tr:has(.site-checkbox:disabled) { opacity: .5; }
-.card:not(.is-picking) .site-checkbox { display: none; }
+.card:not(.is-picking) .line-table .site-checkbox { display: none; }
 @media (hover: hover) {
   .line-table tbody tr:is(:has(.line-open), .is-picking *):hover { background: rgb(127 143 153 / 9%); }
   .line-table tbody tr:has(.line-open):hover .line-go { color: var(--text); }

@@ -197,8 +197,8 @@ async function toggleSelected(enabled) {
     const failed = reply.data.failed;
     const done = 'Maintenance turned ' + (enabled ? 'on' : 'off') + ' for ' + plural(reply.data.updated.length, 'site') + '.';
     repaintFleet(reply, failed.length ? '' : done);
-    setPicking(false);
-    if (failed.length) {
+    if (!failed.length) setPicking(false);
+    else {
       notify(done + ' Not changed: ' + failed.map(function (f) { return f.domain + ' (' + f.error + ')'; }).join(', '), 'error');
     }
   } catch (error) {

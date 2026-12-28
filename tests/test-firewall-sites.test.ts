@@ -405,7 +405,7 @@ test("selection actions stay unavailable until sites are selected", () => {
   expect(dom.byId["disable-selected"]!.disabled).toBe(true);
 });
 
-test("Cloudflare site rows support mouse and keyboard selection", () => {
+test("a row that is ticked by a click, as in the Cloudflare edge's zones, takes the mouse and the keyboard", () => {
   const dom = fakeDashboard([
     { domain: "one.example.test", enabled: true },
     { domain: "two.example.test", enabled: false },
@@ -469,6 +469,27 @@ test("bulk updates change every selected row and reload Nginx once", async () =>
 });
 
 const CLOUDFLARE_MARKER = "include /etc/nginx/cloudflare/ips;";
+
+test("a change to the sites answers with the switch for new sites too, as their card is drawn from it alone", async () => {
+  const f = fixture();
+  const out = spyOn(stdio, "out").mockImplementation((() => true) as typeof stdio.out);
+  try {
+    addSite(f.db, f.paths, "one.example.test", "one");
+    f.db.close();
+    const act = async (argv: string[], input?: string) => {
+      expect(await runFirewallAction(argv, { paths: f.paths, input, run: successCommand })).toBe(0);
+      return JSON.parse(String(out.mock.calls.at(-1)![0])).data;
+    };
+    const change = () => act(["set", "--enabled", "yes"], JSON.stringify({ domains: ["one.example.test"] }));
+    expect(await change()).toMatchObject({ changed: 1, autoEnableNewSites: false });
+    await act(["policy", "--enabled", "yes"]);
+    expect(await change()).toMatchObject({ autoEnableNewSites: true });
+  } finally {
+    out.mockRestore();
+    try { f.db.close(); } catch {}
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
 
 test("failed Nginx validation rolls the database and vhost back", async () => {
   const f = fixture();

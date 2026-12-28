@@ -325,13 +325,20 @@ function smtpEditSite(domain) {
   smtpFocusWindow(named ? 'smtp-from-name' : 'smtp-grants-domains');
 }
 
-function smtpSaveSite(event) {
-  event.preventDefault();
-  if (!smtpAddTyped()) return;
-  const fields = smtpFields(event.currentTarget);
+function smtpSaveSite(form) {
+  if (!smtpAddTyped()) return false;
+  const fields = smtpFields(form);
   const body = { domain: fields.domain, domains: smtpDomains };
   if (!CLP_ROOT.getElementById('smtp-from-field').hidden) body.fromName = fields.fromName.trim();
-  smtpPost('/api/grants', body, 'Saved ' + fields.domain + '.');
+  return smtpPost('/api/grants', body, 'Saved ' + fields.domain + '.');
+}
+
+/** Saves what was typed first, so the test goes out with it. */
+async function smtpTestSite(form) {
+  const fields = smtpFields(form);
+  const site = smtpSite(fields.domain);
+  const changed = fields.fromName.trim() !== site.fromName || smtpDomains.join() !== site.grants.join() || CLP_ROOT.getElementById('smtp-grants-domains').value.trim();
+  if (!changed || await smtpSaveSite(form)) smtpOpenTest(fields.domain);
 }
 
 // --- test -------------------------------------------------------------------

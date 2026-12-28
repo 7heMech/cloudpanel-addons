@@ -567,7 +567,7 @@ test("the category dialog shows name, process manager and max children, and the 
   }
 });
 
-test("resource-limits site cards and select-all keep selection in sync", () => {
+test("Assign waits for a picked site, and Select all turns into Deselect all", () => {
   const el = (over: any = {}) => ({ textContent: "", dataset: {}, className: "", disabled: false, checked: false, indeterminate: false, ...over });
   const byId: Record<string, any> = {
     "select-all-btn": el(), "assign-selected": el({ disabled: true }),
@@ -581,7 +581,6 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
       attributes,
       setAttribute: (name: string, value: string) => { attributes[name] = value; },
       querySelector: (sel: string) => sel === ".site-checkbox" ? checkbox : null,
-      getBoundingClientRect: () => ({ top: 0 }),
     };
   });
   const CLP_ROOT = {
@@ -595,30 +594,16 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
     },
   };
   const fakeDoc = { readyState: "complete", addEventListener: () => {} };
-  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection, toggleSiteSelection };`);
+  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection };`);
   const client = factory(CLP_ROOT, fakeDoc, { scrollBy() {} });
   client.paintFleetSelection();
   expect(byId["select-all-btn"].textContent).toBe("Select all");
   expect(byId["assign-selected"].disabled).toBe(true);
 
-  const cardTarget = { closest: () => null };
-  client.toggleSiteSelection({ type: "click", target: cardTarget }, rows[0]);
-  expect(checkboxes[0]!.checked).toBe(true);
+  checkboxes[0]!.checked = true;
+  client.paintFleetSelection();
   expect(rows[0]!.attributes["aria-selected"]).toBe("true");
   expect(byId["assign-selected"].disabled).toBe(false);
-  client.toggleSiteSelection({ type: "click", target: { closest: () => ({}) } }, rows[0]);
-  expect(checkboxes[0]!.checked).toBe(true);
-
-  let prevented = false;
-  client.toggleSiteSelection({
-    type: "keydown",
-    key: " ",
-    target: cardTarget,
-    preventDefault: () => { prevented = true; },
-  }, rows[0]);
-  expect(prevented).toBe(true);
-  expect(checkboxes[0]!.checked).toBe(false);
-  expect(rows[0]!.attributes["aria-selected"]).toBe("false");
 
   client.toggleAllSites();
   expect(checkboxes.every((c: any) => c.checked)).toBe(true);

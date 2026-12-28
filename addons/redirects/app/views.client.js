@@ -1,6 +1,7 @@
 let redirState = JSON.parse(CLP_ROOT.getElementById('redir-state')?.textContent || '{}');
 let redirReviewToken = '';
 let redirShown = '';
+let redirOpened = '';
 let redirFound = [];
 
 function redirFindEntry(source) {
@@ -92,7 +93,28 @@ function redirEdit(source) {
   if (badge) heading.append(' ', badge.cloneNode(true));
   CLP_ROOT.getElementById('redir-detail-body').innerHTML = redirect ? redirDetailHtml(redirect) : '';
   redirSyncWhere();
+  redirOpened = JSON.stringify(redirFields(form));
   redirOpen('redir-edit-dialog');
+}
+
+/** The redirect as the window has it now. */
+function redirFields(form) {
+  const field = function (name) { return form.elements.namedItem(name); };
+  return {
+    source: field('source').value.trim(),
+    target: field('target').value.trim(),
+    status: Number(field('status').value),
+    mode: field('mode').value,
+    keepPath: field('keepPath').checked,
+    keepQuery: field('keepQuery').checked,
+  };
+}
+
+/** What stands above the fields closes the window, which would drop what was typed in them. */
+function redirUnsaved() {
+  if (JSON.stringify(redirFields(CLP_ROOT.getElementById('redir-edit-form'))) === redirOpened) return false;
+  redirDialogError(CLP_ROOT.getElementById('redir-edit-dialog'), 'Save your changes first, or cancel to drop them.');
+  return true;
 }
 
 /** What needs a look, and what the next check changes. */
@@ -123,16 +145,7 @@ function redirDetailHtml(redirect) {
 
 function redirSave(event) {
   event.preventDefault();
-  const form = event.currentTarget;
-  const field = function (name) { return form.elements.namedItem(name); };
-  redirPost('/api/redirects', {
-    source: field('source').value.trim(),
-    target: field('target').value.trim(),
-    status: Number(field('status').value),
-    mode: field('mode').value,
-    keepPath: field('keepPath').checked,
-    keepQuery: field('keepQuery').checked,
-  }, CLP_ROOT.getElementById('redir-edit-dialog'));
+  redirPost('/api/redirects', redirFields(event.currentTarget), CLP_ROOT.getElementById('redir-edit-dialog'));
 }
 
 function redirDelete() {
@@ -142,10 +155,12 @@ function redirDelete() {
 }
 
 function redirReviewHeld() {
+  if (redirUnsaved()) return;
   redirPost('/api/redirects/review', { source: redirShown }, CLP_ROOT.getElementById('redir-edit-dialog'));
 }
 
 async function redirChooseZone() {
+  if (redirUnsaved()) return;
   const redirect = redirFindEntry(redirShown);
   const choice = CLP_ROOT.getElementById('redir-zone-choice').value.split('/');
   await redirPost('/api/zone', {

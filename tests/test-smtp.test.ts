@@ -804,6 +804,28 @@ test("a 1.5.x Don't send given an SMTP server keeps relaying its sites under its
   expect(file(b, "transports")).toContain("/@shop\\.test$/ smtp:[smtp.mailgun.org]:587\n");
 });
 
+test("a test from a site's window is sent with what was just typed there", async () => {
+  const site = { domain: "a.test", fromName: "Old", grants: ["b.test"] };
+  const elements: Record<string, unknown> = { "smtp-grants-domains": { value: "" }, "smtp-from-field": { hidden: false }, "smtp-state": { textContent: JSON.stringify({ profiles: [], sites: [site] }) } };
+  const steps: unknown[] = [];
+  const open = new Function("window", "document", "CLP_ROOT", "steps", "saves", "typed", `${SMTP_CLIENT}
+    smtpFields = () => ({ domain: "a.test", fromName: typed });
+    smtpDomains = ["b.test"];
+    smtpPost = async (path, body) => { steps.push(body); return saves; };
+    smtpOpenTest = (domain) => steps.push(domain);
+    return smtpTestSite({});`);
+  const root = { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
+  const run = async (typed: string, saves: boolean) => {
+    steps.length = 0;
+    await open(PAGE, { addEventListener() {} }, root, steps, saves, typed);
+    return [...steps];
+  };
+  const saved = { domain: "a.test", domains: ["b.test"], fromName: "New" };
+  expect(await run("Old", true)).toEqual(["a.test"]);
+  expect(await run("New", true)).toEqual([saved, "a.test"]);
+  expect(await run("New", false)).toEqual([saved]);
+});
+
 test("the test dialog leads with what the SMTP server did, then its reason", () => {
   const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
   const client = new Function("window", "document", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(PAGE, { addEventListener() {} }, root) as {

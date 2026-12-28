@@ -182,7 +182,7 @@ export function dashboardContent(state: SmtpState): string {
         ${TEMPLATE_HELP}</details>
       ${dialogSubmitHtml("Save profile", '<button class="btn btn-danger dialog-start" id="smtp-profile-delete" type="button" onclick="smtpDeleteProfile(this.form.elements.namedItem(\'id\').value)">Delete</button>')}
     </form></dialog>
-    <dialog id="smtp-site-dialog" class="dialog-wide" tabindex="-1" aria-labelledby="smtp-site-heading" onscroll="smtpPlaceLikely()"><form id="smtp-site-form" novalidate onsubmit="smtpSaveSite(event)">
+    <dialog id="smtp-site-dialog" class="dialog-wide" tabindex="-1" aria-labelledby="smtp-site-heading" onscroll="smtpPlaceLikely()"><form id="smtp-site-form" novalidate onsubmit="event.preventDefault(); smtpSaveSite(this)">
       ${dialogHeaderHtml("smtp-site-heading", "Site")}<input type="hidden" name="domain">
       <div class="notice" id="smtp-site-problem" hidden></div>
       <div class="form-field" id="smtp-from-field"><label for="smtp-from-name">From name</label><input id="smtp-from-name" name="fromName" maxlength="100" autocomplete="off" aria-describedby="smtp-from-hint"><div class="hint" id="smtp-from-hint">Used when its app sets none. Sent as <span id="smtp-from-sender"></span>.</div></div>
@@ -190,7 +190,7 @@ export function dashboardContent(state: SmtpState): string {
       <input id="smtp-grants-domains" role="combobox" aria-expanded="false" aria-controls="smtp-likely" aria-autocomplete="list" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Add a domain" onclick="smtpPaintLikely(true)" onblur="smtpPaintLikely(false)" oninput="smtpDomainTyped(event)" onkeydown="smtpDomainKey(event)">
       <ul id="smtp-domains"></ul>
       <ul id="smtp-likely" role="listbox" aria-label="Suggested domains" popover="manual" onmousedown="event.preventDefault()"></ul>
-      ${dialogSubmitHtml("Save", '<button class="btn dialog-start" id="smtp-site-test" type="button" onclick="smtpOpenTest(this.form.elements.namedItem(\'domain\').value)">Send a test</button>')}
+      ${dialogSubmitHtml("Save", '<button class="btn dialog-start" id="smtp-site-test" type="button" onclick="smtpTestSite(this.form)">Send a test</button>')}
     </form></dialog>
     <dialog id="smtp-test-dialog" class="dialog-wide" aria-labelledby="smtp-test-heading"><form id="smtp-test-form" onsubmit="smtpSendTest(event)">
       ${dialogHeaderHtml("smtp-test-heading", "Send a test", "Close")}<input type="hidden" name="domain">

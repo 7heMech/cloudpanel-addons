@@ -648,9 +648,11 @@ function connectMainwpAll() {
 }
 
 async function cleanupMainwp() {
+  const owned = Array.from(CLP_ROOT.querySelectorAll('tr[data-owned]'), function (row) { return row.dataset.domain; });
   const agreed = await confirmAction({
     title: 'Turn off and clean up MainWP?',
     text: 'Automation stops. Connections WordPress Tools made are removed from the Dashboard, and Child plugins it installed are deleted. Connections and plugins you set up yourself stay.',
+    details: owned.length ? ['Connections it removes: ' + owned.join(', ') + '.'] : [],
     confirmLabel: 'Turn off and clean up',
     danger: true,
   });

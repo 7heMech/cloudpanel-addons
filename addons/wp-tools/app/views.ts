@@ -119,12 +119,12 @@ function siteRow(site: WpSiteView, data: WpDashboard, mainwp: boolean, selectabl
     child && data.mainwp.sites[site.domain]?.status !== "connected" && data.mainwp.sites[site.domain]?.status !== "unsupported" ? "mainwp" : "",
   ].filter(Boolean).join(" ");
   return `
-              <tr data-domain="${domain}" data-find="${esc(`${site.domain} ${site.user}`)}" data-show="${show}" data-sort-varnish="${data.varnishError ? "" : rank(varnish)}" data-sort-mainwp="${childRank}">
+              <tr data-domain="${domain}" data-find="${esc(`${site.domain} ${site.user}`)}" data-show="${show}" data-sort-varnish="${data.varnishError ? "" : rank(varnish)}" data-sort-mainwp="${childRank}"${mainwp && data.mainwp.sites[site.domain]?.ownedConnection ? " data-owned" : ""}>
                 <td class="site-cell">${box}<span class="line-name">${domain}</span></td>
                 <td class="line-extra">${esc(site.user)}</td>
                 <td class="policy-cell" data-label="Varnish">${varnishCell(site, !data.varnishError, data.jobs.varnish)}</td>${
   mainwp ? `\n                <td class="policy-cell" data-label="MainWP">${mainwpCell(site, data.mainwp, data.jobs.mainwp)}</td>` : ""}
-                <td class="action-cell"><div class="line-end"><button class="text-btn" type="button" data-domain="${domain}" aria-label="Sign in to ${domain}" title="Signs in as the site's first administrator" onclick="signIn(this)">Sign in</button></div></td>
+                <td class="action-cell"><div class="line-end"><button class="text-btn" type="button" data-domain="${domain}" aria-label="Sign in to ${domain}" onclick="signIn(this)">Sign in</button></div></td>
               </tr>`;
 }
 
@@ -193,6 +193,7 @@ function sitesCard(data: WpDashboard): string {
         </tbody>
       </table>
       ${FLEET_FOOTER_HTML}
+      <div class="lines-foot">Sign in uses the site's first administrator.</div>
     </div>`;
 }
 

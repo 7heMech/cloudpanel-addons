@@ -57,6 +57,7 @@ function withFailures(message, failures) {
 }
 
 // `shown`: the page shows the result by itself, so it is only read out.
+// Resolves to `ok`, to `warn` when some sites could not be written, or to false.
 async function send(path, body, done, control, progress, shown) {
   clearNotice();
   hold(true);
@@ -72,7 +73,7 @@ async function send(path, body, done, control, progress, shown) {
     paintResources(reply.html);
     if (!shown || flash.kind !== 'ok') notify(flash.message, flash.kind);
     else announce(flash.message);
-    return true;
+    return flash.kind;
   } catch (error) {
     finish();
     if (control && control.type === 'checkbox') control.checked = !control.checked;
@@ -212,7 +213,7 @@ async function assignSelected() {
   }, id
     ? plural(rows.length, 'site') + ' now follow ' + label + '.'
     : plural(rows.length, 'site') + ' are back on the CloudPanel limits.');
-  if (saved) setPicking(false);
+  if (saved === 'ok') setPicking(false);
 }
 
 // Drift is what a PHP version change leaves behind: CloudPanel rewrites the
