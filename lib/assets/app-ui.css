@@ -755,7 +755,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .section-pick::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
   .section-pick[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
   /* Another section needs a look. */
-  .section-shell:has(.section-link:not(.is-active) > .section-dot) > .section-pick > .section-dot { display: block; color: var(--warn); }
+  .section-shell:has(.section-link:not(.is-active) > :is(.tone-warn, .tone-bad)) > .section-pick > .section-dot { display: block; color: var(--warn); }
   .section-shell:has(.section-link:not(.is-active) > .tone-bad) > .section-pick > .section-dot { color: var(--bad); }
   .section-pick + .section-nav { position: absolute; z-index: 30; top: 52px; left: 0; right: 0; flex-flow: column; gap: 0; margin: 0; padding: 6px 0;
     background: var(--panel); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 8px 28px rgb(0 0 0 / 30%); }
@@ -764,6 +764,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .section-pick + .section-nav > .is-active { background: none; font-weight: 600; }
   .section-pick + .section-nav > .is-active::after { content: ""; width: 16px; height: 16px; margin-left: auto; background: var(--primary);
     -webkit-mask: var(--clp-check) center / 16px no-repeat; mask: var(--clp-check) center / 16px no-repeat; }
-  .section-pick + .section-nav .section-count { margin-left: auto; font-size: 13px; }
-  .section-pick + .section-nav > .is-active:has(> .section-count)::after { margin-left: 4px; }
+  .section-pick + .section-nav :is(.section-count, .section-badge) { margin-left: auto; font-size: 13px; }
+  .section-pick + .section-nav > .is-active:has(> .section-count, > .section-badge)::after { margin-left: 4px; }
 }

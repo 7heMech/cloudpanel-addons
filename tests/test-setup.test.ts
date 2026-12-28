@@ -1262,6 +1262,7 @@ describe("Setup client and route contracts", () => {
 
   test("on a phone, four sections or more are a menu that opens from the chosen one's name", () => {
     const tabs = ["Sites", "Edge & cache", "Access", "Log"].map((label, index) => ({ id: `s${index}`, label, count: index, content: "x" }));
+    expect(sectionShellHtml("fw", "Firewall sections", tabs)).toContain('<span>Sites</span><span class="visually-hidden">(Firewall sections)</span>');
     expect(sectionShellHtml("few", "Few", tabs.slice(1))).not.toContain("section-pick");
     const { page, document } = newPage();
     page.body.innerHTML = sectionShellHtml("fw", "Firewall sections", tabs);
@@ -1283,15 +1284,20 @@ describe("Setup client and route contracts", () => {
     expect(at()).toEqual(["Edge & cache", "true", "#s1"]);
     // One menu at a time, the header's included.
     expect(closedOther).toEqual([false]);
-    press(page.body.querySelector('[data-section-tab="s2"]')!);
+    const access = page.body.querySelector('[data-section-tab="s2"]')!;
+    access.focus();
+    press(access);
     expect(at()).toEqual(["Access", "false", "#s2"]);
     expect(page.active).toBe(pick);
     press(pick);
     press(page.body);
     expect(at()[1]).toBe("false");
     press(pick);
+    page.active = page.body;
     send(page.body, "keydown", { key: "Escape" });
     expect(at()[1]).toBe("false");
+    // Only a focus that was in the menu comes back to its button.
+    expect(page.active).toBe(page.body);
   });
 
   test("usage sharing card renders at top while unanswered and collapses to a bottom toggle once answered", async () => {
