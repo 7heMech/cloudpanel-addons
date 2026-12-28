@@ -35,7 +35,7 @@
   table.table-sites .clp-tweaks-switch::before { content: attr(data-label) " on"; color: #212529; font-size: 13px; }
   html.dark table.table-sites .clp-tweaks-switch::before { color: #fff; }
   table.table-sites .clp-tweaks-switch.clp-tweaks-muted::before { content: attr(data-label) " off"; color: inherit !important; }
-  .clp-tweaks-table .clp-tweaks-badge { max-width: 100%; vertical-align: middle; white-space: normal; }
+  .clp-tweaks-table .clp-tweaks-badge { box-sizing: border-box; max-width: 100%; padding: 1px 7px; vertical-align: middle; white-space: normal; }
   table.table-sites td[data-value="0"] > .clp-tweaks-badge { display: inline-flex; font-size: 0; }
   table.table-sites td[data-value="0"] > .clp-tweaks-badge::before { content: "No certificate"; font-size: 13px; }
   .clp-tweaks-badge-timed > .clp-tweaks-badge-full { position: absolute; width: 1px; height: 1px;

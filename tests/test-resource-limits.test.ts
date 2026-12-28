@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import CLIENT from "../addons/resource-limits/app/views.client.js" with { type: "text" };
 import { Database } from "bun:sqlite";
 import {
   chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync,
@@ -664,6 +665,30 @@ test("the page puts the sites first and the default for new sites in the Categor
   expect(html.match(/ data-sort-running="On demand, up to 250"/g)).toHaveLength(sites.length);
   expect(html).toContain('id="assign-selected" type="button" disabled data-needs-selection');
   expect(html).toContain('id="bulk-category" data-keep');
+});
+
+test("a category opens from its row, and its window deletes it but offers no Delete for a new one", async () => {
+  const html = dashboardView({ memory: { error: "Unavailable" }, categories: PRESET_CATEGORIES, defaultCategoryId: null, sites: [] });
+  expect(html.match(/<li class="line" data-category=[^>]*><button class="line-open"[^>]*onclick="openCategoryDialog\(this\)">/g)).toHaveLength(PRESET_CATEGORIES.length);
+  expect(html).toContain('id="category-delete" type="button" onclick="deleteCategory()"');
+  const row = (category: { id: string }, sites: string) => ({ dataset: { category: JSON.stringify(category), sites } });
+  const rows = PRESET_CATEGORIES.map((category, index) => row(category, String(index)));
+  const elements = new Map<string, any>();
+  const root = {
+    getElementById: (id: string) => elements.get(id) ?? elements.set(id, { dataset: { defaultProfile: "{}" }, value: "", showModal() {} }).get(id),
+    querySelectorAll: () => rows,
+  };
+  const sent: unknown[] = [];
+  const part = (name: string) => new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`).exec(CLIENT)![0];
+  const page = new Function("CLP_ROOT", "writeProfile", "confirmAction", "plural", "send",
+    `${part("openCategoryDialog")}\n${part("deleteCategory")}\nreturn { openCategoryDialog, deleteCategory };`)(
+    root, () => {}, async () => true, (count: number, word: string) => `${count} ${word}`, async (...args: unknown[]) => { sent.push(args.slice(0, 2)); });
+  page.openCategoryDialog({ closest: () => null });
+  expect(elements.get("category-delete").hidden).toBe(true);
+  page.openCategoryDialog({ closest: () => rows[1] });
+  expect(elements.get("category-delete").hidden).toBe(false);
+  await page.deleteCategory();
+  expect(sent).toEqual([["/api/categories/delete", { id: PRESET_CATEGORIES[1]!.id }]]);
 });
 
 test("a category's unused spare-server numbers do not read as drift", async () => {

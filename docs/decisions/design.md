@@ -21,8 +21,10 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - A normal state is plain grey text, in a list and after a card's title, where a
   dot stands between them. Colour is for what needs a look or is in progress.
-- A state is coloured text, never in a box. The text beside it stays grey, unless
+- A state is coloured text without a box. The text beside it stays grey, unless
   it says something failed and the state does not.
+- Two things keep a tag: the certificates in the Sites list, where only the ones
+  to look at have a colour, and New, Updated and Recommended beside a name.
 
 ## Lists and buttons
 

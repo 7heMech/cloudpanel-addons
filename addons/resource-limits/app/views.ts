@@ -191,7 +191,7 @@ function categoryRow(category: PoolCategory, sites: number): string {
   return lineHtml({
     attrs: ` data-category="${esc(JSON.stringify(category))}" data-sites="${sites}"`,
     name: category.name,
-    title: category.description,
+    title: category.description && `${category.name}: ${category.description}`,
     onclick: "openCategoryDialog(this)",
     what: esc(workerSummary(category.profile)),
     note: esc(recycleSummary(category.profile)),

@@ -77,7 +77,7 @@ function guidesPage(view: SetupView): Page {
 function entryRow(entry: UpdateEntry): string {
   const title = `<strong>${esc(entry.title)}</strong>`;
   const count = entry.notes.length;
-  const mark = entry.kind === "new" ? '<span class="badge tone-info">New</span>' : count > 1 ? `<span class="guide-count">${count} changes</span>` : "";
+  const mark = entry.kind === "new" ? '<span class="guide-new">New</span>' : count > 1 ? `<span class="guide-count">${count} changes</span>` : "";
   return `<li><a class="guide-row" href="/addons/#addon-${entry.enabled && count ? "notes-" : ""}${esc(entry.name)}">
       <span class="guide-row-text"><span class="guide-row-head">${title}${mark}</span><small>${esc(entry.kind === "new" ? entry.description : entry.notes[0]!)}</small></span>${GO_ICON}
     </a></li>`;

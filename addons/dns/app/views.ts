@@ -203,7 +203,7 @@ function accessRow(row: Access["rows"][number]): string {
 
 function connectionRow(connection: DnsState["connections"][number]): string {
   const provider = connection.provider ?? "cloudflare";
-  const badge = `<span class="badge dns-provider-badge">${esc(PROVIDER_LABELS[provider])}</span>`;
+  const badge = `<span class="badge">${esc(PROVIDER_LABELS[provider])}</span>`;
   const status = connection.active ? '<span class="tone-ok">Active</span>' : `<span class="tone-bad">${esc(connection.status === "unchecked" ? "Not checked" : "Not working")}</span>`;
   if (provider === "powerdns") {
     const meta = [
@@ -623,7 +623,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
       ? `<a href="${mountPath("firewall")}/#fw-edge-card">Firewall's Cloudflare edge tab</a>` : "the Firewall addon"}.`
     : "";
   const newProfile = (role: string, label: string) =>
-    `<button class="text-btn" type="button" aria-label="Add ${label} profile" onclick="dnsEditProfile('', '${role}')">Add<span class="lines-wide"> profile</span></button>`;
+    `<button class="text-btn" type="button" aria-label="Add profile, ${label}" onclick="dnsEditProfile('', '${role}')">Add<span class="lines-wide"> profile</span></button>`;
   const profilesPanel = `${lineListHtml({
       title: titleTipHtml("dns-http-profiles", "HTTP", `A domain set to DNS-only gets no web records.${edgeHint}`),
       actions: newSitesHtml("dns-default-http", "dnsSetDefault('http', this)", profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE), "HTTP profile") + newProfile("http", "HTTP"),

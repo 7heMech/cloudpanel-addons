@@ -51,8 +51,9 @@
     titleWrap.appendChild(title);
     if (detail.status && detail.status.label) {
       var badge = document.createElement('span');
-      var tone = detail.status.tone === 'ok' ? 'text-success' : detail.status.tone === 'bad' ? 'text-danger' : detail.status.tone === 'warn' ? 'text-warning' : 'text-muted';
-      badge.className = 'ms-2 ' + tone;
+      badge.className = 'ms-2';
+      // Mixed with the page's own text colour, so it reads in both themes.
+      badge.style.color = 'color-mix(in srgb, ' + ({ ok: '#198754', bad: '#dc3545', warn: '#d99000' }[detail.status.tone] || '#808080') + ' 60%, currentColor)';
       badge.textContent = detail.status.label;
       titleWrap.appendChild(badge);
     }
