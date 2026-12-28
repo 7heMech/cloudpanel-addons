@@ -125,7 +125,9 @@ makes wrong, so that padding is off. Scrollbars are thin, with a thumb of at
 least 3:1 on every background in either theme; forced colours leave them to the
 browser. A site's pages lose the second container's 12px on each side, so their
 content is as wide as Dashboard's. The Admin Area's column beside its sidebar
-and the 800px of the new-site forms stay CloudPanel's own.
+and the 800px of the new-site forms stay CloudPanel's own. In a window too narrow
+for side margins, content starts 20px from the edge, like the logo, rather than
+12px.
 
 From 961px the header is CloudPanel's 75px, border included, on its pages and
 ours. From 761 to 1199px the tools drop their labels, so the links stay on the logo's

@@ -57,9 +57,7 @@ function syncAccessDirty() {
     note.classList.toggle('is-dirty', dirty || damaged);
     if (dirty) note.textContent = 'You have unsaved changes.';
     else if (damaged) note.textContent = 'Save these settings to replace the damaged access policy file.';
-    else note.textContent = note.closest('.access-users-save')
-      ? 'Per-user overrides can raise or lower a user\'s role default, including setting Off.'
-      : 'Changes take effect immediately on save.';
+    else note.textContent = '';
   });
 }
 

@@ -44,7 +44,7 @@ async function skPost(path, body, done, onError) {
     const reply = await sendJson(path, body);
     repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
     paintAddresses();
-    notify(done, 'ok');
+    announce(done);
   } catch (error) {
     if (onError) onError();
     notify(error.message, 'error');

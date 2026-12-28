@@ -8,10 +8,10 @@ function gitSitePath(domain, suffix) {
   return '/api/sites/' + encodeURIComponent(domain) + suffix;
 }
 
-async function gitAction(request, done, failedAs, onError) {
+async function gitAction(request, done, failedAs, onError, shown) {
   busy(true);
   try {
-    await showGitChange(await request(), done);
+    await showGitChange(await request(), done, shown);
   } catch (e) {
     busy(false);
     if (onError) onError(e);
@@ -42,14 +42,13 @@ async function forgetGitSite(domain) {
     confirmLabel: 'Stop deploying',
     danger: true,
   });
-  if (accepted) await gitAction(() => call(gitSitePath(domain, '/config'), { method: 'DELETE' }), 'Repository disconnected.', 'Could not remove the settings: ');
+  if (accepted) await gitAction(() => call(gitSitePath(domain, '/config'), { method: 'DELETE' }), 'Repository disconnected.', 'Could not remove the settings: ', null, true);
 }
 
 async function generateGitKey(domain, replace) {
   if (replace && !await confirmAction({
     title: 'Replace the deploy key?',
-    text: 'A new key is generated for ' + domain + '.',
-    details: ['Deployments fail until the new public key is added to the repository.'],
+    text: 'Deployments fail until the new public key is added to the repository.',
     confirmLabel: 'Replace key',
     danger: true,
   })) return;
@@ -68,14 +67,14 @@ function setGitWebhook(domain, on) {
       const box = CLP_ROOT.getElementById('git-webhook-toggle');
       if (box) box.checked = !on;
     },
+    true,
   );
 }
 
 async function rotateGitWebhook(domain) {
   if (!await confirmAction({
     title: 'Rotate the webhook URL?',
-    text: 'A new URL is generated for ' + domain + '.',
-    details: ['Deliveries fail until the new URL is pasted back into the repository.'],
+    text: 'Deliveries fail until the new URL is pasted back into the repository.',
     confirmLabel: 'Rotate URL',
     danger: true,
   })) return;
@@ -150,11 +149,13 @@ async function refreshGit() {
   paintGit(reply.html);
 }
 
-async function showGitChange(reply, done) {
+/** `shown`: the page shows the result by itself, so it is only read out. */
+async function showGitChange(reply, done, shown) {
   try {
     if (reply.html) paintGit(reply.html);
     else await refreshGit();
-    notify(done, 'ok');
+    if (shown) announce(done);
+    else notify(done, 'ok');
   } catch (e) {
     busy(false);
     notify(done + ' The page could not be refreshed: ' + e.message, 'warn');

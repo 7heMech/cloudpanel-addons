@@ -52,7 +52,7 @@
   .mainwp-controls .mainwp-picker { flex-basis: 100%; }
   .mainwp-picker select { max-width: none; flex-basis: 100%; }
   .mainwp-controls .btn { flex: 1 1 auto; }
-  .wp-batch .btn { flex: 1 1 0; white-space: nowrap; }
+  .wp-batch .btn { flex: 1 1 0; min-width: 0; padding-inline: 8px; }
 }
 .wp-jobs { display: grid; gap: 12px; padding: 18px 32px; }
 @media (max-width: 940px) { .wp-jobs { padding: 16px 20px; } }

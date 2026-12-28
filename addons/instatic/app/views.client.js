@@ -143,8 +143,10 @@ async function bulkInstatic(verb, tag) {
     const done = (reply.data && reply.data.done) || [];
     if (failed.length) {
       notify(failed.map(function (entry) { return entry.domain + ': ' + entry.error; }).join('; '), 'error');
+    } else if (verb === 'update') {
+      notify('Updating ' + plural(done.length, 'site') + '.' + (reply.html ? '' : ' Reload the page to see their progress.'), 'ok');
     } else {
-      notify(verb === 'update' ? 'Updating ' + plural(done.length, 'site') + '; each row shows its progress.' : plural(done.length, 'site') + ' restarted.', 'ok');
+      notify(plural(done.length, 'site') + ' restarted.', 'ok');
     }
     watchDashboard();
   } catch (error) {
@@ -185,7 +187,8 @@ async function askDelete(domain) {
   try {
     const reply = await call('/api/instances/' + encodeURIComponent(domain) + '/delete', { method: 'POST' });
     paintWorking(reply);
-    notify('Deleting ' + domain + '. Its row goes away when it is done.', 'ok');
+    if (reply.html && rowShown(domain)) announce('Deleting ' + domain + '.');
+    else notify('Deleting ' + domain + '.' + (reply.html ? '' : ' Reload the page to see its progress.'), 'ok');
   } catch (e) {
     notify('Delete failed: ' + e.message, 'error');
   } finally {

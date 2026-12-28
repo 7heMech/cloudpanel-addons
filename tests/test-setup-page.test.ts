@@ -31,7 +31,7 @@ function open(first: SetupView) {
     location: { hash: "", pathname: "/addons/setup", search: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
     navigator: {}, history: { replaceState() {} }, localStorage: { setItem() {} }, CSS: { escape: (value: string) => value },
     csrf: () => "tok", clpGuide: { badge() {} },
-    notify: (message: string) => { notices.push(message); },
+    notify: (message: string) => { notices.push(message); }, announce: () => {},
     repaintView: (holder: El, html: string) => { holder.innerHTML = html; },
     fetch: async (_url: string, init: { body?: string }) => {
       if (init.body) posted.push(JSON.parse(init.body));

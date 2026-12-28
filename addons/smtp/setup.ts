@@ -31,7 +31,6 @@ export const SMTP_SETUP: SetupStep[] = [
   {
     id: "smtp-new-sites", title: "Mail service for new sites", href: "/addons/smtp/#smtp-profiles",
     requires: ["smtp-relay"],
-    why: "Enrolls newly created sites into a default mail relay profile automatically.",
     check: () => newSiteMailCheck(smtpSetupState()),
   },
   {

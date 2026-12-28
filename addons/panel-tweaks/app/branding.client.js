@@ -1,10 +1,11 @@
-async function saveBranding(body) {
+async function saveBranding(body, shown) {
   clearNotice();
   busy(true);
   try {
     const reply = await sendJson('/api/branding', body);
     busy(false);
-    notify('Saved.', 'ok');
+    if (shown) announce('Saved.');
+    else notify('Saved.', 'ok');
     return reply.data.branding;
   } catch (error) {
     busy(false);
@@ -16,7 +17,7 @@ async function saveBranding(body) {
 
 async function setBrandingSwitch(input) {
   const wanted = input.checked;
-  const branding = await saveBranding({ [input.dataset.branding]: wanted });
+  const branding = await saveBranding({ [input.dataset.branding]: wanted }, true);
   if (!branding) { input.checked = !wanted; return; }
   input.closest('.tweak-row').classList.toggle('is-enabled', wanted);
 }
@@ -38,13 +39,13 @@ async function uploadLogo(input) {
     reader.readAsDataURL(file);
   });
   const tile = input.closest('.branding-tile');
-  const branding = await saveBranding({ logo: { slot: tile.dataset.slot, data: data } });
+  const branding = await saveBranding({ logo: { slot: tile.dataset.slot, data: data } }, true);
   if (branding) paintTile(tile, branding.logos[tile.dataset.slot]);
 }
 
 async function resetLogo(button) {
   const tile = button.closest('.branding-tile');
-  const branding = await saveBranding({ logo: { slot: tile.dataset.slot, data: '' } });
+  const branding = await saveBranding({ logo: { slot: tile.dataset.slot, data: '' } }, true);
   if (branding) paintTile(tile, branding.logos[tile.dataset.slot]);
 }
 

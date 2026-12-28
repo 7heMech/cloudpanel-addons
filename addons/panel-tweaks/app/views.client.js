@@ -27,7 +27,7 @@ async function setTweak(input) {
       const button = input.closest('.tweak-row').querySelector('.tweak-scan .btn');
       if (button) { await measureNow(button); return; }
     }
-    notify('Saved.', 'ok');
+    announce('Saved.');
   } catch (error) {
     // A reply carrying data saved the switch and failed to write the panel's
     // copy of it, so putting the switch back would show the opposite of what
@@ -64,9 +64,7 @@ async function measureNow(button) {
   try {
     const reply = await call('/api/measure', { method: 'POST' });
     followMeasurement(reply.data.job);
-    notify(reply.data.attached
-      ? 'A measurement was already running; this follows it.'
-      : 'Measuring. It runs in the background, so you can keep using the page or reload it.', 'ok');
+    announce(reply.data.attached ? 'A measurement was already running.' : 'Measuring.');
   } catch (error) {
     button.disabled = false;
     notify(error.message, 'error');

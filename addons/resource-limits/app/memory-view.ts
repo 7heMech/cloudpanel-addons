@@ -134,7 +134,7 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
         key: "memoryProfile",
         title: "Memory profile",
         description: [
-          "Database-heavy gives MySQL more of this server's RAM, Cache-heavy gives Redis more. Used by Size MySQL and Cap Redis below.",
+          "Used by Size MySQL and Cap Redis below.",
           "Sizes are worked out again when MySQL or Redis starts, so a resized server gets new ones at its next boot.",
         ],
         control: select,

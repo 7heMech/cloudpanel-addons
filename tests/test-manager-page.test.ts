@@ -393,9 +393,12 @@ test("only a successful manager update reloads its replaced script", async () =>
     let navigations = 0;
     let repaints = 0;
     const notices: string[] = [];
-    const run = new Function("location", "repaintPage", "notify", "showBadge", "clpGuide", "CLP_ROOT",
-      `const listNames = (names) => names.join(" and ");\n${["describeManagerJob", "reportManagerJob", "managerJobFinished"].map(fnSource).join("\n")}\nreturn managerJobFinished;`)(
-      { reload() { navigations++; } }, async () => { repaints++; return true; }, (message: string) => notices.push(message), () => {}, { refresh() {} }, { getElementById: () => null },
+    const said: string[] = [];
+    let row: { getBoundingClientRect(): object } | null = null;
+    const run = new Function("location", "repaintPage", "notify", "showBadge", "clpGuide", "CLP_ROOT", "announce", "window",
+      `const listNames = (names) => names.join(" and ");\n${["describeManagerJob", "addonInView", "reportManagerJob", "managerJobFinished"].map(fnSource).join("\n")}\nreturn managerJobFinished;`)(
+      { reload() { navigations++; } }, async () => { repaints++; return true; }, (message: string) => notices.push(message), () => {}, { refresh() {} },
+      { getElementById: (id: string) => id === "addon-git" ? row : null }, (message: string) => said.push(message), { innerHeight: 900 },
     );
     const addons = kind === "update" ? undefined : [{ name: "git", title: "Git Deploy", state: "done" }];
     await run({ kind, state, addon: "git", error: "download failed", addons });
@@ -407,6 +410,10 @@ test("only a successful manager update reloads its replaced script", async () =>
     expect(notices[0]).not.toContain("top of the page");
     await run({ kind, state, addon: "git", addons, warnings: ["The tunnel keeps running."] });
     expect(notices[1]).toContain("See what to check at the top of the page");
+    // Its row is ringed, so in view that says it.
+    row = { getBoundingClientRect: () => ({ top: 100, bottom: 140, height: 40 }) };
+    await run({ kind, state, addon: "git", addons });
+    expect([notices.length, said]).toEqual([2, [`${kind === "enable" ? "Enabled" : "Disabled"} Git Deploy.`]]);
   }
 });
 

@@ -2,8 +2,8 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
-  fleetFilterHtml, filterWord, formFieldHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
+  ATTENTION_RANK, changeLogCardHtml, createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
+  fleetFilterHtml, filterWord, formFieldHtml, pageCheckedHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
 import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
@@ -268,8 +268,7 @@ function newZonesRow(state: DnsState): string {
           const key = `${account.connectionId}/${account.accountId}`;
           return `<option value="${esc(key)}"${chosen === account ? " selected" : ""}>${esc(account.label)}</option>`;
         }).join("")}</select>`;
-  return `<div class="dns-setting-row"><div class="dns-setting-main"><strong>New zones</strong>
-        <span class="hint">Account or server where missing zones are created.</span></div>
+  return `<div class="dns-setting-row"><div class="dns-setting-main"><strong>New zones</strong></div>
         <div class="dns-setting-control">${value}</div></div>`;
 }
 
@@ -362,7 +361,6 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
       <div class="card-header">
         <div>
           <div class="dns-mailcow-head"><h2>Mailcow</h2><span class="badge tone-ok">Connected</span></div>
-          <p class="hint">Provisions mail domains, DKIM keys, and shared mailbox permissions for any domain with a Mailcow Mail role.</p>
         </div>
         <div class="actions">
           <button class="btn" type="button" onclick="dnsEditMailcow()">Edit</button>
@@ -467,7 +465,7 @@ function setupCard(state: DnsState): string {
   const step = (done: boolean, title: string, hint: string, control: string): string =>
     `<li class="${done ? "done" : ""}"><div><strong>${title}</strong><span class="hint">${hint}</span></div><div class="dns-step-control">${control}</div></li>`;
   return `<div class="card dns-setup" id="dns-connection"><h2>Set up DNS</h2><ol class="dns-checklist">
-    ${step(false, "Connect a DNS provider", "Connect Cloudflare (shared with Firewall) or a PowerDNS Authoritative API v1 server.",
+    ${step(false, "Connect a DNS provider", "Cloudflare is shared with Firewall. PowerDNS needs the Authoritative API v1.",
       '<div class="actions dns-setup-actions"><button class="btn btn-primary" type="button" onclick="dnsEditConnection(\'\', \'cloudflare\')">Connect Cloudflare</button><button class="btn" type="button" onclick="dnsEditConnection(\'\', \'powerdns\')">Connect PowerDNS</button></div>')}
     ${step(Boolean(fallback), "Choose the HTTP profile for new sites", "A new site gets its records seconds after CloudPanel creates it. Of the sites already here, DNS takes over only those whose records match a profile, and changes none.",
       `<select id="dns-setup-default" aria-label="HTTP profile for new sites" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select>`)}
@@ -573,11 +571,10 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const waiting = state.waitUntil > now
     ? `<div class="notice">A DNS provider or Mailcow asked this server to wait until ${waitClock(state.waitUntil)} UTC. Checks resume after that.</div>` : "";
   const pageAction = state.connections.length
-    ? '<div class="page-actions"><button class="btn" type="button" onclick="dnsCheck(this)">Check now</button></div>'
+    ? pageCheckedHtml(state.checkedAt, now, "dnsCheck(this)")
     : "";
   const heading = `<script type="application/json" id="dns-state">${data}</script>
-    <div class="page-heading"><div><h1>DNS</h1>
-      <p>Keep each domain's HTTP and Mail DNS roles in sync.</p></div>${pageAction}</div>`;
+    <div class="page-heading"><div><h1>DNS</h1></div>${pageAction}</div>`;
 
   // Before any DNS provider is connected, replace the workspace tables and forms with the focused first-run flow.
   if (!state.connections.length) {
@@ -601,9 +598,9 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
     return siteRow(site, state, status, httpNames, mailNames, httpOptions, mailOptions);
   }).join("");
   const noMatch = state.checkedAt && plain.length && !plain.some((site) => site.httpProfileId || site.mailProfileId || undecided(site)) ? "No site's records match a profile. " : "";
-  const checked = `<div class="card-footer"><span class="hint">${noMatch}${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
+  const checked = `<div class="card-footer"><span class="hint">${noMatch}Drift is checked every 15 minutes.</span></div>`;
   const orphans = state.orphans.length ? `<div class="card card-table"><div class="card-header"><div><h2>Records of deleted sites</h2>
-      <p class="hint">These sites are gone from CloudPanel. Their records stay in ${providerName(state)} until you remove them.</p></div></div>
+      <p class="hint">Their records stay in ${providerName(state)} until you remove them.</p></div></div>
       <div class="table-scroll"><table class="fleet-table dns-orphan-table"><tbody>${state.orphans.map((orphan) => `<tr>
         <td class="site-cell"><strong>${esc(orphan.domain)}</strong><span class="hint">${esc(plural(orphan.records, "record"))} in ${esc(orphan.zone)}</span></td>
         <td data-label="Actions" class="action-cell"><div class="actions">
@@ -645,7 +642,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
       : " Zone-wide Cloudflare SSL/TLS, Always HTTPS, and WAF rules live in the Firewall addon."
     : "";
   const profilesPanel = `<div class="card card-table"><div class="card-header"><div><h2>HTTP profiles</h2>
-      <p class="hint">The web records a domain gets. A domain set to DNS-only gets none.${edgeHint}</p></div>
+      <p class="hint">A domain set to DNS-only gets no web records.${edgeHint}</p></div>
       <div class="dns-profile-tools">
         <div class="dns-default-field"><label class="hint" for="dns-default-http">New sites HTTP</label>
           <select id="dns-default-http" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select></div>
@@ -653,8 +650,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
       ${httpRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th class="numeric">Domains</th><th class="action-cell">Actions</th></tr></thead><tbody>${httpRows}</tbody></table></div>`
         : '<div class="empty">No HTTP profiles yet. Create one from the Web preset.</div>'}
     </div>
-    <div class="card card-table"><div class="card-header"><div><h2>Mail profiles</h2>
-      <p class="hint">Mail and custom record templates you can combine with any HTTP role.</p></div>
+    <div class="card card-table"><div class="card-header"><h2>Mail profiles</h2>
       <div class="dns-profile-tools">
         <div class="dns-default-field"><label class="hint" for="dns-default-mail">New sites Mail</label>
           <select id="dns-default-mail" onchange="dnsSetDefault('mail', this)">${profileOptions(mailProfiles, state.defaultMailProfileId, MAIL_NONE)}</select></div>
@@ -675,7 +671,6 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
 
   const logPanel = changeLogCardHtml(
     "dns",
-    "Record, zone and Mailcow writes, newest first.",
     state.log,
     state.automatic ? "No changes yet." : "No changes yet. DNS asks first, so it writes nothing until you turn on Automatic.",
   );
@@ -741,7 +736,7 @@ export const DIALOGS = `
     <p class="hint dns-mixed-note tone-warn" id="dns-dmarc-misplaced" role="status" hidden></p>
     <p class="hint dns-mixed-note" id="dns-dmarc-note" hidden>An HTTP profile adds DMARC only where a domain has none, and never changes one already published. A subdomain without its own follows its parent domain; tick Apex only to leave it so.</p>
     <p class="hint dns-mixed-note" id="dns-mixed-note" hidden>Proxy applies to Cloudflare zones only. PowerDNS zones use unproxied records and their connection's default TTL when a row is set to Auto.</p>
-    <div class="dns-placeholders"><span class="hint">Placeholders, inserted where the cursor is:</span>
+    <div class="dns-placeholders"><span class="hint">Placeholders:</span>
       ${PLACEHOLDERS.map(([token, meaning, mailcowOnly]) => `<button class="dns-chip" type="button"${mailcowOnly ? " data-mailcow-chip" : ""} title="${esc(meaning)}" onmousedown="event.preventDefault()" onclick="dnsInsert('${token}')">${token}</button>`).join("")}</div>
     <div id="dns-dmarc-section" onchange="dnsPaintDmarc()" hidden><h3 class="dns-section">${titleTipHtml("dns-dmarc", "DMARC", "It tells other mail servers what to do with mail that only claims to be from the domain. A subdomain without its own follows its parent domain. An address at another domain gets reports only if that domain allows it in its DNS. Replacing also takes over from a hosted DMARC service.")}</h3>
       <p class="hint dns-dmarc-typed" id="dns-dmarc-typed" hidden>Set by the DMARC record above.</p>

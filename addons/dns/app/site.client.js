@@ -21,7 +21,7 @@ async function dnsSiteSync(domain, button) {
     dnsSiteRepaint(res);
     notify(res.notice || "DNS synced.", "ok");
   } catch (err) {
-    notify((err && err.message) || "DNS sync failed.", "error");
+    notify((err && err.message) || "DNS did not answer. Reload the page and try again.", "error");
   } finally {
     if (button) button.disabled = false;
   }
@@ -38,7 +38,7 @@ async function dnsSiteRetrySsl(domain, button) {
     dnsSiteRepaint(res);
     notify(res.notice || "Let's Encrypt certificate installed.", "ok");
   } catch (err) {
-    notify((err && err.message) || "Let's Encrypt request failed.", "error");
+    notify((err && err.message) || "DNS did not answer. Reload the page to see whether the certificate is there.", "error");
   } finally {
     if (button) {
       button.disabled = false;

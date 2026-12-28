@@ -45,7 +45,9 @@ function fwEl(tag, className, text) {
   return node;
 }
 
-function notifyState(state, done) {
+/** `shown`: the page shows the result by itself, so it is only read out. */
+function notifyState(state, done, shown) {
+  if (state.ok && shown) return announce(done);
   notify(state.ok ? done : done + ' The page may be out of date: ' + state.error, state.ok ? 'ok' : 'warn');
 }
 
@@ -212,15 +214,15 @@ function loadPending() {
   loadProvider('netcup');
 }
 
-async function setDomains(domains, enabled) {
+async function setDomains(domains, enabled, shown) {
   if (!domains.length) return;
   const state = await change('/api/sites', { domains: domains, enabled: enabled }, 'Could not update the Cloudflare setting: ');
   if (!state) return;
   const one = domains.length === 1;
-  const done = plural(domains.length, 'site') + (enabled ? ' now allow' : ' no longer allow') + (one ? 's' : '') + ' Cloudflare traffic only.';
+  const done = (one ? domains[0] : plural(domains.length, 'site')) + (enabled ? ' now allow' : ' no longer allow') + (one ? 's' : '') + ' Cloudflare traffic only.';
   // The change landed; what is on screen is what could not be refreshed, and
   // saying only that it worked would hide rows that are no longer true.
-  notifyState(state, done);
+  notifyState(state, done, shown && rowShown(domains[0]));
 }
 
 async function setSelectedSites(enabled) {
@@ -236,7 +238,7 @@ async function setSelectedSites(enabled) {
     title: enabled ? 'Allow only Cloudflare to reach ' + subject + '?' : 'Let any address reach ' + subject + ' again?',
     text: enabled
       ? 'A site not proxied through Cloudflare, or reached through a Cloudflare Tunnel, stops answering its visitors.'
-      : 'These sites accept traffic from any address again.',
+      : '',
     confirmLabel: enabled ? 'Enable' : 'Disable',
     danger: enabled,
   });
@@ -247,13 +249,13 @@ async function setSelectedSites(enabled) {
 // at once rather than behind a confirmation.
 async function setOne(input) {
   const row = input.closest('tr[data-domain]');
-  if (row) await setDomains([row.dataset.domain], input.checked);
+  if (row) await setDomains([row.dataset.domain], input.checked, true);
 }
 
-async function toggleFlag(input, path, failedAs, onText, offText) {
+async function toggleFlag(input, path, failedAs, onText, offText, shown) {
   const enabled = input.checked;
   const state = await change(path, { enabled: enabled }, failedAs);
-  if (state) notifyState(state, enabled ? onText : offText);
+  if (state) notifyState(state, enabled ? onText : offText, shown);
 }
 
 function setAutomatic(input) {
@@ -265,7 +267,7 @@ function setAutomatic(input) {
 function setVisitorIp(input) {
   return toggleFlag(input, '/api/visitor-ip', 'Could not update Cloudflare visitor IPs: ',
     'Behind Cloudflare, sites now see the visitor\'s IP.',
-    'Cloudflare visitor IPs switched off.');
+    'Cloudflare visitor IPs switched off.', true);
 }
 
 function fwCloudflareData() {

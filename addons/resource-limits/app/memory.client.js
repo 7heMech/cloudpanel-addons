@@ -1,7 +1,7 @@
 function setMemory(control) {
   if (control.tagName === 'SELECT') {
     const label = control.options[control.selectedIndex].textContent;
-    return change(control, '/api/memory', { profile: control.value }, 'Switching to the ' + label + ' profile…', 'Saved.');
+    return change(control, '/api/memory', { profile: control.value }, 'Switching to the ' + label + ' profile…');
   }
   const key = control.dataset.setting.slice('memory-'.length);
   if (key === 'mysql') {
@@ -9,7 +9,7 @@ function setMemory(control) {
       control.checked ? 'Saving and checking MySQL sizes…' : 'Restoring CloudPanel’s MySQL sizes…',
       control.checked ? 'Saved. MySQL uses these sizes at its next restart.' : 'Saved. CloudPanel’s MySQL sizes return at its next restart.');
   }
-  return change(control, '/api/memory', { [key]: control.checked }, switchText(control), 'Saved.');
+  return change(control, '/api/memory', { [key]: control.checked }, switchText(control));
 }
 
 
@@ -25,5 +25,5 @@ async function restartMysql(button) {
 }
 
 function change(control, path, body, progress, done) {
-  return send(path, body, done, control, progress);
+  return send(path, body, done || 'Saved.', control, progress, !done);
 }

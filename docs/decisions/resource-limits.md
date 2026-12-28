@@ -84,7 +84,7 @@ form there would promise that one site's limits can be changed on their own.
 Successful mutations return dashboard HTML rendered from their returned state,
 including partial write failures. The browser repaints in place, preserves site
 selection, search and the bulk picker, closes the completed dialog and reports
-the outcome with `notify`.
+the outcome with `notify`, or with `announce` alone where the page shows it.
 A refused change restores its category picker without replacing the view.
 
 ## Writing the pool file

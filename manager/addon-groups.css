@@ -94,7 +94,7 @@ button.addon-badge:is(:hover, [aria-expanded="true"]) { border-color: var(--mute
   [data-group="enable"] [data-read-all] { margin-right: calc(-1px - var(--pad)); }
   .addon-group:not(.has-picked, .is-disabling) > .addon-head:has([data-read-all]) .addon-picked { display: none; }
   .addon-basket { --pad: 12px; }
-  .is-away.has-picked .addon-basket { left: 12px; right: 12px; justify-content: flex-end; }
+  .is-away.has-picked .addon-basket { left: 20px; right: 20px; justify-content: flex-end; }
 }
 @media (max-width: 350px) {
   .addon-head { gap: 8px; }

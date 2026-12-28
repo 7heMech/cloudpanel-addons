@@ -251,7 +251,7 @@ export function updatePage(
 
 export function notFoundPage(update?: UpdateNotice | null, options: ManagerPageOptions = {}): Response {
   const content = `<div class="page-heading"><h1>Page not found</h1></div>
-  <div class="card empty">Nothing is at this address. The page may have moved or been removed.</div>`;
+  <div class="card empty">The page may have moved or been removed.</div>`;
   return managerPage("Page not found · CloudPanel Addons", content, update, { ...options, status: 404 });
 }
 

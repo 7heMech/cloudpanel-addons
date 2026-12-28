@@ -102,7 +102,8 @@ function siteEndpoint(domain, suffix) {
 // A default page with unsaved edits, or the operator's focus, is carried
 // across the repaint with what the server now says about it; otherwise the
 // fresh one replaces it, so it shows another admin's newer save.
-function repaintFleet(reply, done) {
+// `shown`: the page shows the result by itself, so it is only read out.
+function repaintFleet(reply, done, shown) {
   if (reply.html) {
     const editor = CLP_ROOT.getElementById('default-page');
     const active = clpBusyFocus || CLP_ROOT.activeElement;
@@ -122,7 +123,8 @@ function repaintFleet(reply, done) {
       templateAce = null;
       initTemplateEditor();
     }
-    if (done) notify(done, 'ok');
+    if (done && shown) announce(done);
+    else if (done) notify(done, 'ok');
   } else {
     notify((done ? done + ' ' : '') + 'The page could not be refreshed; reload it to see the change.', 'warn');
   }
@@ -253,7 +255,7 @@ async function toggleGlobalMaintenance(targetEnabled) {
   busy(true);
   try {
     const reply = await sendJson('/api/global-toggle', { enabled: targetEnabled });
-    repaintFleet(reply, targetEnabled ? 'Global maintenance is on.' : 'Global maintenance is off.');
+    repaintFleet(reply, targetEnabled ? 'Global maintenance is on.' : 'Global maintenance is off.', true);
   } catch (error) {
     if (toggle) toggle.checked = !targetEnabled;
     notify('Could not change global maintenance mode: ' + error.message, 'error');

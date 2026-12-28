@@ -199,7 +199,7 @@ export function dashboardView(
         : "";
   const updatesCount = outdated > 0 ? `<span class="toolbar-note">${plural(outdated, "update")} available</span>` : "";
 
-  return `<div class="page-heading"><div><h1>Instatic sites</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New site</a></div>` : ""}</div>${versionNotice}
+  return `<div class="page-heading"><div><h1>Instatic CMS</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">New site</a></div>` : ""}</div>${versionNotice}
 
 <div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
   ${
@@ -274,12 +274,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
   const kind = job.kind ?? "create";
   const update = kind === "update";
   const archives = kind === "snapshot" || kind === "delete";
-  const heading = {
-    create: ["New Instatic site", ""],
-    update: ["Update", `From ${esc(job.fromTag ?? "its version")} to ${esc(job.tag)}. A failed update puts the previous version back.`],
-    snapshot: ["Snapshot", `The site's database and files. Only the five most recent snapshots are kept.`],
-    delete: ["Delete", `The site is archived first; if that fails, nothing is deleted.`],
-  }[kind];
+  const heading = { create: "New Instatic site", update: "Update", snapshot: "Snapshot", delete: "Delete" }[kind];
   const certificateWarning = done && job.certificate === "failed"
     ? `<div class="notice job-alert">No certificate yet. Point DNS at this server, then issue one under <a href="/site/${encodeURIComponent(job.domain)}/certificates">SSL/TLS</a>.</div>`
     : "";
@@ -295,8 +290,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
   return `
     <div class="page-heading">
       <div>
-        <h1>${heading[0]}</h1>
-        ${heading[1] ? `<p>${heading[1]}</p>` : ""}
+        <h1>${heading}</h1>
       </div>
       <a class="btn" href="${BASE}/">Back to sites</a>
     </div>
@@ -306,7 +300,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
       ${job.error ? `<div class="alert job-alert">${esc(job.error)}</div>` : ""}
       ${certificateWarning}
       <dl class="kv job-timing">
-        <dt>Version</dt><dd>${esc(job.tag)}</dd>
+        <dt>Version</dt><dd>${update && job.fromTag ? `${esc(job.fromTag)} → ` : ""}${esc(job.tag)}</dd>
         ${archives ? "" : `<dt>Port</dt><dd class="mono">127.0.0.1:${esc(String(job.port))}</dd>`}
         ${job.archive ? `<dt>Archive</dt><dd>${copyChip(job.archive, "Path")}</dd>` : ""}
         ${done && kind === "create" ? `<dt>Certificate</dt><dd>${esc(certificateText(job))}</dd>` : ""}

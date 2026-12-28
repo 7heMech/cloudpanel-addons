@@ -121,7 +121,7 @@ export function dashboardView({ users, settings }: { users: UserKeysView[]; sett
 
   return `
     <div class="page-heading">
-      <div><h1>Security Keys</h1><p>Passkeys and hardware keys that sign in to CloudPanel without a password.</p></div>
+      <div><h1>Security Keys</h1></div>
     </div>
     ${count === 0 ? setupCard() : `
     <div class="card card-table">

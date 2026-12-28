@@ -275,7 +275,7 @@ async function setupFetch(url, body, fallbackError) {
   let reply = null;
   try { reply = await response.json(); } catch (error) {}
   if (!response.ok || !reply || !reply.ok) {
-    throw new Error((reply && reply.error) || fallbackError || ('request failed with ' + response.status));
+    throw new Error((reply && reply.error) || fallbackError || ('the server could not do this (error ' + response.status + ')'));
   }
   return reply;
 }
@@ -505,7 +505,7 @@ async function setupAnswerUsageSharing(button) {
   try {
     const reply = await setupPostUsageSharing(enabled, true);
     if (reply.data && typeof reply.data.enabled === 'boolean' && reply.data.enabled !== enabled) notify('Another administrator already answered. Setup now shows their answer.', 'error');
-    else notify(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.', 'ok');
+    else announce(enabled ? 'The daily update check now shares addon usage.' : 'Addon usage will not be shared.');
     await setupRefresh(null, false, button);
   } catch (error) {
     buttons.forEach(function (each) { each.disabled = false; });
@@ -532,7 +532,7 @@ async function setupToggleUsageSharing(input) {
   input.disabled = true;
   try {
     await setupPostUsageSharing(input.checked);
-    notify(input.checked ? 'The daily update check now shares addon usage.' : 'Usage sharing is off; the daily update check no longer sends usage.', 'ok');
+    announce(input.checked ? 'The daily update check now shares addon usage.' : 'Usage sharing is off.');
     await setupRefresh(null, false, input);
   } catch (error) {
     input.checked = !input.checked;

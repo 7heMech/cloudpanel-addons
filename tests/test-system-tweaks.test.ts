@@ -887,7 +887,7 @@ function systemTweaksClient() {
       return line;
     },
   };
-  const client = new Function("call", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document", "location", "confirmAction",
+  const client = new Function("call", "busy", "notify", "announce", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document", "location", "confirmAction",
     `${source}\nreturn { installUpdates, setUpdates, setUpdateSchedule, setPanelPhp, setSwitch, lockSettings };`)(
     (path: string, options: { body: string }) => new Promise((answer, fail) => {
       events.push(`POST ${path} ${options.body}`);
@@ -895,6 +895,7 @@ function systemTweaksClient() {
     }),
     (on: boolean) => events.push(on ? "busy" : "idle"),
     (message: string, kind: string) => events.push(`${kind}: ${message}`),
+    (message: string) => events.push(`read out: ${message}`),
     () => {},
     (_holder: unknown, html: string) => events.push(`repaint: ${html}`),
     { getElementById: () => ({}), querySelector: () => null, querySelectorAll: () => [] },
@@ -962,8 +963,8 @@ test("a second change waits for the first, so neither reply repaints over the ot
   expect(events).toContain("working: Switching the panel to PHP 8.4…");
   replies[1]!.answer({ ok: true, html: "<p>php 8.4</p>" });
   await second;
-  expect(events.filter((event) => event.startsWith("repaint") || event.startsWith("ok"))).toEqual([
-    "repaint: <p>updates on</p>", "ok: Saved.", "repaint: <p>php 8.4</p>", "ok: The panel answers on PHP 8.4.",
+  expect(events.filter((event) => event.startsWith("repaint") || /^(ok|read out)/.test(event))).toEqual([
+    "repaint: <p>updates on</p>", "read out: Saved.", "repaint: <p>php 8.4</p>", "ok: The panel answers on PHP 8.4.",
   ]);
 });
 
@@ -2401,7 +2402,7 @@ test("the page renders the update schedule control, and setUpdateSchedule posts 
   expect(events).toEqual(["busy", "working: Saving update schedule\u2026", 'POST /api/updates {"schedule":"6h"}']);
   replies[0]!.answer({ ok: true, html: "<p>6h</p>" });
   await okRun;
-  expect(events.slice(3)).toEqual(["idle", "repaint: <p>6h</p>", "ok: Saved."]);
+  expect(events.slice(3)).toEqual(["idle", "repaint: <p>6h</p>", "read out: Saved."]);
 
   const errSelect = { ...control("Update schedule"), type: "select-one", value: "daily", dataset: { current: "6h" } };
   const errRun = client.setUpdateSchedule(errSelect);
