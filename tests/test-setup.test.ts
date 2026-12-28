@@ -499,7 +499,7 @@ describe("collecting the checklist", () => {
       .match(new RegExp(`id="setup-body-[\\w-]+-${step.id}"[^>]*>([^]*?)\\n  </li>`))![1]!;
     const inline = body(item("auto-ssl"));
     expect(inline.match(/class="btn[ "]/g)).toHaveLength(1);
-    expect(inline).toMatch(/class="setup-textbtn" href="[^"]*">Open X<[^]*class="setup-textbtn" type="button" data-setup-skip="auto-ssl"/);
+    expect(inline).toMatch(/class="text-btn" href="[^"]*">Open X<[^]*class="text-btn" type="button" data-setup-skip="auto-ssl"/);
     expect(inline).not.toContain("setup-why");
     expect(body(item("sites-proxied", { why: "Sites stop answering." }))).toContain('<p class="setup-why">Sites stop answering.</p>');
     expect(body(item("sites-proxied", { why: "Sites stop answering.", state: "done" }))).not.toContain("setup-why");

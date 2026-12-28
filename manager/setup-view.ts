@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { esc } from "../lib/app-http";
-import { ROTATE_ICON } from "../lib/app-ui";
+import { CHEVRON, ROTATE_ICON } from "../lib/app-ui";
 import { actionKey, enableKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type SetupGuide } from "./setup-guides";
 import { isDelegatableAddon } from "../lib/delegated-addons";
@@ -116,7 +116,7 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
     return `${ipHint}
       <div class="setup-controls">
         <a class="btn btn-primary" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>
-        <button class="setup-textbtn" type="button" data-setup-jump="dns-connection">Or connect Cloudflare first</button>
+        <button class="text-btn" type="button" data-setup-jump="dns-connection">Or connect Cloudflare first</button>
         ${skipBtn}
       </div>`;
   }
@@ -124,7 +124,7 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
     ? `<div class="notice setup-adopt-note"><span>CloudPanel already uses <strong>${esc(ctx.customDomain.name)}</strong>.</span>
         <button class="btn" type="button" data-setup-adopt-host="${esc(ctx.customDomain.name)}">Manage in Cloudflare</button></div>`
     : "";
-  const copyOpen = `<button class="${ctx.dnsAutomatic ? "btn btn-primary" : "setup-textbtn"}" type="button" data-setup-copy-open="${esc(ctx.dnsPanelHost ?? "")}" data-setup-open-url="/admin/settings">Copy &amp; open Custom Domain</button>`;
+  const copyOpen = `<button class="${ctx.dnsAutomatic ? "btn btn-primary" : "text-btn"}" type="button" data-setup-copy-open="${esc(ctx.dnsPanelHost ?? "")}" data-setup-open-url="/admin/settings">Copy &amp; open Custom Domain</button>`;
   return `<ol class="setup-substeps">
     <li class="${ctx.dnsPanelHost ? "is-done" : ""}">
       <div>
@@ -138,7 +138,7 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
         <strong>Enter it under ${CUSTOM_DOMAIN_LINK}</strong>
         ${ctx.dnsPanelHost && !ctx.dnsAutomatic ? '<p class="hint">Turn on Automatic DNS records first, so the record exists when CloudPanel checks the name.</p>' : ""}
         <div class="setup-controls">${!ctx.dnsPanelHost ? "" : ctx.dnsAutomatic
-          ? `${copyOpen}<button class="setup-textbtn" type="button" data-setup-refresh>Check again</button>`
+          ? `${copyOpen}<button class="text-btn" type="button" data-setup-refresh>Check again</button>`
           : `<a class="btn btn-primary" href="/addons/dns/#dns-mode">Open Automatic DNS records</a>${copyOpen}`}${skipBtn}</div>
       </div>
     </li>
@@ -170,7 +170,7 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, guideI
   }
   if (step.addon && !step.addon.enabled) {
     const manual = step.id === "panel-hostname"
-      ? `<a class="setup-textbtn" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>`
+      ? `<a class="text-btn" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>`
       : "";
     return `<div class="setup-controls">
       ${enableLink(step.id, step.addon)}
@@ -183,7 +183,7 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, guideI
   if (inline) {
     return `<div class="setup-controls">
       <button class="btn btn-primary" type="button" data-setup-inline-url="${esc(inline.url)}" data-setup-inline-body="${esc(JSON.stringify(inline.body))}" data-setup-inline-done="${esc(inline.doneMessage)}">${esc(inline.label)}</button>
-      <a class="setup-textbtn" href="${esc(step.href)}">${openLabel}</a>
+      <a class="text-btn" href="${esc(step.href)}">${openLabel}</a>
       ${skipBtn}
     </div>`;
   }
@@ -264,7 +264,7 @@ function stepRowHtml(
     ? `<div class="setup-step-aside"${isOpen ? " hidden" : ""}><button class="text-btn" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo</button></div>`
     : "";
   const skipBtn = step.state === "todo"
-    ? `<button class="setup-textbtn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
+    ? `<button class="text-btn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
     : "";
   const showFinding = !(step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled));
 
@@ -348,7 +348,7 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
   return `<section class="setup-sheet setup-guide" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
   <div class="setup-guide-head">
     <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
-    <button class="setup-textbtn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
+    <button class="text-btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
   </div>
   <ol class="setup-steps">${rows}</ol>
 </section>`;
@@ -360,7 +360,6 @@ function guideEnd(items: SetupItem[]): "finished" | "skipped" | null {
   return items.some((step) => step.state === "done") || !items.some((step) => step.state === "skipped") ? "finished" : "skipped";
 }
 
-const GO = '<svg class="setup-pick-go" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>';
 
 /** The guides that can be started, one line each, and after them those that ended. A skip can be taken back, so one with a skipped step can start again. */
 function guidePickerHtml(guides: { guide: SetupGuide; items: SetupItem[] }[], started: boolean): string {
@@ -371,10 +370,10 @@ function guidePickerHtml(guides: { guide: SetupGuide; items: SetupItem[] }[], st
   const allDone = !started && all.every(({ ended }) => ended === "finished");
   const past = (["finished", "skipped"] as const).flatMap((how) => all.filter(({ ended }) => ended === how));
   const rows = [
-    ...open.map(({ guide }) => `<li class="setup-pick" data-setup-pick="${esc(guide.id)}"><button type="button" data-setup-start="${esc(guide.id)}" aria-label="${esc(guide.title)}: start guide">${esc(guide.title)}</button>${GO}</li>`),
+    ...open.map(({ guide }) => `<li class="setup-pick" data-setup-pick="${esc(guide.id)}"><button type="button" data-setup-start="${esc(guide.id)}" aria-label="${esc(guide.title)}: start guide">${esc(guide.title)}</button>${CHEVRON}</li>`),
     ...past.map(({ guide, items, ended }) => {
       const again = items.some((step) => step.state === "skipped")
-        ? `<button class="setup-textbtn" type="button" data-setup-start="${esc(guide.id)}" aria-label="Start again: ${esc(guide.title)}">Start again</button>` : "";
+        ? `<button class="text-btn" type="button" data-setup-start="${esc(guide.id)}" aria-label="Start again: ${esc(guide.title)}">Start again</button>` : "";
       return `<li class="setup-had" data-setup-pick="${esc(guide.id)}" data-setup-ended="${ended}"><span class="setup-mark" aria-hidden="true">${ended === "skipped" ? MARK.skipped : MARK.done}</span><span>${esc(guide.title)}</span><span class="setup-had-end">${allDone ? "" : `<span>${ended === "skipped" ? "Skipped" : "Already set up"}</span>`}${again}</span></li>`;
     }),
   ];
@@ -448,6 +447,6 @@ ${actionBandHtml(view.actions)}
 ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
 ${guidePickerHtml(rest, started.length > 0)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
-<div class="setup-foot">${usageShareLineHtml(view.usageSharing)}${started.length || view.actions.length ? '<button class="setup-textbtn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
-${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-textbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
+<div class="setup-foot">${usageShareLineHtml(view.usageSharing)}${started.length || view.actions.length ? '<button class="text-btn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
+${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="text-btn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }
