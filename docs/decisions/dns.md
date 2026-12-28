@@ -318,6 +318,11 @@ unambiguous lowercase label starting with `a-z` and continuing with `a-z` and
 `2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because Let's Encrypt publishes
 leaf names to Certificate Transparency logs, a random name deters casual
 guessing while [Panel access](firewall.md#panel-access) enforces access control.
+Setup asks only for the name in front of one of the connected domains, with a
+random one filled in while none is saved. A wildcard does not spare it:
+CloudPanel requests its certificate for one exact name. DNS's page takes any
+name, as does Setup while no connected domain is known or the saved name is
+outside them, since DNS can create a zone.
 Records track as orphans on removal. While this name or CloudPanel's custom
 domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
 row covers it, as addresses in its place would cut the panel off.

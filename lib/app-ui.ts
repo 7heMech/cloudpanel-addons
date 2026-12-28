@@ -215,6 +215,9 @@ export function lineHtml(line: { attrs?: string; name: string; title?: string; o
   return `<li class="line"${line.attrs ?? ""}><button class="line-open" type="button" aria-haspopup="dialog" title="${esc(line.title || line.name)}" onclick="${line.onclick}">${esc(line.name)}</button><span class="line-what">${line.what}</span><span class="line-note">${line.note}</span><span class="line-count">${line.count}</span>${CHEVRON}</li>`;
 }
 
+/** Puts a new value in place of the one beside it. */
+export const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
+
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
 export function phoneMoreHtml(id: string, label: string): string {
   return `<div class="fleet-more" data-phone-more="${esc(id)}" hidden><button class="btn" type="button" onclick="showAllRows('${esc(id)}')">${esc(label)}</button></div>`;

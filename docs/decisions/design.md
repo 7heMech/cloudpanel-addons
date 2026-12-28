@@ -55,6 +55,9 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
+- A new random value is the rotate icon inside the field, at its right.
+- A field that is already saved shows Save only once it differs. A button never
+  says just Change.
 - A sign-in or 2FA form has one shape: the main button and "Use a passkey" equal
   on one line under the fields, without icons. Without a passkey the main button
   takes the line. Cancel is plain text beside the title.

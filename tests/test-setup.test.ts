@@ -504,10 +504,39 @@ describe("collecting the checklist", () => {
     expect(body(item("sites-proxied", { why: "Sites stop answering." }))).toContain('<p class="setup-why">Sites stop answering.</p>');
     expect(body(item("sites-proxied", { why: "Sites stop answering.", state: "done" }))).not.toContain("setup-why");
     const host = body(item("panel-hostname"));
-    // Saving the name is the first part's button, and what comes next the second's.
+    // Save waits for a change, so what comes next is the one button in sight.
     expect(host.match(/class="btn[ "]/g)).toHaveLength(2);
+    expect(host).toContain('<button class="btn" type="submit" hidden>Save</button>');
     expect(host).toContain('data-setup-copy-open="panel.example.com"');
     expect(host).toContain('data-setup-skip="panel-hostname"');
+  });
+
+  test("CloudPanel's name goes in front of a connected domain, filled in while none is saved", () => {
+    const form = (more: Partial<NonNullable<SetupView["context"]>>) => setupPanelHtml({
+      off: false, actions: [], guides: ["domain"],
+      steps: [{ id: "panel-hostname", title: "CloudPanel's domain", href: "/x", addon: { name: "dns", title: "DNS", enabled: true }, state: "todo", reason: "r" }],
+      context: { customDomain: null, dnsConnected: true, dnsAutomatic: true, dnsPanelHost: null, dnsZones: ["example.com"], serverIps: { ipv4: null, ipv6: null }, ...more },
+    }).match(/<form class="setup-host-form"[^]*?<\/form>/)![0];
+    const name = (html: string) => html.match(/name="name"[^>]* value="([^"]*)"/)![1]!;
+    const fresh = form({});
+    expect(name(fresh)).toMatch(/^[a-hjkmnp-z][a-hjkmnp-z2-9]{7}$/);
+    expect(fresh).toContain('.example.com</span><input type="hidden" name="zone" value="example.com">');
+    expect(fresh).toContain('<button class="btn btn-primary" type="submit">Save</button>');
+    const several = form({ dnsZones: ["example.com", "example.org"] });
+    expect(several).toContain('<option value="" disabled selected>Choose a domain</option>');
+    const saved = form({ dnsPanelHost: "a.b.example.com", dnsZones: ["b.example.com", "example.com"] });
+    expect(name(saved)).toBe("a");
+    expect(saved).toContain('<option value="b.example.com" selected>');
+    expect(saved).not.toContain("Choose a domain");
+    // CloudPanel already has a name of its own, which can be taken over instead.
+    expect(name(form({ customDomain: { name: "panel.example.com", issued: true } }))).toBe("");
+    // DNS can create a zone, so no known domain and a saved name outside them leave one free field.
+    for (const more of [{ dnsZones: [] }, { dnsPanelHost: "panel.elsewhere.example" }, { dnsPanelHost: "example.com" }]) {
+      const free = form(more);
+      expect(name(free)).toBe(more.dnsPanelHost ?? "");
+      expect(free).not.toContain('name="zone"');
+      expect(free).not.toContain("data-setup-random-host");
+    }
   });
 
   test("the marks 2.5.0 kept, and its staging guide, count for nothing", () => {
@@ -612,7 +641,7 @@ describe("collecting the checklist", () => {
     const panelCard = guidedHtml.slice(panelStart, guidedHtml.indexOf("data-setup-panel=\"panel-gate\"", panelStart));
     expect(panelCard).toContain("Copy &amp; open Custom Domain");
     expect(panelCard).toContain('href="/admin/settings?clp-setup=panel-hostname"');
-    expect(panelCard).toContain('id="setup-panel-host-name-domain" data-keep');
+    expect(panelCard).toContain('id="setup-panel-host-domain-k7m2p9x4.example.com" data-keep');
     expect(panelCard).toContain('data-setup-copy-open="k7m2p9x4.example.com"');
     expect(panelCard).not.toContain("onclick=\"setupCopy");
     expect(panelCard).not.toContain('class="setup-finding-line"');

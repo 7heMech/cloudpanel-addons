@@ -159,9 +159,13 @@ html.dark #setup-page-root {
 .setup-substeps .setup-controls { margin-top: 12px; }
 .setup-substeps .setup-controls:empty { display: none; }
 .setup-host-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
-.setup-host-form .setup-textbtn { margin-left: 12px; }
-.setup-host-input::-webkit-calendar-picker-indicator { display: none !important; }
-.setup-host-input { flex: 0 1 310px; min-width: 0; font-family: var(--setup-mono); font-size: 14px; }
+.setup-host-input { flex: 0 1 310px; min-width: 0; font-family: var(--setup-mono); }
+.setup-host-name { position: relative; flex: 0 1 190px; }
+.setup-host-form .setup-host-name > .setup-host-input { padding-right: 44px; }
+.setup-host-random { position: absolute; inset: 0 0 0 auto; width: 42px; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
+.setup-host-random:hover { color: var(--text); }
+.setup-host-zone { flex: 0 1 auto; min-width: 0; font-family: var(--setup-mono); font-size: 16px; overflow-wrap: anywhere; }
+select.setup-host-zone { width: auto; max-width: 100%; text-overflow: ellipsis; }
 .setup-copy-chip { padding: 2px 8px; min-height: 0; font-size: 13px; vertical-align: baseline; }
 .setup-adopt-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; color: var(--text); background: var(--surface); border-color: var(--border); }
 .setup-origin-notice { margin: 0 0 14px; }
@@ -223,8 +227,10 @@ html.dark #setup-page-root {
   .setup-step { column-gap: 10px; }
   .setup-step-head { gap: 10px; }
   .setup-step-note { margin-left: 0; text-align: left; flex-basis: 100%; }
-  .setup-host-input { flex: 1 1 100%; padding-inline: 12px; }
-  .setup-host-form .setup-textbtn { margin-left: 8px; }
+  .setup-host-form > .setup-host-input, select.setup-host-zone { flex: 1 1 100%; }
+  /* Over the width the page holds a list at. */
+  select.setup-host-zone { min-width: 0 !important; }
+  .setup-host-name { flex: 1 1 145px; }
   .setup-controls .setup-textbtn { white-space: normal; text-align: left; }
   .setup-foot { flex-direction: column-reverse; }
   .setup-foot > .setup-textbtn { margin-left: 0; }

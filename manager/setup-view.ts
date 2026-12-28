@@ -1,4 +1,6 @@
+import { randomInt } from "node:crypto";
 import { esc } from "../lib/app-http";
+import { ROTATE_ICON } from "../lib/app-ui";
 import { actionKey, enableKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type SetupGuide } from "./setup-guides";
 import { isDelegatableAddon } from "../lib/delegated-addons";
@@ -74,6 +76,35 @@ function branches(steps: SetupItem[]): Map<string, string> {
 
 const CUSTOM_DOMAIN_LINK = '<a href="/admin/settings" target="_blank" rel="noopener noreferrer">Admin → Settings → Custom Domain</a>';
 
+/** No i, l, o, 0 or 1, as in the browser's own. */
+function randomLabel(): string {
+  const letters = "abcdefghjkmnpqrstuvwxyz";
+  const pick = (from: string) => from[randomInt(from.length)]!;
+  return pick(letters) + Array.from({ length: 7 }, () => pick(`${letters}23456789`)).join("");
+}
+
+/**
+ * A name in front of one of the connected domains, filled in while none is
+ * saved. Without a known domain, or with a saved name outside them, it is one
+ * free field: DNS can also create a zone.
+ */
+function panelHostForm(ctx: SetupContext, guideId: string, suggest: boolean): string {
+  const saved = ctx.dnsPanelHost ?? "";
+  const zone = ctx.dnsZones.filter((each) => saved.endsWith(`.${each}`)).sort((a, b) => b.length - a.length)[0];
+  const split = ctx.dnsZones.length > 0 && (!saved || zone !== undefined);
+  const name = !split ? saved : zone ? saved.slice(0, -zone.length - 1) : suggest ? randomLabel() : "";
+  // The saved name is in the id, so what was typed is kept only while that name stands.
+  const id = `setup-panel-host-${esc(guideId)}-${esc(saved)}`;
+  const input = `<input class="setup-host-input" id="${id}" data-keep name="name" aria-label="${split ? "Name" : "CloudPanel's domain"}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${split ? "k7m2p9x4" : "k7m2p9x4.example.com"}" value="${esc(name)}">`;
+  const zones = ctx.dnsZones.length === 1
+    ? `<span class="setup-host-zone">.${esc(ctx.dnsZones[0]!)}</span><input type="hidden" name="zone" value="${esc(ctx.dnsZones[0]!)}">`
+    : `<select class="setup-host-zone" id="${id}-zone" data-keep name="zone" aria-label="Domain" required>${zone ? "" : '<option value="" disabled selected>Choose a domain</option>'}${ctx.dnsZones.map((each) => `<option value="${esc(each)}"${each === zone ? " selected" : ""}>.${esc(each)}</option>`).join("")}</select>`;
+  return `<form class="setup-host-form" data-setup-host="${esc(saved)}" onsubmit="setupSavePanelHost(event)">
+          ${split ? `<span class="setup-host-name">${input}<button class="setup-host-random" type="button" data-setup-random-host title="New random name" aria-label="New random name">${ROTATE_ICON}</button></span>${zones}` : input}
+          <button class="btn${saved ? "" : " btn-primary"}" type="submit"${saved ? " hidden" : ""}>Save</button>
+        </form>`;
+}
+
 function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string): string {
   if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open DNS</a>${skipBtn}</div>`;
   const ips = [ctx.serverIps.ipv4, ctx.serverIps.ipv6].filter(Boolean);
@@ -89,9 +120,6 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
         ${skipBtn}
       </div>`;
   }
-  const zones = ctx.dnsZones.length
-    ? `<datalist id="setup-dns-zones-${esc(guideId)}">${ctx.dnsZones.map((zone) => `<option value="${esc(zone)}"></option>`).join("")}</datalist>`
-    : "";
   const adopt = !ctx.dnsPanelHost && ctx.customDomain
     ? `<div class="notice setup-adopt-note"><span>CloudPanel already uses <strong>${esc(ctx.customDomain.name)}</strong>.</span>
         <button class="btn" type="button" data-setup-adopt-host="${esc(ctx.customDomain.name)}">Manage in Cloudflare</button></div>`
@@ -100,13 +128,9 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
   return `<ol class="setup-substeps">
     <li class="${ctx.dnsPanelHost ? "is-done" : ""}">
       <div>
-        <strong>Choose a hostname in Cloudflare</strong>
+        <strong>Choose a name</strong>
         ${adopt}
-        <form class="setup-host-form" onsubmit="setupSavePanelHost(event)">
-          <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
-          <button class="btn${ctx.dnsPanelHost ? "" : " btn-primary"}" type="submit">${ctx.dnsPanelHost ? "Change" : "Save"}</button>
-          <button class="setup-textbtn" type="button" data-setup-random-host>Random</button>
-        </form>
+        ${panelHostForm(ctx, guideId, !adopt)}
       </div>
     </li>
     <li class="${ctx.customDomain?.issued ? "is-done" : ""}">

@@ -3022,6 +3022,7 @@ const setupPreviewPrefs: {
 /**
  * Setup opens with no guide started; ?guides=secure,mail starts those.
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
+ * ?host= shows CloudPanel's domain with no name saved, and ?zones=example.com the connected domains,
  * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
@@ -3113,8 +3114,8 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
       customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : null,
       dnsConnected: !fresh,
       dnsAutomatic: scenario === "done" || scenario === "fallback",
-      dnsPanelHost: scenario === "done" || scenario === "fallback" ? "panel.example.com" : fresh ? null : "k7m2p9x4.example.com",
-      dnsZones: fresh ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
+      dnsPanelHost: scenario === "done" || scenario === "fallback" ? "panel.example.com" : fresh ? null : (page.get("host") ?? "k7m2p9x4.example.com") || null,
+      dnsZones: fresh ? [] : page.get("zones")?.split(",").filter(Boolean) ?? ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
       serverIps: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" },
     },
   };

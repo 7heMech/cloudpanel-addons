@@ -234,6 +234,7 @@ function setupInitPage(before, moved) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
   }
   setupInitGuides(before, fromHash);
+  CLP_ROOT.querySelectorAll('[data-setup-host]').forEach(setupHostEdited);
   if (fromHash) setupShowTarget(fromHash, moved);
 }
 
@@ -385,30 +386,42 @@ function setupCopyAndOpen(value, url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+/** The name and the domain chosen beside it; one typed with its domain stands as it is. */
+function setupHostName(form) {
+  const name = form.elements.namedItem('name').value.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+  const zone = form.elements.namedItem('zone');
+  if (!name || !zone || setupHostZone(zone, name)) return name;
+  return zone.value && name + '.' + zone.value;
+}
+
+/** The longest domain on offer that `name` already ends in. */
+function setupHostZone(zone, name) {
+  return Array.from(zone.options || [zone], function (each) { return each.value; })
+    .filter(function (each) { return each && name.endsWith('.' + each); })
+    .sort(function (a, b) { return b.length - a.length; })[0];
+}
+
+/** Save shows only while there is something to save. */
+function setupHostEdited(form) {
+  const saved = form.dataset.setupHost;
+  form.querySelector('button[type="submit"]').hidden = Boolean(saved) && setupHostName(form) === saved;
+}
+
+/** Moves a domain typed or pasted into the name to where it is chosen. */
+function setupHostSplit(form) {
+  const zone = form.elements.namedItem('zone');
+  const name = setupHostName(form);
+  const best = name && zone && setupHostZone(zone, name);
+  if (!best) return;
+  zone.value = best;
+  form.elements.namedItem('name').value = name.slice(0, -best.length - 1);
+}
+
 function setupRandomPanelHost(button) {
-  const input = button.form && button.form.querySelector('.setup-host-input');
-  if (!input) return;
-  const ctx = setupReadContext();
-  const zones = ((ctx && ctx.dnsZones) || []).slice().sort(function (a, b) { return b.length - a.length; });
-  const clean = input.value.trim().toLowerCase().replace(/\.+$/, '');
-  let base = '';
-  if (clean && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(clean)) {
-    const matchedZone = zones.find(function (zone) { return clean === zone || clean.endsWith('.' + zone); });
-    const reusing = input.dataset.randomBase && input.dataset.randomValue && clean === input.dataset.randomValue;
-    base = matchedZone || (reusing ? input.dataset.randomBase : clean);
-  } else if (zones.length === 1) {
-    base = zones[0];
-  }
-  if (!base) {
-    input.focus();
-    notify('Enter your domain first, such as example.com, then choose Random.', 'warn');
-    return;
-  }
-  const generated = setupRandomLabel() + '.' + base;
-  input.dataset.randomBase = base;
-  input.dataset.randomValue = generated;
-  input.value = generated;
-  input.focus();
+  const input = button.form.elements.namedItem('name');
+  input.value = setupRandomLabel();
+  setupHostEdited(button.form);
+  setupAnnounce(input.value);
 }
 
 function setupReviewLines(review) {
@@ -470,8 +483,8 @@ async function setupSavePanelHostName(name, source) {
 function setupSavePanelHost(event) {
   event.preventDefault();
   const form = event.currentTarget;
-  const name = form.elements.namedItem('name').value.trim();
-  if (!name) return;
+  const name = setupHostName(form);
+  if (!name || name === form.dataset.setupHost) return;
   setupSavePanelHostName(name, form.querySelector('button[type="submit"]'));
 }
 
@@ -624,6 +637,14 @@ function setupShowStarted(name) {
   const root = CLP_ROOT.getElementById('setup-page-root');
   if (!root) return;
   root.addEventListener('click', setupHandleClick);
+  ['input', 'change'].forEach(function (type) {
+    root.addEventListener(type, function (event) {
+      const form = event.target.form;
+      if (!form || form.dataset.setupHost === undefined) return;
+      if (type === 'change') setupHostSplit(form);
+      setupHostEdited(form);
+    });
+  });
   window.addEventListener('hashchange', function () { setupInitPage(null, true); });
   // An answer in the pop-up shows here once it has closed, before its link moves the page.
   window.addEventListener('clp-setup-guide-closed', function (event) {
