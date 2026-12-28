@@ -171,11 +171,12 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px clamp(12px,
 .page-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 20px; }
 .page-lead > p { flex: 1 1 220px; margin: 0; color: var(--muted); }
 .page-lead > .btn { flex-shrink: 0; }
-.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 50px; margin-bottom: 20px; }
+.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 39px; margin-bottom: 20px; }
 .page-heading h1 { margin: 0; overflow-wrap: anywhere; }
 .page-heading > .btn { flex-shrink: 0; }
 .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; }
-.page-actions > .btn { min-height: 50px; padding: 8px 30px; }
+.page-checked { margin: 0; color: var(--muted); font-size: 14px; }
+.page-checked button { margin: -10px; padding: 10px; border: 0; background: none; color: var(--link); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .card { min-width: 0; background: var(--panel); border: 1px solid var(--card-border);
   border-radius: 4px; box-shadow: var(--shadow); padding: 25px; margin-bottom: 30px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -267,7 +268,7 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
-.btn-lg, .page-heading > .btn, .page-heading > .actions > .btn { min-height: 50px; padding: 8px 30px; }
+.btn-lg { min-height: 50px; padding: 8px 30px; }
 .page-heading > .btn-primary { text-transform: uppercase; }
 .btn-danger { color: var(--bad); border-color: var(--bad); }
 .btn-danger:hover { background: var(--bad); color: var(--panel); }
@@ -680,7 +681,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   /* To the edge of the screen, so an entry cut off there says the row goes on. */
   .section-nav { margin-right: -20px; padding-right: 20px; }
   .section-link { padding: 9px 12px; }
-  .page-heading { flex-wrap: wrap; }
+  .page-heading { flex-wrap: wrap; gap: 6px 12px; }
   .page-heading h1 { font-size: 26px; }
   .form-actions { flex-wrap: wrap; }
   .form-actions > .btn { max-width: 100%; }

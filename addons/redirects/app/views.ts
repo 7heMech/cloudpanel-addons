@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, checkedAgo, createAddonChrome, dialogHeaderHtml, FLEET_ROW_SELECTION_JS, fleetFilterHtml, formFieldHtml, plural, sectionShellHtml,
+  ATTENTION_RANK, changeLogCardHtml, createAddonChrome, dialogHeaderHtml, FLEET_ROW_SELECTION_JS, fleetFilterHtml, formFieldHtml, pageCheckedHtml, plural, sectionShellHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -125,7 +125,7 @@ function redirectsCard(state: RedirectsState, now: number): string {
   const hasCf = state.connections.length > 0;
   const tools = `<div class="redir-tools">${hasCf ? '<button class="btn" type="button" onclick="redirFind(this)">Find redirects in Cloudflare</button>' : ""}
     <button class="btn btn-primary" type="button" onclick="redirEdit('')">Add redirect</button></div>`;
-  const footer = `<div class="card-footer"><span class="hint">${esc(checkedAgo(state.checkedAt, now))}. Drift is checked every 15 minutes.</span></div>`;
+  const footer = `<div class="card-footer"><span class="hint">Drift is checked every 15 minutes.</span></div>`;
   const search = fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" });
   return `<div class="card card-table"><div class="card-header"><div><h2>Redirects</h2>
       <p class="hint">Mail for these domains is set in DNS.</p></div>${search}${tools}</div>
@@ -175,7 +175,7 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
     : "";
   const configured = state.connections.length > 0 || state.redirects.length > 0;
   const pageAction = configured
-    ? '<div class="page-actions"><button class="btn" type="button" onclick="redirCheck(this)">Check now</button></div>'
+    ? pageCheckedHtml(state.checkedAt, now, "redirCheck(this)")
     : "";
   const heading = `<script type="application/json" id="redir-state">${data}</script>
     <div class="page-heading"><div><h1>Redirects</h1></div>${pageAction}</div>`;

@@ -67,7 +67,9 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - The page's title, tabs and cards start where the logo does, 20px from the edge
   on a phone, with the same room at the right.
-- A title stands level with the middle of its button.
+- A title stands level with the middle of its button, which is the size of any
+  other. Checking again is not the page's main action: it is a link beside when
+  the page was last checked.
 - The header, the title and the content stand at the same place on every page,
   and a scrollbar moves nothing.
 - On a phone, text, icons and buttons keep room around them: no title at the
