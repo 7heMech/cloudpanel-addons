@@ -25,7 +25,8 @@ p.dns-mixed-note { margin:10px 0 0; }
 .dns-mailcow-table { --site-column:.38; }
 :is(.dns-site-table, .dns-mailcow-table) th:last-child { width:48px; }
 .line-table .site-cell:has(.dns-redirected) .line-open { max-width:calc(100% - 88px); margin-right:16px; }
-.line-table .dns-redirected, .line-table .dns-redirected:hover { position:relative; top:-.5px; color:var(--muted); font-weight:400; text-decoration:underline; text-underline-offset:3px; }
+.line-table .dns-redirected { position:relative; top:-1px; color:var(--muted); font-weight:400; text-decoration:underline color-mix(in srgb, currentColor 40%, transparent); text-underline-offset:2px; }
+.line-table .dns-redirected:is(:hover, :focus-visible) { text-decoration-color:currentColor; }
 .line-table select.dns-role-default { color:var(--muted); }
 
 /* To decide: one line for the sites that differ alike, opened for the answers. */
