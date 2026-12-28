@@ -718,6 +718,8 @@ test("Don't send is the one discard choice: built in, and not a profile to edit"
   // Profiles lists only profiles with an SMTP server.
   expect(html).not.toContain('data-profile="dont-send"');
   expect(html).toContain('data-profile="postmark"');
+  // A profile may be called Discard, so the built-in choice says what it does.
+  expect(html.slice(html.indexOf('id="smtp-default"'))).toMatch(/^[^]*?<option value="dont-send" selected>Discard \(never delivered\)<\/option>/);
   expect(html).not.toContain("Set up SMTP Relay");
 });
 

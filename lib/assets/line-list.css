@@ -6,7 +6,7 @@
 .lines-actions { display: flex; align-items: center; gap: 24px; min-width: 0; }
 /* As wide as what is chosen: `fit-content`, unlike `auto`, is left alone by select-width.client.js. */
 .lines select, .lines select:hover { width: fit-content; field-sizing: content; min-width: 0; max-width: 100%; min-height: 0; height: 46px; margin: 0; padding: 0 20px 0 0; border: 0; border-radius: 2px;
-  background-color: transparent; background-position: right 0 center; background-size: 15px; color: var(--text); font-size: 14px; white-space: nowrap; text-overflow: ellipsis; box-shadow: none; cursor: pointer; }
+  background-color: transparent; background-position: right 0 center; background-size: 15px; color: var(--text); font-size: 14px; white-space: nowrap; overflow: clip; overflow-clip-margin: content-box; text-overflow: ellipsis; box-shadow: none; cursor: pointer; }
 .lines select:focus-visible { outline: 2px solid var(--accent); outline-offset: -4px; }
 .lines-body { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--row-border); }
 .lines > .empty { padding: 20px 24px; border-top: 1px solid var(--row-border); }

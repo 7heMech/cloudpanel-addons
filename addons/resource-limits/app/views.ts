@@ -168,8 +168,8 @@ ${CLIENT_JS_BODY}`;
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
 
-function categoryOptions(categories: PoolCategory[], selected: string | null, none = NO_CATEGORY): string {
-  return [`<option value="">${esc(none)}</option>`]
+function categoryOptions(categories: PoolCategory[], selected: string | null): string {
+  return [`<option value="">${esc(NO_CATEGORY)}</option>`]
     .concat(categories.map((category) =>
       `<option value="${esc(category.id)}"${category.id === selected ? " selected" : ""}>${esc(category.name)}</option>`))
     .join("");
@@ -267,7 +267,7 @@ export function dashboardView(state: ResourceLimitsState): string {
   const categoriesPanel = lineListHtml({
     id: "rl-categories",
     title: titleTipHtml("rl-categories", "Categories", "Limits apply to every site separately: one category on many sites multiplies its workers."),
-    actions: `${newSitesHtml("default-category", "setDefaultCategory(this)", categoryOptions(state.categories, state.defaultCategoryId, "None"))}
+    actions: `${newSitesHtml("default-category", "setDefaultCategory(this)", categoryOptions(state.categories, state.defaultCategoryId))}
       <button class="text-btn" type="button" aria-label="Add category" onclick="openCategoryDialog(this)">Add<span class="lines-wide"> category</span></button>`,
     rows: categoryRows, empty: "No categories yet.",
   });

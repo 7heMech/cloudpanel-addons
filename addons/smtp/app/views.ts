@@ -42,7 +42,7 @@ function profileOptions(profiles: SmtpProfileView[], selected: string | null, no
 
 /** In the head's one line, where a profile's name says enough. */
 function newSiteOptions(profiles: SmtpProfileView[], selected: string | null): string {
-  return [["", NO_PROFILE], ...relays(profiles).map((profile) => [profile.id, profile.name]), [DONT_SEND, "Discard"]]
+  return [["", NO_PROFILE], ...relays(profiles).map((profile) => [profile.id, profile.name]), [DONT_SEND, DONT_SEND_LABEL]]
     .map(([id, label]) => `<option value="${esc(id)}"${id === (selected ?? "") ? " selected" : ""}>${esc(label)}</option>`).join("");
 }
 
