@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, newSitesHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -168,8 +168,8 @@ ${CLIENT_JS_BODY}`;
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
 
-function categoryOptions(categories: PoolCategory[], selected: string | null): string {
-  return [`<option value="">${esc(NO_CATEGORY)}</option>`]
+function categoryOptions(categories: PoolCategory[], selected: string | null, none = NO_CATEGORY): string {
+  return [`<option value="">${esc(none)}</option>`]
     .concat(categories.map((category) =>
       `<option value="${esc(category.id)}"${category.id === selected ? " selected" : ""}>${esc(category.name)}</option>`))
     .join("");
@@ -188,16 +188,15 @@ function bulkOptions(categories: PoolCategory[]): string {
 }
 
 function categoryRow(category: PoolCategory, sites: number): string {
-  return `<tr data-category="${esc(JSON.stringify(category))}" data-sites="${sites}">
-    <td class="site-cell name-cell">${esc(category.name)}${category.description ? `<div class="hint">${esc(category.description)}</div>` : ""}</td>
-    <td class="limit-cell wide-cell" data-label="Limits">${esc(workerSummary(category.profile))}
-      <div class="hint">${esc(recycleSummary(category.profile))}</div></td>
-    <td class="numeric" data-label="Sites">${sites}<span class="profile-unit"> site${sites === 1 ? "" : "s"}</span></td>
-    <td class="action-cell" data-label="Actions"><div class="actions">
-      <button class="btn" type="button" onclick="openCategoryDialog(this)">Edit</button>
-      <button class="text-btn is-danger" type="button" onclick="deleteCategory(this)">Delete</button>
-    </div></td>
-  </tr>`;
+  return lineHtml({
+    attrs: ` data-category="${esc(JSON.stringify(category))}" data-sites="${sites}"`,
+    name: category.name,
+    title: category.description,
+    onclick: "openCategoryDialog(this)",
+    what: esc(workerSummary(category.profile)),
+    note: esc(recycleSummary(category.profile)),
+    count: plural(sites, "site"),
+  });
 }
 
 function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
@@ -265,16 +264,13 @@ export function dashboardView(state: ResourceLimitsState): string {
     : '<div class="empty">No CloudPanel site runs PHP, so there is no PHP-FPM pool to tune.</div>'}
   </div>`;
 
-  const categoriesPanel = `<div class="card card-table" id="rl-categories"><div class="card-header profile-head"><div><h2>Categories</h2>
-      <p class="hint">Limits apply to every site separately: one category on many sites multiplies its workers.</p></div>
-    <button class="btn btn-primary" type="button" onclick="openCategoryDialog(this)">New category</button></div>
-  ${newSitesHtml("default-category", "setDefaultCategory(this)", categoryOptions(state.categories, state.defaultCategoryId))}
-  ${state.categories.length
-    ? `<div class="table-scroll"><table class="fleet-table profile-table"><thead><tr><th scope="col">Category</th><th scope="col">Limits</th>
-        <th scope="col" class="numeric">Sites</th><th scope="col" class="action-cell">Actions</th></tr></thead>
-      <tbody>${categoryRows}</tbody></table></div>`
-    : '<div class="empty">No categories yet.</div>'}
-  </div>`;
+  const categoriesPanel = lineListHtml({
+    id: "rl-categories",
+    title: titleTipHtml("rl-categories", "Categories", "Limits apply to every site separately: one category on many sites multiplies its workers."),
+    actions: `${newSitesHtml("default-category", "setDefaultCategory(this)", categoryOptions(state.categories, state.defaultCategoryId, "None"))}
+      <button class="text-btn" type="button" aria-label="Add category" onclick="openCategoryDialog(this)">Add<span class="lines-wide"> category</span></button>`,
+    rows: categoryRows, empty: "No categories yet.",
+  });
 
   const tabs: SectionTab[] = [
     { id: "memory", label: "Memory", attention: memoryAttention(state.memory), content: memoryCard(state.memory, state.sites) },
@@ -290,7 +286,7 @@ export function dashboardView(state: ResourceLimitsState): string {
     ${dialogHeaderHtml("category-dialog-title", "New category")}
     <form novalidate onsubmit="event.preventDefault(); saveCategory()">
       ${categoryForm(DEFAULT_CATEGORY_PROFILE)}
-      ${dialogSubmitHtml("Save category")}
+      ${dialogSubmitHtml("Save category", '<button class="btn btn-danger dialog-start" id="category-delete" type="button" onclick="deleteCategory()">Delete</button>')}
     </form>
   </dialog>`;
 }

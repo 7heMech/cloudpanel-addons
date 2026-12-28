@@ -61,7 +61,7 @@ p.pg-way-back { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(-
 .notice.pa-warn p { margin: 0; color: inherit; overflow-wrap: anywhere; }
 .pa-more { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
 .pa-more > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
-.pa-text .badge { margin-left: 6px; font-weight: 700; }
+.pa-text .badge { margin-left: 6px; }
 p.hint.pa-pending { margin: 12px 0 0; }
 .pa-tunnel { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
 .pa-tunnel-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; font-size: 15px; }

@@ -51,8 +51,8 @@
     titleWrap.appendChild(title);
     if (detail.status && detail.status.label) {
       var badge = document.createElement('span');
-      var tone = detail.status.tone === 'ok' ? 'bg-success' : detail.status.tone === 'bad' ? 'bg-danger' : detail.status.tone === 'warn' ? 'bg-warning text-dark' : 'bg-secondary';
-      badge.className = 'badge ms-2 ' + tone;
+      var tone = detail.status.tone === 'ok' ? 'text-success' : detail.status.tone === 'bad' ? 'text-danger' : detail.status.tone === 'warn' ? 'text-warning' : 'text-muted';
+      badge.className = 'ms-2 ' + tone;
       badge.textContent = detail.status.label;
       titleWrap.appendChild(badge);
     }

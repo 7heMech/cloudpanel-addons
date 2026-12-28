@@ -90,7 +90,7 @@ async function send(path, body, done, control, progress, shown) {
 function openCategoryDialog(button) {
   const dialog = CLP_ROOT.getElementById('category-dialog');
   if (!dialog) return;
-  const row = button.closest('tr[data-category]');
+  const row = button.closest('[data-category]');
   const category = row ? JSON.parse(row.dataset.category) : null;
   dialog.dataset.categoryId = category ? category.id : '';
   CLP_ROOT.getElementById('category-dialog-title').textContent = category ? 'Edit category' : 'New category';
@@ -98,6 +98,7 @@ function openCategoryDialog(button) {
   CLP_ROOT.getElementById('category-description').value = category ? category.description : '';
   writeProfile(category ? category.profile : JSON.parse(dialog.dataset.defaultProfile));
   CLP_ROOT.getElementById('category-more').open = false;
+  CLP_ROOT.getElementById('category-delete').hidden = !category;
   dialog.showModal();
 }
 
@@ -121,8 +122,9 @@ async function saveCategory() {
     : 'Category created. Assign sites to it in PHP sites.');
 }
 
-async function deleteCategory(button) {
-  const row = button.closest('tr[data-category]');
+async function deleteCategory() {
+  const id = CLP_ROOT.getElementById('category-dialog').dataset.categoryId;
+  const row = Array.from(CLP_ROOT.querySelectorAll('[data-category]')).find(function (item) { return JSON.parse(item.dataset.category).id === id; });
   const category = JSON.parse(row.dataset.category);
   const count = Number(row.dataset.sites || '0');
   const isDefault = CLP_ROOT.getElementById('default-category').value === category.id;

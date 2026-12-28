@@ -8,7 +8,7 @@ choices move here automatically on upgrade.
 
 Select sites and assign a category, or edit a category to change all its sites.
 Lite, Standard and Pro start at 3, 8 and 12 workers per site; adjust them for your
-applications. Under **Categories**, choose the default in **For new sites**.
+applications. Under **Categories**, choose the default beside **New sites**.
 Existing sites stay where they are until you assign them.
 
 PHP's `memory_limit` and `upload_max_filesize` stay in CloudPanel, under PHP

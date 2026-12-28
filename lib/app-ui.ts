@@ -90,8 +90,8 @@ export function dialogHeaderHtml(id: string, title: string, close = "Cancel"): s
 }
 
 /** The end of a popup's form: its one button. */
-export function dialogSubmitHtml(label: string): string {
-  return `<div class="actions dialog-actions"><button class="btn btn-primary" type="submit">${label}</button></div>`;
+export function dialogSubmitHtml(label: string, first = ""): string {
+  return `<div class="actions dialog-actions">${first}<button class="btn btn-primary" type="submit">${label}</button></div>`;
 }
 
 const CHANGE_LOG_LABELS: Record<string, string> = { create: "Create", update: "Update", delete: "Delete" };
@@ -197,9 +197,22 @@ export const FLEET_FOOTER_HTML = `${FLEET_NONE_HTML}
 
 export const PHONE_CUT = 10;
 
-/** Above a list of profiles, with `profile-list.css`: the one new sites get. */
+/** The one new sites get, in the head of a list of profiles. */
 export function newSitesHtml(id: string, onchange: string, options: string, what = ""): string {
-  return `<div class="new-sites"><label for="${id}">For new sites</label><select id="${id}"${what ? ` aria-label="For new sites, ${what}"` : ""} onchange="${onchange}">${options}</select></div>`;
+  return `<label class="new-for">New sites: <select id="${id}"${what ? ` aria-label="New sites: ${what}"` : ""} onchange="${onchange}">${options}</select></label>`;
+}
+
+/** At the end of a row that opens. */
+export const CHEVRON = '<svg class="line-go" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 3l5 5-5 5"/></svg>';
+
+/** A card with `line-list.css`: its head's actions are text, and each of its rows opens. */
+export function lineListHtml(options: { id?: string; title: string; actions: string; rows: string; empty: string }): string {
+  return `<div class="card lines"${options.id ? ` id="${options.id}"` : ""}><div class="lines-head"><h2>${options.title}</h2><div class="lines-actions">${options.actions}</div></div>
+    ${options.rows ? `<ul class="lines-body">${options.rows}</ul>` : `<div class="empty">${options.empty}</div>`}</div>`;
+}
+
+export function lineHtml(line: { attrs?: string; name: string; title?: string; onclick: string; what: string; note: string; count: string }): string {
+  return `<li class="line"${line.attrs ?? ""}><button class="line-open" type="button" aria-haspopup="dialog" title="${esc(line.title || line.name)}" onclick="${line.onclick}">${esc(line.name)}</button><span class="line-what">${line.what}</span><span class="line-note">${line.note}</span><span class="line-count">${line.count}</span>${CHEVRON}</li>`;
 }
 
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */

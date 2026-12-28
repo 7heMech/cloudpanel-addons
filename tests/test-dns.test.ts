@@ -2151,7 +2151,7 @@ describe("a domain keeps the DMARC it has", () => {
     const state = await env.act("list");
     const row = (id: string, from = state) => {
       const html = dashboardContent(from);
-      return html.slice(html.indexOf(`data-profile="${id}"`)).split("</tr>")[0]!;
+      return html.slice(html.indexOf(`data-profile="${id}"`)).split("</li>")[0]!;
     };
     expect(row("dmarc")).toContain("DMARC p=none, added where a domain has none");
     expect(row("google")).not.toContain("DMARC");

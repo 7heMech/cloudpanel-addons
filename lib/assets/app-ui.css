@@ -223,24 +223,15 @@ td a:hover { color: var(--accent); }
 .site-cell a { font-weight: 600; }
 .mono { font-family: var(--mono); font-size: 14px; }
 /* Every addon names a state through one of five tones, so the same colour means
-   the same thing on every page; a chip without one is a neutral tag. */
-.badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 12px; font-weight: 600;
-  line-height: 1.4; white-space: nowrap; color: var(--muted);
-  border: 1px solid color-mix(in srgb, currentColor 30%, transparent);
-  background: color-mix(in srgb, currentColor 10%, transparent); }
+   the same thing on every page. It is coloured text, without a box. */
+.badge { color: var(--muted); font-size: 14px; font-weight: 400; line-height: 1.4; white-space: nowrap; }
 .tone-ok, .state-done, .state-live { color: var(--ok); }
 .tone-info, .state-running { color: var(--info); }
 .tone-warn, .state-uncovered, .state-partial { color: var(--warn); }
 .tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
-/* A site table's column repeats its normal state on every row, so there it is
-   plain text, as tall as the box, and the boxes left are the rows to look at. */
-.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
-  .badge:is(.tone-ok, .tone-muted, .state-done, .state-live, [class="badge"], [class="badge "]) {
-  padding-inline: 0; border-inline: 0; border-color: transparent; background: none;
-  font-size: 14px; font-weight: 400; line-height: 1.2; }
-.fleet-table:not(.dns-profile-table) :is(td[data-label], .wp-status:not(.is-working)) >
-  .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
+/* A site table's column repeats its normal state on every row, so there it has no colour. */
+.fleet-table :is(td[data-label], .wp-status:not(.is-working)) > .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
 /* The question mark beside a title, and what it shows. */
 .tip { position: relative; white-space: nowrap; }
 .tip button { position: relative; top: -1.5px; margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgb(127 143 153 / 18%);
@@ -268,10 +259,12 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
 /* Any action that is not the main one beside it, with a finger's room around it. */
-.text-btn { position: relative; padding: 0; border: 0; background: none; color: var(--link); font-size: 14px; font-weight: 400; white-space: nowrap;
-  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.text-btn:not(:disabled, [aria-disabled="true"], .is-danger):hover { color: var(--accent); }
+.text-btn { position: relative; padding: 0; border: 0; background: none; color: var(--button-text); font-size: 14px; font-weight: 400; white-space: nowrap; text-underline-offset: 3px; cursor: pointer; }
+.text-btn:not(:disabled, [aria-disabled="true"]):hover { text-decoration: underline; }
+.text-btn:not(:disabled, [aria-disabled="true"], .is-danger):hover { color: var(--text); }
 .is-danger { color: var(--bad); }
+/* In a line of text it is told apart as a link is. */
+:is(.hint, .page-checked, .wp-status) .text-btn { color: var(--link); text-decoration: underline; }
 .text-btn::after { content: ""; position: absolute; inset: -12px -8px; }
 .btn-lg { min-height: 50px; padding: 8px 30px; }
 .btn-danger { color: var(--bad); border-color: var(--bad); }
@@ -356,6 +349,7 @@ dialog::backdrop { background: rgba(0,0,0,0.5); }
 .dialog-actions:not(:has(> :not([hidden]))) { display: none; }
 .dialog-actions .btn { flex: 1 1 0; min-width: max-content; }
 @media (min-width: 761px) { .dialog-wide .dialog-actions .btn { flex: none; } }
+.dialog-actions .dialog-start { margin-right: auto; }
 .dialog-actions .form-field { flex: 999 1 170px; }
 /* Outlined for a plain yes; filled where a typed word unlocks it. */
 .dialog-actions .form-field:not([hidden]) ~ .btn-danger { background: var(--bad); border-color: var(--bad); color: var(--panel); }
@@ -542,7 +536,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .section-link.is-active { background: rgb(38 125 221 / 10%); color: var(--text); }
 .section-link:focus-visible { outline-offset: -2px; }
 .section-count { font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
-.section-badge { font-size: 11px; padding: 1px 7px; line-height: 1.45; }
+.section-badge { font-size: 13px; }
 .section-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: currentColor; }
 .section-panels { min-width: 0; }
 .section-panel[hidden] { display: none !important; }
@@ -735,9 +729,8 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
      picked, so its checkbox goes. */
   .fleet-table td.site-select { display: none; }
   .fleet-table td.site-cell { flex: 1 1 calc(100% - 200px); min-width: 0; font-size: 16px; order: -2; }
-  .fleet-table td.type-cell { flex: 0 1 auto; max-width: 45%; margin: 2px 0 0 auto; padding: 2px 6px;
-    border: 1px solid var(--border); border-radius: 4px; color: var(--muted);
-    font-size: 11px; line-height: 1.3; white-space: nowrap; order: -1; }
+  .fleet-table td.type-cell { flex: 0 1 auto; max-width: 45%; margin: 0 0 0 auto; padding: 0; border: 0; color: var(--muted);
+    font-size: 14px; line-height: inherit; white-space: nowrap; order: -1; }
   /* Half the row each, whatever they hold: a cell that widened with its content
      would reflow the whole row, so switching a site into maintenance -- where
      the status badge grows by half its width -- would move every cell under it. */

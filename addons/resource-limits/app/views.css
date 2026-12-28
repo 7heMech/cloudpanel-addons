@@ -1,7 +1,7 @@
 @import "../../../lib/assets/tweak-rows.css";
 @import "../../../lib/assets/fleet-row-selection.css";
-@import "../../../lib/assets/profile-list.css";
-.name-cell .hint { white-space:normal; }
+@import "../../../lib/assets/line-list.css";
+#rl-categories { --what: 26%; }
 .limit-cell { white-space:nowrap; }
 .limit-cell .hint { white-space:normal; }
 .php-sites-table .site-cell .hint { display:block; }

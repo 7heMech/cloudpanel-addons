@@ -59,6 +59,7 @@ function smtpEditProfile(id) {
   form.querySelector('.smtp-from-help').open = false;
   smtpSyncPassword();
   CLP_ROOT.getElementById('smtp-profile-heading').textContent = profile ? 'Edit ' + profile.name : 'New profile';
+  CLP_ROOT.getElementById('smtp-profile-delete').hidden = !profile;
   CLP_ROOT.getElementById('smtp-profile-dialog').showModal();
 }
 
@@ -166,7 +167,7 @@ function smtpPaintRows() {
 /** A phone's selects have room for the profile's name only. */
 function smtpPaintPhone() {
   const phone = fleetPhoneQuery().matches;
-  CLP_ROOT.querySelectorAll('#bulk-profile option, #smtp-default option').forEach(function (option) {
+  CLP_ROOT.querySelectorAll('#bulk-profile option').forEach(function (option) {
     const full = option.dataset.full = option.dataset.full || option.textContent;
     option.textContent = !phone ? full : full === 'Choose where mail goes' ? 'Where mail goes' : full.replace(/^Relay through /, '').replace(' (never delivered)', '');
   });

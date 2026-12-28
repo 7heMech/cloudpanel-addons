@@ -414,9 +414,8 @@ placeholder. A certificate that cannot be parsed keeps the panel's own name.
 Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
 
-Every value has the same 23px box and only its edge and colour change: grey for a
-valid certificate, amber for one that has expired or has under 14 days left,
-dashed for a self-signed one or none.
+Every value is text without a box: plain for a valid certificate, amber for one
+that has expired or has under 14 days left, grey for a self-signed one or none.
 
 Every value the script writes goes in as text or as an element it built. None of
 it is markup, because all of it came out of somebody's database.
@@ -526,7 +525,7 @@ button, which carries a dot while a filter is set. On a wide screen that panel
 has no box, so the controls are in the toolbar. The sort is a list only the phone
 shows, because it has no headings to tap; it runs the headings' own sort.
 
-An SSL badge on a phone carries a short name and a bare countdown, such as
+A certificate on a phone carries a short name and a bare countdown, such as
 `Let's Enc · 46d`, since the full issuer and expiry would overrun it; a type with
 no short name keeps the countdown alone. The full text stays available to screen
 readers and the date stays in the title. A certificate that runs for years

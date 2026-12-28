@@ -61,7 +61,7 @@ Read state is shared per server in `manager/news-seen.json` via the
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. On the Addons page an enabled addon with unread notes has a small
-Updated badge beside its name, or New, and pressing it puts them in
+Updated beside its name, or New, and pressing it puts them in
 the description's place, or under the name on a phone; pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
 POST that names the addon; opening the page or the addon does not, a link to the
 notes themselves, as in an update's pop-up, does. **Mark all
@@ -482,12 +482,10 @@ mirrors text to permanent status and alert live regions for screen readers.
 Tables use at most one solid button per card, muted styling for defaults, and
 row-sized switches.
 
-A badge is a coloured box, with one exception. In the status cells of a fleet
-table, and the phone cards its rows become, a normal state (`ok`, `plain` and
-`muted`: In sync, Deployed, a version, Not checked) is plain text as tall as the
-box, so in a list of dozens of sites the boxes left are the rows to look at.
-Problems and work in progress, queued jobs included, keep their box there, and
-so do Create, Update and Delete, wherever they stand.
+A `.badge` is coloured text, without a box. In the status cells of a fleet table,
+and the phone cards its rows become, a normal state (`ok`, `plain` and `muted`:
+In sync, Deployed, a version, Not checked) has no colour, so in a list of dozens
+of sites the coloured ones are the rows to look at.
 
 Every popup starts with `dialogHeaderHtml`, its title and the word that closes
 it, and most end with `.dialog-actions`; both stay in view while a long one
@@ -570,8 +568,9 @@ Key layout patterns:
 - **Text actions.** `.text-btn` is the one look for an action that is not the main
   one beside it, with `.is-danger` for one that destroys something. It is drawn as
   text and touched at 44px.
-- **Lists of profiles.** DNS, SMTP Relay and Resource Limits share
-  `profile-list.css` and `newSitesHtml`, the line that says what new sites get.
+- **Lists whose rows open.** `lineListHtml` and `lineHtml` with `line-list.css`
+  draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
+  head says what new sites get, and deleting is in the window a row opens.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give

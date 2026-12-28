@@ -715,9 +715,9 @@ test("Don't send is the one discard choice: built in, and not a profile to edit"
   await act(b, "set-default", { profileId: "dont-send" });
   const html = dashboardContent(await act(b, "list") as SmtpState);
   expect(html).toContain("their mail is never delivered");
-  // The Profiles table lists only profiles with an SMTP server.
-  expect(html).not.toContain('<tr data-profile="dont-send">');
-  expect(html).toContain('<tr data-profile="postmark">');
+  // Profiles lists only profiles with an SMTP server.
+  expect(html).not.toContain('data-profile="dont-send"');
+  expect(html).toContain('data-profile="postmark"');
   expect(html).not.toContain("Set up SMTP Relay");
 });
 

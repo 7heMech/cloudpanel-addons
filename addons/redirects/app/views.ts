@@ -235,7 +235,7 @@ function dialogsHtml(state: RedirectsState): string {
     ${switchField("keepQuery", "Keep query string")}
     <p class="hint redir-dialog-note" id="redir-where"></p>
     <div class="actions dialog-actions">
-      <button class="btn btn-danger redir-dialog-start" id="redir-delete-btn" type="button" onclick="redirDelete()">Delete</button>
+      <button class="btn btn-danger dialog-start" id="redir-delete-btn" type="button" onclick="redirDelete()">Delete</button>
       <button class="btn btn-primary" type="submit">Save</button>
     </div>
   </form></dialog>
@@ -243,7 +243,7 @@ function dialogsHtml(state: RedirectsState): string {
     ${dialogHeaderHtml("redir-detail-heading", "Redirect", "Close")}
     <div id="redir-detail-body"></div>
     <div class="actions dialog-actions">
-      <button class="btn redir-dialog-start" id="redir-detail-edit" type="button" onclick="redirEdit(redirShown)">Edit redirect</button>
+      <button class="btn dialog-start" id="redir-detail-edit" type="button" onclick="redirEdit(redirShown)">Edit redirect</button>
       <button class="btn btn-primary" id="redir-detail-review" type="button" hidden onclick="redirReviewHeld()">Review changes</button>
     </div>
   </dialog>

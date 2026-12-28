@@ -1,5 +1,6 @@
 @import "../../../lib/assets/fleet-row-selection.css";
-@import "../../../lib/assets/profile-list.css";
+@import "../../../lib/assets/line-list.css";
+#smtp-profiles { --what: 28%; }
 .smtp-setup { border-color:var(--primary); }
 .smtp-setup h2 { margin:0 0 4px; }
 .smtp-checklist { list-style:none; margin:0; padding:0; counter-reset:step; }
@@ -46,16 +47,16 @@
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }
 #smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
-:is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
+.smtp-site-table .hint { display:block; }
 .smtp-site-table .smtp-problem { color:var(--warn); }
-.smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }
+.smtp-site-table .wide-cell { overflow-wrap:anywhere; }
 .smtp-site-table .action-cell .actions { justify-content:flex-end; }
 /* Tables, not cards: a hostname breaks only when it cannot fit its column, and
    a row holding two of them keeps CloudPanel's gutter only at its edges. */
 @media (min-width:941px) {
-  .smtp-site-table .site-cell,.smtp-profile-table .wide-cell { overflow-wrap:break-word; }
-  :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
-  :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
+  .smtp-site-table .site-cell { overflow-wrap:break-word; }
+  .smtp-site-table :is(th,td):not(:first-child) { padding-left:12px; }
+  .smtp-site-table :is(th,td):not(:last-child) { padding-right:12px; }
   .smtp-site-table td select { min-width:240px; }
   .smtp-site-table td.wide-cell { min-width:174px; }
   .smtp-site-table tbody td { vertical-align:top; }
@@ -84,7 +85,7 @@
   .smtp-phone { display:revert; }
   .smtp-wide { display:none; }
   .skipped-note { padding:16px 20px 20px; }
-  .smtp-site-table td[data-label]::before, .smtp-profile-table td[data-label]::before { display:none; }
+  .smtp-site-table td[data-label]::before { display:none; }
 
   /* What acts on picked sites is a bar at the bottom while any are, after the list, so it covers no row at its end. */
   .smtp-sites { display:flex; flex-direction:column; }
@@ -128,10 +129,6 @@
   .smtp-site-table .action-cell .actions { display:grid; grid-template-columns:1fr 1fr; }
   .smtp-site-table { overflow-anchor:none; }
 
-  .smtp-profile-table td:is(.wide-cell, .numeric) { color:var(--muted); }
-  .smtp-profile-table td .hint { display:inline; }
-  .smtp-profile-table td .hint::before { content:"\00b7"; margin:0 5px; }
-  .smtp-profile-table td.wide-cell .mono { font-size:13px; }
 }
 @media (min-width:700px) and (max-width:940px) {
   .fleet-table.smtp-site-table tr.is-open { grid-template-columns:repeat(2,minmax(0,1fr)) auto; }
