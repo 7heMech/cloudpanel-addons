@@ -65,10 +65,10 @@ test("an email says nothing about passkeys that were not read, or changed with t
   const known = after(people, { keys: { mia: ["pin"] } }).known;
   const moved = [anna, leo, { ...mia, password: "new" }];
   const passkeyFact = (options: Parameters<typeof after>[1]) => after(moved, { from: known, ...options }).notices[0]!.facts.find(([, words]) => words.includes("passkey"));
-  expect(passkeyFact({ keys: { mia: ["pin"] } })).toEqual(["same", "1 passkey still works"]);
+  expect(passkeyFact({ keys: { mia: ["pin"] } })).toEqual(["same", "1 passkey as before"]);
   expect(passkeyFact({ keys: null })).toBeUndefined();
   const quiet = { ...ALL, twoFactor: false };
-  expect(passkeyFact({ keys: { mia: ["pin"] }, on: quiet })).toEqual(["same", "1 passkey still works"]);
+  expect(passkeyFact({ keys: { mia: ["pin"] }, on: quiet })).toEqual(["same", "1 passkey as before"]);
   expect(passkeyFact({ keys: { mia: ["pin", "another"] }, on: quiet })).toBeUndefined();
 });
 
