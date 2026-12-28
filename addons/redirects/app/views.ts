@@ -134,7 +134,7 @@ function redirectsCard(state: RedirectsState, now: number): string {
           <th data-sort="domain">Domain</th><th data-sort="target">Redirects to</th><th data-sort="served">Served by</th><th data-sort="status">Status</th><th class="action-cell"></th>
         </tr></thead><tbody>${state.redirects.map((redirect) => redirectRow(redirect, state)).join("")}</tbody></table></div>
         <div class="empty" id="fleet-none" hidden>No redirect matches.</div>`
-      : `<div class="empty">No redirect domains yet.${hasCf ? " Add one or find existing rules in Cloudflare." : " Add one to create a local stand-in site."}</div>`}
+      : `<div class="empty">No redirect domains yet.${hasCf ? "" : " Add one to create a local stand-in site."}</div>`}
     ${footer}
   </div>`;
 }
@@ -162,7 +162,7 @@ function connectionsCard(state: RedirectsState): string {
     : "";
   const body = state.connections.length
     ? `<div class="dns-setting-list">${rows}</div>`
-    : `<div class="redir-connect-empty"><p class="hint">Connect a Cloudflare API token to serve redirects at Cloudflare's edge with Single Redirect rules. Shared with DNS and Firewall.</p>
+    : `<div class="redir-connect-empty"><p class="hint">Connect a Cloudflare API token to serve redirects at Cloudflare's edge with Single Redirect rules.</p>
         <button class="btn btn-primary" type="button" onclick="redirEditConnection('')">Connect Cloudflare</button></div>`;
   return `<div class="card" id="redir-connection"><div class="card-header"><div><h2>Cloudflare connections</h2>
       <p class="hint">Shared with DNS and Firewall. Redirects needs DNS: Edit and Single Redirect: Edit on zones it redirects.</p></div>${headerButton}</div>${body}</div>`;
@@ -178,8 +178,7 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
     ? '<div class="page-actions"><button class="btn" type="button" onclick="redirCheck(this)">Check now</button></div>'
     : "";
   const heading = `<script type="application/json" id="redir-state">${data}</script>
-    <div class="page-heading"><div><h1>Redirects</h1>
-      <p>Forward domains at Cloudflare's edge or with local stand-in sites.</p></div>${pageAction}</div>`;
+    <div class="page-heading"><div><h1>Redirects</h1></div>${pageAction}</div>`;
 
   // Before any Cloudflare connection or redirect exists, show the focused first-run card instead of empty tabs.
   if (!configured) {
@@ -193,7 +192,6 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
   const settingsPanel = `${syncModeCard(state)}${connectionsCard(state)}`;
   const logPanel = changeLogCardHtml(
     "redir",
-    "Cloudflare redirect rule, placeholder record, and stand-in site changes, newest first.",
     state.log,
     state.automatic ? "No changes yet." : "No changes yet. Redirects asks first, so it writes nothing until you turn on Automatic.",
   );
@@ -209,8 +207,8 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
 
 const field = formFieldHtml;
 
-const switchField = (name: string, label: string, hint: string): string =>
-  `<label class="redir-switch-row"><span class="switch"><input type="checkbox" name="${name}"><span></span></span><span><strong>${label}</strong><span class="hint">${hint}</span></span></label>`;
+const switchField = (name: string, label: string): string =>
+  `<label class="redir-switch-row"><span class="switch"><input type="checkbox" name="${name}"><span></span></span><span><strong>${label}</strong></span></label>`;
 
 function dialogsHtml(state: RedirectsState): string {
   const cfDialog = cloudflareConnectDialogHtml({
@@ -233,8 +231,8 @@ function dialogsHtml(state: RedirectsState): string {
           <option value="local">Stand-in site on this server</option>
         </select></div>
     </div>
-    ${switchField("keepPath", "Keep path", "/about on the old domain goes to /about on the target.")}
-    ${switchField("keepQuery", "Keep query string", "Anything after ? goes along.")}
+    ${switchField("keepPath", "Keep path")}
+    ${switchField("keepQuery", "Keep query string")}
     <p class="hint redir-dialog-note" id="redir-where"></p>
     <div class="actions dialog-actions">
       <button class="btn btn-danger redir-dialog-start" id="redir-delete-btn" type="button" onclick="redirDelete()">Delete</button>

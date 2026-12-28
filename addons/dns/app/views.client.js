@@ -493,7 +493,7 @@ function dnsShowSite(domain) {
     html += '<div class="alert">Mailcow is not connected. Reconnect Mailcow on the Mailcow tab or change this domain\'s Mail role.</div>';
   }
   if (!plan) {
-    html += httpProfile || mailProfile ? '<p class="hint">Not checked yet. Check now reads it from your DNS provider.</p>'
+    html += httpProfile || mailProfile ? '<p class="hint">Not checked yet.</p>'
       : '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {

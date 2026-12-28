@@ -104,7 +104,6 @@ export interface ChangeLogLine {
 
 export function changeLogCardHtml(
   prefix: string,
-  subtitle: string,
   log: ChangeLogLine[],
   emptyText: string,
 ): string {
@@ -116,8 +115,7 @@ export function changeLogCardHtml(
       <td class="wide-cell"><strong>${esc(line.subject)}</strong>${where ? `<span class="hint">${esc(where)}</span>` : ""}</td>
       <td class="wide-cell ${prefix}-change-detail">${esc(line.detail)}${line.before ? `<span class="hint">Was: ${esc(line.before)}</span>` : ""}</td></tr>`;
   };
-  return `<div class="card card-table"><div class="card-header"><div><h2>Change log</h2>
-      <p class="hint">${subtitle}</p></div></div>
+  return `<div class="card card-table"><div class="card-header"><h2>Change log</h2></div>
     ${log.length
       ? `<div class="table-scroll"><table class="fleet-table ${prefix}-log-table"><tbody>${log.slice(0, 10).map(row).join("")}</tbody></table></div>
         ${log.length > 10 ? `<details class="${prefix}-log-more"><summary>Show ${plural(log.length - 10, "earlier change")}</summary>

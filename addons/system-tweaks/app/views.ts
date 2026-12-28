@@ -517,7 +517,6 @@ export function dashboardView(state: SystemTweaksState, now = Date.now(), lock: 
     <div class="page-heading">
       <div>
         <h1>System Tweaks</h1>
-        <p>Every 15 minutes System Tweaks clears PHP and ImageMagick temp files that timed-out requests left in /tmp. PHP worker limits and memory sizing are in <a href="/addons/resource-limits/">Resource Limits</a>.</p>
       </div>
     </div>
     ${sectionShellHtml("system-tweaks", "System Tweaks sections", tabs, "updates")}`;

@@ -90,12 +90,12 @@ export function jobsView(
     .join("");
 
   const heading = `
-    <div class="page-heading"><div><h1>Stager</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn btn-primary" href="${BASE}/new">New staging site</a></div></div>`;
+    <div class="page-heading"><div><h1>Stager</h1></div><div class="actions"><a class="btn btn-primary" href="${BASE}/new">New staging site</a></div></div>`;
   const list = `
     <div class="card card-table">
       ${
         jobs.length === 0
-          ? `<div class="empty">No staging sites yet. Start one with New staging site, or from a site's Staging tab.</div>`
+          ? `<div class="empty">No staging sites yet.</div>`
           : `<div class="table-scroll"><table class="fleet-table stager-jobs">
         <thead><tr><th scope="col">Site</th><th scope="col">From</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Started</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
         <tbody>${rows}</tbody>
@@ -185,9 +185,6 @@ export function siteStagingView(
     <div class="page-heading">
       <div>
         <h1>Staging</h1>
-        <p>${cloneOf
-          ? `${esc(domain)} is a staging copy of ${esc(cloneOf.source)}.`
-          : `Copies of ${esc(domain)} you can change without touching what visitors see.`}</p>
       </div>
       ${cloneAction}
     </div>`;
@@ -271,7 +268,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
         <td class="action-cell"><a class="btn" href="${BASE}/new?source=${encodeURIComponent(s.domain)}">Clone</a></td></tr>`)
       .join("");
     return `
-      <div class="page-heading"><div><h1>New staging site</h1><p>Choose the site you want to clone.</p></div>
+      <div class="page-heading"><div><h1>New staging site</h1></div>
         <a class="btn" href="${esc(backHref(admin))}">Back</a></div>
       ${error ? `<div class="alert" role="alert">${esc(error)}</div>` : ""}
       <div class="card card-table">

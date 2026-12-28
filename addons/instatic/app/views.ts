@@ -274,12 +274,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
   const kind = job.kind ?? "create";
   const update = kind === "update";
   const archives = kind === "snapshot" || kind === "delete";
-  const heading = {
-    create: ["New Instatic site", ""],
-    update: ["Update", `From ${esc(job.fromTag ?? "its version")} to ${esc(job.tag)}. A failed update puts the previous version back.`],
-    snapshot: ["Snapshot", `The site's database and files. Only the five most recent snapshots are kept.`],
-    delete: ["Delete", `The site is archived first; if that fails, nothing is deleted.`],
-  }[kind];
+  const heading = { create: "New Instatic site", update: "Update", snapshot: "Snapshot", delete: "Delete" }[kind];
   const certificateWarning = done && job.certificate === "failed"
     ? `<div class="notice job-alert">No certificate yet. Point DNS at this server, then issue one under <a href="/site/${encodeURIComponent(job.domain)}/certificates">SSL/TLS</a>.</div>`
     : "";
@@ -295,8 +290,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
   return `
     <div class="page-heading">
       <div>
-        <h1>${heading[0]}</h1>
-        ${heading[1] ? `<p>${heading[1]}</p>` : ""}
+        <h1>${heading}</h1>
       </div>
       <a class="btn" href="${BASE}/">Back to sites</a>
     </div>

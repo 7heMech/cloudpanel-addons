@@ -11,7 +11,6 @@ export function newSitePluginsCheck(plugins: string[]): SetupCheck {
 export const WP_TOOLS_SETUP: SetupStep[] = [
   {
     id: "wordpress-plugins", title: "Choose plugins for new WordPress sites", href: "/addons/wp-tools/#wp-default-plugins",
-    why: "The form for a new WordPress site starts with the plugins you choose here. You can still change them for each site.",
     check: () => newSitePluginsCheck(newSitePlugins()),
   },
 ];

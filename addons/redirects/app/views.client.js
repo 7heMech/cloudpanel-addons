@@ -119,7 +119,7 @@ function redirShowDetail(source) {
 
   let html = '';
   if (!plan) {
-    html += '<p class="hint">Not checked yet. Check now reads Cloudflare and checks local stand-in sites.</p>';
+    html += '<p class="hint">Not checked yet.</p>';
   } else {
     html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, REDIR_CLIPBOARD) +
       zoneChoiceHtml(plan.zoneChoices, 'redir-zone-choice', 'redirChooseZone()', 'redir');

@@ -10,7 +10,6 @@ export function autoSslCheck(autoSsl: boolean): SetupCheck {
 export const PANEL_TWEAKS_SETUP: SetupStep[] = [
   {
     id: "auto-ssl", title: "SSL for new sites", href: "/addons/panel-tweaks/#pt-sites",
-    why: "Requests a Let's Encrypt certificate automatically right after CloudPanel creates a new site.",
     check: () => autoSslCheck(readTweaks(DEFAULT_PANEL_TWEAKS_PATHS).autoSsl),
   },
 ];

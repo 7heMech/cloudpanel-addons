@@ -89,7 +89,7 @@ p.cf-line { margin: 0 0 7px; }
 .dns-switch-row, .redir-switch-row { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 16px; cursor: pointer; }
 .dns-switch-row .switch, .redir-switch-row .switch { margin-top: 2px; }
 .dns-switch-row strong, .redir-switch-row strong { display: block; font-weight: 500; }
-.dns-switch-row .hint, .redir-switch-row .hint { margin-top: 2px; }
+.dns-switch-row .hint { margin-top: 2px; }
 .form-grid + .dns-switch-row, .form-grid + .redir-switch-row { margin-top: 22px; }
 
 .dns-changes, .redir-changes { list-style: none; margin: 0; padding: 0; }

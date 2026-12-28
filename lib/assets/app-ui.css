@@ -172,8 +172,6 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; 
 .page-lead > .btn { flex-shrink: 0; }
 .page-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
 .page-heading h1 { margin: 5px 0 0; overflow-wrap: anywhere; }
-.page-heading p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
-.page-heading p:last-child { margin-bottom: 0; }
 .page-heading > .btn { flex-shrink: 0; }
 .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; }
 .page-actions > .btn { min-height: 50px; padding: 8px 30px; }
@@ -509,6 +507,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 }
 #clp-confirm-details { margin: 12px 0 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
 #clp-confirm-text { margin: 0; overflow-wrap: anywhere; }
+#clp-confirm-text:empty { display: none; }
 #clp-confirm-typed-field label { overflow-wrap: anywhere; }
 .disclosure > summary { display: flex; align-items: center; gap: 12px; cursor: pointer; list-style: none; }
 .disclosure > summary::-webkit-details-marker { display: none; }

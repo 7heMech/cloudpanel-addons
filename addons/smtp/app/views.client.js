@@ -428,7 +428,7 @@ function smtpSaveGrants(event) {
   event.preventDefault();
   if (!smtpAddTyped()) return;
   const domain = event.currentTarget.elements.namedItem('domain').value;
-  smtpPost('/api/grants', { domain: domain, domains: smtpDomains }, 'Saved the domains for ' + domain + '.', true);
+  smtpPost('/api/grants', { domain: domain, domains: smtpDomains }, 'Saved the domains for ' + domain + '.');
 }
 
 // --- test -------------------------------------------------------------------

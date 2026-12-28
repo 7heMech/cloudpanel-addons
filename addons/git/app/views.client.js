@@ -48,8 +48,7 @@ async function forgetGitSite(domain) {
 async function generateGitKey(domain, replace) {
   if (replace && !await confirmAction({
     title: 'Replace the deploy key?',
-    text: 'A new key is generated for ' + domain + '.',
-    details: ['Deployments fail until the new public key is added to the repository.'],
+    text: 'Deployments fail until the new public key is added to the repository.',
     confirmLabel: 'Replace key',
     danger: true,
   })) return;
@@ -75,8 +74,7 @@ function setGitWebhook(domain, on) {
 async function rotateGitWebhook(domain) {
   if (!await confirmAction({
     title: 'Rotate the webhook URL?',
-    text: 'A new URL is generated for ' + domain + '.',
-    details: ['Deliveries fail until the new URL is pasted back into the repository.'],
+    text: 'Deliveries fail until the new URL is pasted back into the repository.',
     confirmLabel: 'Rotate URL',
     danger: true,
   })) return;
@@ -123,7 +121,7 @@ async function deployGitSelected() {
   busy(false);
   jobs.forEach(followGitJob);
   if (failed.length) notify('Some deployments did not start. ' + failed.join(' '), 'error');
-  else announce('Started ' + plural(domains.length, 'deployment') + '.');
+  else notify('Started ' + plural(domains.length, 'deployment') + '.', 'ok');
 }
 
 // The path is completed to a URL by the browser, which knows exactly which

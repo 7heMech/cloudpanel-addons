@@ -111,11 +111,11 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
 function setupCard(state: SmtpState, alone: boolean): string {
   if (relays(state.profiles).length) return "";
   const step = (title: string, hint: string, control: string): string =>
-    `<li><div><strong>${title}</strong><span class="hint">${hint}</span></div><div class="smtp-step-control">${control}</div></li>`;
+    `<li><div><strong>${title}</strong>${hint ? `<span class="hint">${hint}</span>` : ""}</div><div class="smtp-step-control">${control}</div></li>`;
   return `<div class="card smtp-setup"><h2>Set up SMTP Relay</h2><ol class="smtp-checklist">
     ${step("Create a profile", "One SMTP account: its server, login and the From its sites send with.",
       '<button class="btn btn-primary" type="button" onclick="smtpEditProfile(\'\')">New profile</button>')}
-    ${alone ? step("Choose where new sites' mail goes", "Each new site starts with this. You can change it per site.", defaultField(state))
+    ${alone ? step("Choose where new sites' mail goes", "", defaultField(state))
       : step("Assign sites, or choose the profile new sites join", state.sites.length ? "Pick it in a site's Mail column, in bulk, or under Profiles." : "Pick it under Profiles.", '<span class="hint">After step 1</span>')}
     ${step("Send a test", "Test on a site's row sends one and shows what the SMTP server answered.", '<span class="hint">After step 2</span>')}
   </ol></div>`;
@@ -170,20 +170,19 @@ export function dashboardContent(state: SmtpState): string {
     </div>`;
   const profilesPanel = `
     <div class="card card-table" id="smtp-profiles"><div class="card-header smtp-profiles-header"><div><h2>Profiles</h2>
-      <p class="hint">A profile is one SMTP account. Its provider must accept the From addresses its sites send as.</p></div>
+      <p class="hint">A profile's provider must accept the From addresses its sites send as.</p></div>
       <div class="smtp-profile-tools">
         ${defaultField(state)}
         <button class="btn btn-primary" type="button" onclick="smtpEditProfile('')">New profile</button></div></div>
       ${profiles ? `<div class="table-scroll"><table class="fleet-table smtp-profile-table"><thead><tr><th>Profile</th><th>Sends through</th><th>From</th><th class="numeric">Sites</th><th class="action-cell">Actions</th></tr></thead><tbody>${profiles}</tbody></table></div>`
-        : '<div class="empty">No profiles yet. Create one for each SMTP account.</div>'}
+        : '<div class="empty">No profiles yet.</div>'}
     </div>`;
   const tabs: SectionTab[] = [
     { id: "sites", label: "Sites", count: total, content: sitesPanel },
     { id: "profiles", label: "Profiles", count: relays(state.profiles).length, content: profilesPanel },
   ];
   return `<script type="application/json" id="smtp-state">${data}</script>
-    <div class="page-heading"><div><h1>SMTP Relay</h1>
-      <p>Send each site's mail through an SMTP account you choose. <span class="smtp-wide">A site sends only as its own domains, and only through its own profile.</span></p></div></div>
+    <div class="page-heading"><div><h1>SMTP Relay</h1></div></div>
     ${setupCard(state, !configured(state))}${discardDefault}
     ${configured(state) ? sectionShellHtml("smtp", "SMTP Relay sections", tabs, "sites") : ""}
     <dialog id="smtp-profile-dialog" class="dialog-wide" aria-labelledby="smtp-profile-heading"><form id="smtp-profile-form" onsubmit="smtpSaveProfile(event)">

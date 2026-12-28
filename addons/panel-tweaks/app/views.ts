@@ -24,7 +24,8 @@ interface TweakCopy {
   key: keyof PanelTweaks;
   category: "Sites" | "Panel" | "Branding";
   title: string;
-  description: string;
+  /** Only what the title does not say. */
+  description?: string;
   /** The switch this one depends on: off with it, and unusable until it is on. */
   parent?: keyof PanelTweaks;
 }
@@ -64,19 +65,16 @@ const COPY: TweakCopy[] = [
     key: "actionMenu",
     category: "Sites",
     title: "Row actions in a menu",
-    description: "Moves each site's Manage and addon links into one menu.",
   },
   {
     key: "panelMobile",
     category: "Panel",
     title: "CloudPanel mobile layout",
-    description: "Fits CloudPanel's header, Dashboard, site pages and Admin Area to phone screens.",
   },
   {
     key: "currentPage",
     category: "Panel",
     title: "Current page in the header",
-    description: "Highlights Dashboard or Sites in CloudPanel's header while you are on it.",
   },
   {
     key: "panelApp",
@@ -88,7 +86,7 @@ const COPY: TweakCopy[] = [
     key: "deviceTheme",
     category: "Panel",
     title: "Device theme on first visit",
-    description: "Uses the device's theme on the first visit. After that, CloudPanel's theme switch decides.",
+    description: "CloudPanel's theme switch decides after that.",
   },
   {
     key: "branding",
@@ -106,16 +104,16 @@ function switchRow(copy: TweakCopy, tweaks: PanelTweaks, extra = ""): string {
       <div class="tweak-row${copy.parent ? " is-nested" : ""}${on ? " is-enabled" : ""}">
         <div class="tweak-body">
           <div class="tweak-heading">
-            <h3>${esc(copy.title)}<button class="tweak-more" type="button" aria-expanded="false"
+            <h3>${esc(copy.title)}${copy.description ? `<button class="tweak-more" type="button" aria-expanded="false"
               aria-controls="${note}" aria-label="What ${esc(copy.title.toLowerCase())} does"
-              onclick="toggleNote(this)"></button></h3>
+              onclick="toggleNote(this)"></button>` : ""}</h3>
             <label class="switch" title="${esc(copy.title)}">
               <input type="checkbox" data-tweak="${esc(copy.key)}" onchange="setTweak(this)"${on ? " checked" : ""}
                 ${copy.parent ? `data-tweak-parent="${esc(copy.parent)}" ` : ""}${locked ? "disabled " : ""}aria-label="${esc(copy.title)}">
               <span></span>
             </label>
           </div>
-          <div class="tweak-note" id="${note}"><p>${esc(copy.description)}</p></div>
+          ${copy.description ? `<div class="tweak-note" id="${note}"><p>${esc(copy.description)}</p></div>` : ""}
           ${extra}
         </div>
       </div>`;
@@ -186,7 +184,6 @@ export function dashboardView(state: PanelTweaksState, branding: Branding = DEFA
     <div class="page-heading">
       <div>
         <h1>Panel Tweaks</h1>
-        <p>Optional improvements to CloudPanel's sites, dashboard and login.</p>
       </div>
     </div>
     ${sectionShellHtml("panel-tweaks", "Panel Tweaks sections", tabs, "sites")}`;

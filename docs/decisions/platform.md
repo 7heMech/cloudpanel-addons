@@ -536,6 +536,10 @@ Key layout patterns:
   command inside a sentence as a chip a click copies, and `commandsHtml` does so
   for those named in root's own plain-text messages. What an unchosen option
   still needs is plain text, since nothing is wrong.
+- **No text for the obvious.** A page has no description under its title. A hint
+  says only what the title, label or button cannot: a consequence, a limit, a
+  requirement or the current state. A result the page already shows is read out
+  with `announce`, not shown as a toast.
 - **Something to copy.** A command, path, key, address or log in a block of its
   own comes from `copyBlock` in `lib/notices.ts`, or `jobLogBlock` for a job's
   log: Copy is in the block's top right corner, stays there while the text

@@ -65,7 +65,7 @@ function bypassFields(
       : `<p class="hint">${scope}</p>`;
   }
   const disabled = preview ? " disabled" : "";
-  return `<p class="hint">${scope} One IP per line.</p>
+  return `<p class="hint">${scope ? `${scope} ` : ""}One IP per line.</p>
     <textarea id="${id}" class="bypass-list" aria-label="IP bypasses" spellcheck="false" rows="${Math.min(Math.max(bypasses.length + 1, 3), 8)}"${disabled}${preview ? "" : ' oninput="syncBypassSave(this)"'}>${esc(bypasses.join("\n"))}</textarea>
     <div class="form-actions">${currentIp ? `<button class="btn" type="button"${disabled}${preview ? "" : ` onclick="addCurrentIp('${id}', '${escJs(currentIp)}')"`}>Add my IP (${esc(currentIp)})</button>` : ""}<button class="btn btn-primary" type="button" data-bypass-save="${id}" disabled${preview ? "" : ` onclick="${save}"`}>Save bypasses</button></div>`;
 }
@@ -155,13 +155,13 @@ function globalCard(
     <div class="split-card maintenance-global">
       <div>
         <h2>Global maintenance</h2>
-        <p class="hint">Serve the maintenance page for every site at once. Each site keeps its own setting and goes back to it when this is off.</p>
+        <p class="hint">Each site keeps its own setting and goes back to it when this is off.</p>
       </div>
       <label class="switch-field" for="global-toggle"><span class="switch switch-danger"><input type="checkbox" aria-label="Global maintenance" id="global-toggle" ${globalEnabled ? "checked" : ""} ${disabled ? "disabled" : ""} onchange="toggleGlobalMaintenance(this.checked)"><span></span></span></label>
     </div>
     <details class="disclosure bypass-disclosure" id="global-bypasses">
       ${bypassSummary("global-bypass-ips", "Global IP bypasses", bypasses.length ? plural(bypasses.length, "address", "addresses") : "None")}
-      ${bypassFields("global-bypass-ips", "These skip maintenance on every site.", bypasses, currentIp, "saveGlobalBypasses()")}
+      ${bypassFields("global-bypass-ips", "", bypasses, currentIp, "saveGlobalBypasses()")}
     </details>
     ${defaultPageEditor(defaultPage)}
   </div>`;
@@ -204,7 +204,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
       </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table></div>
       ${FLEET_NONE_HTML}`
     : '<div class="empty">No CloudPanel sites were found.</div>';
-  return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1><p>Switch sites to a 503 maintenance page without reloading Nginx.</p></div></div>
+  return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1></div></div>
   ${banner}
   ${globalCard(globalEnabled, sites.length === 0, fleet.global.bypasses, currentIp, fleet.defaultPage)}
   <div class="card card-table">
@@ -239,7 +239,7 @@ export function siteView(
     ? `<label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${esc(site.domain)}" aria-label="Maintenance mode for ${esc(site.domain)}" ${site.enabled ? "checked" : ""}${preview ? " disabled" : ` onchange="toggleMaintenance('${domain}', this.checked)"`}><span></span></label>`
     : "";
   return `<div class="page-heading maintenance-heading" data-global-maintenance="${globalEnabled}" data-uncovered="${site.uncovered ? "true" : "false"}">
-    <div><h1>Maintenance Mode</h1><p>In maintenance, visitors get HTTP 503 with a five-minute Retry-After. Certificate challenges and bypassed IPs still reach the site.</p></div>
+    <div><h1>Maintenance Mode</h1></div>
     <div class="heading-controls">${statusBadge(site, globalEnabled)}
       ${toggleSwitch}
       ${admin ? `<a class="btn" href="${BASE}/">All sites</a>` : ""}
@@ -257,7 +257,7 @@ export function siteView(
       endpoint: `/api/sites/${encodeURIComponent(site.domain)}/template`,
       title: "Maintenance page",
       kinds: ["Custom", "Default"],
-      hint: "A page saved here is served by this site only. Active scripts and form controls are removed.",
+      hint: "Active scripts and form controls are removed.",
       label: "Maintenance page HTML",
       saved: "Custom maintenance page saved.",
       resetTitle: "Reset to the default maintenance page?",

@@ -92,7 +92,6 @@ export function dashboardView(sites: SanitizedSite[], root: RootAccess = { grant
     <div class="page-heading">
       <div>
         <h1>Terminal</h1>
-        <p>A shell as a site's user, in a window of its own.</p>
       </div>${rootButton(root)}
     </div>${root.granted || root.problem !== null ? "" : rootAllowDialog(user)}
     <div class="card card-table">

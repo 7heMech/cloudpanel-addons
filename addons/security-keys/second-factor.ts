@@ -180,7 +180,7 @@ export function stepUpHold(user: string, binding: string, uid: number, now: numb
 
 /** Five in five minutes, and twenty a day, so guessing never runs on unattended. */
 function checkBudget(state: FactorState, now: number): void {
-  if (state.attempts.length >= 20) failAction("Too many wrong tries today. Try again tomorrow.");
+  if (state.attempts.length >= 20) failAction("Too many wrong tries today. Try again in 24 hours.");
   if (state.attempts.filter(at => at > now - 300_000).length >= 5) failAction("Too many wrong tries. Try again in five minutes.");
 }
 
