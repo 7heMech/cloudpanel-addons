@@ -48,7 +48,7 @@
 .git-fleet th:nth-child(6) { width: 19%; }
 .git-fleet th:last-child { width: 126px; }
 /* A change of colour makes the same space look smaller. */
-.git-fleet .deployment-cell .badge:not(.state-done) { margin-right: 4px; }
+.git-fleet .deployment-cell .badge:not(.state-done) { margin-right: 2px; }
 .git-empty { padding: 52px 24px; text-align: center; }
 .git-empty h2 { margin: 0 0 10px; }
 .git-empty p { margin: 0 0 22px; color: var(--muted); }
