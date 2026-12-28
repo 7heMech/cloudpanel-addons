@@ -56,8 +56,8 @@ function withFailures(message, failures) {
   };
 }
 
-// `done` is empty where the page shows the result by itself: then it is only read out.
-async function send(path, body, done, control, progress) {
+// `shown`: the page shows the result by itself, so it is only read out.
+async function send(path, body, done, control, progress, shown) {
   clearNotice();
   hold(true);
   const finish = control ? working(control, progress) : function () {};
@@ -67,10 +67,10 @@ async function send(path, body, done, control, progress) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
-    const flash = withFailures(done || 'Saved.', (reply.data || {}).failures);
+    const flash = withFailures(done, (reply.data || {}).failures);
     finish();
     paintResources(reply.html);
-    if (done || flash.kind !== 'ok') notify(flash.message, flash.kind);
+    if (!shown || flash.kind !== 'ok') notify(flash.message, flash.kind);
     else announce(flash.message);
     return true;
   } catch (error) {
@@ -136,7 +136,7 @@ async function deleteCategory(button) {
     danger: true,
   });
   if (!accepted) return;
-  await send('/api/categories/delete', { id: category.id });
+  await send('/api/categories/delete', { id: category.id }, 'Category deleted.', null, '', true);
 }
 
 async function setDefaultCategory(select) {

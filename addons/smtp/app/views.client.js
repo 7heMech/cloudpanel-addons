@@ -4,7 +4,7 @@ function smtpFields(form) {
   return Object.fromEntries(new FormData(form).entries());
 }
 
-/** `shown`: the page shows the result by itself, so it is only read out. */
+/** `shown`: the page shows the result by itself, so it is only read out. A function is asked once the page is repainted. */
 async function smtpPost(path, body, done, shown) {
   busy(true);
   try {
@@ -16,7 +16,7 @@ async function smtpPost(path, body, done, shown) {
     smtpState = reply.data;
     smtpPaintPhone();
     smtpRefused.forEach(function (domain) { CLP_ROOT.getElementById('smtp-name-' + domain)?.setAttribute('aria-invalid', 'true'); });
-    if (shown) announce(done);
+    if (typeof shown === 'function' ? shown() : shown) announce(done);
     else notify(done, 'ok');
     return true;
   } catch (error) {
@@ -105,7 +105,7 @@ async function smtpAssignRow(select) {
   const row = select.closest('tr[data-domain]');
   const id = select.value || null;
   const saved = await smtpPost('/api/assign', { domains: [row.dataset.domain], profileId: id },
-    'Mail from ' + row.dataset.domain + ' ' + smtpWhere(id) + '.', true);
+    'Mail from ' + row.dataset.domain + ' ' + smtpWhere(id) + '.', function () { return rowShown(row.dataset.domain); });
   if (!saved) select.value = row.dataset.profileId || '';
 }
 

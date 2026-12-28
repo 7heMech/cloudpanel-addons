@@ -300,7 +300,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
       ${job.error ? `<div class="alert job-alert">${esc(job.error)}</div>` : ""}
       ${certificateWarning}
       <dl class="kv job-timing">
-        <dt>Version</dt><dd>${esc(job.tag)}</dd>
+        <dt>Version</dt><dd>${update && job.fromTag ? `${esc(job.fromTag)} → ` : ""}${esc(job.tag)}</dd>
         ${archives ? "" : `<dt>Port</dt><dd class="mono">127.0.0.1:${esc(String(job.port))}</dd>`}
         ${job.archive ? `<dt>Archive</dt><dd>${copyChip(job.archive, "Path")}</dd>` : ""}
         ${done && kind === "create" ? `<dt>Certificate</dt><dd>${esc(certificateText(job))}</dd>` : ""}

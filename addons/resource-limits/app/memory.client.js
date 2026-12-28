@@ -25,5 +25,5 @@ async function restartMysql(button) {
 }
 
 function change(control, path, body, progress, done) {
-  return send(path, body, done, control, progress);
+  return send(path, body, done || 'Saved.', control, progress, !done);
 }

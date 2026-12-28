@@ -8,7 +8,10 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - One line per setting. What only some people need goes behind a "?" beside the
   title; what nobody needs goes.
-- No line repeats what the title, a field or a button already says.
+- No line repeats what the title, a field or a button already says, and a page
+  has no description under its title.
+- A result the page already shows gets no toast; `announce` reads it out. It gets
+  one when a filter hides the row it changed.
 - Name a state for what it is, such as Creating, not Running.
 - A line's own words are the link, such as "waiting for health check" opening
   the log, without an extra word beside them. The link is underlined and keeps

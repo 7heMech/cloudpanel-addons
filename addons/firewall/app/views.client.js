@@ -219,10 +219,10 @@ async function setDomains(domains, enabled, shown) {
   const state = await change('/api/sites', { domains: domains, enabled: enabled }, 'Could not update the Cloudflare setting: ');
   if (!state) return;
   const one = domains.length === 1;
-  const done = plural(domains.length, 'site') + (enabled ? ' now allow' : ' no longer allow') + (one ? 's' : '') + ' Cloudflare traffic only.';
+  const done = (one ? domains[0] : plural(domains.length, 'site')) + (enabled ? ' now allow' : ' no longer allow') + (one ? 's' : '') + ' Cloudflare traffic only.';
   // The change landed; what is on screen is what could not be refreshed, and
   // saying only that it worked would hide rows that are no longer true.
-  notifyState(state, done, shown);
+  notifyState(state, done, shown && rowShown(domains[0]));
 }
 
 async function setSelectedSites(enabled) {

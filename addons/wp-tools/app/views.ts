@@ -130,7 +130,7 @@ function siteRow(site: WpSiteView, data: WpDashboard, mainwp: boolean, selectabl
                 <td class="site-cell">${domain}<div class="hint">${esc(site.user)}</div></td>
                 <td data-label="CLP Varnish Cache">${varnishCell(site, !data.varnishError, data.jobs.varnish)}</td>${
   mainwp ? `\n                <td data-label="MainWP Child">${mainwpCell(site, data.mainwp, data.jobs.mainwp)}</td>` : ""}
-                <td class="action-cell"><button class="btn" type="button" data-domain="${domain}" onclick="signIn(this)">Sign in</button></td>
+                <td class="action-cell"><button class="btn" type="button" data-domain="${domain}" title="As the site's first administrator" onclick="signIn(this)">Sign in</button></td>
               </tr>`;
 }
 

@@ -587,7 +587,8 @@ test("twenty wrong codes in a day throttle the account even when spread out", ()
     const now = start + i * 100_000;
     expect(() => auth("verify", { ...auth("options", {}, now), code: wrongCode(now) }, now)).toThrow("Invalid code");
   }
-  expect(() => auth("options", {}, start + 20 * 100_000)).toThrow("Too many wrong tries today");
+  expect(() => auth("options", {}, start + 20 * 100_000)).toThrow("Too many wrong tries today. Try again in 24 hours.");
+  expect(() => auth("options", {}, start + 86_400_000 - 60_000)).toThrow("Try again in an hour.");
   // Root allowing the account again lets its owner back in, but never with the code it used last.
   clearFactorState("alice", authStorage, { tickets: true });
   const next = nextCode(start + 20 * 100_000);

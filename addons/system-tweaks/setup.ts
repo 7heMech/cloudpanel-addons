@@ -65,6 +65,7 @@ export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
   },
   {
     id: "phpmyadmin", title: "Lock down phpMyAdmin", href: `${PAGE}#tweak-protectPhpMyAdmin`,
+    why: "Stops crafted phpMyAdmin addresses from getting around the panel's basic auth, and hides phpMyAdmin files nobody needs.",
     check: () => phpMyAdminCheck(phpMyAdminStatus()),
   },
   {
