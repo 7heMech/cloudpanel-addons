@@ -270,7 +270,7 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 /* Any action that is not the main one beside it, with a finger's room around it. */
 .text-btn { position: relative; padding: 0; border: 0; background: none; color: var(--link); font-size: 14px; font-weight: 400; white-space: nowrap;
   text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.text-btn:hover { color: var(--accent); }
+.text-btn:not(:disabled, [aria-disabled="true"], .is-danger):hover { color: var(--accent); }
 .is-danger { color: var(--bad); }
 .text-btn::after { content: ""; position: absolute; inset: -12px -8px; }
 .btn-lg { min-height: 50px; padding: 8px 30px; }

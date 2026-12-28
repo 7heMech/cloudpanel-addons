@@ -647,10 +647,10 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const profilesPanel = `<div class="card card-table">
     ${profileGroup(titleTipHtml("dns-http-profiles", "HTTP profiles", `A domain set to DNS-only gets no web records.${edgeHint}`),
       '<button class="btn btn-primary" type="button" onclick="dnsEditProfile(\'\', \'http\')">New HTTP profile</button>',
-      newSitesHtml("dns-default-http", "dnsSetDefault('http', this)", profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)),
+      newSitesHtml("dns-default-http", "dnsSetDefault('http', this)", profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE), "HTTP profile"),
       httpRows, "No HTTP profiles yet. Create one from the Web preset.")}
     ${profileGroup("Mail profiles", '<button class="btn" type="button" onclick="dnsEditProfile(\'\', \'mail\')">New Mail profile</button>',
-      newSitesHtml("dns-default-mail", "dnsSetDefault('mail', this)", profileOptions(mailProfiles, state.defaultMailProfileId, MAIL_NONE)),
+      newSitesHtml("dns-default-mail", "dnsSetDefault('mail', this)", profileOptions(mailProfiles, state.defaultMailProfileId, MAIL_NONE), "Mail profile"),
       mailRows, "No Mail profiles yet. Create one from Google Workspace, DMARC, or your own record templates.")}
     </div>`;
 

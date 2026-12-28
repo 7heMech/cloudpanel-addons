@@ -198,8 +198,8 @@ export const FLEET_FOOTER_HTML = `${FLEET_NONE_HTML}
 export const PHONE_CUT = 10;
 
 /** Above a list of profiles, with `profile-list.css`: the one new sites get. */
-export function newSitesHtml(id: string, onchange: string, options: string): string {
-  return `<div class="new-sites"><label for="${id}">For new sites</label><select id="${id}" onchange="${onchange}">${options}</select></div>`;
+export function newSitesHtml(id: string, onchange: string, options: string, what = ""): string {
+  return `<div class="new-sites"><label for="${id}">For new sites</label><select id="${id}"${what ? ` aria-label="For new sites, ${what}"` : ""} onchange="${onchange}">${options}</select></div>`;
 }
 
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
