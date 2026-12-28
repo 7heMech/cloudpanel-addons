@@ -573,11 +573,12 @@ Key layout patterns:
   draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
   head says what new sites get, and deleting is in the window a row opens.
 - **One line per setting.** `settingLineHtml` with `setting-lines.css` draws every
-  setting of System Tweaks, in a `settingListHtml` or `lineListHtml` card: `tip` is
-  behind the "?", `note` is always in view, `details` makes the state a link to a
-  popup, and `below` holds what is wrong. The row's id is `tweak-` and its key, which
-  links from Setup and Firewall use, and `working()` adds its line to that row. Panel
-  Tweaks and Resource Limits still use `settingRowHtml` with `tweak-rows.css`.
+  setting of System Tweaks, Panel Tweaks and Resource Limits, in a
+  `settingListHtml` or `lineListHtml` card: `tip` is behind the "?", `note` is always
+  in view, `details` makes the state a link to a popup, `action` stands beside the
+  control, and `below` holds what is wrong. The row's id is `tweak-` and its key,
+  which links from Setup and Firewall use. `working()` in `SETTING_LINES_JS` adds the
+  line that says a change is running to that row.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give

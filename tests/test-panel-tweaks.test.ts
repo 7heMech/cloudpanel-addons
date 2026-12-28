@@ -13,6 +13,7 @@ import {
   PANEL_TWEAKS_TARGETS, currentPageSnippet, currentPageStyle, deviceThemeSnippet, panelMobileSnippet, sitesSnippet,
 } from "../addons/panel-tweaks/inject/targets";
 import type { PanelTweaks } from "../addons/panel-tweaks/action";
+import { DEFAULT_BRANDING } from "../addons/panel-tweaks/branding";
 import { previewPage } from "../addons/panel-tweaks/app/preview";
 import { handle as handlePanelTweaks } from "../addons/panel-tweaks/app/index";
 import { panelTweaksService } from "../addons/panel-tweaks/app/service";
@@ -498,31 +499,26 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   const page = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [] });
   expect(page).toContain("CloudPanel mobile layout");
   expect(page).not.toContain("What it adds");
-  expect(page).not.toContain("tweak-category");
-  expect(page).toContain('class="tweak-row is-nested"');
-  expect(page).toContain('class="tweak-scan"');
+  expect(page).toContain('<li class="setting is-sub" id="tweak-diskUsage" data-parent="sitesTable">');
   expect(page).toContain("Measure now");
   expect(page).not.toContain("<h2>Measured sizes</h2>");
-  const measuredOn = panelTweaksDashboardView({
-    tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [],
-  });
-  expect(measuredOn).toContain('class="tweak-row is-nested is-enabled"');
   // The Sites switches come first with their preview under them; the whole-panel
   // switches follow.
   expect(page.indexOf("<h2>Sites</h2>")).toBeLessThan(page.indexOf('id="preview-frame"'));
   expect(page.indexOf('id="preview-frame"')).toBeLessThan(page.indexOf("<h2>Whole panel</h2>"));
   expect(page.indexOf("<h2>Whole panel</h2>")).toBeLessThan(page.indexOf("CloudPanel mobile layout"));
-  expect(page).toContain("Shows each site as a card in windows up to 1100px wide,");
+  expect(page).toContain("And in any other window up to 1100px wide.");
   // Measured sizes is unreachable while the table enhancement it belongs to is off.
-  expect(page).toContain('data-tweak-parent="sitesTable" aria-label');
+  const sizes = (html: string) => /<input id="tweak-diskUsage-switch"[^>]*>/.exec(html)![0];
+  expect(sizes(page)).not.toContain("disabled");
   const tableOff = panelTweaksDashboardView({
     tweaks: { ...DEFAULT_TWEAKS, sitesTable: false }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [],
   });
-  expect(tableOff).toContain('data-tweak-parent="sitesTable" disabled');
+  expect(sizes(tableOff)).toContain(" disabled");
   const html = panelTweaksLayout("Panel Tweaks", page, { admin: true });
   expect(html).toContain("key === 'diskUsage' && wanted");
   expect(page).toContain("files and databases, measured about every 6 hours.");
-  expect(page).toContain('</div>\n          <div class="tweak-scan"><span class="tweak-scan-summary">Nothing measured yet.</span>');
+  expect(page).toContain('<span class="pt-measured">Not measured yet</span>');
   expect(html).toContain("parts.summary.textContent = result.measured + ' of ' + total");
   expect(html).toContain("sitesTable && sitesTable.checked && frame");
   expect(html).not.toContain("location.reload()");
@@ -1225,6 +1221,26 @@ test("the page starts and follows a measurement through the gateway's job verbs 
   }
 });
 
+test("Theme & Branding is one card: its parts under its switch, the pictures in place and the texts in windows", () => {
+  const page = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS, branding: true }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [] },
+    { ...DEFAULT_BRANDING, customCss: true, css: "a > b { color: red }", footerHtml: "<li>Us</li>", logos: { ...DEFAULT_BRANDING.logos, headerDark: `${"a".repeat(64)}.png` } });
+  const card = page.slice(page.indexOf('id="pt-branding"'));
+  for (const key of ["customLogo", "customCss", "showFooter"]) expect(card).toContain(`<li class="setting is-sub" id="tweak-${key}">`);
+  expect(card).toMatch(/data-setting="customCss" onchange="setBrandingSwitch\(this\)" checked/);
+  const tiles = [...card.matchAll(/<li class="branding-tile[\s\S]*?<\/li>/g)].map((match) => match[0]);
+  expect(tiles.map((tile) => /data-slot="(\w+)"/.exec(tile)![1]!)).toEqual(Object.keys(DEFAULT_BRANDING.logos));
+  // Reset is for a picture that is there, and the favicon takes ICO where the others take JPG.
+  expect(tiles.map((tile) => / hidden>Reset/.test(tile))).toEqual([true, false, true, true, true]);
+  expect(tiles.map((tile) => tile.includes("image/x-icon"))).toEqual([false, false, false, false, true]);
+  expect(tiles.map((tile) => tile.includes("image/jpeg"))).toEqual([true, true, true, true, false]);
+  for (const [id, name, value] of [["branding-css", "css", "a &gt; b { color: red }"], ["branding-footer", "footerHtml", "&lt;li&gt;Us&lt;/li&gt;"]] as const) {
+    expect(card).toContain(`openDialog('${id}')`);
+    const dialog = card.slice(card.indexOf(`<dialog id="${id}"`));
+    expect(dialog).toContain(`<textarea name="${name}"`);
+    expect(dialog).toContain(`>${value}</textarea>`);
+  }
+});
+
 test("a running measurement is drawn in its row, and the page follows it", () => {
   const measuring = panelTweaksDashboardView({
     tweaks: { ...DEFAULT_TWEAKS, diskUsage: true }, diskMeasuredAt: "", sites: [], redirectsUrl: null,
@@ -1233,7 +1249,7 @@ test("a running measurement is drawn in its row, and the page follows it", () =>
       completed: 11, total: 40, site: "one.example.com", result: null,
     },
   });
-  expect(measuring).toContain('<span class="tweak-scan-summary" hidden>');
+  expect(measuring).toContain('<span class="pt-measured" hidden>');
   expect(measuring).toContain('data-job="20260920T150000Z-abcdef"');
   expect(measuring).toContain("<strong>Measuring</strong><span class=\"job-progress-step hint\">12 of 40: one.example.com</span>");
   expect(measuring).toContain('<progress class="job-progress-bar" max="40" value="11">');
@@ -1266,16 +1282,8 @@ test("an unknown verb, a stray argument and a non-root caller are all refused", 
 // the switch back would show the operator the opposite of what is stored.
 test("a tweak that saved but could not be reinjected keeps its switch", () => {
   const source = readFileSync(join(import.meta.dir, "../addons/panel-tweaks/app/views.client.js"), "utf-8");
-  const rowClasses = new Set<string>();
-  const row = {
-    classList: {
-      toggle: (name: string, on: boolean) => { if (on) rowClasses.add(name); else rowClasses.delete(name); },
-      remove: (name: string) => rowClasses.delete(name),
-    },
-    querySelector: () => null,
-  };
   const load = (thrown: Error) => {
-    const input = { checked: true, disabled: false, dataset: { tweak: "actionMenu" }, closest: () => row };
+    const input = { checked: true, disabled: false, dataset: { setting: "actionMenu" } };
     const factory = new Function("document", "window", "CLP_BASE", "call", "busy", "notify", "clearNotice",
       "followJobProgress", "paintJobProgress", `${source}\nreturn { setTweak };`);
     const client = factory(
@@ -1294,7 +1302,6 @@ test("a tweak that saved but could not be reinjected keeps its switch", () => {
   return a.run().then(() => {
     // Saved: the switch stays where the operator put it.
     expect(a.input.checked).toBe(true);
-    expect(rowClasses.has("is-enabled")).toBe(true);
     const b = load(new Error("that is not a tweak"));
     return b.run().then(() => {
       // Rejected outright: nothing was stored, so the switch goes back.

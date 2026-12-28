@@ -1,5 +1,6 @@
 async function saveBranding(body, shown) {
   clearNotice();
+  clearDialogError();
   busy(true);
   try {
     const reply = await sendJson('/api/branding', body);
@@ -9,7 +10,9 @@ async function saveBranding(body, shown) {
     return reply.data.branding;
   } catch (error) {
     busy(false);
-    notify(error.message, 'error');
+    const dialog = document.querySelector('dialog[open]');
+    if (dialog && !error.data) showDialogError(dialog, error.message);
+    else notify(error.message, 'error');
     // Saved, but the panel's templates were not rendered again.
     return error.data ? error.data.branding : null;
   }
@@ -17,14 +20,13 @@ async function saveBranding(body, shown) {
 
 async function setBrandingSwitch(input) {
   const wanted = input.checked;
-  const branding = await saveBranding({ [input.dataset.branding]: wanted }, true);
-  if (!branding) { input.checked = !wanted; return; }
-  input.closest('.tweak-row').classList.toggle('is-enabled', wanted);
+  const branding = await saveBranding({ [input.dataset.setting]: wanted }, true);
+  if (!branding) input.checked = !wanted;
 }
 
 function paintTile(tile, name) {
   tile.querySelector('img').src = name ? CLP_BASE + '/branding/' + name : tile.dataset.fallback;
-  tile.querySelector('.branding-reset').hidden = !name;
+  tile.querySelector('.text-btn').hidden = !name;
 }
 
 async function uploadLogo(input) {
@@ -49,9 +51,8 @@ async function resetLogo(button) {
   if (branding) paintTile(tile, branding.logos[tile.dataset.slot]);
 }
 
-async function saveBrandingText(button) {
-  const area = document.getElementById(button.dataset.target);
-  const branding = await saveBranding({ [area.name]: area.value });
-  // After busy(), which puts the button back as it was.
-  if (branding) button.disabled = true;
+async function saveBrandingText(event) {
+  event.preventDefault();
+  const area = event.target.querySelector('textarea');
+  if (await saveBranding({ [area.name]: area.value })) event.target.closest('dialog').close();
 }

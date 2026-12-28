@@ -174,9 +174,9 @@ Settings hold a profile (`balanced`, `database` or `cache`) and three switches,
 never a size. Choosing a profile does not enable a service's sizing switch.
 The budget always assumes both sizing switches are on, and a line under it names
 the services whose switch is off. A row does not repeat its switch: it shows
-what the service uses, and a badge only when something waits or is not applied.
-Its description starts with "With this on", so it stays true beside the status
-of a row that is off.
+what the service uses, and a coloured word only when something waits or is not
+applied. Its texts stay true while the switch is off. What an operator can lose by
+switching on stays in view: connections over MySQL's limit, and keys at Redis's cap.
 The Redis row shows use against the profile's cap only when its switch is
 enabled and the live values match the profile, so an operator's own matching
 limit does not look like an active addon cap. Out-of-memory protection is independent of sizing.
@@ -278,7 +278,7 @@ settings, so values an operator set with `CONFIG SET` stay.
 
 `allkeys-lru` suits a cache, which is what sites on CloudPanel use Redis for.
 A site that keeps a job queue or other data it cannot lose in Redis would lose
-keys at the cap, so the switch is off by default and its description says so.
+keys at the cap, so the switch is off by default and its row says so.
 A `redis.conf` with `requirepass` is left alone and the page says why; reading
 the password to pass it to `redis-cli` would put it on a command line.
 

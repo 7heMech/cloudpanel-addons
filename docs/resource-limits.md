@@ -22,7 +22,7 @@ what the kernel kills first when memory runs out.
 
 1. Choose a **Memory profile**: **Balanced**, **Database-heavy** or
    **Cache-heavy**. This chooses the sizes; only the MySQL and Redis switches
-   below enable them. **Memory budget** shows RAM split between the services
+   below enable them. The bar at the top shows RAM split between the services
    at the profile's sizes and PHP's worst case, and what to change when PHP
    does not fit. Only the profile is saved: the sizes are
    worked out again each time MySQL or Redis starts, so after you resize the
@@ -30,7 +30,7 @@ what the kernel kills first when memory runs out.
 2. Switch on **Size MySQL to this server** to replace CloudPanel's fixed MySQL
    values with the profile's buffer pool, connection limit and smaller
    per-connection buffers. It writes `zz-clp-addons-memory.cnf` next to
-   CloudPanel's `mysqld.cnf`. A **Working** indicator beside the setting shows
+   CloudPanel's `mysqld.cnf`. A **Working** line under the setting shows
    while it saves and checks the sizes. It never restarts MySQL by itself: the
    card shows **Pending** with a **Restart MySQL** button until the next
    restart. Press it when it suits you; every site loses its database for a few

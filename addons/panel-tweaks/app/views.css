@@ -1,25 +1,12 @@
-@import "../../../lib/assets/tweak-rows.css";
+@import "../../../lib/assets/line-list.css";
+@import "../../../lib/assets/setting-lines.css";
 @import "../../../lib/assets/job-progress.css";
 @import "./branding.css";
-.tweak-list > .tweak-row:last-child { padding-bottom: 0; }
-
-.tweak-scan { display: none; flex-wrap: wrap; align-items: center; gap: 8px 12px;
-  margin-top: 12px; color: var(--muted); font-size: 13px; }
-.tweak-row.is-enabled .tweak-scan { display: flex; }
-.tweak-scan .btn { flex: 0 0 auto; min-height: 32px; padding: 4px 10px; font-size: 13px; }
-.tweak-scan .job-progress { flex: 1 1 240px; max-width: 420px; }
-.tweak-scan .job-progress[hidden], .tweak-scan-summary[hidden] { display: none; }
-.tweak-scan .job-progress-head { margin-bottom: 4px; }
-@media (max-width: 760px) {
-  .tweak-scan { flex-direction: column; align-items: flex-start; gap: 8px; }
-  .tweak-scan .job-progress { flex: 0 0 auto; align-self: stretch; max-width: none; }
-}
-.preview-widths { display: flex; gap: 8px; }
-.preview-widths .btn { min-height: 36px; padding: 4px 14px; font-size: 13px; }
-.preview-widths .btn.is-active { border-color: var(--primary); color: var(--primary); }
-/* The frame carries the panel's own background, so the border is what says
-   where the preview stops and this page starts. */
-.preview-frame { border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+#tweak-diskUsage .setting-state { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+#tweak-diskUsage:not(:has(.switch input:checked)) :is(.setting-state, .setting-below), #tweak-diskUsage .setting-state:has(.pt-measured[hidden]) { display: none; }
+.preview-widths [aria-pressed="false"] { color: var(--muted); }
+.preview-widths [aria-pressed="true"] { text-decoration: underline; text-underline-offset: 5px; }
+.preview-frame { overflow: hidden; border-top: 1px solid var(--row-border); border-radius: 0 0 4px 4px; }
 .preview-frame iframe { display: block; width: 100%; height: 320px; border: 0; transform-origin: 0 0;
   background: var(--panel); color-scheme: normal; }
 .preview-frame.is-phone { display: flex; justify-content: center; background: var(--row-hover, transparent); }
@@ -28,9 +15,7 @@
   .preview-widths { display: none; }
   /* Remove the card's box so the heading and frame share the page gutters. */
   .preview-card { display: contents; }
-  .preview-card > .card-header { margin: 0 0 8px; padding: 0; border: 0; border-radius: 0; }
-  html.dark .preview-card > .card-header { background: transparent; }
+  .preview-card > .lines-head { padding: 0; }
   .preview-frame { border: 0; border-radius: 0; }
   .preview-frame iframe, .preview-frame.is-phone iframe { width: 100%; }
 }
-.size-cell { font-variant-numeric: tabular-nums; white-space: nowrap; }

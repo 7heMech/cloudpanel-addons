@@ -1,7 +1,7 @@
 import { STOCK_PROFILE, type PoolSiteState } from "../action";
 import { esc } from "../../../lib/app-http";
 import { RUN_REPAIR } from "../../../lib/notices";
-import { badgeHtml as badge, settingRowHtml as settingRow } from "../../../lib/app-ui";
+import { badgeHtml as badge, settingLineHtml, settingListHtml, type SettingLine } from "../../../lib/app-ui";
 import { CONNECTION_MB, type MemoryProfile } from "../memory";
 import type { ResourceMemoryState } from "../memory-settings";
 
@@ -74,7 +74,6 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
     : off.length ? `${off[0]} is shown at the profile's size, but its switch below is off.` : "";
   return `
       <div class="mb" id="memory-budget">
-        <div class="mb-head"><span>Memory budget</span><b>${esc(size(plan.ramMb))} RAM</b></div>
         <div class="mb-bar${over ? " mb-bar-over" : ""}" role="img" aria-label="${esc(`${size(plan.ramMb)} RAM: ${[...parts, { ...php, mb: phpMb }].map((part) => `${part.name} ${size(part.mb)}`).join(", ")}`)}">${blocks}${free}</div>
         <ul class="mb-legend">${legend}</ul>${preview ? `
         <p class="mb-preview">${esc(preview)}</p>` : ""}
@@ -82,93 +81,71 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
       </div>`;
 }
 
-const RESTART_BUTTON = `<button class="btn btn-sm mysql-restart" type="button" onclick="restartMysql(this)">Restart MySQL</button>`;
+const RESTART_BUTTON = `<button class="setting-more" type="button" onclick="restartMysql(this)">Restart MySQL</button>`;
 
-function mysqlMemoryLine(state: Memory): string {
+const statusLine = (html: string) => `<p class="st-status">${html}</p>`;
+
+function mysqlMemory(state: Memory): Pick<SettingLine, "state" | "below"> {
   const { plan } = state;
   const numbers = `${size(plan.bufferPoolMb)} buffer pool, up to ${plan.maxConnections} connections`;
-  if (!state.mysql.installed && !state.settings.mysql) return "MySQL is not installed here.";
-  if (state.settings.mysql && !state.mysql.inPlace) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  if (state.settings.mysql && state.mysql.pending) {
-    return `${badge("Pending", "warn")} <span>${esc(numbers)} from MySQL's next restart.</span> ${RESTART_BUTTON}`;
+  const on = state.settings.mysql;
+  if (!on && !state.mysql.installed) return { state: "Not installed here" };
+  if (on && !state.mysql.inPlace) return { below: statusLine(`${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`) };
+  if (!state.mysql.pending) return { state: on ? esc(numbers) : "" };
+  return { below: statusLine(`${badge("Pending", "warn")} <span>${on ? `${esc(numbers)} from MySQL's next restart.` : "CloudPanel's values come back at MySQL's next restart."} ${RESTART_BUTTON}</span>`) };
+}
+
+function redisMemory(state: Memory): Pick<SettingLine, "state" | "below"> {
+  const { redis } = state;
+  const on = state.settings.redis;
+  if (!on && !redis.installed) return { state: "Not installed here" };
+  if (redis.problem) return { below: statusLine(`${badge("Unknown", "warn")} <span>${esc(redis.problem)}</span>`) };
+  if (on && !redis.capped) {
+    return { below: statusLine(`${badge("Not applied", "warn")} <span>${redis.maxmemoryMb === null ? "Redis is not running; the cap applies when it starts." : RUN_REPAIR}</span>`) };
   }
-  if (state.settings.mysql) return `${esc(numbers)}.`;
-  if (state.mysql.pending) return `${badge("Pending", "warn")} <span>CloudPanel's values come back at MySQL's next restart.</span> ${RESTART_BUTTON}`;
-  return "";
+  if (redis.usedMb === null) return {};
+  const limit = on ? ` of ${size(state.plan.redisMb)}` : redis.maxmemoryMb ? `, with Redis's own limit of ${size(redis.maxmemoryMb)}` : ", with no limit";
+  return { state: `Using ${size(redis.usedMb)}${limit}` };
 }
 
-function redisMemoryLine(state: Memory): string {
-  const redis = state.redis;
-  if (!redis.installed && !state.settings.redis) return "Redis is not installed here.";
-  if (redis.problem) return `${badge("Unknown", "warn")} <span>${esc(redis.problem)}</span>`;
-  const used = redis.usedMb === null ? "" : `Using ${size(redis.usedMb)}`;
-  if (state.settings.redis && redis.capped) return `${esc(used)} of ${esc(size(state.plan.redisMb))}.`;
-  if (state.settings.redis) return `${badge("Not applied", "warn")} <span>${redis.maxmemoryMb === null ? "Redis is not running; the cap applies when it starts." : RUN_REPAIR}</span>`;
-  if (redis.maxmemoryMb === null) return "";
-  return `${esc(used)}${redis.maxmemoryMb ? `, with Redis's own limit of ${esc(size(redis.maxmemoryMb))}` : ", with no limit"}.`;
+function oomMemory(state: Memory): Pick<SettingLine, "below"> {
+  if (!state.settings.oom) return { below: statusLine("With this off, the kernel usually kills MySQL first, the largest process.") };
+  return state.oom.inPlace ? {} : { below: statusLine(`${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`) };
 }
-
-function oomLine(state: Memory): string {
-  if (state.oom.inPlace && state.settings.oom) return "";
-  if (state.settings.oom) return `${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`;
-  return "With this off, the kernel usually kills MySQL first, the largest process.";
-}
-
-const statusLine = (html: string) => html ? `<p class="st-status">${html}</p>` : "";
 
 export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): string {
   if ("error" in state) {
-    return `
-    <div class="card">
-      <div class="card-header"><h2>Memory</h2></div>
-      <div class="alert st-alert" role="alert">${esc(state.error)}</div>
-    </div>`;
+    return `<div class="card lines"><div class="lines-head"><h2>Memory</h2></div><div class="alert" role="alert">${esc(state.error)}</div></div>`;
   }
-  const select = `
-            <select id="memory-profile" aria-label="Memory profile" data-current="${esc(state.settings.profile)}" onchange="setMemory(this)">${(Object.keys(PROFILE_NAMES) as MemoryProfile[])
-    .map((profile) => `<option value="${profile}"${profile === state.settings.profile ? " selected" : ""}>${esc(PROFILE_NAMES[profile])}</option>`).join("")}</select>`;
-  return `
-    <div class="card">
-      <div class="card-header"><h2>Memory</h2></div>
-      <div class="tweak-list">${settingRow({
-        key: "memoryProfile",
-        title: "Memory profile",
-        description: [
-          "Used by Size MySQL and Cap Redis below.",
-          "Sizes are worked out again when MySQL or Redis starts, so a resized server gets new ones at its next boot.",
-        ],
-        control: select,
-        extra: memoryBudget(state, sites),
-      })}${settingRow({
-        key: "memory-mysql",
-        title: "Size MySQL to this server",
-        description: [
-          "With this on, the profile sets its buffers and connection limit. CloudPanel allows 512 connections of up to 34 MB each, too many for a small server.",
-          "Applies at MySQL's next restart; the switch does not restart it. Connections over the limit get a Too many connections error.",
-        ],
-        checked: state.settings.mysql,
-        disabled: !state.mysql.installed && !state.settings.mysql,
-        onchange: "setMemory(this)",
-        extra: statusLine(mysqlMemoryLine(state)),
-      })}${settingRow({
-        key: "memory-redis",
-        title: "Cap Redis",
-        description: [
-          "With this on, Redis stops at the profile's share. When full, it deletes the keys used least recently instead of using up the server's memory.",
-          "Applies at once. Leave it off if a site keeps data in Redis it cannot lose, such as a job queue.",
-        ],
-        checked: state.settings.redis,
-        disabled: !state.redis.installed && !state.settings.redis,
-        onchange: "setMemory(this)",
-        extra: statusLine(redisMemoryLine(state)),
-      })}${settingRow({
-        key: "memory-oom",
-        title: "Protect MySQL and nginx when memory runs out",
-        description: "With this on, the kernel kills a site's PHP worker, which fails one request, instead of MySQL or nginx, which takes every site down.",
-        checked: state.settings.oom,
-        onchange: "setMemory(this)",
-        extra: statusLine(oomLine(state)),
-      })}
-      </div>
-    </div>`;
+  const { settings } = state;
+  const line = (key: "mysql" | "redis" | "oom", options: Omit<SettingLine, "key">) =>
+    settingLineHtml({ key: `memory-${key}`, checked: settings[key], onchange: "setMemory(this)", ...options });
+  return settingListHtml({
+    title: "Memory",
+    actions: `<span class="lines-fact">${esc(size(state.plan.ramMb))} RAM</span>`,
+    note: memoryBudget(state, sites),
+    rows: `${settingLineHtml({
+      key: "memory-profile",
+      title: "Memory profile",
+      tip: "What Size MySQL and Cap Redis use. The sizes are worked out again when either starts, so a resized server gets new ones at its next boot.",
+      control: `<select id="memory-profile" aria-label="Memory profile" data-current="${esc(settings.profile)}" onchange="setMemory(this)">${(Object.keys(PROFILE_NAMES) as MemoryProfile[])
+        .map((profile) => `<option value="${profile}"${profile === settings.profile ? " selected" : ""}>${esc(PROFILE_NAMES[profile])}</option>`).join("")}</select>`,
+    })}${line("mysql", {
+      title: "Size MySQL to this server",
+      tip: "CloudPanel allows 512 connections, too many for a small server. The switch does not restart MySQL: new sizes apply at its next restart.",
+      note: "More connections at once than its limit get a Too many connections error.",
+      disabled: !state.mysql.installed && !settings.mysql,
+      ...mysqlMemory(state),
+    })}${line("redis", {
+      title: "Cap Redis",
+      tip: "At the memory profile's share. Applies at once.",
+      note: "At the cap, it deletes the keys used least recently. Leave it off if a site keeps data in Redis it cannot lose, such as a job queue.",
+      disabled: !state.redis.installed && !settings.redis,
+      ...redisMemory(state),
+    })}${line("oom", {
+      title: "Protect MySQL and nginx when memory runs out",
+      tip: "The kernel then kills a site's PHP worker, which fails one request, instead of MySQL or nginx, which takes every site down.",
+      ...oomMemory(state),
+    })}`,
+  });
 }

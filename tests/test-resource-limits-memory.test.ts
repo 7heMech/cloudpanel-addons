@@ -372,9 +372,38 @@ test("no Memory row describes itself as on while its switch is off", async () =>
     redis: { installed: true, maxmemoryMb: 0, policy: "noeviction", usedMb: 212, capped: false, problem: "" },
     oom: { inPlace: false }, varnishMb: 512, memcachedMb: 64,
   }, []);
-  for (const key of ["mysql", "redis", "oom"]) expect(card).toContain(`id="tweak-note-memory-${key}"><p>With this on, `);
-  expect(card).toContain("Using 212 MB, with no limit.");
+  expect(card).toContain("More connections at once than its limit get");
+  expect(card).toContain("At the cap, it deletes the keys used least recently.");
+  expect(card).toContain("The kernel then kills a site's PHP worker");
+  expect(card).toContain("Using 212 MB, with no limit</div>");
   expect(card).toContain('<p class="st-status">With this off, the kernel usually kills MySQL first, the largest process.</p>');
+});
+
+test("what is wrong with a memory setting is in view, not behind its question mark or in a window", async () => {
+  const { memoryCard } = await import("../addons/resource-limits/app/memory-view");
+  type State = Exclude<Parameters<typeof memoryCard>[0], { error: string }>;
+  const good: State = {
+    settings: { ...DEFAULT_MEMORY, mysql: true, redis: true, oom: true }, plan: memoryPlan(3819, "balanced"),
+    mysql: { installed: true, inPlace: true, pending: false },
+    redis: { installed: true, maxmemoryMb: 381, policy: "allkeys-lru", usedMb: 212, capped: true, problem: "" },
+    oom: { inPlace: true }, varnishMb: 512, memcachedMb: 64,
+  };
+  const row = (change: Partial<State>, key: string) => memoryCard({ ...good, ...change }, [])
+    .split(`<li class="setting" id="tweak-memory-${key}">`)[1]!.split('<li class="')[0]!.replace(/<span role="tooltip"[\s\S]*?<\/span>/g, "");
+  for (const key of ["mysql", "redis", "oom"]) expect(row({}, key)).not.toContain("setting-below");
+  expect(row({}, "redis")).toContain("Using 212 MB of 381 MB");
+  expect(row({ mysql: { ...good.mysql, inPlace: false } }, "mysql")).toContain("Not applied</span>");
+  expect(row({ mysql: { ...good.mysql, pending: true } }, "mysql")).toMatch(/Pending<\/span>[\s\S]*restartMysql\(this\)/);
+  expect(row({ redis: { ...good.redis, problem: "no answer" } }, "redis")).toContain("no answer");
+  expect(row({ redis: { ...good.redis, capped: false, maxmemoryMb: null } }, "redis")).toContain("Redis is not running; the cap applies when it starts.");
+  expect(row({ redis: { ...good.redis, usedMb: null } }, "redis")).not.toContain("Using");
+  expect(row({ oom: { inPlace: false } }, "oom")).toContain("Not applied</span>");
+  const missing = { settings: { ...DEFAULT_MEMORY, mysql: false, redis: false }, mysql: { ...good.mysql, installed: false }, redis: { ...good.redis, installed: false } };
+  for (const key of ["mysql", "redis"]) {
+    expect(row(missing, key)).toContain("Not installed here");
+    expect(row(missing, key)).toContain(" disabled");
+  }
+  expect(memoryCard({ error: "<not> trusted" }, [])).toContain('role="alert">&lt;not&gt; trusted</div>');
 });
 
 test("Restart MySQL is offered only while MySQL's settings wait for a restart", () => {

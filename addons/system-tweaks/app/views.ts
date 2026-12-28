@@ -1,5 +1,5 @@
 import { esc } from "../../../lib/app-http";
-import { createAddonChrome, detailsDialogHtml, dialogHeaderHtml, dialogSubmitHtml, lineHtml, lineListHtml, logosHtml, moreHtml, plural, sectionShellHtml, settingListHtml, sinceText, titleTipHtml, TWEAK_ROW_JS, whenText, type SectionTab } from "../../../lib/app-ui";
+import { createAddonChrome, detailsDialogHtml, dialogHeaderHtml, dialogSubmitHtml, lineHtml, lineListHtml, logosHtml, moreHtml, plural, sectionShellHtml, settingListHtml, sinceText, titleTipHtml, SETTING_LINES_JS, whenText, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { commandBlock, commandHtml, copyBlock, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import { panelLogos } from "../../../lib/panel-logos";
@@ -16,7 +16,7 @@ import { badge, listing, lockableRow, mismatchLine, settingLine, stateRow, statu
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
 
-export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: TWEAK_ROW_JS + SCRIPT });
+export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: SETTING_LINES_JS + SCRIPT });
 
 function backupStatus(state: SystemTweaksState["backupCompression"]): Status {
   if (!state.enabled && (state.active || state.leftover)) return `${badge("Still on", "warn")} <span>Remote backups are still compressed. ${RUN_REPAIR}</span>`;
@@ -323,7 +323,7 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
     control: `<button class="btn btn-primary" type="button" onclick="installFail2ban(this)">Install fail2ban</button>`,
   }) : "";
   return `${settingListHtml({
-    id, title, actions: `<span class="lines-fact">${LIMIT_TEXT}</span>`,
+    id, title, actions: `<span class="lines-fact is-long">${LIMIT_TEXT}</span>`,
     rows: `${lockableRow("set-login-jails", {
       key: "panel",
       title: "Block panel login guessing",

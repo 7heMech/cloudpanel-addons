@@ -1322,21 +1322,25 @@ function databasePreviewState(url: URL): Exclude<SystemTweaksState["database"], 
   };
 }
 
-/** `?memory=on`, `pending` or `off` (the default, with protection on); `?profile=` and `?ram=` in MB. */
+/** `?memory=on`, `pending`, `off` (the default, with protection on), `drift` (nothing in place), `missing` (neither service) or `error`; `?profile=` and `?ram=` in MB. */
 function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimitsState["memory"] {
   const mode = url.searchParams.get("memory") ?? "off";
   const profile = (MEMORY_PROFILES as readonly string[]).includes(url.searchParams.get("profile") ?? "") ? url.searchParams.get("profile") as MemoryProfile : "balanced";
-  const chosen = settings ?? { profile, mysql: mode !== "off", redis: mode !== "off", oom: true };
+  if (mode === "error" && !settings) return { error: "the resource limits settings file is not a trusted regular file" };
+  const drift = mode === "drift" && !settings;
+  const installed = mode !== "missing";
+  const sized = mode !== "off" && installed;
+  const chosen = settings ?? { profile, mysql: sized, redis: sized, oom: true };
   const plan = memoryPlan(Number(url.searchParams.get("ram")) || 3819, chosen.profile);
   return {
     settings: chosen,
     plan,
-    mysql: { installed: true, inPlace: chosen.mysql, pending: chosen.mysql && mode === "pending" },
+    mysql: { installed, inPlace: chosen.mysql && !drift, pending: chosen.mysql && mode === "pending" },
     redis: {
-      installed: true, maxmemoryMb: chosen.redis ? plan.redisMb : 0, policy: chosen.redis ? "allkeys-lru" : "noeviction",
-      usedMb: 212, capped: chosen.redis, problem: "",
+      installed, maxmemoryMb: chosen.redis ? plan.redisMb : 0, policy: chosen.redis ? "allkeys-lru" : "noeviction",
+      usedMb: 212, capped: chosen.redis && !drift, problem: drift ? "Redis has a password in redis.conf, so Resource Limits leaves it alone." : "",
     },
-    oom: { inPlace: chosen.oom },
+    oom: { inPlace: chosen.oom && !drift },
     varnishMb: 512,
     memcachedMb: 64,
   };

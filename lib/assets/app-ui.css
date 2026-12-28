@@ -393,7 +393,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .copy-chip:hover svg { color: var(--accent); }
 /* What is wrong is amber; what to do about it reads as text. */
 .task-notice > strong { display: block; font-size: 15px; font-weight: 600; }
-.task-notice > p, .tweak-row .task-notice > p { margin: 2px 0 0; color: var(--text); font-size: 14px; }
+.task-notice > p { margin: 2px 0 0; color: var(--text); font-size: 14px; }
 .task-notice > ul { margin: 4px 0; padding-left: 20px; color: var(--text); overflow-wrap: anywhere; }
 .task-notice pre { color: var(--text); }
 .task-notice > .copy-block, .task-notice-action { margin-top: 10px; }

@@ -1,7 +1,7 @@
 /* One line per setting, in a card of `line-list.css`. */
 .lines > .lines-body.is-bare { border-top: 0; }
 .lines-body > li + li { border-top: 1px solid var(--row-border); }
-.lines-body > .line { --what: minmax(0, max-content); }
+.setting ~ .line { --what: minmax(0, max-content); }
 .lines-fact { font-size: 14px; }
 .lines-fact, .lines-note { color: var(--muted); }
 .lines-note { margin: -4px 0 0; padding: 0 24px 16px; font-size: 14px; line-height: 24px; text-wrap: pretty; }
@@ -9,7 +9,7 @@
 .setting-main { min-width: 0; padding: 11px 0; }
 .setting-main > h3 { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
 .setting-main > p { margin: 1px 0 0; text-wrap: pretty; }
-.setting-side { display: flex; align-items: center; gap: 16px; }
+.setting-side, .setting-controls { display: flex; align-items: center; gap: 16px; }
 .setting-below { grid-column: 1 / -1; padding-bottom: 14px; }
 .setting .switch { width: 44px; height: 24px; }
 .setting .switch span::after { width: 18px; height: 18px; }
@@ -28,6 +28,7 @@
 .setting-more:hover { text-decoration-color: currentColor; }
 .lines dialog > :last-child { margin-bottom: 0; }
 /* What is wrong, and what to do about it. */
+.setting-below:not(:has(> :not([hidden]))) { display: none; }
 .setting-below > * { margin: 0 !important; }
 .setting-below > * + * { margin-top: 10px !important; }
 .st-status { color: var(--muted); font-size: 14px; }
@@ -56,7 +57,7 @@
   .setting.is-sub::before { left: 32px; }
   .lines-note, .lines > .st-working { padding-inline: 16px; }
   .lines > :is(.task-notice, .alert) { margin-inline: 16px; }
-  .lines-actions:has(> .lines-fact) { margin: -14px 0 0; padding-bottom: 14px; }
+  .lines-actions:has(> .lines-fact.is-long) { margin: -14px 0 0; padding-bottom: 14px; }
   /* The control stays beside the name, the state goes below the words. */
   .setting-side { display: contents; }
   .setting-state { grid-column: 1 / -1; order: 1; margin-top: -4px; padding-bottom: 11px; }

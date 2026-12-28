@@ -51,6 +51,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A setting that belongs to the one above it is indented, is not bold, and its
   separating line starts where its name does.
 - On a phone a setting's control stays beside its name and its state goes below.
+- A setting that is a long text has Edit beside its switch, which opens the text in
+  a window. Pictures stay on the page, under their setting, to be compared.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.

@@ -29,19 +29,18 @@ The page uses the shared `.section-shell` to split Sites, Whole panel, and
 Theme & Branding. Sites opens first with its switches and the live preview of
 the Sites page directly under them. Whole panel holds the four switches that
 change the whole panel -- its mobile layout, the current page in the header,
-installing it as an app and the device theme on first visit -- and Theme & Branding holds its master switch above the logos, CSS, and footer
-editors.
+installing it as an app and the device theme on first visit. Theme & Branding is
+one card: its switch, and under it, while it is on, the logos, the CSS and the
+footer, whose two texts open in a window.
 Measured sizes is nested under the Sites table enhancement
-because the size column is its only visible result. A short branch and smaller
-heading show that relationship, with no divider between the child and parent.
-That nesting is enforced rather than only drawn: measured sizes cannot be
+because the size column is its only visible result, and is drawn as a setting that
+belongs to the one above it. That nesting is enforced rather than only drawn: measured sizes cannot be
 switched on while the Sites table enhancement is off, and turning the parent off
 turns it off too, in the action rather than in the page, so a stale state file
 or a direct API call cannot leave a disk sweep running for a column no page
 draws.
-Its scan status and manual scan button live in that row rather than taking a
-card of their own. The compact button follows the timestamp on desktop; status
-and button stack on phones to fit within the indentation.
+Its scan status, manual scan button and progress live in that row rather than
+taking a card of their own.
 
 ## Site-list anchors
 
