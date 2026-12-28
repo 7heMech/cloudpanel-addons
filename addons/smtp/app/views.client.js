@@ -4,11 +4,16 @@ function smtpFields(form) {
   return Object.fromEntries(new FormData(form).entries());
 }
 
+// One request at a time, or a late reply would draw an older state over a newer one: a select stays usable while one runs.
+let smtpQueue = Promise.resolve();
+
 /** `shown`: the page shows the result by itself, so it is only read out. A function is asked once the page is repainted. */
 async function smtpPost(path, body, done, shown) {
   busy(true);
   try {
-    const reply = await sendJson(path, body);
+    const request = smtpQueue.then(function () { return sendJson(path, body); });
+    smtpQueue = request.catch(function () {});
+    const reply = await request;
     repaintView(CLP_ROOT.getElementById('smtp-root'), reply.html);
     smtpState = reply.data;
     if (typeof shown === 'function' ? shown() : shown) announce(done);

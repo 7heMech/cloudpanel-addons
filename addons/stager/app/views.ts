@@ -43,10 +43,12 @@ function dayText(iso: string): string {
 /** How a job ended and when, or what it is doing now. */
 function stateHtml(job: JobView, missing: boolean): string {
   if (job.state === "queued" || job.state === "running") return `${stateBadge(job)}${job.step ? `: ${esc(job.step)}` : ""}`;
-  const badge = missing ? badgeHtml("Deleted", "bad")
-    : job.kind === "promote" ? `<span class="badge ${jobStateClass(job.state)}">${job.state === "done" ? "Promoted" : `Promote ${esc(jobStateLabel(job.state).toLowerCase())}`}</span>`
-    : stateBadge(job);
-  return `${badge} <span title="${esc(whenText(job.createdAt))}">${esc(dayText(job.createdAt))}</span>`;
+  // A failed job may have no end, so what is known of it is when it started.
+  const at = job.finishedAt || job.createdAt;
+  const day = `<span title="${job.finishedAt ? "Finished" : "Started"} ${esc(whenText(at))}">${esc(dayText(at))}</span>`;
+  // The date is the job's, not the deletion's.
+  if (missing) return `${badgeHtml("Deleted", "bad")}, ${job.kind === "promote" ? "promoted" : "cloned"} ${day}`;
+  return `${job.kind === "promote" ? `<span class="badge ${jobStateClass(job.state)}">${job.state === "done" ? "Promoted" : `Promote ${esc(jobStateLabel(job.state).toLowerCase())}`}</span>` : stateBadge(job)} ${day}`;
 }
 
 export function isSiteMissing(

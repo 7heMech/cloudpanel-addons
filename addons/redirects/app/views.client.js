@@ -60,7 +60,8 @@ function redirSyncWhere() {
   const zone = redirect && redirect.plan && redirect.plan.zone;
   const hasCf = (redirState.connections || []).length > 0;
   CLP_ROOT.getElementById('redir-where').textContent = form.elements.namedItem('mode').value === 'local'
-    ? 'A stand-in site on this server serves it, with a Let\'s Encrypt certificate. Other DNS records are left alone.'
+    ? 'A stand-in site on this server serves it, with a Let\'s Encrypt certificate. Other DNS records are left alone.' +
+      (zone && redirect.mode === 'local' ? ' Its Cloudflare rule is in the zone ' + zone.name + ' (' + zone.status + ') through ' + zone.connection + ', ' + zone.account + '.' : '')
     : zone
       ? 'Cloudflare serves it, in the zone ' + zone.name + ' (' + zone.status + ') through ' + zone.connection + ', ' + zone.account + '.' + (redirect.standIn ? ' Its stand-in site here goes once that works.' : '')
       : hasCf

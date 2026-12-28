@@ -804,6 +804,26 @@ test("a 1.5.x Don't send given an SMTP server keeps relaying its sites under its
   expect(file(b, "transports")).toContain("/@shop\\.test$/ smtp:[smtp.mailgun.org]:587\n");
 });
 
+test("changes go to the server one at a time, also after one that failed", async () => {
+  const sent: string[] = [];
+  const answers: (() => void)[] = [];
+  const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
+  const post = new Function("window", "document", "CLP_ROOT", "sendJson", "busy", "notify", "repaintView", `${SMTP_CLIENT}\nreturn smtpPost;`)(
+    PAGE, { addEventListener() {} }, root, (path: string) => new Promise((resolve, reject) => {
+      sent.push(path);
+      answers.push(() => path === "first" ? reject(new Error("refused")) : resolve({ html: "", data: {} }));
+    }), () => {}, () => {}, () => {}) as (path: string, body: unknown, done: string) => Promise<boolean>;
+  const results = [post("first", {}, ""), post("second", {}, "")];
+  await Bun.sleep(0);
+  expect(sent).toEqual(["first"]);
+  answers[0]!();
+  expect(await results[0]).toBe(false);
+  await Bun.sleep(0);
+  expect(sent).toEqual(["first", "second"]);
+  answers[1]!();
+  expect(await results[1]).toBe(true);
+});
+
 test("a test from a site's window is sent with what was just typed there", async () => {
   const site = { domain: "a.test", fromName: "Old", grants: ["b.test"] };
   const elements: Record<string, unknown> = { "smtp-grants-domains": { value: "" }, "smtp-from-field": { hidden: false }, "smtp-state": { textContent: JSON.stringify({ profiles: [], sites: [site] }) } };
