@@ -361,8 +361,9 @@ export interface SectionTab {
 }
 
 /**
- * Shared view switcher for multi-section addons: a sticky left rail in the
- * margin on wide screens (1400px+) and an underline tab strip below that.
+ * Shared view switcher for multi-section addons: a sticky menu left of the
+ * content on wide screens (1240px+), and above it on narrower ones. From four
+ * tabs up, a phone has them in a menu that opens from the chosen one's name.
  */
 export function sectionShellHtml(id: string, label: string, tabs: SectionTab[], activeId?: string): string {
   const initial = activeId && tabs.some((tab) => tab.id === activeId) ? activeId : tabs[0]?.id ?? "";
@@ -377,7 +378,9 @@ export function sectionShellHtml(id: string, label: string, tabs: SectionTab[], 
     return `<a class="section-link${active ? " is-active" : ""}" id="${esc(tabDomId)}" role="tab" aria-selected="${active ? "true" : "false"}" aria-controls="${esc(panelDomId)}" tabindex="${active ? "0" : "-1"}" href="#${esc(tab.id)}" data-section-tab="${esc(tab.id)}">${esc(tab.label)}${badge}${dot}${count}</a>`;
   }).join("");
   const panels = tabs.map((tab) => `<section class="section-panel" id="${esc(`section-panel-${id}-${tab.id}`)}" role="tabpanel" aria-labelledby="${esc(`section-tab-${id}-${tab.id}`)}" data-section-panel="${esc(tab.id)}"${tab.id === initial ? "" : " hidden"}>${tab.content}</section>`).join("");
-  return `<div class="section-shell" data-section-shell="${esc(id)}" data-default-section="${esc(initial)}"><nav class="section-nav" role="tablist" aria-label="${esc(label)}">${links}</nav><div class="section-panels">${panels}</div></div>`;
+  const pick = tabs.length < 4 ? "" : `<button class="section-pick" id="section-pick-${esc(id)}" type="button" aria-expanded="false" aria-controls="section-nav-${esc(id)}"><span>${
+    esc(tabs.find((tab) => tab.id === initial)!.label)}</span><span class="visually-hidden">(${esc(label)})</span><span class="section-dot" aria-hidden="true"></span></button>`;
+  return `<div class="section-shell" data-section-shell="${esc(id)}" data-default-section="${esc(initial)}">${pick}<nav class="section-nav" id="section-nav-${esc(id)}" role="tablist" aria-label="${esc(label)}">${links}</nav><div class="section-panels">${panels}</div></div>`;
 }
 
 interface SiteJobProgress {
