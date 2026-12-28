@@ -715,7 +715,8 @@ test("the mobile switch adds the Admin layout only to the Admin header", async (
       } else {
         // What keeps the page from moving sideways is under no switch.
         layout = frontendSnippet;
-        expect(layout).toMatch(/^<style>[^<]*scrollbar-gutter: stable[^<]*<\/style>$/);
+        expect(layout).toMatch(/^<style>[^]*scrollbar-gutter: stable[^]*<\/style>$/);
+        expect(layout.match(/<\/?[a-z]/gi)).toHaveLength(2);
         expect(adminSnippet).toBe(layout);
       }
     }

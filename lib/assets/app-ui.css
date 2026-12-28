@@ -153,7 +153,8 @@ html.dark #theme-switch .moon { display: none; }
   .clp-addon-primary-nav > .clp-root-shell-nav:not([hidden]) { padding: 0 8px; }
 }
 .clp-addon-menu > a:hover { background: var(--row-hover, rgb(127 143 153 / 14%)); text-decoration: none; }
-main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px 12px 40px; flex: 1; min-width: 0; }
+/* Content never starts left of the logo, which stands at 20px; a wide window's margins already see to that. */
+main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px clamp(12px, 620px - 50%, 20px) 40px; flex: 1; min-width: 0; }
 /* The strip scrolls when the tabs outgrow it, but never shows a bar: overflow-x
    alone also turns overflow-y into auto, and a 16px overflow at desktop width
    draws a scrollbar that eats 10px of the strip's height. The active tab is
@@ -501,7 +502,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .clp-toast .clp-flash-close { flex: 0 0 auto; margin: -4px -8px 0 0; padding: 2px 8px; border: 0; background: none;
   color: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
 @media (max-width: 940px) {
-  #clp-flash { left: 12px; right: 12px; width: auto; }
+  #clp-flash { left: 20px; right: 20px; width: auto; }
   #clp-flash[data-edge="top"] { top: 12px; }
   #clp-flash[data-edge="bottom"] { bottom: 12px; }
 }
@@ -674,10 +675,10 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .clp-addon-header-inner > #clp-addons-update-notice { justify-content: flex-start; padding: 10px 20px; }
 }
 @media (max-width: 940px) {
-  main { padding: 20px 12px 30px; }
+  main { padding-bottom: 30px; }
   .clp-addon-tabs { padding: 0 5px; margin-bottom: 24px; }
   /* To the edge of the screen, so an entry cut off there says the row goes on. */
-  .section-nav { margin-right: -12px; padding-right: 12px; }
+  .section-nav { margin-right: -20px; padding-right: 20px; }
   .section-link { padding: 9px 12px; }
   .page-heading { flex-wrap: wrap; }
   .page-heading h1 { font-size: 26px; }
