@@ -6,6 +6,7 @@ let dnsDmarcIndex = null;
 let dnsDmarcReports = '';
 let dnsLastField = null;
 let dnsReviewToken = '';
+let dnsReviewOfPicked = false;
 let dnsSiteShown = '';
 
 const DNS_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'];
@@ -358,8 +359,15 @@ async function dnsAssignMail(select) {
 }
 
 function dnsReadyToAssign() {
-  CLP_ROOT.getElementById('assign-selected').disabled = !CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value;
+  const button = CLP_ROOT.getElementById('assign-selected');
+  if (button) setDisabled(button, !selectedRows().length || (!CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value));
 }
+
+const dnsPaintPicking = paintPicking;
+paintPicking = function (picked) {
+  dnsPaintPicking(picked);
+  dnsReadyToAssign();
+};
 
 function dnsPicked(group) {
   return Array.from(group.querySelectorAll('.pick-list :checked')).map(function (box) { return box.value; });
@@ -423,7 +431,14 @@ async function dnsAssignSelected() {
     });
     if (!accepted) return;
   }
-  dnsPost('/api/assign', body);
+  dnsPickedSent(await dnsPost('/api/assign', body));
+}
+
+/** The picked sites stay picked until their change is applied, however many reviews that takes. */
+function dnsPickedSent(reply) {
+  if (!reply) return;
+  dnsReviewOfPicked = Boolean(reply.data && reply.data.review);
+  if (!dnsReviewOfPicked) setPicking(false);
 }
 
 async function dnsSetDefault(role, select) {
@@ -447,6 +462,7 @@ async function dnsCheck(button) {
 
 function dnsShowReview(review, notice) {
   dnsReviewToken = review.token;
+  dnsReviewOfPicked = false;
   CLP_ROOT.getElementById('dns-review-heading').textContent = review.title;
   CLP_ROOT.getElementById('dns-review-text').textContent = (notice ? notice + ' ' : '') + review.text;
   const busySites = review.sites.filter(function (plan) { return plan.changes.length || plan.problems.length; });
@@ -466,8 +482,10 @@ function dnsShowReview(review, notice) {
   dnsOpen('dns-review-dialog');
 }
 
-function dnsConfirm() {
-  dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog'));
+async function dnsConfirm() {
+  const picked = dnsReviewOfPicked;
+  const reply = await dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog'));
+  if (picked) dnsPickedSent(reply);
 }
 
 function dnsWaits(plan) {
@@ -496,7 +514,7 @@ function dnsShowSite(domain) {
   }
   if (!plan) {
     html += httpProfile || mailProfile ? '<p class="hint">Not checked yet.</p>'
-      : '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
+      : (site.fit && site.fit.state === 'none' && site.fit.note ? '<p>' + escHtml(site.fit.note) + '.</p>' : '') + '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {
     html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +

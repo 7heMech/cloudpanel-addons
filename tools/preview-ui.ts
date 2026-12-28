@@ -1289,7 +1289,7 @@ function previewTheme(html: string, url: URL): string {
     html = onDomReady(html, `${JSON.stringify(open.split(","))}.forEach(function(id){const d=document.getElementById(id);if(d)d.open=true})`);
   }
   if (url.searchParams.get("select") === "all") {
-    html = html.replace("</body>", () => `<script>addEventListener("load",function(){setTimeout(function(){CLP_ROOT.querySelectorAll(".site-checkbox").forEach(function(b){b.checked=true});paintFleetSelection()},0)})</script></body>`);
+    html = html.replace("</body>", () => `<script>addEventListener("load",function(){setTimeout(function(){CLP_ROOT.querySelectorAll(".site-checkbox").forEach(function(b){b.checked=true});if(typeof setPicking==="function")setPicking(true);else paintFleetSelection()},0)})</script></body>`);
   }
   return url.searchParams.has("dark") ? html.replace("<head>", "<head><script>document.cookie='theme=dark; Path=/'</script>") : html;
 }
@@ -3664,7 +3664,7 @@ const server = Bun.serve({
           pending: "dnsShowSite('new-client.example.org')", choose: "dnsShowSite('a-rather-long-customer-hostname.staging.example.net')",
           connection: "dnsEditConnection('', 'cloudflare')", powerdns: "dnsEditConnection('', 'powerdns')",
           mailcow: "dnsEditMailcow()", server: "dnsEditServer()",
-          picked: "for(const row of siteRows().slice(0,3))row.querySelector('.site-checkbox').checked=true;paintFleetSelection()",
+          picked: "setPicking(true);for(const row of siteRows().slice(0,3))row.querySelector('.site-checkbox').checked=true;paintFleetSelection()",
           decide: "document.querySelector('.dns-group').open=true",
         };
         const opener = dialog ? openers[dialog] ?? "" : at ? `const card=document.querySelector(${JSON.stringify(at)})?.closest("#dns-root > *");for(let el=document.getElementById("dns-root").firstElementChild;el&&el!==card;el=el.nextElementSibling)el.style.display="none"` : "";

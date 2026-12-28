@@ -61,7 +61,7 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    already have** to have DNS set it on every domain of the profile and put back
    later edits. Before Automatic writes it, the review lists first each domain
    whose DMARC gets weaker or leaves its host; one found later shows **Waits for
-   review** until you open its **Details** and choose **Review changes**. **Edit as a record** shows the
+   review** until you click the site and choose **Review changes**. **Edit as a record** shows the
    rest, such as `sp=`, **TTL** and **Apex only**. When no
    Cloudflare connection is configured, the Proxy column stays hidden; when both
    Cloudflare and PowerDNS are connected, proxy settings apply only to
@@ -108,9 +108,9 @@ registrar; the certificate is requested automatically once the zone is active.
 Until then the site's **SSL/TLS** tab shows the nameservers too, to anyone who
 can open the site, site managers and the site's own users included. Click a
 nameserver or its clipboard icon in either message to copy that one. In the
-site's **Details**, use the clipboard icon beside it.
+window a site opens, use the clipboard icon beside it.
 
-**Details** on a site shows its zone and every pending change. Drift is
+Click a site to see its zone and every pending change. Drift is
 corrected every 15 minutes, or at once with **Check now**. **Activity** lists
 every record, zone and Mailcow change DNS made, newest first, and what made it.
 When a site is deleted from CloudPanel while DNS manages it, its records stay in
@@ -121,8 +121,8 @@ in Cloudflare, they leave the list on their own. A Mailcow domain is never delet
 
 To manage a domain that has no CloudPanel site, such as a redirect's source
 that still receives mail, choose **Add domain** in **Sites** and give it a
-**Mail role** (and an HTTP profile if it needs one). Remove it from its
-**Details**; its records stay until you remove them under **Records of deleted
+**Mail role** (and an HTTP profile if it needs one). Remove it from the
+window it opens; its records stay until you remove them under **Records of deleted
 sites**. If you later create a site at the domain, the site takes it over.
 
 Redirects run in the **Redirects** addon, which never manages mail. A row whose

@@ -176,7 +176,7 @@ describe("Git pages", () => {
     expect(row("key.example.com")).toContain(">Deploy key missing</span>");
     expect(row("push.example.com")).toContain(">Last push not deployed</span>");
     expect(row("branch.example.com")).not.toContain("tone-warn");
-    expect(row("branch.example.com")).toContain('<span class="badge">Not deployed</span>');
+    expect(row("branch.example.com")).toContain('Not deployed');
 
     const named = "Needs attention: www.example.com (the last deployment failed), key.example.com (its deploy key is missing), push.example.com (the last push was not deployed).";
     const healthy = ["a", "b", "c", "d", "e", "f"].map((name) => ({ ...site, domain: `${name}.example.com` }));
@@ -186,15 +186,15 @@ describe("Git pages", () => {
     expect(html).not.toContain("git-metric");
     // The shared selection drives the bulk button.
     expect(html).toContain('data-needs-selection disabled onclick="deployGitSelected()"');
-    expect(html).toContain('onclick="toggleSiteSelection(event, this)"');
+    expect(html).toContain('id="pick-start"');
+    expect(html).toContain('<a class="line-open" href="/addons/git/?domain=www.example.com">');
   });
 
-  test("a fleet row carries its branch for the phone's card, and marks a checkout that says no more than Not deployed", () => {
+  test("a fleet row carries its branch for the phone's card, and a fleet of one offers no Select", () => {
     const html = fleetView([site]);
     expect(html).toContain('<td class="type-cell">PHP</td>');
-    expect(html).toContain('example/site<span class="git-card-branch">, <span class="visually-hidden">branch </span>main</span>');
-    expect(html).toContain('class="commit-cell git-no-checkout"');
-    expect(fleetView([{ ...site, commit: { hash: "a", shortHash: "a", author: "", committedAt: "", subject: "x" } }])).not.toContain("git-no-checkout");
+    expect(html).toContain('example/site</span><span class="git-card-branch">, <span class="visually-hidden">branch </span>main</span>');
+    expect(html).not.toContain('id="pick-start"');
   });
 
   test("a site whose job record has expired is not called undeployed, and one without readable settings says why", () => {

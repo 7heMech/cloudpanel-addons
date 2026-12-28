@@ -71,7 +71,7 @@ test("characters outside ASCII are escaped without changing what the script says
 
 test("a stylesheet's @import is inlined at runtime and in the build", async () => {
   expect(DNS_STYLE).not.toContain("@import");
-  expect(DNS_STYLE).toContain('.fleet-table tbody tr[aria-selected="true"]');
+  expect(DNS_STYLE).toContain('.line-table tbody tr[aria-selected="true"]');
   for (const [path, text] of await bundleStyles(styles, true)) expect({ path, imports: text.includes("@import") }).toEqual({ path, imports: false });
 });
 
