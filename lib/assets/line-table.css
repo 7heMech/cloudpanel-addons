@@ -18,6 +18,8 @@
 .line-table :is(th, td):last-child { padding-right: 24px; }
 .line-table th { height: 34px; border-top: 1px solid var(--row-border); background: none; color: var(--muted); font-size: 13px; font-weight: 400; text-transform: none; }
 .line-table td { height: 46px; }
+/* The touch area of a text button is larger than its text. */
+.line-table .action-cell { overflow: visible; }
 .line-table th[data-sort] { cursor: pointer; user-select: none; }
 .line-table th[data-sort]::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 0 3px 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0; }
 .line-table th[aria-sort="ascending"]::after { margin-bottom: 0; transform: rotate(-135deg); }
@@ -57,6 +59,7 @@
   .line-table thead { display: none; }
   .line-table tbody tr { display: grid; align-items: center; padding: 12px 16px; border-top: 1px solid var(--row-border); }
   .line-table td:is(*, :first-child, :last-child) { display: block; width: auto; height: auto; padding: 0; border: 0; }
+  .line-table .site-cell { overflow: visible; }
   .line-table .line-open { white-space: normal; overflow-wrap: anywhere; }
   .lines-head > .fleet-filter { order: 1; flex: 1 0 100%; margin: 0 0 12px; }
   .lines-head:has(> .fleet-filter) > h2 { margin-right: auto; }

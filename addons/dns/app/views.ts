@@ -151,15 +151,13 @@ function siteRow(
   const redirected = site.redirectedBy
     ? `<a class="dns-redirected" href="${mountPath("redirects")}/" title="${esc(`${site.redirectedBy.source} redirects to ${site.redirectedBy.target}`)}">Redirected</a>`
     : "";
-  // A DNS-only domain is removed from its window, so it always has one.
-  const details = managed || site.type === "domain";
   return `<tr data-domain="${domainEsc}" data-http-profile-id="${esc(site.httpProfileId ?? "")}" data-mail-profile-id="${esc(site.mailProfileId ?? "")}" data-show="${show}"${sorts}${site.plan?.held || site.plan?.changes.some((change) => change.waits) ? " data-waits" : ""}>
-    <td class="site-cell">${pickBoxHtml(site.domain)}${details ? openSite(domainEsc) : `<span class="line-name">${domainEsc}</span>`}${redirected}</td>
+    <td class="site-cell">${pickBoxHtml(site.domain)}${openSite(domainEsc)}${redirected}</td>
     <td class="type-cell">${runTypeEsc}</td>
     <td data-label="HTTP" class="dns-role-cell"><select class="dns-role-select${site.httpProfileId ? "" : " dns-role-default"}" aria-label="HTTP role for ${domainEsc}" onchange="dnsAssignHttp(this)">${httpOptions(site.httpProfileId)}</select></td>
     <td data-label="Mail" class="dns-role-cell"><select class="dns-role-select${site.mailProfileId ? "" : " dns-role-default"}" aria-label="Mail role for ${domainEsc}" onchange="dnsAssignMail(this)">${mailOptions(site.mailProfileId)}</select></td>
     <td class="dns-status">${statusCell(site, state.automatic, status)}</td>
-    <td class="action-cell">${details ? `<div class="line-end">${CHEVRON}</div>` : ""}</td>
+    <td class="action-cell"><div class="line-end">${CHEVRON}</div></td>
   </tr>`;
 }
 

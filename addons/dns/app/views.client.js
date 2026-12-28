@@ -359,7 +359,7 @@ async function dnsAssignMail(select) {
 
 function dnsReadyToAssign() {
   const button = CLP_ROOT.getElementById('assign-selected');
-  if (button) button.disabled = !selectedRows().length || (!CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value);
+  if (button) setDisabled(button, !selectedRows().length || (!CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value));
 }
 
 const dnsPaintPicking = paintPicking;
@@ -430,7 +430,9 @@ async function dnsAssignSelected() {
     });
     if (!accepted) return;
   }
-  if (await dnsPost('/api/assign', body)) setPicking(false);
+  // A review keeps the picked sites until it is applied.
+  const reply = await dnsPost('/api/assign', body);
+  if (reply && !(reply.data && reply.data.review)) setPicking(false);
 }
 
 async function dnsSetDefault(role, select) {
@@ -473,8 +475,8 @@ function dnsShowReview(review, notice) {
   dnsOpen('dns-review-dialog');
 }
 
-function dnsConfirm() {
-  dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog'));
+async function dnsConfirm() {
+  if (await dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog')) && fleetPicking) setPicking(false);
 }
 
 function dnsWaits(plan) {
@@ -503,7 +505,7 @@ function dnsShowSite(domain) {
   }
   if (!plan) {
     html += httpProfile || mailProfile ? '<p class="hint">Not checked yet.</p>'
-      : '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
+      : (site.fit && site.fit.state === 'none' && site.fit.note ? '<p>' + escHtml(site.fit.note) + '.</p>' : '') + '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {
     html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +

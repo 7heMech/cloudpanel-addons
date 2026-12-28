@@ -201,7 +201,7 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
     const open = { tabIndex: 0, click: () => { opened = domain; } };
     const attributes = new Map<string, string>();
     return {
-      box, open, attributes, hidden: false, dataset: { domain }, querySelectorAll: () => [open],
+      box, open, attributes, hidden: false, dataset: { domain }, querySelectorAll: () => [open], closest: () => card.has("is-picking") ? card : null,
       setAttribute: (name: string, value: string) => attributes.set(name, value), removeAttribute: (name: string) => attributes.delete(name), hasAttribute: (name: string) => attributes.has(name),
       querySelector: (selector: string) => selector === ".line-open" ? open : box,
     };

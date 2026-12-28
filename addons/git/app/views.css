@@ -47,7 +47,7 @@
 .git-fleet th:nth-child(4) { width: 12%; }
 .git-fleet th:nth-child(6) { width: 19%; }
 .git-fleet th:last-child { width: 126px; }
-.git-problem { margin-left: 8px; }
+.git-problem { margin-right: 8px; }
 .git-empty { padding: 52px 24px; text-align: center; }
 .git-empty h2 { margin: 0 0 10px; }
 .git-empty p { margin: 0 0 22px; color: var(--muted); }
