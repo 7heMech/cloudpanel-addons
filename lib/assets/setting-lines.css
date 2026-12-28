@@ -15,6 +15,7 @@
 .setting .switch span::after { width: 18px; height: 18px; }
 .setting .switch input:checked + span::after { transform: translateX(20px); }
 .setting .badge { white-space: normal; }
+.setting-side > .btn { margin: 8px 0; padding-block: 7px; }
 /* Belongs to the setting above it. */
 .setting.is-sub { padding-left: 48px; }
 .lines-body > .setting.is-sub { border-top-color: transparent; }
