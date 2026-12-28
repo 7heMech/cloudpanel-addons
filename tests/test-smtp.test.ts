@@ -23,11 +23,15 @@ function submit(r: SmtpRewriteRule, headers: string): { sender: string; text: st
   return { sender: result.sender, text: Buffer.from(result.message).toString("utf8") };
 }
 
+/** What the page's script asks of a browser window as it starts. */
+const PAGE = { addEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
+
 test("a fixed From keeps the display name and the original address as Reply-To", () => {
   const fixed = rule("noreply@{site}");
   const wordpress = submit(fixed, "From: WordPress <wordpress@example.com>");
   expect(wordpress.sender).toBe("noreply@example.com");
-  expect(wordpress.text).toContain("From: WordPress <noreply@example.com>\nReply-To: WordPress <wordpress@example.com>\n");
+  // WordPress's own From is no mailbox, so replies are not sent to it.
+  expect(wordpress.text).toContain("From: WordPress <noreply@example.com>\nTo:");
   const shop = submit(fixed, "From: My Shop <orders@example.com>");
   expect(shop.text).toContain("Reply-To: My Shop <orders@example.com>");
   const visitor = submit(fixed, "From: Jane Visitor <jane@gmail.com>");
@@ -39,6 +43,21 @@ test("a fixed From keeps the display name and the original address as Reply-To",
   expect(output).toContain("From: Visitor <noreply@example.com>\r\nReply-To: Visitor <visitor@cool.com>\r\n");
   expect(output).not.toContain("forged@cool.com");
   expect(output.endsWith("\r\n\r\nHello")).toBe(true);
+});
+
+test("a site's From name is used where the app set none or WordPress's own", () => {
+  const from = (name: string, header: string): string => submit({ ...rule("noreply@{site}"), name }, header).text.split("\n")[0]!;
+  expect(from('One "&" Co', "From: WordPress <wordpress@example.com>")).toBe('From: "One \\"&\\" Co" <noreply@example.com>');
+  expect(from("One", "Subject: x")).toBe('From: "One" <noreply@example.com>');
+  expect(from("One", "From: Shop <orders@example.com>")).toBe("From: Shop <noreply@example.com>");
+  expect(from("One", 'From: "" <orders@example.com>')).toBe('From: "One" <noreply@example.com>');
+  // Where the bare domain is a site of its own, WordPress still leaves out the www.
+  const www = submit(rule("noreply@{site}", ["www.example.com"], "www.example.com"), "From: WordPress <wordpress@example.com>");
+  expect(www.text).not.toContain("Reply-To");
+  const long = "Църква Ренесанс и приятели от целия град 🎉";
+  const encoded = from(long, "Subject: x");
+  expect(encoded.match(/=\?UTF-8\?B\?[^?]+\?=/g)!.every((word) => word.length <= 75)).toBe(true);
+  expect(encoded.replace(/^From: | <.*$/g, "").split(" ").map((word) => Buffer.from(word.slice(10, -2), "base64").toString()).join("")).toBe(long);
 });
 
 test("{from.local} and {from.domain} keep only the site's own and granted domains", () => {
@@ -203,7 +222,7 @@ function box(sites: SmtpSiteRow[]): Box {
     paths: {
       phpRoot, fpmBinDir, postfixDir, ruleDir, sendmailLink,
       stateFile: join(dir, "state.json"), originalFile: join(dir, "original.json"), lockFile: join(dir, "lock", "smtp.lock"),
-      runuser: "/bin/true", rootUid: process.getuid!(),
+      cloudflareDir: join(dir, "cloudflare"), dnsDir: join(dir, "dns"), runuser: "/bin/true", rootUid: process.getuid!(),
     },
     sites,
     run,
@@ -422,6 +441,34 @@ test("a site can never use a sending domain that routes through another profile"
   expect(file(b, "transports")).toContain("/^alerts@agency\\.example$/ smtp:[smtp.gmail.com]:587\n");
 });
 
+test("a From name is kept for the site, reaches its rule, and goes with the site", async () => {
+  const b = box(SITES);
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["www.example.com"], profileId: "postmark" });
+  const uid = SITES.find((site) => site.domain === "www.example.com")!.uid;
+  const rule = () => JSON.parse(readFileSync(join(b.ruleDir, `${uid}.json`), "utf8"));
+  const name = async () => (await act(b, "list") as SmtpState).sites.find((site) => site.domain === "www.example.com")!.fromName;
+  expect(rule()).not.toHaveProperty("name");
+  await act(b, "save-grants", { domain: "www.example.com", domains: [], fromName: " One <b>\n Co " });
+  expect([await name(), rule().name]).toEqual(["One <b> Co", "One <b> Co"]);
+  expect(dashboardContent(await act(b, "list") as SmtpState)).toContain('data-saved="One &lt;b&gt; Co" value="One &lt;b&gt; Co"');
+  await act(b, "save-grants", { domain: "www.example.com", domains: ["news.test"] });
+  expect(await name()).toBe("One <b> Co");
+  const { sites } = await act(b, "save-grants", { domain: "www.example.com", fromName: "Two" }) as SmtpState;
+  expect(sites.find((site) => site.domain === "www.example.com")).toMatchObject({ fromName: "Two", grants: ["news.test"] });
+  await expect(act(b, "save-grants", { domain: "www.example.com", domains: [], fromName: "x".repeat(101) })).rejects.toThrow("at most 100");
+  b.options.sites = SITES.filter((site) => site.domain !== "www.example.com");
+  await act(b, "reconcile");
+  b.options.sites = SITES;
+  expect(await name()).toBe("");
+});
+
+test("a server can hold a profile for each of many sites", async () => {
+  const b = box(SITES);
+  for (let n = 1; n <= 30; n++) await act(b, "save-profile", { ...POSTMARK, name: `Account ${n}` });
+  expect((await act(b, "list") as SmtpState).profiles).toHaveLength(31);
+});
+
 test("a site created onto another profile's domain is blocked, and nothing else stops working", async () => {
   const b = box(SITES.slice(0, 2));
   await act(b, "save-profile", POSTMARK);
@@ -439,13 +486,18 @@ test("a site created onto another profile's domain is blocked, and nothing else 
     .toMatchObject({ profileId: null, sender: null, blocked: "www.example.com sends as news.test through Postmark" });
   const html = dashboardContent(await act(b, "list") as SmtpState);
   expect(html).toContain("Blocked: www.example.com sends as news.test through Postmark");
-  expect(html).toContain("example · PHP 8.2</span>");
-  expect(html).toContain("Also sends as news.test</span>");
+  expect(html).toContain("example · PHP 8.2 · <span");
+  expect(html).toContain('<span title="Also sends as news.test">+1 domain</span>');
   // What to fix sits under the Mail choice it undoes, and a click on that heading puts it first.
   expect(html).toMatch(/<\/select><span class="hint smtp-problem">Blocked: /);
   expect(html).toContain('data-sort-mail="0 Don&#x27;t handle"');
   expect(file(b, "local-senders")).toContain("\nnews news\n");
   expect(JSON.parse(readFileSync(join(b.ruleDir, "2004.json"), "utf8"))).toEqual({ version: 1, site: "news.test", sender: null, allowed: [] });
+
+  // On a phone a closed row says it in one line.
+  const brief = [...html.matchAll(/smtp-sum">(.*?)<\/span><\/td>|smtp-sum">(.*?)<\/span>\s*<td/g)].map((match) => (match[1] ?? match[2])!.replace(/<[^>]+>/g, ""));
+  expect(brief).toContain("Blocked");
+  expect(brief).toContain("Postmark · +1 domain");
 
   await act(b, "assign", { domains: ["shop.test"], profileId: "postmark" });
   // Refused before anything changes, so there is nothing to restore.
@@ -642,13 +694,16 @@ test("a site's From names what the app decides in words", async () => {
   const state = await act(box(SITES), "list") as SmtpState;
   const shown = (sender: string) => {
     const html = dashboardContent({ ...state, sites: [{ ...state.sites[0]!, profileId: "postmark", sender }] });
-    return html.match(/class="wide-cell">(.*?)<\/td>/)![1];
+    return html.match(/class="smtp-from-line"><span class="hint"><span class="smtp-phone">.*?<\/span>(.*?)<\/span><span class="hint smtp-saved"/)![1];
   };
-  expect(shown("{from.local}@example.com")).toBe("Any name at example.com");
-  expect(shown("{from.local}@{from.domain}")).toBe("Any name at its own domains");
+  expect(shown("{from.local}@example.com")).toBe('<span class="visually-hidden">Any address </span>@example.com');
+  expect(shown("{from.local}@{from.domain}")).toBe("Any address at its own domains");
   expect(shown("noreply@{from.domain}")).toBe("noreply at its own domains");
   expect(shown("noreply@example.com")).toBe("noreply@<wbr>example.com");
   expect(shown("{from.local}-shop@example.com")).toBe('<span class="mono">{from.local}-shop@<wbr>example.com</span>');
+  // An app that runs sendmail itself sends its own name, so there is none to type.
+  const named = (type: string, phpVersion: string | null) => dashboardContent({ ...state, sites: [{ ...state.sites[0]!, profileId: "postmark", sender: "noreply@example.com", type, phpVersion }] }).includes('class="smtp-name"');
+  expect([named("php", "8.2"), named("reverse-proxy", null), named("nodejs", null)]).toEqual([true, true, false]);
 });
 
 test("Don't send is the one discard choice: built in, and not a profile to edit", async () => {
@@ -747,7 +802,7 @@ test("a 1.5.x Don't send given an SMTP server keeps relaying its sites under its
 
 test("the test dialog leads with what the SMTP server did, then its reason", () => {
   const root = { getElementById: () => null, querySelectorAll: () => [] };
-  const client = new Function("CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(root) as {
+  const client = new Function("window", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(PAGE, root) as {
     smtpTestOutcome: (data: unknown) => { tone: string; verdict: string; reason: string; from: string };
   };
   const base = { requested: "wordpress@example.com", sender: "wordpress@example.com", replyTo: null };
@@ -756,6 +811,39 @@ test("the test dialog leads with what the SMTP server did, then its reason", () 
   expect(client.smtpTestOutcome({ ...base, sender: "noreply@example.com", replyTo: "wordpress@example.com", delivery: { state: "sent", detail: "250 OK" } }))
     .toMatchObject({ verdict: "Delivered", from: "The app asked for wordpress@example.com and it was sent as noreply@example.com, with Reply-To wordpress@example.com." });
   expect(client.smtpTestOutcome({ ...base, delivery: { state: "queued", detail: "" } }).verdict).toBe("Still queued");
+});
+
+test("the Domains window suggests DNS zones and sites that no other profile sends", async () => {
+  const b = box(SITES);
+  const write = (path: string, value: unknown) => { mkdirSync(join(b.dir, path, ".."), { recursive: true }); writeFileSync(join(b.dir, path), JSON.stringify(value), { mode: 0o600 }); };
+  write("dns/status.json", { connections: [{ id: "pdns-1", zoneNames: ["power.test"] }, { id: "old", zoneNames: ["gone.test"] }, null] });
+  expect((await act(b, "list") as SmtpState).zones).toEqual(["gone.test", "power.test"]);
+  // Once Cloudflare's own store is there, DNS's older copy of it does not count.
+  write("cloudflare/connections.json", { version: 1, connections: [] });
+  write("cloudflare/status.json", { connections: [{ id: "cf", accounts: [], zoneNames: ["example.com", "agency.test"] }] });
+  const state = await act(b, "list") as SmtpState;
+  expect(state.zones).toEqual(["agency.test", "example.com", "power.test"]);
+  writeFileSync(join(b.dir, "dns/status.json"), "{");
+  expect((await act(b, "list") as SmtpState).zones).toEqual(["agency.test", "example.com"]);
+
+  const site = (domain: string, profileId: string | null, grants: string[] = []) => ({ domain, profileId, grants });
+  const page = { server: { domain: "alerts.test", profileId: "b" }, zones: ["agency.test", "alerts.test", "example.com", "free.test", "taken.test", "news.test", "fixed.test"], sites: [
+    site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), { ...site("www.taken.test", "b", ["news.test"]), sender: "alerts@fixed.test" },
+  ] };
+  const suggest = new Function("window", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)(PAGE, {
+    getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,
+  }) as { smtpSuggestions: (domain: string) => string[]; smtpLikely: (domain: string, typed: string) => string[] };
+  expect(suggest.smtpSuggestions("app.example.com")).toEqual(["example.com", "agency.test", "shop.test"]);
+  expect(suggest.smtpLikely("app.example.com", "")).toEqual(["example.com", "agency.test", "shop.test"]);
+  expect(suggest.smtpLikely("app.example.com", "s")).toEqual(["shop.test", "agency.test"]);
+  expect(suggest.smtpLikely("app.example.com", "taken.test")).toEqual([]);
+  expect(suggest.smtpLikely("app.example.com", "new.test")).toEqual(["new.test"]);
+
+  // The server refuses what is left out: here the domain of a site in no profile.
+  await act(b, "save-profile", POSTMARK);
+  await act(b, "assign", { domains: ["www.example.com"], profileId: "postmark" });
+  await expect(act(b, "save-grants", { domain: "www.example.com", domains: ["shop.test"] })).rejects.toThrow("shop.test can send as shop.test");
+  await expect(act(b, "save-grants", { domain: "www.example.com" })).rejects.toThrow("give the domains, a From name, or both");
 });
 
 test("the server's own address goes through its profile alone, and no site can send as it through another", async () => {
