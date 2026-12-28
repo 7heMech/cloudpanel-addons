@@ -64,8 +64,7 @@ mode, so CloudPanel's site information and site tabs stay above it. The status
 badge and the site's switch sit in the heading. It says when the global override
 is what is serving the maintenance page, because changing the saved setting
 there does not lift it. The badge, switch and All sites link stay together in
-one row; on a narrow screen the whole row moves below the title, while a phone's
-desktop view lets the description wrap beside it. IP bypasses and the maintenance
+one row; on a narrow screen the whole row moves below the title. IP bypasses and the maintenance
 page fold into summaries ("1 bypass", "Default" or "Custom").
 
 A site's maintenance page section and the fleet's default page section are one

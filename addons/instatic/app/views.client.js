@@ -144,7 +144,7 @@ async function bulkInstatic(verb, tag) {
     if (failed.length) {
       notify(failed.map(function (entry) { return entry.domain + ': ' + entry.error; }).join('; '), 'error');
     } else if (verb === 'update') {
-      announce('Updating ' + plural(done.length, 'site') + '.');
+      notify('Updating ' + plural(done.length, 'site') + '.' + (reply.html ? '' : ' Reload the page to see their progress.'), 'ok');
     } else {
       notify(plural(done.length, 'site') + ' restarted.', 'ok');
     }
@@ -187,7 +187,8 @@ async function askDelete(domain) {
   try {
     const reply = await call('/api/instances/' + encodeURIComponent(domain) + '/delete', { method: 'POST' });
     paintWorking(reply);
-    announce('Deleting ' + domain + '.');
+    if (reply.html && rowShown(domain)) announce('Deleting ' + domain + '.');
+    else notify('Deleting ' + domain + '.' + (reply.html ? '' : ' Reload the page to see its progress.'), 'ok');
   } catch (e) {
     notify('Delete failed: ' + e.message, 'error');
   } finally {

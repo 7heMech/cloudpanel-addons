@@ -17,8 +17,8 @@ function exclusive(task) {
   return next;
 }
 
-// `done` is only for what the page does not show by itself; otherwise the result is read out alone.
-function change(control, path, body, progress, done) {
+// `done` is a toast, for what the page does not show by itself; `said`, or "Saved.", is only read out.
+function change(control, path, body, progress, done, said) {
   if (control !== stRebootPending.control) flushRebootTime();
   return exclusive(async function () {
     clearNotice();
@@ -30,7 +30,7 @@ function change(control, path, body, progress, done) {
       hold(false);
       repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
       if (done) notify(done, 'ok');
-      else announce('Saved.');
+      else announce(said || 'Saved.');
     } catch (error) {
       finish();
       if (control.type === 'checkbox') control.checked = !control.checked;
@@ -61,7 +61,8 @@ function setSwitch(input, name) {
 // Either way MySQL restarts, and the page waits for it to come back.
 function setDatabaseLoopback(input) {
   return change(input, '/api/database-loopback', { enabled: input.checked },
-    input.checked ? 'Binding MySQL to 127.0.0.1, which restarts it…' : 'Restarting MySQL on its own settings…');
+    input.checked ? 'Binding MySQL to 127.0.0.1, which restarts it…' : 'Restarting MySQL on its own settings…', '',
+    input.checked ? 'MySQL accepts connections from this server only.' : 'MySQL uses its own settings again.');
 }
 
 function setBackupCompression(control) {
@@ -120,7 +121,7 @@ function installFail2ban(button) {
 
 function unban(button) {
   const ip = button.dataset.ip;
-  return change(button, '/api/unban', { jail: button.dataset.jail, ip: ip }, 'Unblocking ' + ip + '…');
+  return change(button, '/api/unban', { jail: button.dataset.jail, ip: ip }, 'Unblocking ' + ip + '…', '', ip + ' is unblocked.');
 }
 
 function installUpdates(button) {
