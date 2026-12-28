@@ -370,8 +370,8 @@ export const PHP_POOLS_TWEAK = tweak<{ isolatePhpPools: boolean }, Options, { ph
   row: ({ phpPools }, locked) => switchRow("set-php-pools", {
     key: "isolatePhpPools",
     title: "Isolate PHP pools",
-    description: "Stops one site from running PHP as another. Tools that reach a site's PHP-FPM from another account, such as a monitoring agent, stop working.",
+    tip: "Tools that reach a site's PHP-FPM from another account, such as a monitoring agent, stop working.",
     checked: phpPools.enabled,
-    extra: statusLine(phpPoolsLine(phpPools)),
+    below: statusLine(phpPoolsLine(phpPools)),
   }, locked),
 });

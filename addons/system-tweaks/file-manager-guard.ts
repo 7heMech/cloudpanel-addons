@@ -157,8 +157,8 @@ export const FILE_MANAGER_GUARD_TWEAK = tweak<{ confineFileManager: boolean }, O
   row: ({ fileManagerGuard }, locked) => switchRow("set-file-manager-guard", {
     key: "confineFileManager",
     title: "Restrict File Manager to site files",
-    description: "Keeps File Manager inside each site's own files. Symbolic links, and files the site's user may not access, no longer open in it.",
+    tip: "Symbolic links, and files the site's user may not access, no longer open in it.",
     checked: fileManagerGuard.enabled,
-    extra: statusLine(fileManagerGuardLine(fileManagerGuard)),
+    below: statusLine(fileManagerGuardLine(fileManagerGuard)),
   }, locked),
 });
