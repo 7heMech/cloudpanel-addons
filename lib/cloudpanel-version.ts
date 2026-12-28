@@ -9,8 +9,8 @@ import { run } from "./command";
 /**
  * Upstream versions, compared without the Debian revision: the oldest and the
  * newest CloudPanel this release was checked against. Raise `max` once a
- * release is checked on a newer CloudPanel. Outside the range, install and
- * update only warn.
+ * release is checked on a newer CloudPanel. An update to a release refuses a
+ * CloudPanel below its `min`; otherwise install and update only warn.
  */
 export const CLOUDPANEL_RANGE: CloudPanelRange = { min: "2.5.4", max: "2.5.4" };
 

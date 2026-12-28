@@ -129,6 +129,7 @@ STAGED="${CLI_TARGET}.new"
 install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$STAGED"
 # An older release cannot read all that a newer one saved. A binary that does
 # not say its version is broken, and replacing it is what the installer is for.
+current=""
 if [[ -x $CLI_TARGET ]]; then
   current=$("$CLI_TARGET" --version 2>/dev/null || true)
   target=$("$STAGED" --version 2>/dev/null || true)
@@ -136,6 +137,18 @@ if [[ -x $CLI_TARGET ]]; then
   if [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ && -n $target && ${current#v} != "${target#v}" ]] \
     && [[ $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
     die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
+  fi
+fi
+# Installing over another version is an update, so it needs the release's minimum
+# CloudPanel, which the binary names. A new install only warns.
+if [[ -n $current && ${current#v} != "${target#v}" && $("$STAGED" --help 2>/dev/null || true) =~ $'\n''CloudPanel: '([0-9.]+) ]]; then
+  minimum=${BASH_REMATCH[1]}
+  panel=$(dpkg-query -W -f='${Version}' cloudpanel 2>/dev/null || true)
+  panel=${panel#*:}
+  panel=${panel%%[-+~]*}
+  if [[ $panel =~ ^[0-9]+(\.[0-9]+)*$ && $panel != "$minimum" ]] \
+    && [[ $(printf '%s\n' "$panel" "$minimum" | sort -V | head -1) == "$panel" ]]; then
+    die "clp-addons ${target#v} needs CloudPanel ${minimum} or newer, and this server runs ${panel}; nothing was changed. Update CloudPanel with clp-update, then try again"
   fi
 fi
 # The binary names the addons its release has, so a mistyped one stops here,

@@ -226,26 +226,31 @@ A release states the CloudPanel versions it supports as `CLOUDPANEL_RANGE` in
 revision), compared numerically. `max` rises when a release is checked on a
 newer CloudPanel.
 
-The range informs and never refuses. `status` shows the installed CloudPanel
-against it, and `install` and `update` warn outside it, below `min` with a
-suggestion to update CloudPanel with `clp-update`, and go on. Refusing would
-keep System Tweaks' fixes and every other change off the boxes that are behind
-or ahead, and the template and vhost checks already keep the addons off any
-page that changed
+`min` is a floor for updates: `update` refuses a release whose `min` is newer
+than the installed CloudPanel, before it replaces anything, and says to run
+`clp-update` first. That lets a release drop a protection the CloudPanel it
+needs has built in, without a server on an older one losing it. Putting the
+installed release back is not refused. Releases up to 2.5.0 only warn, so the
+new binary they hand over to checks its own `min` before it changes anything,
+and they roll back. `install.sh` over another version is an update too: it reads
+`min` from the downloaded binary's `--help` and stops before replacing the
+installed one.
+
+Everything else only warns: a new install below `min`, and any install or
+update above `max`, where the template and vhost checks already keep the addons
+off any page that changed
 ([After a CloudPanel upgrade](platform.md#after-a-cloudpanel-upgrade)).
+`status` shows the installed CloudPanel against the range.
 
 `tools/build.ts` writes the same range to `dist/cloudpanel.json`, which the tag
 workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with it.
 `install` reads the range from the binary itself; `update` reads the asset, so it
-can warn about the release it is about to install rather than the one running.
+can judge the release it is about to install rather than the one running.
 The asset's checksum and provenance are checked with the binary's before it is read.
-A malformed range and a release from before the asset skip the warning. A
+A malformed range only warns, and a release from before the asset has none to check. A
 CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
 own warning naming why: dpkg has not finished installing it, does not list it,
 or did not answer.
-
-Turning `min` into a floor that `update` enforces, for a release that truly
-cannot run on an older CloudPanel, is a separate change made with that release.
 
 ## Installer
 

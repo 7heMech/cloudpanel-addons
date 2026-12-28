@@ -1,6 +1,7 @@
 import { CLI_VERSION } from "../lib/version";
 import { fatal, Fatal, log, requireRoot } from "../lib/log";
 import { errorMessage } from "../lib/errors";
+import { CLOUDPANEL_RANGE } from "../lib/cloudpanel-version";
 import { stdio } from "../lib/stdio";
 import type { ManagerOps } from "../manager/action";
 import {
@@ -30,6 +31,7 @@ ${addonUsage}
   clp-addons self-uninstall --yes
   clp-addons --version
 
+CloudPanel: ${CLOUDPANEL_RANGE.min} or newer
 Addons: ${CLI_ADDON_NAMES.join(", ")}`);
 }
 

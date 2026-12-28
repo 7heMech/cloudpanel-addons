@@ -761,14 +761,40 @@ test("without --version an update never moves to an older version than the one i
   expect(calls).toContain("log.ok:clp-addons 1.2.3 is up to date; the newest published release is 1.2.2");
 });
 
-test("an update to a release whose minimum CloudPanel is newer than the installed one warns and installs", async () => {
+test("an update to a release whose minimum CloudPanel is newer than the installed one is refused before anything is replaced", async () => {
   releaseRange = '{"min":"2.6.0","max":"2.6.2"}';
   resolvedReleaseTag = "v1.3.0";
+  for (const argv of [[], ["--version=v1.3.0"]]) {
+    calls.length = 0;
+    await expect(cmdUpdate(argv)).rejects.toThrow(
+      "clp-addons 1.3.0 needs CloudPanel 2.6.0 or newer, and this server runs 2.5.4. Update CloudPanel with clp-update, then try again.\nNothing was changed: v1.2.3 is still installed",
+    );
+    expect(calls.some((call) => /^(writeAtomic|link|copy|rename|run):/.test(call))).toBe(false);
+  }
+
+  installedPanel = "2.6.0-1+clp-bookworm";
   await cmdUpdate([]);
-  expect(calls).toContain(
-    "log.warn:clp-addons 1.3.0 supports CloudPanel 2.6.0 to 2.6.2; this server runs 2.5.4-3+clp-bookworm; updating CloudPanel with clp-update is recommended",
-  );
   expect(calls).toContain(handoffCall("v1.3.0"));
+});
+
+test("the installed release can be put back on a CloudPanel below its minimum", async () => {
+  artifactsAvailable = true;
+  artifactTampered = true;
+  releaseRange = '{"min":"2.6.0","max":"2.6.2"}';
+  await cmdUpdate(["--version=v1.2.3"]);
+  expect(calls).toContain(handoffCall("v1.2.3", "--version=v1.2.3"));
+});
+
+test("a new release handed over by one that only warns refuses an older CloudPanel before it changes anything", async () => {
+  installedPanel = "2.5.3-1+clp-bookworm";
+  for (const available of [true, false]) {
+    artifactsAvailable = available;
+    calls.length = 0;
+    await expect(cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.1.0"])).rejects.toThrow(
+      `clp-addons 1.2.3 needs CloudPanel ${__cloudpanelVersion.CLOUDPANEL_RANGE.min} or newer, and this server runs 2.5.3`,
+    );
+    expect(calls).toEqual([]);
+  }
 });
 
 test("an update to a release checked only against older CloudPanel warns and installs", async () => {

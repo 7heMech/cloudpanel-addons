@@ -27,7 +27,8 @@ import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
 import { prepareStepUp } from "../manager/step-up";
 import {
-  CLOUDPANEL_RANGE_ASSET, describeRange, parseRange, rangeFit, readPanelVersion, unplacedPanelVersion,
+  CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET, type CloudPanelRange, describeRange, parseRange, rangeFit, readPanelVersion,
+  unplacedPanelVersion, upstreamVersion,
 } from "../lib/cloudpanel-version";
 
 async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManagerRestart?: () => void): Promise<void> {
@@ -72,20 +73,29 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
   }
 }
 
+/** Why `target` cannot replace another version here, or null: a CloudPanel older than its minimum. */
+function panelRefusal(target: string, range: CloudPanelRange): string | null {
+  const installed = readPanelVersion().version;
+  return rangeFit(installed, range) === "below"
+    ? `clp-addons ${target} needs CloudPanel ${range.min} or newer, and this server runs ${upstreamVersion(installed!)}. Update CloudPanel with clp-update, then try again`
+    : null;
+}
+
 /**
- * Warns when the installed CloudPanel is outside the release's range, and
- * never refuses: the release's fixes are wanted on any CloudPanel, and the
- * template checks hold back any page that changed. A malformed range only
- * warns too, and a release from before ranges has none to check.
+ * Refuses a release whose minimum CloudPanel is newer than the installed one,
+ * unless it is the installed release put back. Anything else outside the
+ * range, or a range or version that cannot be read, only warns: the template
+ * checks hold back any page that changed.
  */
-function checkPanelRange(target: string, text: string | null): void {
+function checkPanelRange(current: string, target: string, text: string | null): void {
   if (text === null) return;
   const reading = readPanelVersion();
   const installed = reading.version;
   const range = parseRange(text);
   if (!range) return log.warn(`${CLOUDPANEL_RANGE_ASSET} in release v${target} is not a CloudPanel version range; updating without checking it`);
   const fit = rangeFit(installed, range);
-  if (fit === "below") log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; updating CloudPanel with clp-update is recommended`);
+  const refusal = current === target ? null : panelRefusal(target, range);
+  if (refusal) fatal(`${refusal}.\nNothing was changed: v${current} is still installed`);
   if (fit === "above") log.warn(`clp-addons ${target} was checked against CloudPanel ${describeRange(range)}; this server runs ${installed}, so a CloudPanel page that changed in a way the addons no longer fit stays paused until a release supports it`);
   if (fit === "unknown") log.warn(`${unplacedPanelVersion(reading)}; clp-addons ${target} supports CloudPanel ${describeRange(range)}`);
 }
@@ -215,6 +225,12 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   // back, on a rate limit or a network blip. Files that do not match still ask.
   const handedOff = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && VERSION_TAG_RE.test(requested)
     && currentArtifactsMatch(requested.replace(/^v/, ""));
+  // Releases up to 2.5.0 only warn about the range, so the installed copy
+  // refuses too, before it changes anything, and they put themselves back.
+  if (flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && flags["updated-from"].replace(/^v/, "") !== current) {
+    const tooOld = panelRefusal(current, CLOUDPANEL_RANGE);
+    if (tooOld) fatal(tooOld);
+  }
   const step = options.onStep ?? log.step;
   if (!handedOff && requested === "latest") step("Looking for the latest release");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
@@ -241,7 +257,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
     const verified = await beforeInstalling(current, flags["no-self-update"] === true, () => fetchRelease(release, artifactNames(), {
       skipAttestation: flags["skip-attestation"] === true, onProgress: options.onProgress,
     }));
-    checkPanelRange(target, verified.range);
+    checkPanelRange(current, target, verified.range);
     artifacts = verified.artifacts;
   }
 
