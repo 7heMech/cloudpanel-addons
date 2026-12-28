@@ -527,9 +527,9 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .split-card > :last-child { flex-shrink: 0; }
 /* An addon's own sections, a level below the header's menu: a menu beside the
    content, and under 1240px, where the tables need the room, the same entries
-   in a row that scrolls. The chosen one is tinted in both, never underlined. */
-.section-nav { display: flex; gap: 4px; overflow-x: auto; margin-bottom: 20px; scrollbar-width: none; }
-.section-nav::-webkit-scrollbar { display: none; }
+   on a line above it, or on a phone, from four entries up, in a menu that opens
+   from the name of the chosen one. That one is tinted, never underlined. */
+.section-nav { display: flex; flex-wrap: wrap; gap: 2px 4px; margin-bottom: 20px; }
 .section-link { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px;
   border-radius: 4px; color: var(--tab-link); font-size: 15px; white-space: nowrap; }
 .section-link:hover { background: rgb(127 143 153 / 8%); color: var(--text); text-decoration: none; }
@@ -538,11 +538,12 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .section-count { font-size: 12px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
 .section-badge { font-size: 13px; }
 .section-dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 7px; background: currentColor; }
+.section-pick, .section-pick > .section-dot { display: none; }
 .section-panels { min-width: 0; }
 .section-panel[hidden] { display: none !important; }
 @media (min-width: 1240px) {
   .section-shell { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: 24px; align-items: start; }
-  .section-nav { position: sticky; top: 24px; flex-direction: column; gap: 2px; overflow: visible; margin-bottom: 0; }
+  .section-nav { position: sticky; top: 24px; flex-flow: column; gap: 2px; margin-bottom: 0; }
   .section-count, .section-badge { margin-left: auto; }
 }
 .fleet-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 0 32px 18px; }
@@ -677,9 +678,9 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 @media (max-width: 940px) {
   main { padding-bottom: 30px; }
   .clp-addon-tabs { padding: 0 5px; margin-bottom: 24px; }
-  /* To the edge of the screen, so an entry cut off there says the row goes on. */
-  .section-nav { margin-right: -20px; padding-right: 20px; }
-  .section-link { padding: 9px 12px; }
+  /* The words start where the title does; the tint hangs out. */
+  .section-nav { margin-inline: -10px; }
+  .section-link { padding: 9px 10px; }
   .page-heading { flex-wrap: wrap; gap: 10px 12px; }
   .page-heading h1 { font-size: 26px; }
   .form-actions { flex-wrap: wrap; }
@@ -745,4 +746,24 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px;
     color: var(--table-heading); font-size: 12px; font-weight: 700; text-transform: uppercase; }
   .stats { gap: 20px; }
+}
+@media (max-width: 760px) {
+  .section-shell { position: relative; }
+  .section-pick { display: flex; align-items: center; gap: 14px; width: 100%; height: 48px; margin-bottom: 20px; padding: 0 18px 0 16px;
+    border: 1px solid var(--border); border-radius: 5px; background: var(--panel); color: var(--text); font-family: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+  .section-pick > :first-child { margin-right: auto; }
+  .section-pick::after { content: ""; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+  .section-pick[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+  /* Another section needs a look. */
+  .section-shell:has(.section-link:not(.is-active) > :is(.tone-warn, .tone-bad)) > .section-pick > .section-dot { display: block; color: var(--warn); }
+  .section-shell:has(.section-link:not(.is-active) > .tone-bad) > .section-pick > .section-dot { color: var(--bad); }
+  .section-pick + .section-nav { position: absolute; z-index: 30; top: 52px; left: 0; right: 0; flex-flow: column; gap: 0; margin: 0; padding: 6px 0;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 5px; box-shadow: 0 8px 28px rgb(0 0 0 / 30%); }
+  .section-pick[aria-expanded="false"] + .section-nav { display: none; }
+  .section-pick + .section-nav > .section-link { min-height: 46px; padding: 0 16px; border-radius: 0; }
+  .section-pick + .section-nav > .is-active { background: none; font-weight: 600; }
+  .section-pick + .section-nav > .is-active::after { content: ""; width: 16px; height: 16px; margin-left: auto; background: var(--primary);
+    -webkit-mask: var(--clp-check) center / 16px no-repeat; mask: var(--clp-check) center / 16px no-repeat; }
+  .section-pick + .section-nav :is(.section-count, .section-badge) { margin-left: auto; font-size: 13px; }
+  .section-pick + .section-nav > .is-active:has(> .section-count, > .section-badge)::after { margin-left: 4px; }
 }
