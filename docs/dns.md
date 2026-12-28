@@ -48,8 +48,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    Mailcow domains; if any domains still assign Mailcow as their Mail role, the
    Mailcow tab, affected sites, and Setup show a warning until you reconnect
    Mailcow or change their Mail role.
-3. **Profiles.** Open **Profiles** to manage **HTTP profiles** and **Mail
-   profiles** separately. Each CloudPanel site combines an HTTP role (**Site**
+3. **Profiles.** Open **Profiles** to manage **HTTP** and **Mail**
+   profiles separately. Each CloudPanel site combines an HTTP role (**Site**
    via an HTTP profile such as **Web**, or **DNS-only** with no web records)
    with an independent Mail role (**None**, **Mailcow**, **Google Workspace**,
    **DMARC**, or any custom Mail profile). Each row is a record every assigned
@@ -83,8 +83,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    domain whose zone is missing gets a new zone where zone creation is enabled.
    Other names are never touched. Once Automatic is on, you can switch back to
    **Ask first** under **Settings**.
-6. **New sites.** Under **Profiles**, choose defaults for **New sites HTTP**
-   and **New sites Mail**. Until DNS is Automatic, new sites get no records.
+6. **New sites.** Under **Profiles**, choose what they get beside **New sites**,
+   once for HTTP and once for Mail. Until DNS is Automatic, new sites get no records.
 
 A new zone goes into the only account or PowerDNS server configured to create
 zones. With more than one, choose it under **Settings**, **New zones**.

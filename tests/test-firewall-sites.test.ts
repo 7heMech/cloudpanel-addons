@@ -159,7 +159,7 @@ test("the switch column ends where the table ends, as the Maintenance table does
   const html = dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   expect(html).toContain('<th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>');
   expect(html).toContain('<td class="action-cell" data-label="Cloudflare only">');
-  expect(html).toContain('<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button>');
+  expect(html).toContain('<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button>');
 });
 
 test("the Protocols card switches the protocols and names the UDP ports they open", () => {
@@ -191,6 +191,7 @@ interface FakeRow {
   attributes: Record<string, string>;
   setAttribute: (name: string, value: string) => void;
   querySelector: (selector: string) => FakeElement | null;
+  getBoundingClientRect: () => { top: number };
   parts: { checkbox: FakeElement; toggle: FakeElement };
 }
 
@@ -218,6 +219,7 @@ function fakeDashboard(sites: { domain: string; enabled: boolean; selected?: boo
       attributes,
       setAttribute: (name, value) => { attributes[name] = value; },
       querySelector: (selector) => ({ ".site-checkbox": parts.checkbox, ".site-switch": parts.toggle }[selector] ?? null),
+      getBoundingClientRect: () => ({ top: 0 }),
       parts,
     };
     parts.checkbox.closest = parts.toggle.closest = (selector) => (selector === "tr[data-domain]" ? row : null);
@@ -257,7 +259,7 @@ function loadDashboard(
   },
 ): DashboardClient {
   const factory = new Function(
-    "CLP_ROOT", "document", "plural", "call", "busy", "notify", "announce", "rowShown", "clearNotice", "confirmAction", "repaintView",
+    "CLP_ROOT", "document", "window", "plural", "call", "busy", "notify", "announce", "rowShown", "clearNotice", "confirmAction", "repaintView",
     `${CLIENT_JS}\nreturn { setOne, setSelectedSites, paintFleetSelection, toggleAllSites, toggleSiteSelection };`,
   ) as (...args: unknown[]) => DashboardClient;
   return factory(
@@ -265,6 +267,7 @@ function loadDashboard(
     // shadow root, its CLP_ROOT is the document.
     dom.document,
     dom.document,
+    { scrollBy() {} },
     (count: number, word: string) => count + " " + word + (count === 1 ? "" : "s"),
     handlers.call,
     handlers.busy ?? (() => {}),

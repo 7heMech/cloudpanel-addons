@@ -284,6 +284,7 @@ function dnsEditProfile(id, role) {
   CLP_ROOT.getElementById('dns-profile-heading').textContent = profile
     ? 'Edit ' + profile.name
     : (profileRole === 'mail' ? 'New Mail profile' : 'New HTTP profile');
+  CLP_ROOT.getElementById('dns-profile-delete').hidden = !profile;
   dnsOpen('dns-profile-dialog');
 }
 
@@ -325,7 +326,7 @@ async function dnsDeleteProfile(id) {
     details: profile.sites ? [plural(profile.sites, noun) + ' will lose this ' + (profile.role === 'mail' ? 'Mail' : 'HTTP') + ' role.'] : [],
     confirmLabel: 'Delete', danger: true,
   });
-  if (accepted) dnsPost('/api/profiles/delete', { id: id });
+  if (accepted) dnsPost('/api/profiles/delete', { id: id }, CLP_ROOT.getElementById('dns-profile-dialog'));
 }
 
 /** Turning Automatic on answers with the review of everything it would write; off is saved straight away. */

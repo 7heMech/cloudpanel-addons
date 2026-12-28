@@ -94,7 +94,7 @@ export function cloudflareConnectionRowHtml(
     </div>
     <div class="actions">
       <button class="btn" type="button" onclick="${options.onEdit}('${id}')">Edit</button>
-      <button class="btn btn-danger" type="button" onclick="${options.onRemove}('${id}')">Remove</button>
+      <button class="text-btn is-danger" type="button" onclick="${options.onRemove}('${id}')">Remove</button>
     </div>
   </div>`;
 }

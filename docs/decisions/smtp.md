@@ -141,7 +141,7 @@ Profiles. In Sites, from six sites, a search and filters for Not handled,
 Discarded, Blocked and site type sit above the list, and the headings sort.
 Each site's Mail choice reads as what happens to its mail: Relay through a
 profile, Don't handle, or Discard (never delivered). Profiles lists the profiles
-that have an SMTP server, with where new sites' mail goes in its header. A
+that have an SMTP server, with where new sites' mail goes in its head. A
 `dont-send` default is called out above the tabs, since new sites' mail would be
 discarded. How many extra sending domains a site has stands with its user and
 type. Domains on its row edits them: the field suggests the zones DNS and

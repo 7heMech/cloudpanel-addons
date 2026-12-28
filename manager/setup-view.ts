@@ -262,7 +262,7 @@ function stepRowHtml(
   const markKey: keyof typeof MARK = step.state === "todo" && isOpen ? "here" : step.state;
   const note = step.state === "skipped" ? "Skipped" : step.reason;
   const aside = step.state === "skipped"
-    ? `<div class="setup-step-aside"${isOpen ? " hidden" : ""}><button class="setup-textbtn" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo</button></div>`
+    ? `<div class="setup-step-aside"${isOpen ? " hidden" : ""}><button class="text-btn" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo</button></div>`
     : "";
   const skipBtn = step.state === "todo"
     ? `<button class="btn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
@@ -467,5 +467,5 @@ ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
 ${guidePickerHtml(rest, started.length > 0)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${usageShareLineHtml(view.usageSharing)}
-${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
+${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="text-btn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

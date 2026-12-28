@@ -1,7 +1,6 @@
 @import "../../../lib/assets/cloudflare-connect.css";
 .card-header > .btn { flex-shrink: 0; white-space: nowrap; }
 .fleet-table .hint { display: block; }
-.redir-status .badge:has(+ .hint) { margin-bottom: 4px; }
 
 .redir-tools { display: flex; flex-shrink: 0; gap: 8px; flex-wrap: wrap; }
 .card-header > .fleet-filter { flex: 1 1 200px; max-width: 280px; margin-left: auto; padding: 0; font-weight: 400; }

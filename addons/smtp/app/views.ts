@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, sectionShellHtml, valueFilters,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, sectionShellHtml, titleTipHtml, valueFilters,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -40,6 +40,12 @@ function profileOptions(profiles: SmtpProfileView[], selected: string | null, no
     .join("");
 }
 
+/** In the head's one line, where a profile's name says enough. */
+function newSiteOptions(profiles: SmtpProfileView[], selected: string | null): string {
+  return [["", NO_PROFILE], ...relays(profiles).map((profile) => [profile.id, profile.name]), [DONT_SEND, DONT_SEND_LABEL]]
+    .map(([id, label]) => `<option value="${esc(id)}"${id === (selected ?? "") ? " selected" : ""}>${esc(label)}</option>`).join("");
+}
+
 /** Starts on nothing, so the first entry of the list is not the one that takes sites out of their profile. */
 function bulkOptions(profiles: SmtpProfileView[]): string {
   return `<option value="" selected disabled>Choose where mail goes</option>${profileOptions(profiles, "", BULK_NONE)}`;
@@ -49,16 +55,14 @@ function bulkOptions(profiles: SmtpProfileView[]): string {
 const wrappable = (address: string): string => esc(address).replace("@", "@<wbr>");
 
 function profileRow(profile: SmtpProfileView): string {
-  return `<tr data-profile="${esc(profile.id)}">
-    <td class="site-cell"><strong>${esc(profile.name)}</strong></td>
-    <td data-label="Sends through" class="wide-cell">${esc(profile.relay!.host)}:${profile.relay!.port}<span class="hint">${esc(profile.relay!.username)}</span></td>
-    <td data-label="From" class="wide-cell"><span class="mono">${wrappable(profile.sender)}</span></td>
-    <td data-label="Sites" class="numeric">${profile.sites}<span class="smtp-phone"> site${profile.sites === 1 ? "" : "s"}</span></td>
-    <td data-label="Actions" class="action-cell"><div class="actions">
-      <button class="btn" type="button" onclick="smtpEditProfile('${esc(profile.id)}')">Edit</button>
-      <button class="btn btn-danger" type="button" onclick="smtpDeleteProfile('${esc(profile.id)}')">Delete</button>
-    </div></td>
-  </tr>`;
+  return lineHtml({
+    attrs: ` data-profile="${esc(profile.id)}"`,
+    name: profile.name,
+    onclick: `smtpEditProfile('${esc(profile.id)}')`,
+    what: `${esc(profile.relay!.host)}:${profile.relay!.port}`,
+    note: `From ${wrappable(profile.sender)}`,
+    count: plural(profile.sites, "site"),
+  });
 }
 
 /** A site's From for people: its profile's template, with the part the app decides put in words. */
@@ -102,7 +106,7 @@ function siteRow(site: SmtpSiteView, profiles: SmtpProfileView[]): string {
     <td data-label="From" class="wide-cell">${name}</td>
     <td data-label="Actions" class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="smtpOpenTest('${esc(site.domain)}')"${relayed(site, profiles) ? "" : " disabled"}>Test</button>
-      <button class="btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')" aria-label="Domains ${esc(site.domain)} sends as">Domains</button>
+      <button class="text-btn" type="button" onclick="smtpEditGrants('${esc(site.domain)}')" aria-label="Domains ${esc(site.domain)} sends as">Domains</button>
     </div></td>
   </tr>`;
 }
@@ -115,15 +119,10 @@ function setupCard(state: SmtpState, alone: boolean): string {
   return `<div class="card smtp-setup"><h2>Set up SMTP Relay</h2><ol class="smtp-checklist">
     ${step("Create a profile", "One SMTP account: its server, login and the From its sites send with.",
       '<button class="btn btn-primary" type="button" onclick="smtpEditProfile(\'\')">New profile</button>')}
-    ${alone ? step("Choose where new sites' mail goes", "", defaultField(state))
+    ${alone ? step("Choose where new sites' mail goes", "", `<select id="smtp-default" aria-label="New sites" onchange="smtpSetDefault(this)">${profileOptions(state.profiles, state.defaultProfileId)}</select>`)
       : step("Assign sites, or choose the profile new sites join", state.sites.length ? "Pick it in a site's Mail column, in bulk, or under Profiles." : "Pick it under Profiles.", '<span class="hint">After step 1</span>')}
     ${step("Send a test", "Test on a site's row sends one and shows what the SMTP server answered.", '<span class="hint">After step 2</span>')}
   </ol></div>`;
-}
-
-function defaultField(state: SmtpState): string {
-  return `<div class="smtp-default-field"><label class="hint" for="smtp-default">New sites</label>
-          <select id="smtp-default" onchange="smtpSetDefault(this)">${profileOptions(state.profiles, state.defaultProfileId)}</select></div>`;
 }
 
 /** Anything to show beyond the setup card: a relay profile, a default, a site (each can be discarded without a relay), or one SMTP Relay cannot bind. */
@@ -150,7 +149,7 @@ export function dashboardContent(state: SmtpState): string {
     ${total ? `<div class="card-header toolbar">
         <div><h2>Sites</h2>${sites.includes('class="smtp-name"') ? '<p class="hint">The From name is used when a site\'s app sets none.</p>' : ""}</div>
         ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end actions bulk-assign">
+        <div class="toolbar-end actions bulk-assign when-picked">
           <select id="bulk-profile" data-keep aria-label="Where mail from the selected sites goes">${bulkOptions(state.profiles)}</select>
           <button class="btn" id="assign-selected" type="button" disabled data-needs-selection onclick="smtpAssignSelected()"><span>Assign<span class="smtp-wide"> selected</span></span></button>
         </div>
@@ -160,7 +159,7 @@ export function dashboardContent(state: SmtpState): string {
         ...valueFilters("Type", "type", state.sites.map(typeLabel)),
       ], summary: `${total} site${total === 1 ? "" : "s"}` })}
       <div class="table-scroll"><table class="fleet-table smtp-site-table"><thead><tr>
-        <th class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>
+        <th class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
         <th data-sort="domain">Site</th><th class="smtp-edit"></th><th data-sort="mail">Mail</th><th data-sort="from">From</th><th class="action-cell">Actions</th>
       </tr></thead><tbody>${sites}</tbody></table></div>
       ${FLEET_FOOTER_HTML}`
@@ -168,15 +167,13 @@ export function dashboardContent(state: SmtpState): string {
     ${state.skipped.length ? `<p class="hint skipped-note">Can't be relayed: ${state.skipped
       .map((site) => `${esc(site.domain)} (${esc(site.reason)})`).join("; ")}.</p>` : ""}
     </div>`;
-  const profilesPanel = `
-    <div class="card card-table" id="smtp-profiles"><div class="card-header smtp-profiles-header"><div><h2>Profiles</h2>
-      <p class="hint">A profile's provider must accept the From addresses its sites send as.</p></div>
-      <div class="smtp-profile-tools">
-        ${defaultField(state)}
-        <button class="btn btn-primary" type="button" onclick="smtpEditProfile('')">New profile</button></div></div>
-      ${profiles ? `<div class="table-scroll"><table class="fleet-table smtp-profile-table"><thead><tr><th>Profile</th><th>Sends through</th><th>From</th><th class="numeric">Sites</th><th class="action-cell">Actions</th></tr></thead><tbody>${profiles}</tbody></table></div>`
-        : '<div class="empty">No profiles yet.</div>'}
-    </div>`;
+  const profilesPanel = lineListHtml({
+    id: "smtp-profiles",
+    title: titleTipHtml("smtp-profiles", "Profiles", "A profile's provider must accept the From addresses its sites send as."),
+    actions: `${newSitesHtml("smtp-default", "smtpSetDefault(this)", newSiteOptions(state.profiles, state.defaultProfileId))}
+      <button class="text-btn" type="button" aria-label="Add profile" onclick="smtpEditProfile('')">Add<span class="lines-wide"> profile</span></button>`,
+    rows: profiles, empty: "No profiles yet.",
+  });
   const tabs: SectionTab[] = [
     { id: "sites", label: "Sites", count: total, content: sitesPanel },
     { id: "profiles", label: "Profiles", count: relays(state.profiles).length, content: profilesPanel },
@@ -197,7 +194,7 @@ export function dashboardContent(state: SmtpState): string {
       </div>
       <details class="disclosure smtp-from-help"><summary><div><span class="summary-title">How From is chosen</span></div></summary>
         ${TEMPLATE_HELP}</details>
-      ${dialogSubmitHtml("Save profile")}
+      ${dialogSubmitHtml("Save profile", '<button class="btn btn-danger dialog-start" id="smtp-profile-delete" type="button" onclick="smtpDeleteProfile(this.form.elements.namedItem(\'id\').value)">Delete</button>')}
     </form></dialog>
     <dialog id="smtp-grants-dialog" class="dialog-wide" tabindex="-1" aria-labelledby="smtp-grants-heading" onscroll="smtpPlaceLikely()"><form id="smtp-grants-form" novalidate onsubmit="smtpSaveGrants(event)">
       ${dialogHeaderHtml("smtp-grants-heading", "Domains")}<input type="hidden" name="domain">

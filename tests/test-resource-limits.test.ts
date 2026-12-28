@@ -1,4 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
+import CLIENT from "../addons/resource-limits/app/views.client.js" with { type: "text" };
 import { Database } from "bun:sqlite";
 import {
   chmodSync, chownSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync,
@@ -580,6 +581,7 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
       attributes,
       setAttribute: (name: string, value: string) => { attributes[name] = value; },
       querySelector: (sel: string) => sel === ".site-checkbox" ? checkbox : null,
+      getBoundingClientRect: () => ({ top: 0 }),
     };
   });
   const CLP_ROOT = {
@@ -591,8 +593,8 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
     },
   };
   const fakeDoc = { readyState: "complete", addEventListener: () => {} };
-  const factory = new Function("CLP_ROOT", "document", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection, toggleSiteSelection };`);
-  const client = factory(CLP_ROOT, fakeDoc);
+  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection, toggleSiteSelection };`);
+  const client = factory(CLP_ROOT, fakeDoc, { scrollBy() {} });
   client.paintFleetSelection();
   expect(byId["select-all-btn"].textContent).toBe("Select all");
   expect(byId["assign-selected"].disabled).toBe(true);
@@ -640,7 +642,7 @@ test("the site table carries the mobile select-all control and selectable rows",
       categoryId: null, categoryName: null, drifted: false,
     }],
   });
-  expect(html).toContain('<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button>');
+  expect(html).toContain('<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button>');
   expect(html).toContain('<table class="fleet-table php-sites-table">');
   expect(html).toContain('tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)"');
   expect(html).toContain('<span class="hint">PHP 8.2</span>');
@@ -654,8 +656,8 @@ test("the page puts the sites first and the default for new sites in the Categor
     current: { ...STOCK_PROFILE }, categoryId: "lite", categoryName: "Lite", drifted: index === 0,
   }));
   const html = dashboardView({ memory: { error: "Unavailable" }, categories: PRESET_CATEGORIES, defaultCategoryId: "standard", sites });
-  expect(html.indexOf("<h2>PHP sites</h2>")).toBeLessThan(html.indexOf("<h2>Categories</h2>"));
-  expect(html.indexOf("<h2>Categories</h2>")).toBeLessThan(html.indexOf('id="default-category"'));
+  expect(html.indexOf("<h2>PHP sites</h2>")).toBeLessThan(html.indexOf('id="rl-categories"'));
+  expect(html.indexOf('id="rl-categories"')).toBeLessThan(html.indexOf('id="default-category"'));
   expect(html).toContain("None (CloudPanel&#x27;s limits)");
   expect(html).toContain('<input type="checkbox" value="drifted" data-group="Status" onchange="pickFleetFilter()"> Drifted</label>');
   expect(html).toMatch(/data-domain="a\.example\.com" data-show="drifted php-[^"]* category-[^"]*"/);
@@ -663,6 +665,30 @@ test("the page puts the sites first and the default for new sites in the Categor
   expect(html.match(/ data-sort-running="On demand, up to 250"/g)).toHaveLength(sites.length);
   expect(html).toContain('id="assign-selected" type="button" disabled data-needs-selection');
   expect(html).toContain('id="bulk-category" data-keep');
+});
+
+test("a category opens from its row, and its window deletes it but offers no Delete for a new one", async () => {
+  const html = dashboardView({ memory: { error: "Unavailable" }, categories: PRESET_CATEGORIES, defaultCategoryId: null, sites: [] });
+  expect(html.match(/<li class="line" data-category=[^>]*><button class="line-open"[^>]*onclick="openCategoryDialog\(this\)">/g)).toHaveLength(PRESET_CATEGORIES.length);
+  expect(html).toContain('id="category-delete" type="button" onclick="deleteCategory()"');
+  const row = (category: { id: string }, sites: string) => ({ dataset: { category: JSON.stringify(category), sites } });
+  const rows = PRESET_CATEGORIES.map((category, index) => row(category, String(index)));
+  const elements = new Map<string, any>();
+  const root = {
+    getElementById: (id: string) => elements.get(id) ?? elements.set(id, { dataset: { defaultProfile: "{}" }, value: "", showModal() {} }).get(id),
+    querySelectorAll: () => rows,
+  };
+  const sent: unknown[] = [];
+  const part = (name: string) => new RegExp(`(?:async )?function ${name}\\([^]*?\\n\\}`).exec(CLIENT)![0];
+  const page = new Function("CLP_ROOT", "writeProfile", "confirmAction", "plural", "send",
+    `${part("openCategoryDialog")}\n${part("deleteCategory")}\nreturn { openCategoryDialog, deleteCategory };`)(
+    root, () => {}, async () => true, (count: number, word: string) => `${count} ${word}`, async (...args: unknown[]) => { sent.push(args.slice(0, 2)); });
+  page.openCategoryDialog({ closest: () => null });
+  expect(elements.get("category-delete").hidden).toBe(true);
+  page.openCategoryDialog({ closest: () => rows[1] });
+  expect(elements.get("category-delete").hidden).toBe(false);
+  await page.deleteCategory();
+  expect(sent).toEqual([["/api/categories/delete", { id: PRESET_CATEGORIES[1]!.id }]]);
 });
 
 test("a category's unused spare-server numbers do not read as drift", async () => {

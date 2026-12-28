@@ -3641,7 +3641,7 @@ const server = Bun.serve({
       html = wpToolsLayout("WordPress Tools", wpToolsDashboardView(wpToolsPreviewData()), { notice, admin: true });
     } else if (path === "/addons/resource-limits/" || path === "/addons/resource-limits") {
       const dialog = url.searchParams.get("dialog");
-      const opener = dialog === null ? "" : `openCategoryDialog(${dialog === "edit" ? "CLP_ROOT.querySelector('tr[data-category] button')" : "document.body"});`
+      const opener = dialog === null ? "" : `openCategoryDialog(${dialog === "edit" ? "CLP_ROOT.querySelector('[data-category] .line-open')" : "document.body"});`
         + (url.searchParams.has("more") ? "CLP_ROOT.getElementById('category-more').open=true;" : "");
       html = onDomReady(resourceLimitsLayout("Resource Limits", resourceLimitsDashboardView(phpChanges ?? resourceLimitsPreviewState(url)), { notice, admin: true }), opener);
     } else if (path === "/addons/dns/" || path === "/addons/dns") {

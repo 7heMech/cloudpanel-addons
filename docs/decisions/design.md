@@ -20,11 +20,12 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 ## States
 
 - A normal state is plain grey text, in a list and after a card's title, where a
-  dot stands between them. A badge is for what needs a look or is in progress.
-- Colour is for the badge. The text beside it stays grey, unless it says
-  something failed and the badge does not.
-- Certificates in the Sites list all have a badge; only the ones to look at have
-  a colour.
+  dot stands between them. Colour is for what needs a look or is in progress.
+- A state is coloured text without a box. The text beside it stays grey, unless
+  it says something failed and the state does not.
+- Two things keep a tag: the certificates in the Sites list, where only the ones
+  to look at have a colour, and New, Updated and Recommended beside an
+  addon's name.
 
 ## Lists and buttons
 
@@ -32,6 +33,17 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   slight background without a border, and one button acts on everything picked.
   In a table that can be long, Select all and Clear stand beside the count once
   one is picked. The checkbox stays for the keyboard and screen readers.
+- Buttons that act on picked rows, and their count, show only while a row is
+  picked. On a computer they keep their room, so nothing moves.
+- A row has one button at most, for the main thing done there. Its other actions
+  are grey text after it, in a column that ends where the table does; one that
+  destroys something is red. Select all is text too. Inside a line of text an
+  action is underlined, as a link is.
+- A list has a low head: its title, and its actions as text at the right. What new
+  sites get is chosen there, as "New sites" and a picker without a box.
+- A row whose window holds all that can be done is one line, two or three on a
+  phone, that ends in an arrow and has no button. Deleting is in the window, at
+  the left.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.

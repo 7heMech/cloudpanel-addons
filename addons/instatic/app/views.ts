@@ -120,7 +120,6 @@ export function dashboardView(
       const missing = i.panelSite === false;
       const behind = behindOf(i);
       const d = escJs(i.domain);
-      const deleteButton = canDelete ? `<button class="btn btn-danger" onclick="askDelete('${d}')">Delete</button>` : "";
       const job = newest.get(i.domain);
       const running = job?.kind && job.kind !== "create" && active(job) ? job : null;
       const failedArchive = (job?.kind === "snapshot" || job?.kind === "delete") && job.state === "failed" ? job : null;
@@ -136,34 +135,21 @@ export function dashboardView(
         : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
         : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
       // While a job holds the site, root refuses anything that changes it.
-      const actions = !canWrite || (running && !missing)
-        ? `${missing ? "" : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
-    <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>`}
-    <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>`
-        : missing
-          ? `<button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    ${running ? "" : deleteButton}`
-          : `<a class="btn" href="https://${esc(i.domain)}/admin" target="_blank" rel="noreferrer noopener">Open admin</a>
-    <a class="btn" href="https://${esc(i.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a>
-    ${
-      i.state === "running"
-        ? `<button class="btn" onclick="askStop('${d}')">Stop</button>`
-        : `<button class="btn" onclick="act('${d}','start')">Start</button>`
-    }
-    <button class="btn" onclick="act('${d}','restart')">Restart</button>
-    <button class="btn" onclick="takeSnapshot('${d}')" title="Create a backup snapshot of the SQLite database and instance data">Snapshot</button>
-    <button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version, preserving data and enabling native backups for older instances">Recreate</button>
-    <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    ${deleteButton}`;
-      // A phone has no room for the menu, so the row carries the common buttons.
-      const phoneActions = !canWrite || missing || running ? actions
-        : `${i.state === "running"
-          ? `<button class="btn" onclick="askStop('${d}')">Stop</button>`
-          : `<button class="btn" onclick="act('${d}','start')">Start</button>`}
-    <button class="btn" onclick="takeSnapshot('${d}')">Snapshot</button>
-    ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
-    <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    ${deleteButton}`;
+      const link = (cls: string, path: string, label: string) => `<a class="${cls}" href="https://${esc(i.domain)}${path}" target="_blank" rel="noreferrer noopener">${label}</a>`;
+      const button = (cls: string, call: string, label: string, title = "") => `<button class="${cls}" onclick="${call}"${title ? ` title="${title}"` : ""}>${label}</button>`;
+      const logs = (cls: string) => button(cls, `showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs");
+      const power = (cls: string) => i.state === "running" ? button(cls, `askStop('${d}')`, "Stop") : button(cls, `act('${d}','start')`, "Start");
+      const remove = (cls: string) => canDelete ? button(cls, `askDelete('${d}')`, "Delete") : "";
+      // The menu's entries and, on a phone, the row's text are the same actions; a phone has no room for all of them.
+      const actions = (cls: string, danger: string, phone: boolean) => (!canWrite || (running && !missing)
+        ? [...missing ? [] : [link(cls, "/admin", "Open admin"), link(cls, "", "Visit site")], logs(cls)]
+        : missing ? [logs(cls), running ? "" : remove(danger)]
+        : phone ? [power(cls), button(cls, `takeSnapshot('${d}')`, "Snapshot"),
+          i.mail === false ? button(cls, `act('${d}','recreate')`, "Recreate", "Rebuild the recorded version on the mail network") : "", logs(cls), remove(danger)]
+        : [link(cls, "/admin", "Open admin"), link(cls, "", "Visit site"), power(cls), button(cls, `act('${d}','restart')`, "Restart"),
+          button(cls, `takeSnapshot('${d}')`, "Snapshot", "Create a backup snapshot of the SQLite database and instance data"),
+          button(cls, `act('${d}','recreate')`, "Recreate", "Rebuild the recorded version, preserving data and enabling native backups for older instances"),
+          logs(cls), remove(danger)]).join("\n    ");
       const noMail = i.mail === false && i.state !== "absent" && !missing;
       const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
@@ -180,9 +166,9 @@ export function dashboardView(
   <td data-label="Version"><span class="badge">${esc(i.tag)}</span>${behind ? ` <span class="hint" aria-hidden="true">→</span> <span class="visually-hidden">update available: </span><span class="badge tone-warn">${esc(latest)}</span>` : ""}</td>
   <td data-label="State">${state}</td>
   <td class="action-cell wide-cell"><div class="instatic-row-actions">${update}<details id="instance-actions-${esc(i.domain)}" class="row-actions"><summary>${canWrite ? "Manage" : "View"}</summary><div class="actions">
-    ${actions}
+    ${actions("btn", "btn btn-danger", false)}
   </div></details></div><div class="actions instatic-phone-actions">${update}
-    ${phoneActions}
+    ${actions("text-btn", "text-btn is-danger", true)}
   </div></td>
 </tr>`;
     })
@@ -208,7 +194,7 @@ export function dashboardView(
       : `<div class="card-header toolbar">
     <div class="sites-title"><h2>Sites</h2>${updatesCount}</div>
     ${canWrite ? `${FLEET_SELECTION_HTML}
-    <div class="toolbar-end actions bulk-actions">
+    <div class="toolbar-end actions bulk-actions when-picked">
       ${latest === null ? "" : `<button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('update', '${escJs(latest)}')" title="Update the selected sites to ${esc(latest)}">Update to ${esc(latest)}</button>`}
       <button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('restart')">Restart</button>
     </div>` : ""}
@@ -223,7 +209,7 @@ export function dashboardView(
     summary: `${instances.length} sites`,
   })}
   <div class="table-scroll"><table class="fleet-table instatic-table">
-    <thead><tr>${canWrite ? '<th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>' : ""}<th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
+    <thead><tr>${canWrite ? '<th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>' : ""}<th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
     <tbody>${jobRows}${rows}</tbody>
   </table></div>
   ${FLEET_FOOTER_HTML}`

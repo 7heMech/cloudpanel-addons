@@ -69,7 +69,7 @@ export function checkedAgo(iso: string | null, now: number): string {
 
 /** At the right of a page's title: when it was last checked, and a quiet way to check again. */
 export function pageCheckedHtml(iso: string | null, now: number, onclick: string): string {
-  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
+  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button class="text-btn" type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
 }
 
 /** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
@@ -90,8 +90,8 @@ export function dialogHeaderHtml(id: string, title: string, close = "Cancel"): s
 }
 
 /** The end of a popup's form: its one button. */
-export function dialogSubmitHtml(label: string): string {
-  return `<div class="actions dialog-actions"><button class="btn btn-primary" type="submit">${label}</button></div>`;
+export function dialogSubmitHtml(label: string, first = ""): string {
+  return `<div class="actions dialog-actions">${first}<button class="btn btn-primary" type="submit">${label}</button></div>`;
 }
 
 const CHANGE_LOG_LABELS: Record<string, string> = { create: "Create", update: "Update", delete: "Delete" };
@@ -182,9 +182,9 @@ export function fleetFilterHtml(options: {
     </div>`;
 }
 
-/** Goes in a site table's `.card-header.toolbar`, after its title and before the bulk actions. */
-export const FLEET_SELECTION_HTML = `<div class="fleet-selection"><span class="toolbar-note" id="site-selection" data-short="">No sites selected</span>
-<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button></div>`;
+/** Goes in a site table's `.card-header.toolbar`, after its title and before the bulk actions, which are `.when-picked`. */
+export const FLEET_SELECTION_HTML = `<div class="fleet-selection"><span class="visually-hidden" id="picking-hint">Selecting sites shows what can be done with them.</span><span class="toolbar-note" id="site-selection" role="status" data-short="">No sites selected</span>
+<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button></div>`;
 
 export const FLEET_NONE_HTML = `<div class="empty" id="fleet-none" hidden>No site matches.</div>`;
 
@@ -196,6 +196,24 @@ export const FLEET_FOOTER_HTML = `${FLEET_NONE_HTML}
 <div class="fleet-more" id="fleet-more" hidden><button class="btn" type="button" onclick="showAllSites()">Show all sites</button></div>`;
 
 export const PHONE_CUT = 10;
+
+/** The one new sites get, in the head of a list of profiles. */
+export function newSitesHtml(id: string, onchange: string, options: string, what = ""): string {
+  return `<label class="new-for">New sites: <select id="${id}"${what ? ` aria-label="New sites: ${what}"` : ""} onchange="${onchange}">${options}</select></label>`;
+}
+
+/** At the end of a row that opens. */
+export const CHEVRON = '<svg class="line-go" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M6 3l5 5-5 5"/></svg>';
+
+/** A card with `line-list.css`: its head's actions are text, and each of its rows opens. */
+export function lineListHtml(options: { id?: string; title: string; actions: string; rows: string; empty: string }): string {
+  return `<div class="card lines"${options.id ? ` id="${options.id}"` : ""}><div class="lines-head"><h2>${options.title}</h2><div class="lines-actions">${options.actions}</div></div>
+    ${options.rows ? `<ul class="lines-body">${options.rows}</ul>` : `<div class="empty">${options.empty}</div>`}</div>`;
+}
+
+export function lineHtml(line: { attrs?: string; name: string; title?: string; onclick: string; what: string; note: string; count: string }): string {
+  return `<li class="line"${line.attrs ?? ""}><button class="line-open" type="button" aria-haspopup="dialog" title="${esc(line.title || line.name)}" onclick="${line.onclick}">${esc(line.name)}</button><span class="line-what">${line.what}</span><span class="line-note">${line.note}</span><span class="line-count">${line.count}</span>${CHEVRON}</li>`;
+}
 
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
 export function phoneMoreHtml(id: string, label: string): string {
