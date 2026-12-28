@@ -543,9 +543,9 @@ Key layout patterns:
   instead of stacking unrelated tools in one scroll. Their entries are tinted,
   never underlined like CloudPanel's site tabs. From 1240px, where
   `main` has its full width beside a scrollbar, they are a sticky 176px menu
-  left of the content; below that, where the fleet tables need the room, they
-  stand above it on as many lines as they need, and on a phone four or more stand
-  in columns. Tables beside the menu have 200px less, so their inner cells are
+  left of the content; below that, where the fleet tables need the room, a line
+  above it. Up to 760px four or more are a menu that opens from the chosen one's
+  name, with a dot while another needs a look. Tables beside the menu have 200px less, so their inner cells are
   padded tighter there and no column is lost. Active section persists in the URL
   hash, and deep links to inner IDs open their owning section first.
   `flashTarget` then rings the card a link points at, on every click, so a link

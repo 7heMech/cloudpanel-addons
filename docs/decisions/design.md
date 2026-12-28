@@ -84,8 +84,9 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   the page was last checked.
 - The header, the title and the content stand at the same place on every page,
   and a scrollbar moves nothing.
-- All of an addon's sections show at once, on a phone in two or three columns when
-  one line is too short: nobody has to find out that a row scrolls or open a menu.
+- On a phone an addon's sections are a line of two or three, and from four up a
+  dropdown under the title that names the open one. They never stand in a row that
+  scrolls: nobody sees that it does.
 - On a phone, text, icons and buttons keep room around them: no title at the
   very edge, nothing touching the line above.
 
