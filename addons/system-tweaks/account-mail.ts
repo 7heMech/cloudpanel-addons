@@ -23,10 +23,11 @@ import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
 import {
-  ACCOUNT_MAIL_SWITCHES, administrators, compareAccounts, WHY_ADMIN, type AccountMailSwitches, type KnownAccounts, type Notice, type Recipient,
+  ACCOUNT_MAIL_SWITCHES, ADMIN_HELP, administrators, compareAccounts, type AccountMailSwitches, type Fact, type KnownAccounts, type Notice, type Recipient,
 } from "./account-changes";
 import { accountMessage, plain } from "./account-message";
 import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
+import { mailLogos } from "./mail-logo";
 import { readPanelAccounts } from "./panel-accounts";
 import { tweak, type TweakContext } from "./tweak";
 
@@ -179,6 +180,7 @@ function underLock<T>(ctx: Context, body: () => T): T {
 // --- Sending ---------------------------------------------------------------
 
 function queue(ctx: Context, state: State, from: string, notice: Notice): StoredMail[] {
+  const sender = { from, panel: ctx.panel, logos: mailLogos() };
   const queued = notice.to.map((to): StoredMail => {
     const mail: StoredMail = {
       id: `clp-account.${crypto.randomUUID()}@${from.slice(from.lastIndexOf("@") + 1)}`, title: plain(notice.title, 120), to: plain(to.address, 254), at: ctx.now,
@@ -186,7 +188,7 @@ function queue(ctx: Context, state: State, from: string, notice: Notice): Stored
     };
     try {
       smtpAddress(to.address);
-      mail.message = accountMessage(notice, to, { from, panel: ctx.panel }, mail.id, ctx.now);
+      mail.message = accountMessage(notice, to, sender, mail.id, ctx.now);
     } catch {
       Object.assign(mail, { state: "failed", detail: "This is not an address mail can be sent to" });
     }
@@ -290,13 +292,12 @@ function startAfresh(ctx: Context): void {
  * Sends what is still to be told, then this to every administrator, before a
  * change that could stop it. Throws when Postfix did not take them all.
  */
-function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice, "title" | "subject" | "heading" | "rows">, waitMs = 0): void {
+function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice, "title" | "subject" | "heading" | "facts">, waitMs = 0): void {
   const sent = underLock(ctx, () => {
     const state = readState(ctx);
     notice(ctx, state, settings);
     const mails = queue(ctx, state, settings.from, {
-      ...last, at: ctx.now, why: WHY_ADMIN, to: administrators(state.known ?? {}, ctx.now),
-      advice: "If nobody you know did this, set new passwords for the administrators and check the users in the Admin Area.",
+      ...last, about: ["", ""], help: ADMIN_HELP, at: ctx.now, to: administrators(state.known ?? {}, ctx.now),
     });
     writeState(ctx, state);
     handOver(ctx, state, settings.from, Date.now() + ACCOUNT_MAIL_HANDOVER_MS);
@@ -363,7 +364,7 @@ function setSwitches(locked: Ctx, wanted: Partial<AccountMailSwitches>): void {
   if (off.length) {
     lastWord(ctx, before, {
       title: "Account emails switched off", subject: ["Account emails were switched off on", ""], heading: "Account emails were switched off",
-      rows: [["No longer sent", off.map((key) => SWITCH_NAMES[key]).join(", ")]],
+      facts: off.map((key): Fact => ["gone", SWITCH_NAMES[key]]),
     });
   }
   save(ctx, locked, next);
@@ -383,7 +384,7 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
   const { from, profileId, user } = sender;
   const before = locked.settings.accountMail;
   const { server, enabled, profiles } = serverSenderState(ctx.smtp);
-  const through = (id: string | null | undefined) => profiles.find((profile) => profile.id === id)?.name ?? "This server";
+  const through = (id: string | null | undefined) => profiles.find((profile) => profile.id === id)?.name ?? "this server";
   const changed = before.from !== from || (enabled ? server?.profileId ?? null : null) !== profileId;
   // While SMTP Relay is off, a test of the sender there is keeps the profile it goes back to.
   const wanted = changed || !server ? { address: from, profileId } : { ...server, address: from };
@@ -392,7 +393,7 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
   if (before.from && changed) {
     lastWord(ctx, before, {
       title: "Account emails sent another way", subject: ["Account emails are being changed on", ""], heading: "Account emails will be sent another way",
-      rows: [["From", from], ["Through", through(profileId)]],
+      facts: [["new", `From ${from}`], ["new", `Through ${through(profileId)}`]],
     }, ACCOUNT_MAIL_ANNOUNCE_MS);
   }
   const at = Date.now();
@@ -401,8 +402,8 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
   await setServerSender(wanted, ctx.smtp);
   try {
     const message = accountMessage({
-      subject: ["Account emails work on", ""], heading: "Account emails work", rows: [["Sent through", through(profileId)]], at, advice: "", why: WHY_ADMIN,
-    }, to, { from, panel: ctx.panel }, id);
+      subject: ["Account emails work on", ""], heading: "Account emails work", about: ["", ""], facts: [["new", `Sent through ${through(profileId)}`]], at,
+    }, to, { from, panel: ctx.panel, logos: mailLogos() }, id);
     requireSuccess(ctx.run(ctx.paths.sendmail, ["-i", "-f", from, "--", to.address], message), "Postfix did not take the test");
     const verdict = awaitMailVerdict(ctx.run, id, at, locked.options.accountMail?.testWaitMs ?? ACCOUNT_MAIL_TEST_MS);
     said = plain(verdict.detail);
@@ -540,7 +541,7 @@ export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: Accoun
         if (active(settings.accountMail)) {
           lastWord(ctx, settings.accountMail, {
             title: "Account emails switched off", subject: ["Account emails were switched off on", ""], heading: "Account emails were switched off",
-            rows: [["Reason", "System Tweaks was disabled"]],
+            facts: [["gone", "System Tweaks was disabled"]],
           });
         }
       } catch (error) {

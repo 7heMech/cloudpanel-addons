@@ -1,7 +1,8 @@
 import { esc } from "../../../lib/app-http";
-import { createAddonChrome, sinceText, TWEAK_ROW_JS, sectionShellHtml, whenText, type SectionTab } from "../../../lib/app-ui";
+import { createAddonChrome, logosHtml, sinceText, TWEAK_ROW_JS, sectionShellHtml, whenText, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { commandBlock, commandHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
+import { panelLogos } from "../../../lib/panel-logos";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
 import type { CoverageRow, LastRun, UpdateSettings, UpdatesStatus } from "../updates";
@@ -9,7 +10,7 @@ import { MAX_BACKUP_LEVEL } from "../backup-compression";
 import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from "../login-jails";
 import { MOTD_TWEAK } from "../motd";
 import { undelivered, type AccountMailState, type SentMail } from "../account-mail";
-import { OWNER_ADVICE, type AccountMailSwitches } from "../account-changes";
+import type { AccountMailSwitches } from "../account-changes";
 import { badge, fold, listing, lockableRow, mismatchLine, settingRow, stateRow, statusLine, unknown, type Status } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -392,16 +393,19 @@ function accountMailForm(state: AccountMailState, viewer: string): string {
       <p class="hint st-suggest">The test goes to ${esc(to)}.${state.profiles.length ? "" : ` Mail sent straight from a server often lands in spam; a profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.`}</p>`;
 }
 
-/** What an email looks like, before there is one. */
+/** What an email looks like, before there is one; drawn like account-message.ts writes it. */
 function accountMailExample(now: number): string {
   const when = new Date(now).toUTCString();
   return `
       <div class="st-example">
         <p class="hint">An example email</p>
         <div class="st-example-mail">
+          <div class="st-example-top">${logosHtml(panelLogos())}<span>${when.slice(5, 16)}, ${when.slice(17, 22)}</span></div>
           <strong>Your password was changed</strong>
-          <dl><dt>Account</dt><dd>leo</dd><dt>When</dt><dd>${when.slice(5, 16)}, ${when.slice(17, 22)}</dd></dl>
-          <p>${esc(OWNER_ADVICE)}</p>
+          <span>leo on panel.example.com</span>
+          <ul><li class="st-example-new">New password</li><li>2FA still on</li><li>1 passkey still works</li></ul>
+          <b>Not you?</b>
+          <p>Set a new password.<br>Check your 2FA and passkeys.<br>Check the users in the Admin Area.</p>
         </div>
       </div>`;
 }

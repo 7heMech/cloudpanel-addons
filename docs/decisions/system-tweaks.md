@@ -598,6 +598,26 @@ one line without control or direction characters, is escaped in HTML and encoded
 in headers, and a recipient must be one plain address. No email has a link, a
 password or a code.
 
+### The email
+
+The logo and the time stand at the top, then what happened, whose account and on
+which panel, the facts, and what to do if it should not have happened. There are
+two text sizes and no box, button or label. The facts are a standing bar, a piece
+for each: blue is what changed, grey is as before, and hollow is what is off or
+gone. The words say it too, so colour is never the only sign. Administrators are
+named up to three and counted beyond, and a change whose switch is off is left
+out, not called unchanged. A plain text part says the same.
+
+`account-message.ts` keeps to what mail programs share: tables, inline styles for
+a light ground, and one style block for dark mode and wider screens. An unseen
+mark in names and addresses keeps programs from turning them into links.
+
+The logo is a PNG inside the message, since programs block pictures from
+elsewhere and show no SVG. CloudPanel's has a white plate, unseen on white, as
+Gmail can darken an email but not its pictures. A logo of the owner's from Theme
+& Branding takes its place if it is a PNG of at most 100 KB for both grounds;
+otherwise the panel's name stands there, never CloudPanel's logo.
+
 ## Database exposure
 
 CloudPanel's MySQL and MariaDB listen on `*` ports `3306` and `33060` and grant

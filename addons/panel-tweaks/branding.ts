@@ -242,6 +242,13 @@ export function appIcons(paths: BrandingPaths, logos: Branding["logos"]): PanelA
   return icons;
 }
 
+/** The owner's header logo for a light and for a dark ground, each null when its file is gone; null when CloudPanel's own shows. */
+export function headerLogos(paths: BrandingPaths, logos: Branding["logos"]): [Buffer | null, Buffer | null] | null {
+  const light = logos.headerLight || logos.headerDark || logos.markLight || logos.markDark;
+  const dark = logos.headerDark || logos.headerLight || logos.markDark || logos.markLight;
+  return light && dark ? [trustedAsset(paths, light), trustedAsset(paths, dark)] : null;
+}
+
 export function brandingAsset(paths: BrandingPaths, name: string): { type: string; data: string } {
   if (!ASSET_NAME_RE.test(name)) failAction("that is not a branding image");
   if (!Object.values(readBranding(paths).logos).includes(name)) failAction("no such branding image");
