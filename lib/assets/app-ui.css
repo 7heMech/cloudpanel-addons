@@ -245,13 +245,14 @@ td a:hover { color: var(--accent); }
 @media (max-width: 940px) {
   .tip { position: static; }
   :has(> .tip) { position: relative; }
+  .dialog-header :has(> .tip) { position: static; }
   .tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
 }
 .label-tip { position: relative; margin-bottom: 7px; }
 .label-tip label { display: inline; }
 .label-tip .tip { position: static; }
 /* Above the label: below it, it would look like the field. */
-.label-tip [role="tooltip"] { inset: auto auto calc(100% + 6px) 0; width: max-content; max-width: 100%; }
+.label-tip [role="tooltip"] { inset: auto auto calc(100% + 6px) 0; z-index: 7; width: max-content; max-width: 100%; }
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* A row's destructive button turns red only when the pointer or focus is on it. */

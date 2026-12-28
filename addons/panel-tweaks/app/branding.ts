@@ -50,7 +50,7 @@ export function brandingLines(branding: Branding): string {
 
 function editor(id: string, name: "css" | "footerHtml", title: string, value: string, placeholder: string, tip: string, submit: string): string {
   return `
-    <dialog id="${id}" class="dialog-wide" aria-labelledby="${id}-title"><form onsubmit="saveBrandingText(event)">
+    <dialog id="${id}" class="dialog-wide" aria-label="${title}"><form onsubmit="saveBrandingText(event)">
       ${dialogHeaderHtml(`${id}-title`, titleTipHtml(id, title, tip), "Close")}
       <textarea name="${name}" aria-label="${title}" aria-describedby="${id}-tip" class="branding-code" rows="12" spellcheck="false" autofocus
         placeholder="${esc(placeholder)}">${esc(value)}</textarea>
