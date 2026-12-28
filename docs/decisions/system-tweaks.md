@@ -12,13 +12,16 @@ logins, Account emails, Remote backups, and SSH login. Because every mutation re
 full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
-A row is its name, its switch and one short description, which keeps what stops
-working for sites or people when the switch is on. It has a status only when the
-server disagrees with the switch, something needs doing, or a fact decides
-whether anything does, and the status is one plain sentence that says what to do
-or that nothing is needed. Everything else, such as the certificate's
-fingerprint, where MySQL listens, pool names or the server's own error text, is
-in a closed expander under the row, `fold` in `app/rows.ts`.
+A row is one line, `settingLineHtml`: its name and its switch, with what stops
+working for sites or people behind the "?". A consequence the person at the page
+runs into themselves stays under the name: that SSH guessing protection can block
+them, that a blocked address loses every site, that a MySQL update interrupts
+sites. A row has a status under it only when the server disagrees with the
+switch, something needs doing, or a fact decides whether anything does, and the
+status is one plain sentence that says what to do or that nothing is needed.
+Details such as the certificate's fingerprint, where MySQL listens or which PHP
+versions are covered open in a popup from the state beside the switch, and the
+server's own error text is in a closed Reason under the status.
 
 A switch with no status under it is in effect as it stands, so every status
 reads the server and not only the setting. A protection that is not fully in

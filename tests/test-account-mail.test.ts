@@ -61,6 +61,21 @@ test("a changed password, 2FA or passkey goes to the owner, and to the other adm
   expect(after(people, { from: unread.known, keys: { mia: ["pin"] } }).notices).toEqual([]);
 });
 
+test("an email says nothing about passkeys that were not read, or changed with their switch off", () => {
+  const known = after(people, { keys: { mia: ["pin"] } }).known;
+  const moved = [anna, leo, { ...mia, password: "new" }];
+  const passkeyFact = (options: Parameters<typeof after>[1]) => after(moved, { from: known, ...options }).notices[0]!.facts.find(([, words]) => words.includes("passkey"));
+  expect(passkeyFact({ keys: { mia: ["pin"] } })).toEqual(["same", "1 passkey still works"]);
+  expect(passkeyFact({ keys: null })).toBeUndefined();
+  const quiet = { ...ALL, twoFactor: false };
+  expect(passkeyFact({ keys: { mia: ["pin"] }, on: quiet })).toEqual(["same", "1 passkey still works"]);
+  expect(passkeyFact({ keys: { mia: ["pin", "another"] }, on: quiet })).toBeUndefined();
+});
+
+test("no administrator left is a number without names", () => {
+  expect(after([mia]).notices[0]!.facts).toEqual([["gone", "Deleted"], ["same", "0 administrators"]]);
+});
+
 test("several changes at once are one email that names each", () => {
   const [own] = after([anna, leo, { ...mia, password: "new", twoFactor: "new", email: "mia@new.example" }]).notices;
   expect(own).toMatchObject({ heading: "3 changes to your account", subject: ["3 changes to your account on", ""], about: ["mia on", ""], to: [{ address: "mia@new.example" }] });
@@ -185,6 +200,7 @@ test("a subject in another script is encoded in short words", () => {
 const PIXELS = (width: number, height: number, more = 0) => {
   const bytes = Buffer.alloc(24 + more);
   Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes);
+  bytes.write("IHDR", 12);
   bytes.writeUInt32BE(width, 16);
   bytes.writeUInt32BE(height, 20);
   return bytes;
@@ -197,9 +213,10 @@ test("the logo travels inside the email, and the owner's takes CloudPanel's plac
   expect(own.light.bytes.subarray(1, 4).toString()).toBe("PNG");
   const message = written(own);
   const { text, html } = decoded(message);
-  expect(message.match(/^Content-ID: .*$/gm)).toEqual(["Content-ID: <logo>", "Content-ID: <logo-dark>"]);
-  expect(html).toContain('src="cid:logo"');
-  expect(html).toContain('src="cid:logo-dark"');
+  expect(message.match(/^Content-ID: .*$/gm)).toEqual(["Content-ID: <logo@account-mail>", "Content-ID: <logo-dark@account-mail>"]);
+  expect(message).toContain('Content-Type: multipart/related; type="text/html"; boundary=');
+  expect(html).toContain('src="cid:logo@account-mail"');
+  expect(html).toContain('src="cid:logo-dark@account-mail"');
   expect(html).not.toMatch(/https?:|<a /);
   // The panel's name and addresses carry a mark that keeps mail programs from linking them.
   expect(html).toContain("anna on panel&zwnj;.example&zwnj;.com, changed by leo");
@@ -210,7 +227,7 @@ test("the logo travels inside the email, and the owner's takes CloudPanel's plac
   expect(mailLogos(() => [png, png])).toEqual({ light: { bytes: png, width: 150, height: 30 }, inset: 0, alt: "" });
   expect(mailLogos(() => [png, PIXELS(20, 10)])!.dark).toMatchObject({ width: 20, height: 10 });
   // One no mail program shows, one too large, one that is gone and settings that cannot be read leave the panel's name.
-  for (const bad of [Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"), PIXELS(10, 10, 200_000), PIXELS(0, 0), null]) expect(mailLogos(() => [png, bad])).toBeNull();
+  for (const bad of [Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>"), PIXELS(10, 10, 200_000), PIXELS(0, 0), PIXELS(10, 10).fill(1, 12, 16), null]) expect(mailLogos(() => [png, bad])).toBeNull();
   expect(mailLogos(() => { throw new Error("not trusted"); })).toBeNull();
   const named = written(null);
   expect(named).not.toContain("Content-ID");

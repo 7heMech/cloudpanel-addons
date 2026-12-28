@@ -24,7 +24,7 @@ const MAX_BYTES = 100 * 1024;
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 function picture(bytes: Buffer | null): MailImage | null {
-  if (!bytes || bytes.length > MAX_BYTES || bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG)) return null;
+  if (!bytes || bytes.length > MAX_BYTES || bytes.length < 24 || !bytes.subarray(0, 8).equals(PNG) || bytes.toString("latin1", 12, 16) !== "IHDR") return null;
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
   if (!width || !height) return null;
