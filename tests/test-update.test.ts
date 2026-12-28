@@ -855,6 +855,8 @@ test("install refuses a new server below the minimum, and only warns on an exist
   installedOnBox(true, false);
   await expect(cmdInstall(["--local=/tmp/clp-addons-artifacts"])).rejects.toThrow(`needs CloudPanel ${__cloudpanelVersion.CLOUDPANEL_RANGE.min} or newer, and this server runs 2.5.3`);
   expect(calls).not.toContain("loadLocal");
+  // Left in place, it would make the older release the message names a downgrade.
+  expect(present.has(CLI_BIN)).toBe(false);
 });
 
 test("a release that fails its checks is never written, and the message says nothing changed", async () => {

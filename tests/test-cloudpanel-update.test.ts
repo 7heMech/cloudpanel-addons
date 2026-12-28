@@ -380,14 +380,15 @@ test("a release that needs a newer CloudPanel than 2.5.4 names the last stable r
 test("check-cloudpanel exits 3 with the reason when dpkg reports an older CloudPanel", () => {
   const dir = mkdtempSync(join(tmpdir(), "clp-check-"));
   try {
-    const check = (answer: string) => {
-      writeFileSync(join(dir, "dpkg-query"), `#!/bin/sh\nprintf '${answer}'\n`, { mode: 0o755 });
-      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/index.ts"), "check-cloudpanel", ""], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+    const check = (answer: string, installed = "") => {
+      writeFileSync(join(dir, "dpkg-query"), `#!/bin/sh\n[ "$*" = '-W -f=\${Version}\t\${db:Status-Abbrev} cloudpanel' ] || exit 2\nprintf '${answer}'\n`, { mode: 0o755 });
+      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/index.ts"), "check-cloudpanel", installed], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
       return { code: result.exitCode, out: result.stdout.toString() };
     };
     const old = check("2.5.3-1+clp-bookworm\\tii ");
     expect(old.code).toBe(3);
     expect(old.out).toContain(`needs CloudPanel ${CLOUDPANEL_RANGE.min} or newer, and this server runs 2.5.3`);
+    expect(check("2.5.3-1+clp-bookworm\\tii ", "v1.2.2")).toMatchObject({ code: 3 });
     expect(check(`${CLOUDPANEL_RANGE.min}-1+clp-bookworm\\tii `)).toEqual({ code: 0, out: "" });
     // dpkg has not finished with it, so its version says nothing yet.
     expect(check("2.5.3-1+clp-bookworm\\tiU ")).toEqual({ code: 0, out: "" });
@@ -406,7 +407,7 @@ test("versions compare without their Debian revision, and only an installed pack
   expect(rangeFit(NEW, range)).toBe("above");
   expect(rangeFit(null, range)).toBe("unknown");
   expect(parseRange('{"min":"2.5.4","max":"2.6"}')).toEqual({ min: "2.5.4", max: "2.6" });
-  expect(parseRange('{"min":"2.6","max":"2.6","previous":[{"release":"2.5.4","min":"2.5.4"},{"release":"latest","min":"2.5.4"},null]}'))
+  expect(parseRange('{"min":"2.6","max":"2.6","previous":[{"release":"2.5.4","min":"2.5.4"},{"release":"latest","min":"2.5.4"},{"release":"2.5.5-rc.1","min":"2.5.4"},null]}'))
     .toEqual({ min: "2.6", max: "2.6", previous: [{ release: "2.5.4", min: "2.5.4" }] });
   expect(parseRange('{"min":"2.6","max":"2.5"}')).toBeNull();
   expect(parseRange('{"min":"2.5.4"}')).toBeNull();

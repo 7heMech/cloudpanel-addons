@@ -5,8 +5,8 @@ import { bootstrapProvision, applyEnable, readEarlierNotes, sayEnabling } from "
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, recordNewsSince } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
-import { ARTIFACT_MANIFEST_PATH } from "../lib/paths";
-import { lstatSync } from "node:fs";
+import { ARTIFACT_MANIFEST_PATH, CLI_BIN } from "../lib/paths";
+import { lstatSync, rmSync } from "node:fs";
 import { ensureDirs, ensureRequiredUnits, ensureServiceUser } from "./provision";
 import { CLI_VERSION } from "../lib/version";
 import { loadLocal } from "./release";
@@ -107,7 +107,12 @@ function checkPanelRange(fresh: boolean): void {
   const fit = rangeFit(installed);
   if (fit === "within") return;
   const refusal = fresh ? panelRefusal(CLI_VERSION.replace(/^v/, ""), CLOUDPANEL_RANGE, installed, null) : null;
-  if (refusal) fatal(refusal);
+  if (refusal) {
+    // That copy already put this binary in place, and install.sh would take the
+    // older release the refusal names for a downgrade.
+    rmSync(CLI_BIN, { force: true });
+    fatal(refusal);
+  }
   const range = describeRange(CLOUDPANEL_RANGE);
   if (fit === "unknown") return log.warn(`${unplacedPanelVersion(reading)}; this release supports CloudPanel ${range}`);
   log.warn(fit === "below"

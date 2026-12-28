@@ -2,10 +2,10 @@
 // supports. The range is the one place a release states it: `install` and
 // `status` read it from the binary, and the build publishes it as the
 // `cloudpanel.json` release asset so `update` can read a release's range
-// before downloading the release itself.
+// before replacing anything.
 import { readFileSync } from "node:fs";
 import { run } from "./command";
-import { compareSemver, VERSION_TAG_RE } from "./semver";
+import { compareSemver } from "./semver";
 
 /**
  * Upstream versions, compared without the Debian revision: the oldest and the
@@ -25,7 +25,7 @@ export interface CloudPanelRange {
   previous?: PreviousRelease[];
 }
 
-/** The last clp-addons release, without its `v`, that runs on a CloudPanel from `min` up to the next entry's. */
+/** The last stable clp-addons release, without its `v`, that runs on a CloudPanel from `min` up to the next entry's. */
 export interface PreviousRelease {
   release: string;
   min: string;
@@ -68,7 +68,7 @@ export function parseRange(text: string): CloudPanelRange | null {
   if (compareUpstream(min, max) > 0) return null;
   // Only an offer, so an entry that cannot be read is left out.
   const older = (Array.isArray(previous) ? previous : []).filter((entry: Partial<PreviousRelease> | null): entry is PreviousRelease =>
-    typeof entry?.release === "string" && VERSION_TAG_RE.test(`v${entry.release}`) && typeof entry.min === "string" && UPSTREAM_RE.test(entry.min));
+    typeof entry?.release === "string" && /^\d+\.\d+\.\d+$/.test(entry.release) && typeof entry.min === "string" && UPSTREAM_RE.test(entry.min));
   return { min, max, ...(older.length ? { previous: older.map((entry) => ({ release: entry.release, min: entry.min })) } : {}) };
 }
 

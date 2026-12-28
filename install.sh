@@ -127,15 +127,15 @@ ok "checksum verified"
 # Beside its target, since /tmp can be mounted noexec.
 STAGED="${CLI_TARGET}.new"
 install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$STAGED"
-# A binary that does not say its version is broken, and replacing it is what the
-# installer is for.
-current=""
-target=$("$STAGED" --version 2>/dev/null || true)
-if [[ -x $CLI_TARGET ]]; then
-  current=$("$CLI_TARGET" --version 2>/dev/null || true)
-  [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]] || current=""
-fi
-if [[ -n $target && ${current#v} != "${target#v}" ]]; then
+# A binary that does not say its version is broken: a downloaded one is not
+# installed, and replacing an installed one is what the installer is for.
+version_of() {
+  local version
+  version=$("$1" --version 2>/dev/null) && [[ $version =~ ^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] && printf '%s' "$version"
+}
+target=$(version_of "$STAGED") || die "the downloaded clp-addons does not run on this server; nothing was installed"
+current=$(version_of "$CLI_TARGET") || current=""
+if [[ ${current#v} != "${target#v}" ]]; then
   # An older release cannot read all that a newer one saved.
   # sort -V puts a tilde before the end of the line, so 2.2.0-rc.1 comes before 2.2.0.
   if [[ -n $current && $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then

@@ -15,6 +15,8 @@ function bootstrap(
   packed: "same" | "plain" | "other" = "same",
   /** How the downloaded binary answers check-cloudpanel. */
   check = "exit 0",
+  /** What the downloaded binary answers to --version. */
+  downloaded = "echo 1.2.3",
 ): { status: number | null; events: string[]; output: string; replaced: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
@@ -27,7 +29,7 @@ function bootstrap(
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
     }
-    const binary = `#!/bin/sh\n[ "$1" != check-cloudpanel ] || { printf "check:%s\\n" "$2" >> "$BOOTSTRAP_LOG"; ${check}; }\n` + '[ "$1" != --version ] || { echo 1.2.3; exit; }\n[ "$1" != --help ] || { printf "clp-addons 1.2.3\\n\\nAddons: instatic, stager, system-tweaks\\n"; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
+    const binary = `#!/bin/sh\n[ "$1" != check-cloudpanel ] || { printf "check:%s\\n" "$2" >> "$BOOTSTRAP_LOG"; ${check}; }\n` + '[ "$1" != --version ] || { ' + downloaded + '; exit; }\n[ "$1" != --help ] || { printf "clp-addons 1.2.3\\n\\nAddons: instatic, stager, system-tweaks\\n"; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
     const sum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", binary, "hex") : "0".repeat(64);
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, artifact), binary);
     const gz = Bun.gzipSync(packed === "other" ? `${binary}# changed\n` : binary);
@@ -218,6 +220,26 @@ test("a CloudPanel the release refuses stops the installer before anything is re
   const same = bootstrap("latest", "good", "", "x86_64", "up", "up", "echo 1.2.3", "same", refuses);
   expect(same.status, same.output).toBe(0);
   expect(same.replaced).toBe(true);
+});
+
+test("an installed binary that prints a version among other text, or fails after it, is broken and replaced", () => {
+  for (const installed of ["echo 1.2.3; echo 9.9.9", "echo 9.9.9 broken", "echo 9.9.9; exit 1"]) {
+    const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed);
+    expect(result.status, result.output).toBe(0);
+    expect(result.events).toContain("check:");
+    expect(result.replaced).toBe(true);
+  }
+});
+
+test("a downloaded binary that does not run never replaces the installed one", () => {
+  for (const downloaded of ["exit 132", "echo cannot run", "echo 1.2.3; exit 1"]) {
+    const result = bootstrap("latest", "good", "", "x86_64", "up", "up", "echo 1.2.2", "same", "exit 0", downloaded);
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("does not run on this server; nothing was installed");
+    expect(result.replaced).toBe(false);
+    expect(result.left).toEqual([]);
+    expect(installs(result.events)).toEqual([]);
+  }
 });
 
 test("a release from before check-cloudpanel installs", () => {
