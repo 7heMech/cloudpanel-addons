@@ -77,7 +77,16 @@ export function titleTipHtml(id: string, title: string, tip = ""): string {
   if (!tip) return title;
   // Kept on the title's last word, so it never starts a line of its own.
   const cut = title.lastIndexOf(" ") + 1;
-  return `${title.slice(0, cut)}<span class="tip">${title.slice(cut)}<button type="button" aria-label="About ${title}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span></span>`;
+  return `${title.slice(0, cut)}<span class="tip">${title.slice(cut)}${tipHtml(id, title, tip)}</span>`;
+}
+
+const tipHtml = (id: string, name: string, tip: string) =>
+  `<button type="button" aria-label="About ${name}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span>`;
+
+/** A field's label with a "?" beside it. The field names `${id}-tip` in `aria-describedby`. */
+export function labelTipHtml(id: string, label: string, tip = ""): string {
+  const html = `<label for="${id}">${label}</label>`;
+  return tip ? `<div class="label-tip">${html}<span class="tip">${tipHtml(id, label, tip)}</span></div>` : html;
 }
 
 export function formFieldHtml(id: string, label: string, control: string, hint = "", full = false): string {

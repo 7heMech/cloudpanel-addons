@@ -1,5 +1,5 @@
 import { esc } from "../../../lib/app-http";
-import { dialogHeaderHtml, dialogSubmitHtml, settingLineHtml, type SettingLine } from "../../../lib/app-ui";
+import { dialogHeaderHtml, dialogSubmitHtml, settingLineHtml, titleTipHtml, type SettingLine } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { Branding, LogoSlot } from "../branding";
 
@@ -48,13 +48,12 @@ export function brandingLines(branding: Branding): string {
   })}`;
 }
 
-function editor(id: string, name: "css" | "footerHtml", title: string, value: string, placeholder: string, hint: string, submit: string): string {
+function editor(id: string, name: "css" | "footerHtml", title: string, value: string, placeholder: string, tip: string, submit: string): string {
   return `
     <dialog id="${id}" class="dialog-wide" aria-labelledby="${id}-title"><form onsubmit="saveBrandingText(event)">
-      ${dialogHeaderHtml(`${id}-title`, title, "Close")}
-      <textarea name="${name}" aria-labelledby="${id}-title" aria-describedby="${id}-hint" class="branding-code" rows="12" spellcheck="false" autofocus
+      ${dialogHeaderHtml(`${id}-title`, titleTipHtml(id, title, tip), "Close")}
+      <textarea name="${name}" aria-label="${title}" aria-describedby="${id}-tip" class="branding-code" rows="12" spellcheck="false" autofocus
         placeholder="${esc(placeholder)}">${esc(value)}</textarea>
-      <p class="hint" id="${id}-hint">${hint}</p>
       ${dialogSubmitHtml(submit)}
     </form></dialog>`;
 }

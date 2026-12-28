@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -22,7 +22,8 @@ import STYLE from "./views.css" with { type: "text" };
 interface Field {
   key: keyof PoolProfile;
   label: string;
-  hint?: string;
+  /** Behind the "?" beside the label. */
+  tip?: string;
   /** The process manager modes php-fpm reads this directive under. */
   modes: readonly string[];
 }
@@ -63,13 +64,13 @@ const FIELDS: Field[] = [
   {
     key: "maxRequests",
     label: "Max requests per worker",
-    hint: "0 for no limit.",
+    tip: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "requestTerminateTimeout",
     label: "Request timeout (seconds)",
-    hint: "0 for no limit.",
+    tip: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
@@ -114,9 +115,8 @@ const NO_CATEGORY = "None (CloudPanel's limits)";
 function profileField(field: Field, profile: PoolProfile): string {
   const hidden = field.modes.includes(profile.pm) ? "" : " hidden";
   return `<div class="form-field" data-modes="${esc(field.modes.join(" "))}"${hidden}>
-      <label for="category-${esc(field.key)}">${esc(field.label)}</label>
-      <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}">
-      ${field.hint ? `<div class="hint">${esc(field.hint)}</div>` : ""}
+      ${labelTipHtml(`category-${field.key}`, esc(field.label), field.tip)}
+      <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}"${field.tip ? ` aria-describedby="category-${field.key}-tip"` : ""}>
     </div>`;
 }
 

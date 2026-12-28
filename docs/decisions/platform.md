@@ -576,7 +576,8 @@ Key layout patterns:
   setting of System Tweaks, Panel Tweaks and Resource Limits, in a
   `settingListHtml` or `lineListHtml` card: `tip` is behind the "?", `note` is always
   in view, `details` makes the state a link to a popup, `action` stands beside the
-  control, and `below` holds what is wrong. The row's id is `tweak-` and its key,
+  control, and `below` holds what is wrong. `labelTipHtml` puts a "?" beside a
+  field's label. The row's id is `tweak-` and its key,
   which links from Setup and Firewall use. `working()` in `SETTING_LINES_JS` adds the
   line that says a change is running to that row.
 - **Customizable selects.** Mouse users get styled native customizable selects
