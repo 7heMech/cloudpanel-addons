@@ -6,6 +6,7 @@ let dnsDmarcIndex = null;
 let dnsDmarcReports = '';
 let dnsLastField = null;
 let dnsReviewToken = '';
+let dnsReviewOfPicked = false;
 let dnsSiteShown = '';
 
 const DNS_TYPES = ['A', 'AAAA', 'CNAME', 'MX', 'TXT', 'SRV', 'CAA'];
@@ -430,9 +431,14 @@ async function dnsAssignSelected() {
     });
     if (!accepted) return;
   }
-  // A review keeps the picked sites until it is applied.
-  const reply = await dnsPost('/api/assign', body);
-  if (reply && !(reply.data && reply.data.review)) setPicking(false);
+  dnsPickedSent(await dnsPost('/api/assign', body));
+}
+
+/** The picked sites stay picked until their change is applied, however many reviews that takes. */
+function dnsPickedSent(reply) {
+  if (!reply) return;
+  dnsReviewOfPicked = Boolean(reply.data && reply.data.review);
+  if (!dnsReviewOfPicked) setPicking(false);
 }
 
 async function dnsSetDefault(role, select) {
@@ -456,6 +462,7 @@ async function dnsCheck(button) {
 
 function dnsShowReview(review, notice) {
   dnsReviewToken = review.token;
+  dnsReviewOfPicked = false;
   CLP_ROOT.getElementById('dns-review-heading').textContent = review.title;
   CLP_ROOT.getElementById('dns-review-text').textContent = (notice ? notice + ' ' : '') + review.text;
   const busySites = review.sites.filter(function (plan) { return plan.changes.length || plan.problems.length; });
@@ -476,7 +483,9 @@ function dnsShowReview(review, notice) {
 }
 
 async function dnsConfirm() {
-  if (await dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog')) && fleetPicking) setPicking(false);
+  const picked = dnsReviewOfPicked;
+  const reply = await dnsPost('/api/confirm', { token: dnsReviewToken }, CLP_ROOT.getElementById('dns-review-dialog'));
+  if (picked) dnsPickedSent(reply);
 }
 
 function dnsWaits(plan) {

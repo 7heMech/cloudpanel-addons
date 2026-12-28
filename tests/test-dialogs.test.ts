@@ -166,6 +166,24 @@ describe("the DNS connection popup", () => {
     `function paintFleetSelection() {}\nfunction paintPicking() {}\nfunction clearDialogError() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
     document, document, () => {}) as { dnsEditConnection(id: string, provider?: string): void; dnsSelectProvider(provider: string): void };
 
+  test("a review of the picked sites keeps them picked until it is applied, and any other review leaves them alone", async () => {
+    const replies: unknown[] = [];
+    let stopped = 0;
+    const review = { data: { review: {} } };
+    const page = new Function("CLP_ROOT", "document", "setPicking", "reply",
+      `function paintFleetSelection() {}\nfunction paintPicking() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsPost = async function () { return reply(); };\nreturn { dnsPickedSent, dnsConfirm };`)(
+      document, document, () => { stopped++; }, () => replies.shift()) as { dnsPickedSent(reply: unknown): void; dnsConfirm(): Promise<void> };
+    replies.push({ data: {} }, null, review, { data: {} });
+    await page.dnsConfirm();
+    expect(stopped).toBe(0);
+    page.dnsPickedSent(review);
+    await page.dnsConfirm();
+    await page.dnsConfirm();
+    expect(stopped).toBe(0);
+    await page.dnsConfirm();
+    expect(stopped).toBe(1);
+  });
+
   test("only the shown panel's Connect submits, as Enter presses a form's first submit button", () => {
     client.dnsEditConnection("");
     expect(buttons()).toEqual([["cloudflare", "submit", false, "Connect"], ["powerdns", "button", true, "Connect"]]);

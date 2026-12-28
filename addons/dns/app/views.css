@@ -150,8 +150,9 @@ p.dns-dialog-note { margin:20px 0 0; }
   .line-table td.dns-status { white-space:normal; }
   .dns-redirected { position:relative; }
   .dns-redirected::after { content:""; position:absolute; inset:-13px -8px; }
-  .dns-site-table td.dns-role-cell { display:flex; align-items:center; gap:6px; grid-row:3; }
-  .dns-site-table td.dns-role-cell::before { content:attr(data-label); font-size:13px; }
+  .line-table td.dns-role-cell { display:flex; align-items:center; gap:6px; }
+  .dns-site-table td.dns-role-cell { grid-row:3; }
+  .line-table td.dns-role-cell::before { content:attr(data-label); font-size:13px; }
   .dns-mailcow-table tbody tr { grid-template-columns:minmax(126px,42%) minmax(0,1fr); gap:0 12px; position:relative; }
   .line-table td.action-cell { position:absolute; top:14px; right:16px; }
   .dns-mailcow-value { text-align:left; }
