@@ -234,7 +234,7 @@ function dnsAddPreset(select) {
   if (preset.mailcow) form.elements.namedItem('mailcow').checked = true;
   dnsSyncProfileSections();
   dnsRenderRows();
-  notify('Added the ' + preset.label + ' rows. Edit them as you need.', 'ok');
+  announce('Added the ' + preset.label + ' rows.');
 }
 
 function dnsInsert(token) {

@@ -4,7 +4,8 @@ function smtpFields(form) {
   return Object.fromEntries(new FormData(form).entries());
 }
 
-async function smtpPost(path, body, done) {
+/** `shown`: the page shows the result by itself, so it is only read out. */
+async function smtpPost(path, body, done, shown) {
   busy(true);
   try {
     // In line with the names being saved, so no reply shows an older state than the one before.
@@ -15,7 +16,8 @@ async function smtpPost(path, body, done) {
     smtpState = reply.data;
     smtpPaintPhone();
     smtpRefused.forEach(function (domain) { CLP_ROOT.getElementById('smtp-name-' + domain)?.setAttribute('aria-invalid', 'true'); });
-    notify(done, 'ok');
+    if (shown) announce(done);
+    else notify(done, 'ok');
     return true;
   } catch (error) {
     notify(error.message, 'error');
@@ -81,7 +83,7 @@ async function smtpDeleteProfile(id) {
     confirmLabel: 'Delete',
     danger: true,
   });
-  if (accepted) smtpPost('/api/profiles/delete', { id: id }, 'Deleted ' + smtpProfileName(id) + '.');
+  if (accepted) smtpPost('/api/profiles/delete', { id: id }, 'Deleted ' + smtpProfileName(id) + '.', true);
 }
 
 async function smtpSetDefault(select) {
@@ -103,7 +105,7 @@ async function smtpAssignRow(select) {
   const row = select.closest('tr[data-domain]');
   const id = select.value || null;
   const saved = await smtpPost('/api/assign', { domains: [row.dataset.domain], profileId: id },
-    'Mail from ' + row.dataset.domain + ' ' + smtpWhere(id) + '.');
+    'Mail from ' + row.dataset.domain + ' ' + smtpWhere(id) + '.', true);
   if (!saved) select.value = row.dataset.profileId || '';
 }
 
@@ -426,7 +428,7 @@ function smtpSaveGrants(event) {
   event.preventDefault();
   if (!smtpAddTyped()) return;
   const domain = event.currentTarget.elements.namedItem('domain').value;
-  smtpPost('/api/grants', { domain: domain, domains: smtpDomains }, 'Saved the domains for ' + domain + '.');
+  smtpPost('/api/grants', { domain: domain, domains: smtpDomains }, 'Saved the domains for ' + domain + '.', true);
 }
 
 // --- test -------------------------------------------------------------------

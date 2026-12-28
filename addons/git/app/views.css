@@ -54,11 +54,14 @@
 .git-empty p { margin: 0 0 22px; color: var(--muted); }
 @media (min-width: 941px) {
   .git-fleet th, .git-fleet td { padding: 18px 16px; }
+  .git-fleet :is(th, td):first-child { padding-left: 32px; }
+  .git-fleet :is(th, td):last-child { padding-right: 32px; }
   .git-fleet .type-cell { color: var(--muted); font-size: 14px; }
   .git-fleet .fleet-table td.site-cell { max-width: 240px; }
 }
 @media (min-width: 941px) and (max-width: 1199px) {
-  .git-fleet th, .git-fleet td { padding: 18px 8px; }
+  .git-fleet :is(th, td):not(:first-child) { padding-left: 8px; }
+  .git-fleet :is(th, td):not(:last-child) { padding-right: 8px; }
   .git-fleet .fleet-table td.site-cell { min-width: 0; max-width: 200px; }
   .git-fleet .git-branch { overflow-wrap: anywhere; }
 }

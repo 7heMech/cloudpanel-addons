@@ -3697,7 +3697,7 @@ const server = Bun.serve({
         url.searchParams.get("dialog") === "cloudflare" ? 'fwEditCloudflare("")' : "");
     } else if (path === "/addons/instatic/") {
       const openers: Record<string, string> = { update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };
-      html = onDomReady(instaticLayout("Instatic sites", empty ? dashboardView([], versions) : instaticDashboard(url), { notice, admin: isAdmin }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
+      html = onDomReady(instaticLayout("Instatic CMS", empty ? dashboardView([], versions) : instaticDashboard(url), { notice, admin: isAdmin }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/instatic/new") {
       html = instaticLayout("New Instatic site", newInstanceView(url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions, url.searchParams.get("from") === "new-site"), { notice, admin: isAdmin });
     } else if (path === "/addons/instatic/jobs/preview-instatic-job") {
@@ -3738,7 +3738,7 @@ const server = Bun.serve({
         ? stagerLayout(`Staging — ${site.domain}`, previewSiteStaging(site.domain, site.siteType, url, { canWrite }), {
             notice, site: previewSiteContext(site.domain, site.siteUser, site.siteType, url, isAdmin, ["dns", "git", "stager"]), admin: isAdmin,
           })
-        : stagerLayout("Staging sites", jobsView(empty ? [] : [
+        : stagerLayout("Stager", jobsView(empty ? [] : [
             currentJob,
             { ...job, id: "preview-job-2", source: "shop.example.com", target: "qa.shop.example.com", createdAt: "2026-09-08T11:00:00Z" },
             { ...job, id: "preview-job-3", source: "blog.example.com", target: "stg.blog.example.com", panelSite: false, createdAt: "2026-09-01T08:15:00Z" },

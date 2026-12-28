@@ -90,7 +90,7 @@ export function jobsView(
     .join("");
 
   const heading = `
-    <div class="page-heading"><div><h1>Staging sites</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New staging site</a></div></div>`;
+    <div class="page-heading"><div><h1>Stager</h1><p>Clone a site to test changes, then promote them to the live site.</p></div><div class="actions"><a class="btn btn-primary" href="${BASE}/new">New staging site</a></div></div>`;
   const list = `
     <div class="card card-table">
       ${
@@ -178,8 +178,8 @@ export function siteStagingView(
 
   const cloneAction = clonable && canWrite
     ? preview
-      ? `<button class="btn${cloneOf ? "" : " btn-primary"}" type="button" disabled>+ New staging site</button>`
-      : `<a class="btn${cloneOf ? "" : " btn-primary"}" href="${BASE}/new?source=${encodeURIComponent(domain)}">+ New staging site</a>`
+      ? `<button class="btn${cloneOf ? "" : " btn-primary"}" type="button" disabled>New staging site</button>`
+      : `<a class="btn${cloneOf ? "" : " btn-primary"}" href="${BASE}/new?source=${encodeURIComponent(domain)}">New staging site</a>`
     : "";
   const heading = `
     <div class="page-heading">

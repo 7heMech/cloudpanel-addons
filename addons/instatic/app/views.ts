@@ -199,7 +199,7 @@ export function dashboardView(
         : "";
   const updatesCount = outdated > 0 ? `<span class="toolbar-note">${plural(outdated, "update")} available</span>` : "";
 
-  return `<div class="page-heading"><div><h1>Instatic sites</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">+ New site</a></div>` : ""}</div>${versionNotice}
+  return `<div class="page-heading"><div><h1>Instatic CMS</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">New site</a></div>` : ""}</div>${versionNotice}
 
 <div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
   ${

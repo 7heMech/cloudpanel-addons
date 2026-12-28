@@ -96,7 +96,7 @@ export function dashboardView(sites: SanitizedSite[], root: RootAccess = { grant
       </div>${rootButton(root)}
     </div>${root.granted || root.problem !== null ? "" : rootAllowDialog(user)}
     <div class="card card-table">
-      <div class="card-header"><h2>Sites${sites.length ? `<span class="heading-count" id="fleet-count">${sites.length}</span>` : ""}</h2></div>
+      <div class="card-header"><h2>Sites${sites.length ? ` <span class="hint" id="fleet-count">${sites.length}</span>` : ""}</h2></div>
       ${table}
     </div>`;
 }

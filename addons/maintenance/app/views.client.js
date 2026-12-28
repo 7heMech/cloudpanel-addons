@@ -253,7 +253,8 @@ async function toggleGlobalMaintenance(targetEnabled) {
   busy(true);
   try {
     const reply = await sendJson('/api/global-toggle', { enabled: targetEnabled });
-    repaintFleet(reply, targetEnabled ? 'Global maintenance is on.' : 'Global maintenance is off.');
+    repaintFleet(reply);
+    announce(targetEnabled ? 'Global maintenance is on.' : 'Global maintenance is off.');
   } catch (error) {
     if (toggle) toggle.checked = !targetEnabled;
     notify('Could not change global maintenance mode: ' + error.message, 'error');

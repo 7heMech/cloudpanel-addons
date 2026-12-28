@@ -8,10 +8,10 @@ function gitSitePath(domain, suffix) {
   return '/api/sites/' + encodeURIComponent(domain) + suffix;
 }
 
-async function gitAction(request, done, failedAs, onError) {
+async function gitAction(request, done, failedAs, onError, shown) {
   busy(true);
   try {
-    await showGitChange(await request(), done);
+    await showGitChange(await request(), done, shown);
   } catch (e) {
     busy(false);
     if (onError) onError(e);
@@ -42,7 +42,7 @@ async function forgetGitSite(domain) {
     confirmLabel: 'Stop deploying',
     danger: true,
   });
-  if (accepted) await gitAction(() => call(gitSitePath(domain, '/config'), { method: 'DELETE' }), 'Repository disconnected.', 'Could not remove the settings: ');
+  if (accepted) await gitAction(() => call(gitSitePath(domain, '/config'), { method: 'DELETE' }), 'Repository disconnected.', 'Could not remove the settings: ', null, true);
 }
 
 async function generateGitKey(domain, replace) {
@@ -68,6 +68,7 @@ function setGitWebhook(domain, on) {
       const box = CLP_ROOT.getElementById('git-webhook-toggle');
       if (box) box.checked = !on;
     },
+    true,
   );
 }
 
@@ -122,7 +123,7 @@ async function deployGitSelected() {
   busy(false);
   jobs.forEach(followGitJob);
   if (failed.length) notify('Some deployments did not start. ' + failed.join(' '), 'error');
-  else notify('Started ' + plural(domains.length, 'deployment') + '.', 'ok');
+  else announce('Started ' + plural(domains.length, 'deployment') + '.');
 }
 
 // The path is completed to a URL by the browser, which knows exactly which
@@ -150,11 +151,13 @@ async function refreshGit() {
   paintGit(reply.html);
 }
 
-async function showGitChange(reply, done) {
+/** `shown`: the page shows the result by itself, so it is only read out. */
+async function showGitChange(reply, done, shown) {
   try {
     if (reply.html) paintGit(reply.html);
     else await refreshGit();
-    notify(done, 'ok');
+    if (shown) announce(done);
+    else notify(done, 'ok');
   } catch (e) {
     busy(false);
     notify(done + ' The page could not be refreshed: ' + e.message, 'warn');

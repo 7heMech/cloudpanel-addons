@@ -120,7 +120,15 @@ function reportManagerJob(job, elsewhere) {
   }
   const done = names ? (job.kind === 'disable' ? 'Disabled ' : 'Enabled ') + names + '.' : describeManagerJob(job) + ' finished.';
   if (job.warnings && job.warnings.length) notify(done + ' See what to check ' + (elsewhere ? 'on the Addons page.' : 'at the top of the page.'), 'warn');
+  else if (!elsewhere && job.addons && job.addons.every((addon) => addonInView(addon.name))) announce(done);
   else notify(done, 'ok');
+}
+
+/** Its row is ringed once it changed, which says it where the row can be seen. */
+function addonInView(name) {
+  const row = CLP_ROOT.getElementById('addon-' + name);
+  const box = row && row.getBoundingClientRect();
+  return Boolean(box && box.height && box.top >= 0 && box.bottom <= window.innerHeight);
 }
 
 function updateNow(source) {

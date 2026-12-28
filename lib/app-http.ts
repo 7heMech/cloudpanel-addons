@@ -354,7 +354,7 @@ export function guardMutation(req: Request): Response | null {
     return jsonResponse({
       ok: false,
       error: cookie
-        ? "CSRF token mismatched; reload the page and try again"
+        ? "this page is out of date; reload it and try again"
         : "CSRF cookie missing. It is set Secure, so use the CloudPanel HTTPS URL.",
     }, { status: 403 });
   }
