@@ -42,8 +42,11 @@
 :is(.lines-head, .line-table) .switch input { inset: -13px -8px; width: calc(100% + 16px); height: calc(100% + 26px); }
 :is(.lines-head, .line-table) .switch span::after { width: 14px; height: 14px; }
 :is(.lines-head, .line-table) .switch input:checked + span::after { transform: translateX(16px); }
-/* What went wrong, in full below the state it explains. */
-.line-why { margin: -6px 0 12px; color: var(--bad); font-size: 13px; line-height: 18px; white-space: normal; overflow-wrap: anywhere; }
+/* Why a state is what it is, behind a "?" that keeps the row one line. */
+.line-table td:has(.tip) { overflow: visible; }
+/* Opens to the left, as a state is near the right edge. */
+@media (min-width: 941px) { .line-table .tip [role="tooltip"] { right: -16px; } }
+.line-table .tip [role="tooltip"] { overflow-wrap: anywhere; }
 .lines > :is(.notice, .alert) { margin: 0 24px 16px; }
 .line-table a.line-open, .line-table a.line-open:hover { color: var(--text); }
 .line-table .line-open::after { content: none; }
@@ -92,7 +95,9 @@
   .lines-head .fleet-filter > input { flex: 1 0 100%; height: 44px; margin-top: 12px; font-size: 16px; }
   .lines-head .fleet-show { flex: 0 1 auto; }
   .lines-foot { padding: 11px 16px; }
-  .line-why { margin: 0; }
+  /* As wide as the row's text, not as the state. */
+  .line-table td:has(.tip) { position: relative; }
+  .line-table td :has(> .tip) { position: static; }
   .lines > :is(.notice, .alert) { margin-inline: 16px; }
   .pick-basket { position: fixed; right: 20px; bottom: calc(var(--pick-bottom, 0px) + 12px); left: 20px; z-index: 980; flex-wrap: wrap; gap: 4px 20px; padding: 6px 8px 8px 16px;
     border: 1px solid var(--border); border-radius: 4px; background: var(--panel); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }

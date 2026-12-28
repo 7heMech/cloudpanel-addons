@@ -773,6 +773,9 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(checked).toMatch(/data-domain="new.test" onclick="connectMainwp\(this\)">Connect</);
   expect(checked).toContain('Connect all<span class="lines-wide"> unconnected</span> (1)');
   expect(checked).toContain('aria-label="Select manual.test" disabled>');
+  // Why a check failed is behind a question mark, so the row stays one line.
+  chosen.sites["new.test"] = { status: "error", seen: true, checkedAt: "", error: "it answered <b>403</b>", ownedPlugin: false, ownedConnection: false };
+  expect(page(sites, chosen)).toMatch(/Check <span class="tip">failed<button [^>]*aria-describedby="wp-mainwp-new\.test-tip">\?<\/button><span role="tooltip" id="wp-mainwp-new\.test-tip">It answered &lt;b&gt;403&lt;\/b&gt;\.<\/span><\/span><\/span><button [^>]*>Retry</);
   // Ticking sites only connects them, so it goes once none is left to connect.
   chosen.sites["new.test"]!.status = "connected";
   const all = page(sites, chosen);

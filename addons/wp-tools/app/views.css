@@ -9,9 +9,6 @@
 .wp-sites.has-mainwp th:nth-child(2) { width: 13%; }
 .wp-sites.has-mainwp th:nth-child(3) { width: 19%; }
 .wp-site-table th:last-child { width: 92px; }
-/* A name of its own line stays level with the first line of a cell that says why. */
-.wp-site-table tr:has(.line-why) td { vertical-align: top; line-height: 46px; }
-.wp-site-table tr:has(.line-why) .line-why { line-height: 18px; }
 .wp-section h3 { margin: 0 0 6px; font-size: 16px; }
 .wp-section p.hint { margin: 0; }
 .wp-section p.hint.wp-cron-summary { margin-top: 6px; }
@@ -32,9 +29,7 @@
   /* On a phone each plugin has its name. */
   .wp-site-table td.policy-cell { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: baseline; }
   .wp-site-table td.policy-cell::before { content: attr(data-label); font-size: 13px; }
-  .wp-site-table td.policy-cell > .line-why { grid-column: 1 / -1; }
   .wp-status { flex-wrap: wrap; }
-  .wp-site-table tr:has(.line-why) td { line-height: 22px; }
   /* The switch stays on its name's line; the text and any other control go below. */
   .wp-section .split-card { gap: 0 24px; }
   .wp-section .split-card h3 { position: relative; }

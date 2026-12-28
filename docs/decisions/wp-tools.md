@@ -63,7 +63,7 @@ truncate to 500 sanitized characters. All Varnish routes stay admin-only.
 The page uses `.section-shell` to split Sites, New sites, and Settings, hiding
 unconfigured MainWP controls until a Dashboard is picked. A site has nothing to
 open: Sign in is in its row, and so is Connect, Install or Activate beside the
-state it answers, with the reason of a failure under it. Picking sites only
+state it answers, with why a check failed behind a "?". Picking sites only
 connects them to MainWP, so Select and the connect buttons are left out while
 every site that can be connected is. Mutations repaint from `/api/dashboard`.
 

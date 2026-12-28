@@ -53,6 +53,13 @@ function varnishBadge(site: WpSiteView): [label: string, tone: string] {
     : record.status === "active" && record.network ? ["Network active", "state-done"] : PLUGIN_STATUS[record.status];
 }
 
+/** A site's state in a plugin's column, and why a check failed behind a question mark. */
+function stateHtml(id: string, label: string, tone: string, record: { checkedAt: string; error: string } | null | undefined, note = ""): string {
+  if (!record?.error) return `<span class="badge ${tone}"${record ? checkedTitle(record.checkedAt, note) : ""}>${label}</span>`;
+  const why = record.error[0]!.toUpperCase() + record.error.slice(1).replace(/\.$/, "");
+  return `<span class="badge ${tone}"${checkedTitle(record.checkedAt)}>${titleTipHtml(id, label, `${esc(why)}.`)}</span>`;
+}
+
 /** Until the job's first update says which site it is on, a one-site job is on its site. */
 function working(site: WpSiteView, job: WpJobView | null): string {
   const on = job && (job.site ? job.site === site.domain : job.domains.length === 1 && job.domains[0] === site.domain);
@@ -70,8 +77,7 @@ function varnishCell(site: WpSiteView, available: boolean, job: WpJobView | null
   const action = !record || status === "active" ? ""
     : `<button class="text-btn" type="button" data-domain="${domain}"${record.network ? " data-network" : ""}${job ? " disabled" : ""} onclick="installPlugin(this)">${
       status === "inactive" ? "Activate" : status === "error" ? "Retry" : "Install"}</button>`;
-  return `<div class="wp-status${working(site, job)}" data-policy="varnish"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${action}</div>${
-    record?.error ? `<div class="line-why">${esc(record.error)}</div>` : ""}`;
+  return `<div class="wp-status${working(site, job)}" data-policy="varnish">${stateHtml(`wp-varnish-${domain}`, label, tone, record)}${action}</div>`;
 }
 
 /** Sites a batch can connect to a Dashboard on this server: checked or not, anything not already connected. */
@@ -99,8 +105,8 @@ function mainwpCell(site: WpSiteView, state: MainwpView, job: WpJobView | null):
   const action = verb && record && record.status !== "unsupported" && !state.cleanup && record.status !== "connected"
     ? `<button class="text-btn" type="button" data-domain="${domain}"${state.remote ? " data-remote" : ""}${job ? " disabled" : ""} onclick="connectMainwp(this)">${verb}</button>`
     : "";
-  return `<div class="wp-status${working(site, job)}" data-policy="mainwp"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt, record.status === "connected" && record.ownedConnection ? "Connected by WordPress Tools. " : "") : ""}>${label}</span>${
-    action}</div>${record?.error ? `<div class="line-why">${esc(record.error)}</div>` : ""}`;
+  return `<div class="wp-status${working(site, job)}" data-policy="mainwp">${
+    stateHtml(`wp-mainwp-${domain}`, label, tone, record, record?.status === "connected" && record.ownedConnection ? "Connected by WordPress Tools. " : "")}${action}</div>`;
 }
 
 function siteRow(site: WpSiteView, data: WpDashboard, mainwp: boolean, selectable: boolean): string {

@@ -23,6 +23,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   dot stands between them. Colour is for what needs a look or is in progress.
 - A state is coloured text without a box. The text beside it stays grey, unless
   it says something failed and the state does not.
+- In a table a long reason stands behind a "?" after the state, so the row stays one
+  line.
 - Two things keep a tag: the certificates in the Sites list, where only the ones
   to look at have a colour, and New, Updated and Recommended beside an
   addon's name.
