@@ -783,6 +783,13 @@ test("the installed release can be put back on a CloudPanel below its minimum", 
   releaseRange = '{"min":"2.6.0","max":"2.6.2"}';
   await cmdUpdate(["--version=v1.2.3"]);
   expect(calls).toContain(handoffCall("v1.2.3", "--version=v1.2.3"));
+  expect(calls.some((call) => call.startsWith("log.warn:clp-addons 1.2.3 supports CloudPanel 2.6.0 to 2.6.2"))).toBe(true);
+
+  // The installed copy of the same release goes on too.
+  artifactTampered = false;
+  installedPanel = "2.5.3-1+clp-bookworm";
+  await cmdUpdate(["--version=v1.2.3", "--no-self-update", "--updated-from=1.2.3"]);
+  expect(calls).toContain("startUnits");
 });
 
 test("a new release handed over by one that only warns refuses an older CloudPanel before it changes anything", async () => {

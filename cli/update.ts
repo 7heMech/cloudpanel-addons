@@ -74,8 +74,7 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
 }
 
 /** Why `target` cannot replace another version here, or null: a CloudPanel older than its minimum. */
-function panelRefusal(target: string, range: CloudPanelRange): string | null {
-  const installed = readPanelVersion().version;
+function panelRefusal(target: string, range: CloudPanelRange, installed: string | null): string | null {
   return rangeFit(installed, range) === "below"
     ? `clp-addons ${target} needs CloudPanel ${range.min} or newer, and this server runs ${upstreamVersion(installed!)}. Update CloudPanel with clp-update, then try again`
     : null;
@@ -94,8 +93,9 @@ function checkPanelRange(current: string, target: string, text: string | null): 
   const range = parseRange(text);
   if (!range) return log.warn(`${CLOUDPANEL_RANGE_ASSET} in release v${target} is not a CloudPanel version range; updating without checking it`);
   const fit = rangeFit(installed, range);
-  const refusal = current === target ? null : panelRefusal(target, range);
-  if (refusal) fatal(`${refusal}.\nNothing was changed: v${current} is still installed`);
+  const refusal = panelRefusal(target, range, installed);
+  if (refusal && current !== target) fatal(`${refusal}.\nNothing was changed: v${current} is still installed`);
+  if (refusal) log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; update CloudPanel with clp-update`);
   if (fit === "above") log.warn(`clp-addons ${target} was checked against CloudPanel ${describeRange(range)}; this server runs ${installed}, so a CloudPanel page that changed in a way the addons no longer fit stays paused until a release supports it`);
   if (fit === "unknown") log.warn(`${unplacedPanelVersion(reading)}; clp-addons ${target} supports CloudPanel ${describeRange(range)}`);
 }
@@ -228,7 +228,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   // Releases up to 2.5.0 only warn about the range, so the installed copy
   // refuses too, before it changes anything, and they put themselves back.
   if (flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && flags["updated-from"].replace(/^v/, "") !== current) {
-    const tooOld = panelRefusal(current, CLOUDPANEL_RANGE);
+    const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version);
     if (tooOld) fatal(tooOld);
   }
   const step = options.onStep ?? log.step;

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CLOUDPANEL_RANGE } from "../lib/cloudpanel-version";
 
 const ARTIFACTS = ["clp-addons-linux-x64", "clp-addons-linux-arm64"];
 
@@ -13,7 +14,7 @@ function bootstrap(
   installed: string | null = null,
   /** `plain` is a release from before the gzipped binary; `other` one whose gzipped file holds other bytes. */
   packed: "same" | "plain" | "other" = "same",
-  /** What dpkg-query prints for CloudPanel; empty when it knows none. */
+  /** CloudPanel's version and dpkg status, `ii ` when none is given; empty when dpkg knows none. */
   panel = "2.6.0-1+clp-bookworm",
 ): { status: number | null; events: string[]; output: string; replaced: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
@@ -54,7 +55,11 @@ step() { :; }
 ok() { :; }
 warn() { printf '%s\\n' "$*" >&2; }
 die() { printf '%s\\n' "$*" >&2; exit 1; }
-dpkg-query() { [[ -n $TEST_PANEL ]] && printf '%s' "$TEST_PANEL"; }
+dpkg-query() {
+  [[ "$*" == '-W -f=\${Version}\\t\${db:Status-Abbrev} cloudpanel' ]] || { printf 'unexpected dpkg-query %s\\n' "$*" >&2; return 2; }
+  [[ -n $TEST_PANEL ]] || return 1
+  [[ $TEST_PANEL == *$'\\t'* ]] && printf '%s' "$TEST_PANEL" || printf '%s\\tii ' "$TEST_PANEL"
+}
 uname() { printf '%s\\n' "$TEST_MACHINE"; }
 curl() {
   local output= url=
@@ -207,9 +212,11 @@ test.each([
 test.each([
   // Another version is an update: it needs the release's minimum CloudPanel.
   ["echo 1.2.2", "2.5.4-3+clp-bookworm", false], ["echo 1.2.2", "2.6.0-1+clp-bookworm", true], ["echo 1.2.2", "2.10.0-1+clp-bookworm", true],
-  // dpkg gives no version to compare.
-  ["echo 1.2.2", "", true],
+  ["echo 1.2.2", "1:2.5.4-3+clp-bookworm", false], ["echo 1.2.2", "2.5.4-3+clp-bookworm\thi ", false],
+  // dpkg gives no version to compare, or has not finished with the package.
+  ["echo 1.2.2", "", true], ["echo 1.2.2", "2.5.4-3+clp-bookworm\tiU ", true], ["echo 1.2.2", "2.5.4-3+clp-bookworm\trc ", true],
   // The same release again, a broken binary and a new server.
+  ["echo broken; exit 1", "2.5.4-3+clp-bookworm", true],
   ["echo 1.2.3", "2.5.4-3+clp-bookworm", true], ["exit 1", "2.5.4-3+clp-bookworm", true], [null, "2.5.4-3+clp-bookworm", true],
 ] as const)("over `%s` on CloudPanel '%s' the installer goes on: %p", (installed, panel, allowed) => {
   const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed, "same", panel);
@@ -217,6 +224,11 @@ test.each([
   expect(result.replaced).toBe(allowed);
   expect(result.left).toEqual([]);
   if (!allowed) expect(result.output).toContain("clp-addons 1.2.3 needs CloudPanel 2.6.0 or newer, and this server runs 2.5.4; nothing was changed");
+});
+
+test("the binary's help has the lines the installer reads", () => {
+  const { stdout } = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "cli/index.ts"), "--help"], { stdout: "pipe", stderr: "pipe" });
+  expect(stdout.toString()).toMatch(new RegExp(`\\nCloudPanel: ${CLOUDPANEL_RANGE.min.replaceAll(".", "\\.")} or newer\\nAddons: [a-z0-9, -]+`));
 });
 
 test("with no addons named, only the binary and its services are installed", () => {
