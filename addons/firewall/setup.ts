@@ -100,32 +100,32 @@ function providerCover(): string | null {
 export const FIREWALL_SETUP: SetupStep[] = [
   {
     id: "sites-proxied", title: "Check that sites go through Cloudflare", href: SITES,
-    why: "A site whose records are not proxied stops answering once direct visitors are refused. Skip this if some sites should stay reachable directly.",
+    why: "A site that does not go through Cloudflare stops answering once direct visitors are refused. Skip this if some should stay reachable directly.",
     check: async (options) => ({ ...await sitesProxiedCheck(siteDnsOptions(options)), ...existsSync(addonConfigFile("dns")) ? DNS_SITES : {} }),
   },
   {
     id: "hetzner-firewall", title: HETZNER, href: CARD, hostSpecific: true,
-    why: "If every site is proxied through Cloudflare, has Hetzner drop traffic that goes around it. Skip it if any site is not.",
+    why: "Skip this if any site does not go through Cloudflare.",
     check: () => hetznerCheck(hetznerSetupState()),
   },
   {
     id: "netcup-firewall", title: NETCUP, href: NETCUP_CARD, hostSpecific: true,
-    why: "If every site is proxied through Cloudflare, has netcup drop traffic that goes around it. Skip it if any site is not.",
+    why: "Skip this if any site does not go through Cloudflare.",
     check: () => netcupCheck(netcupSetupState()),
   },
   {
     id: "sites-cloudflare-only", title: "Refuse visitors who go around Cloudflare", href: SITES,
-    why: "Turn on Cloudflare only for each site that goes through Cloudflare. It then answers no one who comes to this server directly.",
+    why: "A site that does not go through Cloudflare stops answering.",
     check: (options) => cloudflareOnlyCheck(siteDnsOptions(options), providerCover()),
   },
   {
     id: "cloudflare-edge", title: "Cloudflare edge defaults", href: EDGE_CARD, whileOff: "na",
-    why: "Sets zone-wide SSL/TLS mode, Always Use HTTPS, Full SSL rules and WAF skip IPs once for the Cloudflare zones of your sites, new ones too.",
+    why: "Changes the whole Cloudflare zone of each site: SSL/TLS mode, Always Use HTTPS and WAF skip IPs.",
     check: (options) => edgeSetupCheck(options?.edge as EdgeOptions | undefined),
   },
   {
     id: "panel-gate", title: "Sign in only at CloudPanel's domain", href: GATE_CARD, requires: ["panel-hostname"],
-    why: "Lets CloudPanel's sign-in answer only at its domain, optionally behind a Cloudflare Access email sign-in, and closes direct port 8443.",
+    why: "Closes port 8443.",
     check: (options) => panelGateCheck(panelGateSummary(options?.gate as GateOptions | undefined)),
   },
 ];

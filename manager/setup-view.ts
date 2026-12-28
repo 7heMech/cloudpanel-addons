@@ -72,18 +72,21 @@ function branches(steps: SetupItem[]): Map<string, string> {
   return parent;
 }
 
-function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId: string): string {
-  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open DNS</a></div>`;
+const CUSTOM_DOMAIN_LINK = '<a href="/admin/settings" target="_blank" rel="noopener noreferrer">Admin → Settings → Custom Domain</a>';
+
+function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string): string {
+  if (!ctx) return `<div class="setup-controls"><a class="btn btn-primary" href="${esc(step.href)}">Open DNS</a>${skipBtn}</div>`;
   const ips = [ctx.serverIps.ipv4, ctx.serverIps.ipv6].filter(Boolean);
   if (!ctx.dnsConnected) {
     const ipCodes = ips.map((ip) => `<button class="btn setup-copy-chip" type="button" data-setup-copy="${esc(ip!)}" title="Copy ${esc(ip!)}"><code>${esc(ip!)}</code></button>`).join(" ");
     const ipHint = ips.length
-      ? `<p class="setup-body-note">Point an A or AAAA record for your chosen hostname at ${ipCodes} in your DNS provider, then enter it under CloudPanel's <a href="/admin/settings" target="_blank" rel="noopener noreferrer">Admin → Settings → Custom Domain</a>.</p>`
-      : `<p class="setup-body-note">Point a hostname at this server's IP in your DNS provider, then enter it under CloudPanel's <a href="/admin/settings" target="_blank" rel="noopener noreferrer">Admin → Settings → Custom Domain</a>.</p>`;
+      ? `<p class="setup-body-note">Point an A or AAAA record at ${ipCodes}, then enter its name under Custom Domain.</p>`
+      : `<p class="setup-body-note">Point a hostname at this server, then enter it under Custom Domain.</p>`;
     return `${ipHint}
       <div class="setup-controls">
         <a class="btn btn-primary" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>
-        <button class="btn" type="button" data-setup-jump="dns-connection">Or connect Cloudflare first</button>
+        <button class="setup-textbtn" type="button" data-setup-jump="dns-connection">Or connect Cloudflare first</button>
+        ${skipBtn}
       </div>`;
   }
   const zones = ctx.dnsZones.length
@@ -93,67 +96,43 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
     ? `<div class="notice setup-adopt-note"><span>CloudPanel already uses <strong>${esc(ctx.customDomain.name)}</strong>.</span>
         <button class="btn" type="button" data-setup-adopt-host="${esc(ctx.customDomain.name)}">Manage in Cloudflare</button></div>`
     : "";
-  const customDomainLink = '<a href="/admin/settings" target="_blank" rel="noopener noreferrer">Admin → Settings → Custom Domain</a>';
-  const copyOpenBtn = ctx.dnsPanelHost
-    ? `<button class="btn${ctx.dnsAutomatic ? " btn-primary" : ""}" type="button" data-setup-copy-open="${esc(ctx.dnsPanelHost)}" data-setup-open-url="/admin/settings">Copy &amp; open Custom Domain</button>`
-    : "";
+  const copyOpen = `<button class="${ctx.dnsAutomatic ? "btn btn-primary" : "setup-textbtn"}" type="button" data-setup-copy-open="${esc(ctx.dnsPanelHost ?? "")}" data-setup-open-url="/admin/settings">Copy &amp; open Custom Domain</button>`;
   return `<ol class="setup-substeps">
     <li class="${ctx.dnsPanelHost ? "is-done" : ""}">
       <div>
         <strong>Choose a hostname in Cloudflare</strong>
-        <p class="hint">DNS creates a temporary unproxied record so Let's Encrypt can verify it, then proxies it or hands it off to your zone's wildcard.</p>
         ${adopt}
         <form class="setup-host-form" onsubmit="setupSavePanelHost(event)">
           <input class="setup-host-input" id="setup-panel-host-name-${esc(guideId)}" data-keep name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ` list="setup-dns-zones-${esc(guideId)}"` : ""} value="${esc(ctx.dnsPanelHost ?? "")}">${zones}
-          <button class="btn" type="button" data-setup-random-host>Random</button>
           <button class="btn${ctx.dnsPanelHost ? "" : " btn-primary"}" type="submit">${ctx.dnsPanelHost ? "Change" : "Save"}</button>
-          ${ctx.dnsPanelHost ? `<button class="btn" type="button" data-setup-copy="${esc(ctx.dnsPanelHost)}">Copy</button>` : ""}
+          <button class="setup-textbtn" type="button" data-setup-random-host>Random</button>
         </form>
       </div>
     </li>
     <li class="${ctx.customDomain?.issued ? "is-done" : ""}">
       <div>
-        <strong>Enter it under CloudPanel Custom Domain</strong>
-        ${ctx.dnsPanelHost && !ctx.dnsAutomatic
-          ? `<p class="hint">DNS is still in Ask first mode. Turn on Automatic DNS records so the temporary record is written before CloudPanel checks <code>${esc(ctx.dnsPanelHost)}</code> under ${customDomainLink}.</p>
-             <div class="setup-controls"><a class="btn btn-primary" href="/addons/dns/#dns-mode">Open Automatic DNS records</a>${copyOpenBtn}</div>`
-          : `<p class="hint">${ctx.dnsPanelHost
-              ? `Paste <code>${esc(ctx.dnsPanelHost)}</code> into ${customDomainLink} in CloudPanel and save. This page checks again when you return.`
-              : `Save a hostname in step 1 first, then enter it under ${customDomainLink}.`}</p>
-             ${ctx.dnsPanelHost ? `<div class="setup-controls">${copyOpenBtn}<button class="btn" type="button" data-setup-refresh>Check again</button></div>` : ""}`}
+        <strong>Enter it under ${CUSTOM_DOMAIN_LINK}</strong>
+        ${ctx.dnsPanelHost && !ctx.dnsAutomatic ? '<p class="hint">Turn on Automatic DNS records first, so the record exists when CloudPanel checks the name.</p>' : ""}
+        <div class="setup-controls">${!ctx.dnsPanelHost ? "" : ctx.dnsAutomatic
+          ? `${copyOpen}<button class="setup-textbtn" type="button" data-setup-refresh>Check again</button>`
+          : `<a class="btn btn-primary" href="/addons/dns/#dns-mode">Open Automatic DNS records</a>${copyOpen}`}${skipBtn}</div>
       </div>
     </li>
   </ol>`;
-}
-
-function formatDependentList(steps: SetupItem[]): string {
-  if (steps.length === 1) return esc(steps[0]!.title);
-  if (steps.length === 2) return `${esc(steps[0]!.title)} and ${esc(steps[1]!.title)}`;
-  return `${steps.length} dependent steps`;
-}
-
-function unlocksNoteHtml(dependents: SetupItem[]): string {
-  if (!dependents.length) return "";
-  const unlocked = dependents.filter((step) => (step.blockedBy?.length ?? 1) <= 1);
-  const partial = dependents.filter((step) => (step.blockedBy?.length ?? 1) > 1);
-  const parts: string[] = [];
-  if (unlocked.length) parts.push(`unlocks ${formatDependentList(unlocked)}`);
-  if (partial.length) parts.push(`completes one requirement for ${formatDependentList(partial)}`);
-  return `<p class="setup-hint">Finishing this step <span class="setup-unlocks">${parts.join(" and ")}</span>.</p>`;
 }
 
 /** To the addon's row on the Addons page, which says what enabling changes and asks. */
 const enableLink = (id: string, addon: { name: string; title: string }): string =>
   `<a class="btn btn-primary" href="${esc(returnHref(`/addons/#addon-${addon.name}`, enableKey(id)))}" aria-label="Enable in Addons: ${esc(addon.title)}">Enable in Addons</a>`;
 
-function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string, unlocksHint: string): string {
+function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, guideId: string, skipBtn: string): string {
   const openLabel = esc(step.linkLabel ?? `Open ${step.addon?.title ?? step.title}`);
   if (step.state === "done") {
     if (step.id === "panel-hostname" && ctx?.proxyHost && !ctx.customDomain) {
       const targetHref = ctx.dnsConnected ? step.href : "/admin/settings";
       const targetLabel = ctx.dnsConnected ? "Open DNS settings" : "Open Custom Domain";
       const external = targetHref.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
-      return `<p class="setup-body-note hint">Your reverse proxy or tunnel already serves CloudPanel at <code>https://${esc(ctx.proxyHost)}</code>. CloudPanel's built-in Custom Domain is optional while that stays in place.</p>
+      return `<p class="setup-body-note hint">Your proxy or tunnel serves CloudPanel at <code>https://${esc(ctx.proxyHost)}</code>, so it needs no Custom Domain.</p>
         <div class="setup-controls"><a class="btn" href="${esc(targetHref)}"${external}>${esc(targetLabel)}</a></div>`;
     }
     const external = step.href.startsWith("/admin/") ? ' target="_blank" rel="noopener noreferrer"' : "";
@@ -167,25 +146,22 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, guideI
   }
   if (step.addon && !step.addon.enabled) {
     const manual = step.id === "panel-hostname"
-      ? `<a class="btn" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>`
+      ? `<a class="setup-textbtn" href="/admin/settings" target="_blank" rel="noopener noreferrer">Open Custom Domain</a>`
       : "";
     return `<div class="setup-controls">
       ${enableLink(step.id, step.addon)}
       ${manual}
       ${skipBtn}
-    </div>${unlocksHint}`;
+    </div>`;
   }
-  if (step.id === "panel-hostname") {
-    const foot = unlocksHint || skipBtn ? `<div class="setup-substep-foot">${unlocksHint}${skipBtn}</div>` : "";
-    return `${panelHostInline(step, ctx, guideId)}${foot}`;
-  }
+  if (step.id === "panel-hostname") return panelHostInline(step, ctx, guideId, skipBtn);
   const inline = INLINE_ACTIONS[step.id];
   if (inline) {
     return `<div class="setup-controls">
       <button class="btn btn-primary" type="button" data-setup-inline-url="${esc(inline.url)}" data-setup-inline-body="${esc(JSON.stringify(inline.body))}" data-setup-inline-done="${esc(inline.doneMessage)}">${esc(inline.label)}</button>
-      <a class="btn" href="${esc(step.href)}">${openLabel}</a>
+      <a class="setup-textbtn" href="${esc(step.href)}">${openLabel}</a>
       ${skipBtn}
-    </div>${unlocksHint}`;
+    </div>`;
   }
   if (step.id === "passkeys") {
     const domain = ctx?.customDomain?.issued ? ctx.customDomain.name : (ctx?.proxyHost ?? "");
@@ -201,7 +177,7 @@ function stepControlsHtml(step: SetupItem, ctx: SetupContext | undefined, guideI
   return `<div class="setup-controls">
     <a class="btn btn-primary" href="${esc(step.href)}"${external} aria-label="${openLabel}: ${esc(step.title)}">${openLabel}</a>
     ${skipBtn}
-  </div>${unlocksHint}`;
+  </div>`;
 }
 
 function stepRowHtml(
@@ -212,7 +188,6 @@ function stepRowHtml(
   isBranchEnd: boolean,
   hasBranch: boolean,
   allStepsById: Map<string, SetupItem>,
-  blockedDependents: SetupItem[],
   ctx: SetupContext | undefined,
 ): string {
   const cls = [
@@ -265,10 +240,9 @@ function stepRowHtml(
     ? `<div class="setup-step-aside"${isOpen ? " hidden" : ""}><button class="text-btn" type="button" data-setup-unskip="${esc(step.id)}" aria-label="Undo skipping ${esc(step.title)}">Undo</button></div>`
     : "";
   const skipBtn = step.state === "todo"
-    ? `<button class="btn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
+    ? `<button class="setup-textbtn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
     : "";
   const showFinding = !(step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled));
-  const unlocksHint = step.state === "todo" ? unlocksNoteHtml(blockedDependents) : "";
 
   return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="${esc(step.state)}">${arm}
     <button class="setup-step-head" type="button" data-setup-toggle="${esc(step.id)}" aria-expanded="${isOpen ? "true" : "false"}" aria-controls="setup-body-${esc(guideId)}-${esc(step.id)}">
@@ -279,9 +253,9 @@ function stepRowHtml(
       </span>
     </button>${aside}
     <div class="setup-step-body" id="setup-body-${esc(guideId)}-${esc(step.id)}"${isOpen ? "" : " hidden"}>
-      ${step.why ? `<p class="setup-why">${esc(step.why)}</p>` : ""}
       ${showFinding ? `<p class="setup-finding-line">${esc(step.reason)}</p>` : ""}
-      ${returnLinks(stepControlsHtml(step, ctx, guideId, skipBtn, unlocksHint), step.id)}
+      ${step.why && step.state === "todo" ? `<p class="setup-why">${esc(step.why)}</p>` : ""}
+      ${returnLinks(stepControlsHtml(step, ctx, guideId, skipBtn), step.id)}
     </div>
   </li>`;
 }
@@ -344,15 +318,13 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
     return stepRowHtml(
       step, guide.id, step.id === openId,
       parent, Boolean(parent && (!next || tree.get(next.id) !== parent)), Boolean(next && tree.get(next.id) === step.id),
-      byId, items.filter((other) => other.state === "blocked" && other.blockedBy?.some((need) => need.id === step.id)), view.context,
+      byId, view.context,
     );
   }).join("");
   return `<section class="setup-sheet setup-guide" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
   <div class="setup-guide-head">
-    <div class="setup-guide-about">
-      <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
-    </div>
-    <button class="btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
+    <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
+    <button class="setup-textbtn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
   </div>
   <ol class="setup-steps">${rows}</ol>
 </section>`;
@@ -364,39 +336,27 @@ function guideEnd(items: SetupItem[]): "finished" | "skipped" | null {
   return items.some((step) => step.state === "done") || !items.some((step) => step.state === "skipped") ? "finished" : "skipped";
 }
 
-/** A guide to pick, all of it one button, with a dash for each step that applies here, green once done. */
-function guideTileHtml(guide: SetupGuide, items: SetupItem[]): string {
-  const id = esc(guide.id);
-  const steps = items.filter((step) => step.state !== "na");
-  return `<li class="setup-pick" data-setup-pick="${id}">
-      <h3><button type="button" data-setup-start="${id}" aria-label="${esc(guide.title)}: start guide" aria-describedby="setup-pick-steps-${id}">${esc(guide.title)}</button></h3>
-      <div class="setup-pick-dashes" aria-hidden="true">${steps.map((step) => `<i${step.state === "done" ? ' class="is-done"' : ""}></i>`).join("")}</div>
-      <p class="sr-only" id="setup-pick-steps-${id}">${esc(steps.map((step) => step.state === "done" ? `${step.title} (done)` : step.title).join(", "))}</p>
-    </li>`;
-}
+const GO = '<svg class="setup-pick-go" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3l5 5-5 5"/></svg>';
 
-/** A guide with nothing left to do. A skip can be taken back, so one with a skipped step can start again. */
-function guideEndedHtml(guide: SetupGuide, items: SetupItem[], ended: "finished" | "skipped"): string {
-  const again = items.some((step) => step.state === "skipped")
-    ? `<button class="btn" type="button" data-setup-start="${esc(guide.id)}" aria-label="Start again: ${esc(guide.title)}">Start again</button>` : "";
-  return `<li class="setup-had" data-setup-pick="${esc(guide.id)}" data-setup-ended="${ended}">
-      <span class="setup-mark" aria-hidden="true">${ended === "skipped" ? MARK.skipped : MARK.done}</span><span>${esc(guide.title)}</span>${again}
-    </li>`;
-}
-
-/** The guides that can be started as tiles, and below them those that ended. */
+/** The guides that can be started, one line each, and after them those that ended. A skip can be taken back, so one with a skipped step can start again. */
 function guidePickerHtml(guides: { guide: SetupGuide; items: SetupItem[] }[], started: boolean): string {
   if (!guides.length) return "";
-  const ended = (how: "finished" | "skipped") => guides.filter(({ items }) => guideEnd(items) === how);
-  const open = guides.filter(({ items }) => guideEnd(items) === null);
-  const [finished, skipped] = [ended("finished"), ended("skipped")];
+  const all = guides.map((each) => ({ ...each, ended: guideEnd(each.items) }));
+  const open = all.filter(({ ended }) => !ended);
   // With nothing but finished guides, the card's own heading says so.
-  const allDone = !started && finished.length === guides.length;
-  const past = (label: string, list: typeof guides, how: "finished" | "skipped") => list.length
-    ? `\n  <div class="setup-past">${allDone ? "" : `<h3>${label}</h3>`}<ul>${list.map(({ guide, items }) => guideEndedHtml(guide, items, how)).join("")}</ul></div>` : "";
+  const allDone = !started && all.every(({ ended }) => ended === "finished");
+  const past = (["finished", "skipped"] as const).flatMap((how) => all.filter(({ ended }) => ended === how));
+  const rows = [
+    ...open.map(({ guide }) => `<li class="setup-pick" data-setup-pick="${esc(guide.id)}"><button type="button" data-setup-start="${esc(guide.id)}" aria-label="${esc(guide.title)}: start guide">${esc(guide.title)}</button>${GO}</li>`),
+    ...past.map(({ guide, items, ended }) => {
+      const again = items.some((step) => step.state === "skipped")
+        ? `<button class="setup-textbtn" type="button" data-setup-start="${esc(guide.id)}" aria-label="Start again: ${esc(guide.title)}">Start again</button>` : "";
+      return `<li class="setup-had" data-setup-pick="${esc(guide.id)}" data-setup-ended="${ended}"><span class="setup-mark" aria-hidden="true">${ended === "skipped" ? MARK.skipped : MARK.done}</span><span>${esc(guide.title)}</span><span class="setup-had-end">${allDone ? "" : `<span>${ended === "skipped" ? "Skipped" : "Already set up"}</span>`}${again}</span></li>`;
+    }),
+  ];
   return `<section class="setup-sheet setup-picker" aria-labelledby="setup-picker-title">
-  <h2 id="setup-picker-title">${started ? "Other guides" : open.length ? "What do you want to do?" : allDone ? "Already set up" : "Guides"}</h2>${open.length
-    ? `\n  <ul class="setup-offers">${open.map(({ guide, items }) => guideTileHtml(guide, items)).join("")}</ul>` : ""}${past("Already set up", finished, "finished")}${past("Skipped", skipped, "skipped")}
+  <h2 id="setup-picker-title">${started ? "Other guides" : open.length ? "What do you want to do?" : allDone ? "Already set up" : "Guides"}</h2>
+  <ul>${rows.join("")}</ul>
 </section>`;
 }
 
@@ -459,13 +419,11 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
   const started = openGuides(view);
   const rest = SETUP_GUIDES.filter((guide) => !started.includes(guide)).map((guide) => ({ guide, items: guideItems(view, guide) })).filter(({ items }) => items.length);
   return `${script}<h1 class="visually-hidden">Setup</h1>
-${started.length || view.actions.length ? `<div class="page-lead">${started.length
-    ? "<p>A dot on Addons reminds you until every started guide is finished or stopped.</p>" : ""}<button class="btn" type="button" data-setup-refresh>Check again</button></div>` : ""}
 ${usageShareAskHtml(view.usageSharing)}
 ${actionBandHtml(view.actions)}
 ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
 ${guidePickerHtml(rest, started.length > 0)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
-${usageShareLineHtml(view.usageSharing)}
-${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="text-btn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
+<div class="setup-foot">${usageShareLineHtml(view.usageSharing)}${started.length || view.actions.length ? '<button class="setup-textbtn" type="button" data-setup-refresh>Check again</button>' : ""}</div>
+${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-textbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

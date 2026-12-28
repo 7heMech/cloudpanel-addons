@@ -1890,7 +1890,7 @@ export function edgeSetupCheck(options?: EdgeOptions): SetupCheck {
   if (isApprovedActive(config)) {
     return { state: "done", reason: describeEdgeDefaults(config.defaults) };
   }
-  return { state: "todo", reason: "Review and approve Cloudflare edge defaults once, for the zones of your sites" };
+  return { state: "todo", reason: "Not approved yet" };
 }
 
 export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {

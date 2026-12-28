@@ -149,7 +149,7 @@ describe("what Setup says when a guide ends", () => {
   test("its row has the mark and words of a guide that was skipped whole", () => {
     const row = (steps: SetupItem[]) => {
       const el = open(view({ steps })).root.querySelector('[data-setup-pick="secure"]')!;
-      return [el.dataset.setupEnded, el.parentNode!.parentNode!.querySelector("h3")?.textContent ?? el.closest("section")!.querySelector("h2")!.textContent, el.querySelector("path")!.attrs.get("stroke")];
+      return [el.dataset.setupEnded, el.querySelector(".setup-had-end span")?.textContent ?? el.closest("section")!.querySelector("h2")!.textContent, el.querySelector("path")!.attrs.get("stroke")];
     };
     expect(row([step("login-jails", "skipped"), step("updates", "skipped")])).toEqual(["skipped", "Skipped", "var(--muted)"]);
     expect(row([step("login-jails", "done"), step("updates", "skipped")])).toEqual(["finished", "Already set up", "var(--panel)"]);

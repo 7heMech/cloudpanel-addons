@@ -135,7 +135,6 @@ export const CORE_SETUP: SetupStep[] = [
     id: "remote-backups",
     title: "Remote backups",
     href: "/admin/remote-backup",
-    why: "Stores scheduled site backups off this server so a disk or host failure does not lose data.",
     check: (options) => remoteBackupsCheck(panelConfig(String(options?.panelDb ?? PANEL_DB))),
   },
 ];

@@ -99,7 +99,6 @@ function setupJumpTo(guide, targetId, fromStepId) {
       setupFlash(control, 'is-pulse', 800);
     }
   }
-  setupFlash(targetRow.querySelector('.setup-unlocks'), 'is-pulse', 1200);
 
   if (fromStepId) {
     const rows = Array.from(guide.querySelectorAll('[data-setup-step]'));
@@ -299,7 +298,7 @@ function setupPlaceOf(control) {
 
 /** What takes the focus once the page is drawn anew: the same control, else the nearest thing to it that is left. */
 function setupNextFocus(root, place, body) {
-  const heading = root.querySelector('.page-lead p') || root.querySelector('.setup-picker h2') || root.querySelector('h1');
+  const heading = root.querySelector('.setup-picker h2') || root.querySelector('h1');
   if (place.share) return root.querySelector('.setup-share-line input') || heading;
   const guide = place.guide && setupGuides().find(function (each) { return each.dataset.setupGuide === place.guide; });
   if (place.guide && !guide) {

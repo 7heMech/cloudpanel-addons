@@ -2950,7 +2950,7 @@ const SETUP_PREVIEW_FOUND: Record<string, SetupCheck> = {
   "sites-cloudflare-only": { state: "todo", reason: "www.example.com and docs.example.org also answer visitors who go around Cloudflare" },
   "smtp-sites": { state: "todo", reason: "blog.example.com, docs.example.org, shop.example.org and 2 more send straight from this server" },
   "wordpress-plugins": { state: "todo", reason: "No plugins are chosen" },
-  "cloudflare-edge": { state: "todo", reason: "Review and approve Cloudflare edge defaults once so new zones inherit them automatically" },
+  "cloudflare-edge": { state: "todo", reason: "Not approved yet" },
   "panel-gate": { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" },
   passkeys: { state: "todo", reason: "No administrator has a security key yet" },
   "auto-ssl": { state: "todo", reason: "New sites start on a self-signed certificate" },

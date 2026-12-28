@@ -445,16 +445,9 @@ describe("collecting the checklist", () => {
     expect(quiet).not.toContain("Enable in Addons");
     expect(quiet).not.toContain("data-setup-refresh");
 
-    const tile = setupPanelHtml({ ...base, steps: everyStep.map((step) => step.id === "updates" ? { ...step, state: "done" as const } : { ...step, state: "todo" as const }) })
-      .match(/<li class="setup-pick" data-setup-pick="secure">[^]*?<\/li>/)![0];
-    // The dashes are for the eye only; a screen reader hears the steps by name.
-    expect(tile.match(/<div class="setup-pick-dashes" aria-hidden="true">(.*?)<\/div>/)![1]!.split("</i>").slice(0, -1)).toEqual(
-      SETUP_GUIDES[0]!.steps.map((id) => id === "updates" ? '<i class="is-done">' : "<i>"));
-    expect(tile).toMatch(/<p class="sr-only" id="setup-pick-steps-secure">[^<]*updates \(done\)/);
-    expect(tile).not.toContain("Block repeated failed logins");
-    const partly = setupPanelHtml({ ...base, steps: everyStep.map((step) => step.id === "updates" ? { ...step, state: "na" as const } : step) })
-      .match(/data-setup-pick="secure">[^]*?<\/li>/)![0];
-    expect(partly.match(/<i>/g)).toHaveLength(SETUP_GUIDES[0]!.steps.length - 1);
+    const line = '<li class="setup-pick" data-setup-pick="secure"><button type="button" data-setup-start="secure" aria-label="Secure this server: start guide">Secure this server</button>';
+    expect(quiet).toContain(line);
+    expect(quiet).not.toContain("Block repeated failed logins");
 
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
@@ -494,7 +487,27 @@ describe("collecting the checklist", () => {
     const item = (id: string, state: SetupItem["state"]): SetupItem => ({ id, title: id, href: "/", addon: null, state, reason: "r" });
     const html = setupPanelHtml({ off: false, actions: [], steps: [item("login-jails", "done"), item("smtp-relay", "todo"), item("php-limits", "skipped")] });
     expect([...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(["mail", "secure", "new-sites"]);
-    expect(html).toContain('<h3>Skipped</h3><ul><li class="setup-had" data-setup-pick="new-sites"');
+    const said = [...html.matchAll(/data-setup-pick="([\w-]+)" data-setup-ended="\w+">[^]*?<span class="setup-had-end"><span>([^<]*)</g)].map((match) => [match[1], match[2]]);
+    expect(said).toEqual([["secure", "Already set up"], ["new-sites", "Skipped"]]);
+  });
+
+  test("an open step has one button, the rest as text, and says no more than its state unless something can go wrong", () => {
+    const item = (id: string, more: Partial<SetupItem> = {}): SetupItem => ({ id, title: id, href: "/x", addon: { name: "x", title: "X", enabled: true }, state: "todo", reason: "It is off", ...more });
+    const context: NonNullable<SetupView["context"]> = { customDomain: null, dnsConnected: true, dnsAutomatic: false, dnsPanelHost: "panel.example.com", dnsZones: ["example.com"], serverIps: { ipv4: "203.0.113.10", ipv6: null } };
+    // Another open step keeps the guide of a done one started.
+    const body = (step: SetupItem) => setupPanelHtml({ off: false, actions: [], steps: [step, item("real-ip")], guides: SETUP_GUIDES.map((guide) => guide.id), context })
+      .match(new RegExp(`id="setup-body-[\\w-]+-${step.id}"[^>]*>([^]*?)\\n  </li>`))![1]!;
+    const inline = body(item("auto-ssl"));
+    expect(inline.match(/class="btn[ "]/g)).toHaveLength(1);
+    expect(inline).toMatch(/class="setup-textbtn" href="[^"]*">Open X<[^]*class="setup-textbtn" type="button" data-setup-skip="auto-ssl"/);
+    expect(inline).not.toContain("setup-why");
+    expect(body(item("sites-proxied", { why: "Sites stop answering." }))).toContain('<p class="setup-why">Sites stop answering.</p>');
+    expect(body(item("sites-proxied", { why: "Sites stop answering.", state: "done" }))).not.toContain("setup-why");
+    const host = body(item("panel-hostname"));
+    // Saving the name is the first part's button, and what comes next the second's.
+    expect(host.match(/class="btn[ "]/g)).toHaveLength(2);
+    expect(host).toContain('data-setup-copy-open="panel.example.com"');
+    expect(host).toContain('data-setup-skip="panel-hostname"');
   });
 
   test("the marks 2.5.0 kept, and its staging guide, count for nothing", () => {
@@ -1176,9 +1189,9 @@ describe("Setup client and route contracts", () => {
     expect(items.find((entry) => entry.id === "leftover")).toMatchObject({ state: "todo", reason: "Firewall is off" });
     expect(items.find((entry) => entry.id === "netcup-firewall")).toMatchObject({ state: "todo", reason: "Firewall is off" });
 
-    // The gate requires both: finishing one completes a requirement rather than unlocking it.
+    // The gate requires both, and names both.
     const htmlPartial = setupPanelHtml({ off: false, guides: ["domain"], actions: [], steps: items });
-    expect(htmlPartial).toContain("completes one requirement for panel-gate");
+    expect(htmlPartial).toContain("Needs dns-connection and panel-hostname<");
 
     // Skipping every open step ends the guide, the locked one with it.
     const file = join(dir, "setup-blocked-skip.json");
