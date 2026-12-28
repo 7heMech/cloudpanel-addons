@@ -580,6 +580,7 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
       attributes,
       setAttribute: (name: string, value: string) => { attributes[name] = value; },
       querySelector: (sel: string) => sel === ".site-checkbox" ? checkbox : null,
+      getBoundingClientRect: () => ({ top: 0 }),
     };
   });
   const CLP_ROOT = {
@@ -591,8 +592,8 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
     },
   };
   const fakeDoc = { readyState: "complete", addEventListener: () => {} };
-  const factory = new Function("CLP_ROOT", "document", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection, toggleSiteSelection };`);
-  const client = factory(CLP_ROOT, fakeDoc);
+  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection, toggleSiteSelection };`);
+  const client = factory(CLP_ROOT, fakeDoc, { scrollBy() {} });
   client.paintFleetSelection();
   expect(byId["select-all-btn"].textContent).toBe("Select all");
   expect(byId["assign-selected"].disabled).toBe(true);
@@ -640,7 +641,7 @@ test("the site table carries the mobile select-all control and selectable rows",
       categoryId: null, categoryName: null, drifted: false,
     }],
   });
-  expect(html).toContain('<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button>');
+  expect(html).toContain('<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button>');
   expect(html).toContain('<table class="fleet-table php-sites-table">');
   expect(html).toContain('tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)"');
   expect(html).toContain('<span class="hint">PHP 8.2</span>');

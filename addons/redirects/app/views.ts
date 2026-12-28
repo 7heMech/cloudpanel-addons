@@ -82,7 +82,7 @@ function redirectRow(redirect: RedirectView, state: RedirectsState): string {
     <td data-label="Status" class="redir-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${hintLine(status.hint)}</td>
     <td class="action-cell"><div class="actions">
       <button class="btn" type="button" onclick="redirEdit('${domain}')">Edit</button>
-      <button class="btn" type="button" onclick="redirShowDetail('${domain}')">Details</button>
+      <button class="text-btn" type="button" onclick="redirShowDetail('${domain}')">Details</button>
     </div></td>
   </tr>`;
 }

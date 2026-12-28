@@ -1,4 +1,5 @@
 @import "../../../lib/assets/row-picking.css";
+@import "../../../lib/assets/profile-list.css";
 @import "../../../lib/assets/cloudflare-connect.css";
 .card-header > .btn { flex-shrink:0; white-space:nowrap; }
 .fleet-table .hint { display:block; }
@@ -21,10 +22,6 @@ p.dns-mixed-note { margin:10px 0 0; }
 .dns-taken .hint { display:block; margin-top:4px; }
 .dns-taken .actions { flex-shrink:0; flex-wrap:nowrap; }
 #dns-zone-account { width:auto; min-width:240px; max-width:100%; display:block; margin-bottom:4px; }
-.dns-profile-tools { display:flex; align-items:flex-end; gap:12px; flex-shrink:0; }
-.dns-default-field label { display:block; margin:0 0 4px; }
-.dns-default-field select { width:auto; min-width:200px; }
-.dns-profile-tools .btn { white-space:nowrap; }
 .dns-site-table td select { min-width:100px; padding:7px 27px 7px 11px; background-position:right 6px center; font-size:14px; }
 .dns-site-table td.dns-mail-cell select { min-width:161px; }
 .dns-site-card .bulk-assign { flex-wrap:wrap; }
@@ -78,7 +75,8 @@ p.dns-scope { margin:22px 0 6px; }
   :is(.dns-site-table,.dns-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
   :is(.dns-site-table,.dns-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
   .dns-site-table .type-cell { color:var(--muted); }
-  :is(.dns-profile-table,.dns-orphan-table,.dns-settings-table) .action-cell .actions { justify-content:flex-end; }
+  .dns-profile-table td.site-cell { width:24%; }
+  .dns-orphan-table .action-cell .actions { justify-content:flex-end; }
 }
 @media (min-width:941px) and (max-width:1000px) {
   .dns-site-table :is(th,td):not(:first-child) { padding-left:8px; }
@@ -86,8 +84,6 @@ p.dns-scope { margin:22px 0 6px; }
 }
 
 /* The profile editor */
-.dns-linkbtn { padding:0; border:0; background:none; color:var(--accent); font:inherit; cursor:pointer; }
-.dns-linkbtn:hover { text-decoration:underline; }
 #dns-dmarc-on { align-items:center; }
 #dns-dmarc-on .switch { margin-top:0; }
 #dns-dmarc-grid { margin:16px 0; }
@@ -139,11 +135,10 @@ p.dns-empty-rows { margin:12px 0 0; }
 p.dns-dialog-note { margin:20px 0 0; }
 .dns-choice .dns-inline select { flex:1 1 auto; width:100%; }
 #dns-token-link { white-space:normal; }
-.dns-card-sites { display:none; }
 .dns-connection-row > td { vertical-align:top; }
 
 .dns-panel-host-body { display:flex; flex-direction:column; gap:12px; }
-.dns-panel-host-form { display:flex; flex-wrap:wrap; gap:8px; }
+.dns-panel-host-form { display:flex; flex-wrap:wrap; align-items:center; gap:8px 20px; }
 .dns-panel-host-form input { flex:0 1 320px; min-width:0; }
 .dns-panel-host-status { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 10px; }
 .dns-panel-host-status .hint { margin:0; }
@@ -155,8 +150,6 @@ p.dns-dialog-note { margin:20px 0 0; }
 .dns-adopt-bar .btn { flex-shrink:0; white-space:nowrap; }
 .dns-setting-main .mono { color:var(--muted); font-size:13px; }
 .dns-setting-control { flex:0 0 auto; }
-#dns-mailcow .btn-danger:not(:hover):not(:focus-visible),
-.dns-panel-host-form .btn-danger:not(:hover):not(:focus-visible) { color:var(--button-text); border-color:var(--button-border); }
 @media (min-width:941px) {
   .dns-site-table td { padding-top:10px; padding-bottom:10px; }
   .dns-site-table th { padding-top:12px; padding-bottom:12px; }
@@ -181,11 +174,6 @@ p.dns-dialog-note { margin:20px 0 0; }
   .fleet-table.dns-site-table td.dns-http-cell { grid-area:3/1/4/2; margin-top:2px; }
   .fleet-table.dns-site-table td.dns-mail-cell { grid-area:3/2/4/3; margin-top:2px; }
   .dns-site-table td select { text-overflow:ellipsis; }
-  .fleet-table.dns-profile-table td.site-cell { flex:1 1 calc(100% - 220px); }
-  .fleet-table.dns-profile-table .dns-card-sites { display:inline; color:var(--muted); font-weight:400; }
-  .fleet-table.dns-profile-table td.action-cell { flex:0 0 auto; order:-1; }
-  .fleet-table.dns-profile-table td.action-cell::before { display:none; }
-  .fleet-table.dns-profile-table td.dns-sites-cell { display:none; }
   .dns-site-table td select, .dns-site-table td.dns-mail-cell select { min-width:0; width:100%; }
   .fleet-table.dns-mailcow-table td.site-cell,
   .fleet-table.dns-mailcow-table td.dns-status { flex-basis:100%; }
@@ -201,12 +189,7 @@ p.dns-dialog-note { margin:20px 0 0; }
   .dns-decide-changes dd .hint { display:block; margin-left:0; }
   .dns-group-title .hint { white-space:normal; }
   .dns-setup-actions { justify-content:flex-start; }
-  .card-header:not(.toolbar):has(> .dns-connection-actions),
-  #dns-mailcow > .card-header,
-  .card-header:not(.toolbar):has(> .btn, > .dns-profile-tools) { flex-direction:column; align-items:stretch; }
-  .dns-profile-tools { width:100%; flex-wrap:wrap; }
-  .dns-default-field { flex:1 1 200px; }
-  .dns-default-field select { width:100%; min-width:0; }
+  .card-header:not(.toolbar):has(> .dns-connection-actions) { flex-direction:column; align-items:stretch; }
   .dns-rows-wrap { border:0; overflow:visible; }
   .dns-rows, .dns-rows tbody { display:block; }
   .dns-rows thead { display:none; }

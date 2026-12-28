@@ -83,8 +83,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    domain whose zone is missing gets a new zone where zone creation is enabled.
    Other names are never touched. Once Automatic is on, you can switch back to
    **Ask first** under **Settings**.
-6. **New sites.** Under **Profiles**, choose defaults for **New sites HTTP**
-   and **New sites Mail**. Until DNS is Automatic, new sites get no records.
+6. **New sites.** Under **Profiles**, choose what they get in **For new sites**,
+   once for HTTP and once for Mail. Until DNS is Automatic, new sites get no records.
 
 A new zone goes into the only account or PowerDNS server configured to create
 zones. With more than one, choose it under **Settings**, **New zones**.

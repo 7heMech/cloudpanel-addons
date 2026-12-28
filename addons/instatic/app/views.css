@@ -17,7 +17,7 @@
   .instatic-table td[data-label="State"] > a.state-log { display: block; margin-top: 6px; }
   .instatic-row-actions { display: none; }
   .instatic-phone-actions { display: flex; }
-  .instatic-phone-actions .btn { flex: 1 1 auto; }
+  .instatic-phone-actions > .is-danger { margin-left: auto; }
   /* A line of its own, so the selection count always fits beside the title. */
   .sites-title { display: contents; }
   .sites-title .toolbar-note { order: 1; flex: 1 1 100%; margin-top: -8px; }

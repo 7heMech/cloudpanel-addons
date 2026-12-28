@@ -155,15 +155,15 @@ export function dashboardView(
     <button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version, preserving data and enabling native backups for older instances">Recreate</button>
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
     ${deleteButton}`;
-      // A phone has no room for the menu, so the row carries the common buttons.
-      const phoneActions = !canWrite || missing || running ? actions
+      // A phone has no room for the menu, so the row carries the common actions as text.
+      const phoneActions = (!canWrite || missing || running ? actions
         : `${i.state === "running"
           ? `<button class="btn" onclick="askStop('${d}')">Stop</button>`
           : `<button class="btn" onclick="act('${d}','start')">Start</button>`}
     <button class="btn" onclick="takeSnapshot('${d}')">Snapshot</button>
     ${i.mail === false ? `<button class="btn" onclick="act('${d}','recreate')" title="Rebuild the recorded version on the mail network">Recreate</button>` : ""}
     <button class="btn" onclick="showLogs('${d}', '${escJs(String(i.port ?? ""))}')">Logs</button>
-    ${deleteButton}`;
+    ${deleteButton}`).replaceAll('class="btn"', 'class="text-btn"').replace('class="btn btn-danger"', 'class="text-btn is-danger"');
       const noMail = i.mail === false && i.state !== "absent" && !missing;
       const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
       const state = running
@@ -208,7 +208,7 @@ export function dashboardView(
       : `<div class="card-header toolbar">
     <div class="sites-title"><h2>Sites</h2>${updatesCount}</div>
     ${canWrite ? `${FLEET_SELECTION_HTML}
-    <div class="toolbar-end actions bulk-actions">
+    <div class="toolbar-end actions bulk-actions when-picked">
       ${latest === null ? "" : `<button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('update', '${escJs(latest)}')" title="Update the selected sites to ${esc(latest)}">Update to ${esc(latest)}</button>`}
       <button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('restart')">Restart</button>
     </div>` : ""}
@@ -223,7 +223,7 @@ export function dashboardView(
     summary: `${instances.length} sites`,
   })}
   <div class="table-scroll"><table class="fleet-table instatic-table">
-    <thead><tr>${canWrite ? '<th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>' : ""}<th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
+    <thead><tr>${canWrite ? '<th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>' : ""}<th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
     <tbody>${jobRows}${rows}</tbody>
   </table></div>
   ${FLEET_FOOTER_HTML}`

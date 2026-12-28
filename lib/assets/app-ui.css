@@ -176,8 +176,6 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px clamp(12px,
 .page-heading > .btn { flex-shrink: 0; }
 .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; }
 .page-checked { margin: 0; color: var(--muted); font-size: 14px; }
-.page-checked button { margin: -10px; padding: 10px; border: 0; background: none; color: var(--link); text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.page-checked button:disabled { opacity: 0.5; cursor: not-allowed; }
 .card { min-width: 0; background: var(--panel); border: 1px solid var(--card-border);
   border-radius: 4px; box-shadow: var(--shadow); padding: 25px; margin-bottom: 30px; }
 .card-header { display: flex; align-items: center; justify-content: space-between; gap: 16px;
@@ -260,19 +258,26 @@ td a:hover { color: var(--accent); }
 }
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
-/* Every row has a Delete; it turns red only when the pointer or focus is on it. */
+/* A row's destructive button turns red only when the pointer or focus is on it. */
 td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); border-color: var(--button-border); }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-align: center;
   background: var(--button-bg); color: var(--button-text); border: 1px solid var(--button-border);
   border-radius: 4px; padding: 8px 20px; font-size: 14px; font-weight: 500; line-height: 1.5; cursor: pointer; }
 .btn:hover { background: var(--button-hover); color: var(--button-text); text-decoration: none; }
-.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+:is(.btn, .text-btn):disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+/* Any action that is not the main one beside it, with a finger's room around it. */
+.text-btn { position: relative; padding: 0; border: 0; background: none; color: var(--link); font-size: 14px; font-weight: 400; white-space: nowrap;
+  text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.text-btn:hover { color: var(--accent); }
+.is-danger { color: var(--bad); }
+.text-btn::after { content: ""; position: absolute; inset: -12px -8px; }
 .btn-lg { min-height: 50px; padding: 8px 30px; }
 .btn-danger { color: var(--bad); border-color: var(--bad); }
 .btn-danger:hover { background: var(--bad); color: var(--panel); }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.actions:has(> .text-btn) { align-items: center; gap: 14px 20px; }
 .form-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 30px; }
 .form-actions > .btn:only-child { margin-left: auto; }
 .form-page { max-width: 776px; margin: 0 auto; }
@@ -474,14 +479,14 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .bulk-assign { gap: 12px; flex-wrap: nowrap; }
 .bulk-assign > select { width: auto; min-width: 200px; max-width: 100%; }
 .toolbar-note { color: var(--muted); font-size: 14px; font-weight: 400; }
-.mobile-select-all { display: none; }
 .fleet-selection { display: flex; align-items: center; gap: 12px; }
-/* The count is about the selection the buttons act on, so it sits beside them
-   at the right of a site table's header, not under the title. */
+/* The count and the buttons for picked rows keep their room while none are, so nothing moves when they show. */
+[data-short=""] { opacity: 0; }
+.toolbar:has([data-short=""]) .when-picked { visibility: hidden; }
 .card-header.toolbar > .fleet-selection { margin-left: auto; }
 .card-header.toolbar > .fleet-selection ~ * { margin-left: 0; }
 /* What the card says wraps before the buttons beside it do. */
-@media (min-width: 941px) { .card-header.toolbar > :first-child:has(~ .fleet-selection) { flex: 1 1 300px; min-width: 0; } }
+@media (min-width: 941px) { .mobile-select-all { display: none; } .card-header.toolbar > :first-child:has(~ .fleet-selection) { flex: 1 1 300px; min-width: 0; } }
 .alert-ok { color: var(--ok); background: rgb(35 119 75 / 8%); }
 /* Messages stay in view however far the page is scrolled: top right under the
    panel's header, at the bottom on a phone, and at the other end when the
@@ -713,20 +718,16 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   /* The count and Select all share the title's line, at its right; a title too
      wide for both sends them to the next line, still at the right. */
   .card-header.toolbar > :first-child:has(+ .fleet-selection) { flex: 0 0 auto; max-width: 100%; }
-  .card-header.toolbar > .fleet-selection { flex: 0 0 auto; margin-left: auto; }
-  .fleet-selection .toolbar-note[data-short=""] { display: none; }
+  .toolbar:has([data-short=""]) .when-picked { display: none; }
   /* The full count stays the text a screen reader reads; the short form is only drawn. */
   .fleet-selection .toolbar-note { font-size: 0; }
   .fleet-selection .toolbar-note::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 14px; }
-  .card-header.toolbar > .fleet-selection ~ * { flex: 1 1 100%; margin-left: 0; }
+  .card-header.toolbar > .fleet-selection ~ * { flex: 1 1 100%; }
   .card-header.toolbar > .fleet-selection ~ .actions > .btn { flex: 1 1 0; }
   .card-header.toolbar > .fleet-selection ~ .bulk-assign { min-width: 0; }
   .card-header.toolbar > .fleet-selection ~ .bulk-assign > select { flex: 1 1 0; min-width: 0; text-overflow: ellipsis;
     padding-left: 12px; padding-right: 34px; background-position: right 10px center; }
   .card-header.toolbar > .fleet-selection ~ .bulk-assign > .btn { flex: none; padding-left: 14px; padding-right: 14px; }
-  /* Sized to Deselect all, so the label it turns into moves nothing. */
-  .mobile-select-all { display: inline-flex; flex-direction: column; gap: 0; padding: 6px 14px; font-size: 13px; white-space: nowrap; }
-  .mobile-select-all::after { content: "Deselect all"; height: 0; overflow: hidden; visibility: hidden; }
   .fleet-table tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 12px;
     padding: 16px 20px; border-top: 1px solid var(--row-border); }
   .fleet-table td { border: 0; padding: 0; max-width: none; text-align: left; white-space: normal; }

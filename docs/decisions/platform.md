@@ -562,8 +562,16 @@ Key layout patterns:
   box; phones cut lists over 10 rows behind a Show all button via
   `FLEET_FOOTER_HTML` or `tbody[data-phone-cut]` with `phoneMoreHtml`, omitting
   the cut on list-ending pages via `FLEET_NONE_HTML`. Search, Select all via
-  `FLEET_SELECTION_HTML`, and bulk actions still cover `data-cut` rows; DNS
-  hides desktop bulk controls until a row is selected.
+  `FLEET_SELECTION_HTML`, and bulk actions still cover `data-cut` rows. What
+  acts on ticked rows is `.when-picked`: unseen but keeping its room on a desktop,
+  and gone on a phone, until a row is ticked. A hidden line tells screen readers
+  that ticking brings actions, the count is a live region, and when a repaint
+  takes the actions away the focus goes to Select all.
+- **Text actions.** `.text-btn` is the one look for an action that is not the main
+  one beside it, with `.is-danger` for one that destroys something. It is drawn as
+  text and touched at 44px.
+- **Lists of profiles.** DNS, SMTP Relay and Resource Limits share
+  `profile-list.css` and `newSitesHtml`, the line that says what new sites get.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give

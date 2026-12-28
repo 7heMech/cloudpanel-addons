@@ -42,7 +42,6 @@ p.cf-line { margin: 0 0 7px; }
 .dns-setting-main { flex: 1 1 auto; min-width: 0; }
 .dns-setting-main > strong { display: block; font-weight: 600; }
 .dns-setting-main .hint { display: block; margin-top: 2px; }
-.dns-setting-row .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); border-color: var(--button-border); }
 .dns-setting-row > .actions { flex-shrink: 0; flex-wrap: nowrap; }
 .dns-setting-row > .actions .btn { white-space: nowrap; }
 

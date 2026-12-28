@@ -692,13 +692,12 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     <div class="card card-table" id="fw-edge-zones-card">
       <div class="card-header${picks ? " toolbar" : ""}">
         <div class="fw-edge-zones-title">
-          <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))}</p></div>
-          <button class="btn" type="button" onclick="fwCheckEdge()">Check now</button>
+          <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))} · <button class="text-btn" type="button" onclick="fwCheckEdge()">Check now</button></p></div>
         </div>
         ${picks ? `<div class="fw-edge-zones-picks" role="group" aria-label="Selected zones">
-          <button class="btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button>
-          <span class="toolbar-note" id="fw-edge-picked" data-short="">No zones selected</span>
-          <button class="btn" id="fw-edge-review-picked" type="button" disabled onclick="fwReviewPickedZones()">Review selected</button>
+          <button class="text-btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button>
+          <span class="toolbar-note" id="fw-edge-picked" role="status" data-short="">No zones selected</span>
+          <button class="btn when-picked" id="fw-edge-review-picked" type="button" disabled onclick="fwReviewPickedZones()">Review selected</button>
         </div>` : ""}
       </div>
       ${edge.zones.length
@@ -759,7 +758,7 @@ export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "fo
             <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy, not through a Cloudflare Tunnel.</p>${
               state.forgeable ? `<p class="hint tone-warn">Anyone can get past this by forging their IP. Turn on <a href="/addons/system-tweaks/#tweak-blockForgedRealIp">Block forged visitor IPs</a> in System Tweaks.</p>` : ""}${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
             ${FLEET_SELECTION_HTML}
-            <div class="actions toolbar-actions">
+            <div class="actions toolbar-actions when-picked">
               <button class="btn" id="enable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(true)">Enable selected</button>
               <button class="btn" id="disable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(false)">Disable selected</button>
             </div>
@@ -767,7 +766,7 @@ export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "fo
           ${filter}
           <div class="table-scroll"><table class="fleet-table cloudflare-site-table">
             <thead><tr>
-              <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>
+              <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
               <th scope="col" data-sort="domain">Site</th><th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>
             </tr></thead>
             <tbody>${rows}</tbody>

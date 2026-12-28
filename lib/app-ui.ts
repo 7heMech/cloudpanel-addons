@@ -69,7 +69,7 @@ export function checkedAgo(iso: string | null, now: number): string {
 
 /** At the right of a page's title: when it was last checked, and a quiet way to check again. */
 export function pageCheckedHtml(iso: string | null, now: number, onclick: string): string {
-  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
+  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button class="text-btn" type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
 }
 
 /** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
@@ -182,9 +182,9 @@ export function fleetFilterHtml(options: {
     </div>`;
 }
 
-/** Goes in a site table's `.card-header.toolbar`, after its title and before the bulk actions. */
-export const FLEET_SELECTION_HTML = `<div class="fleet-selection"><span class="toolbar-note" id="site-selection" data-short="">No sites selected</span>
-<button class="btn mobile-select-all" id="select-all-btn" type="button" onclick="toggleAllSites()">Select all</button></div>`;
+/** Goes in a site table's `.card-header.toolbar`, after its title and before the bulk actions, which are `.when-picked`. */
+export const FLEET_SELECTION_HTML = `<div class="fleet-selection"><span class="visually-hidden" id="picking-hint">Selecting sites shows what can be done with them.</span><span class="toolbar-note" id="site-selection" role="status" data-short="">No sites selected</span>
+<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button></div>`;
 
 export const FLEET_NONE_HTML = `<div class="empty" id="fleet-none" hidden>No site matches.</div>`;
 
@@ -196,6 +196,11 @@ export const FLEET_FOOTER_HTML = `${FLEET_NONE_HTML}
 <div class="fleet-more" id="fleet-more" hidden><button class="btn" type="button" onclick="showAllSites()">Show all sites</button></div>`;
 
 export const PHONE_CUT = 10;
+
+/** Above a list of profiles, with `profile-list.css`: the one new sites get. */
+export function newSitesHtml(id: string, onchange: string, options: string): string {
+  return `<div class="new-sites"><label for="${id}">For new sites</label><select id="${id}" onchange="${onchange}">${options}</select></div>`;
+}
 
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
 export function phoneMoreHtml(id: string, label: string): string {

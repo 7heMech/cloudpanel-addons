@@ -467,5 +467,5 @@ ${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
 ${guidePickerHtml(rest, started.length > 0)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 ${usageShareLineHtml(view.usageSharing)}
-${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="setup-linkbtn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
+${firstRunHasItems(view, release) ? '<p class="setup-again-line"><button class="text-btn" type="button" id="setup-guide-again" data-setup-guide-again>Show the update pop-up again</button></p>' : ""}`;
 }

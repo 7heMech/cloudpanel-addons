@@ -164,26 +164,26 @@ p.hint.pa-pending { margin: 12px 0 0; }
 @media (min-width: 941px) {
   .fw-edge-zones-title > :first-child { flex: 1 1 300px; min-width: 0; }
   #fw-edge-picked { margin-left: auto; }
-  .fw-edge-zones-title > .btn { order: 1; }
-  #fw-edge-review-picked { order: 2; margin-left: -6px; }
 }
 @media (max-width: 940px) {
   /* The title stays above the list; what acts on picked zones is the card's foot and
      stays at the bottom of the screen while the list passes. */
-  #fw-edge-zones-card { display: flex; flex-direction: column; }
+  #fw-edge-zones-card { position: relative; display: flex; flex-direction: column; }
   #fw-edge-zones-card > .card-header { display: contents; }
-  .fw-edge-zones-title { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 12px 20px; border-radius: 3px 3px 0 0; }
+  .fw-edge-zones-title { display: grid; gap: 6px; padding: 16px 20px; border-radius: 3px 3px 0 0; }
   #fw-edge-zones-card > .empty { border-top: 1px solid var(--border); }
   .fw-edge-zones-title > div { display: contents; }
-  #fw-edge-zones-card .fw-edge-zones-title .hint { grid-column: 1 / -1; order: 1; margin: 0; }
+  #fw-edge-zones-card .fw-edge-zones-title .hint { margin: 0; }
   #fw-edge-zones-card > .card-header .btn { flex: none; min-height: 44px; padding: 6px 14px; font-size: 14px; }
   .fw-edge-zones-picks { position: sticky; bottom: var(--guide-bar, 0px); z-index: 5; order: 1; display: flex; flex-wrap: wrap; align-items: center;
     gap: 6px 12px; padding: 10px 20px; border-top: 1px solid var(--border); border-radius: 0 0 4px 4px; background: var(--panel); }
   html.dark .fw-edge-zones-title, html.dark .fw-edge-zones-picks { background: var(--surface); }
   #fw-edge-review-picked { margin-left: auto; }
+  /* Until one is picked there is only Select all, at the right of the title. */
+  #fw-edge-zones-card .fw-edge-zones-picks:has([data-short=""]) { position: absolute; inset: 16px 20px auto auto; padding: 0; border: 0; background: none; }
   #fw-edge-picked { order: 0; font-size: 0; }
-  #fw-edge-picked[data-short=""] { display: none; }
   #fw-edge-picked::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 14px; }
+  #fw-edge-picked[data-short=""] { position: absolute; }
   #fw-edge-pick-all-btn { order: -1; }
 
   /* A zone on a phone: name and status, why, then where it is and what it has, with Review beside them.
@@ -215,7 +215,7 @@ p.hint.pa-pending { margin: 12px 0 0; }
   .fw-edge-zone-name:has(~ .fw-edge-more[aria-expanded="true"])::after { content: " ▾"; }
   .fw-edge-zone-table tr:has(.fw-edge-more[aria-expanded="false"]) :is(.site-cell > .hint, [data-label="Current edge"]) { display: none; }
 }
-@media (max-width: 420px) {
+@media (max-width: 350px) {
   /* Too narrow for the count between the buttons: it gets a line above them. */
   #fw-edge-picked { order: -2; flex: 1 0 100%; }
 }

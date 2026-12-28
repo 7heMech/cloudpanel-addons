@@ -32,6 +32,13 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   slight background without a border, and one button acts on everything picked.
   In a table that can be long, Select all and Clear stand beside the count once
   one is picked. The checkbox stays for the keyboard and screen readers.
+- Buttons that act on picked rows, and their count, show only while a row is
+  picked. On a computer they keep their room, so nothing moves.
+- A row has one button at most, for the main thing done there. Its other actions
+  are underlined text after it, in a column that ends where the table does; one
+  that destroys something is red. Select all is text too.
+- What new sites get is a line of its own above the list, "For new sites" and its
+  picker, never beside the button that adds to the list.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.

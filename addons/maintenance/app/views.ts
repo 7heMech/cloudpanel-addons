@@ -199,7 +199,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
   const table = sites.length
     ? `${fleetFilterHtml({ count: sites.length, filters, summary: plural(sites.length, "site") })}
       <div class="table-scroll"><table class="fleet-table maintenance-fleet-table"><thead><tr>
-        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>
+        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
         <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="status">Status</th><th scope="col" class="action-cell">Site setting</th>
       </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table></div>
       ${FLEET_NONE_HTML}`
@@ -211,7 +211,7 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
     <div class="card-header toolbar">
       <div><h2>Sites</h2>${sites.length ? `<div class="hint">${inMaintenance} of ${sites.length} in maintenance</div>` : ""}</div>
       ${sites.length ? `${FLEET_SELECTION_HTML}
-      <div class="toolbar-end actions bulk-actions">
+      <div class="toolbar-end actions bulk-actions when-picked">
         <button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(true)">Turn on selected</button>
         <button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(false)">Turn off selected</button>
       </div>` : ""}

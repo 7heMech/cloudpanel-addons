@@ -189,9 +189,6 @@ html.dark #setup-page-root {
 .setup-share-line details p { margin: 6px 0 0; }
 .setup-again-line { margin: 28px 0 0; font-size: 13px; }
 .setup-share-line + .setup-again-line { margin-top: 10px; }
-.setup-linkbtn { padding: 0; border: 0; background: none; color: var(--muted); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
-.setup-linkbtn:hover { color: var(--accent); }
-.setup-linkbtn[aria-disabled="true"] { cursor: default; opacity: .6; }
 
 /* The guides to pick from. */
 .setup-picker h2 { padding: 18px 24px 0; }
@@ -255,3 +252,4 @@ html.dark #setup-page-root {
   .setup-step-note { margin-left: 0; text-align: left; flex-basis: 100%; }
   .setup-host-input { flex: 1 1 100%; }
 }
+.text-btn[aria-disabled="true"] { cursor: default; opacity: .6; }
