@@ -17,11 +17,38 @@
 .smtp-tokens { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0 0 12px; }
 .smtp-tokens dd { margin:0; }
 .smtp-from-help p.hint { margin:0; }
+/* Held at the top, so what is added moves only what is under it. */
+#smtp-grants-dialog { --top:min(12vh, 100px); margin-top:var(--top); max-height:calc(100dvh - var(--top) - 20px); }
+#smtp-grants-form > label { display:block; margin:0 0 8px; overflow-wrap:anywhere; }
+#smtp-grants-dialog:focus { outline:0; }
+#smtp-grants-domains { display:block; scroll-margin:20px; }
+/* Two to a line where there is room. Cut at half a line, so it shows there is more. */
+#smtp-domains { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(100%, 220px), 1fr)); gap:0 24px; max-height:max(126px, round(down, 100dvh - var(--top) - 250px, 36px) - 18px); margin:10px 0 0; padding:0; overflow:auto; list-style:none; }
+#smtp-domains:empty { display:none; }
+#smtp-domains li { display:flex; align-items:center; justify-content:space-between; min-height:36px; padding-left:17px; border-bottom:1px solid var(--row-border); font-size:15px; }
+#smtp-domains span { min-width:0; padding:2px 0; overflow-wrap:anywhere; }
+#smtp-domains button { align-self:stretch; flex:0 0 40px; padding:0; border:0; border-radius:3px; background:none; color:var(--muted); font-size:18px; line-height:1; cursor:pointer; }
+#smtp-domains button:hover { color:var(--text); }
+#smtp-domains button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+/* Suggestions open over the page, under the field, so they take no room. */
+#smtp-likely { position:fixed; inset:auto; margin:0; padding:6px 0; overflow:auto; overscroll-behavior:contain; list-style:none; border:1px solid var(--border); border-radius:4px; background:var(--panel); color:var(--text); box-shadow:0 6px 18px rgb(0 0 0 / 14%); }
+#smtp-likely li { display:flex; align-items:center; min-height:36px; margin:0; padding:6px 16px; font-size:15px; line-height:1.4; overflow-wrap:anywhere; cursor:pointer; }
+#smtp-likely li.hint { cursor:default; font-size:14px; }
+#smtp-likely li[aria-selected="true"] { background:rgb(38 125 221 / 14%); }
+@media (hover:hover) { #smtp-likely li:not(.hint, [aria-selected="true"]):hover { background:rgb(127 143 153 / 9%); } }
+@media (forced-colors:active) { #smtp-likely li[aria-selected="true"] { outline:2px solid Highlight; outline-offset:-2px; } }
+/* The From name is typed in the row: level with the Mail select, and what it sends as with the site's details. */
+.smtp-name[aria-invalid="true"] { border-color:var(--bad); }
+.smtp-from-line { display:grid; margin-top:5px; }
+.smtp-from-line > * { grid-area:1 / 1; margin:0; }
+.smtp-from-line .smtp-saved { color:var(--ok); visibility:hidden; }
+.is-saved > .smtp-saved { visibility:visible; }
+.is-saved > :not(.smtp-saved) { visibility:hidden; }
 .smtp-test-result { flex:0 0 100%; margin-top:2px; }
 .smtp-test-result strong { display:block; font-weight:600; }
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }
-#smtp-test-dialog { max-width:560px; }
+#smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
 :is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
 .smtp-site-table .smtp-problem { color:var(--warn); }
 .smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }
@@ -32,9 +59,14 @@
   .smtp-site-table .site-cell,.smtp-profile-table .wide-cell { overflow-wrap:break-word; }
   :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
   :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
-  .smtp-site-table .site-cell .smtp-grants { white-space:normal; }
   .smtp-site-table td select { min-width:240px; }
   .smtp-site-table td.wide-cell { min-width:174px; }
+  .smtp-site-table tbody td { vertical-align:top; }
+  .smtp-site-table tbody td.site-cell { padding-top:27px; }
+  .smtp-site-table tbody td.site-select { padding-top:30px; }
+  .smtp-site-table tbody td.action-cell { padding-top:19px; }
+  .smtp-site-table td .smtp-name { padding:8px 12px; }
+  .smtp-from-only { padding-top:9px; }
   .smtp-profile-table .action-cell .actions { justify-content:flex-end; }
 }
 /* The narrow desktop, and the wide one with the menu of sections beside the table. */
@@ -43,16 +75,87 @@
 }
 .skipped-note { padding:16px 32px 25px; margin:0; }
 @media (max-width:760px) {
-  .skipped-note { padding:16px 20px 20px; }
+  #smtp-grants-dialog { --top:10px; }
+  #smtp-grants-domains, #smtp-likely li, #smtp-domains li, #smtp-grants-form .btn { min-height:44px; }
+  #smtp-domains { max-height:max(110px, round(down, 100dvh - 260px, 44px) - 20px); }
+  #smtp-domains button { flex-basis:44px; }
   .smtp-profiles-header { flex-wrap:wrap; }
-  .smtp-profile-tools { width:100%; flex-wrap:wrap; }
-  .smtp-default-field { flex:1 1 100%; }
-  .smtp-default-field select { width:100%; min-width:0; }
+  .smtp-profile-tools { width:100%; }
   .smtp-checklist > li { display:grid; grid-template-columns:28px minmax(0,1fr); gap:10px 14px; align-items:start; }
   .smtp-step-control { grid-column:2; text-align:left; }
 }
-/* The card each row becomes carries its own selection control. */
+.smtp-edit, .smtp-phone, .smtp-site-table .smtp-sum { display:none; }
+@media (min-width:941px) { .smtp-site-table .site-cell wbr { display:none; } }
 @media (max-width:940px) {
-  .fleet-table.smtp-site-table td.site-cell { flex-basis:100%; }
-  .fleet-table.smtp-site-table td.action-cell::before { display:none; }
+  .smtp-phone { display:revert; }
+  .smtp-wide { display:none; }
+  .skipped-note { padding:16px 20px 20px; }
+  .smtp-site-table td[data-label]::before, .smtp-profile-table td[data-label]::before { display:none; }
+
+  /* What acts on picked sites is a bar at the bottom while any are, after the list, so it covers no row at its end. */
+  .smtp-sites { display:flex; flex-direction:column; }
+  .smtp-sites > * { min-width:0; }
+  .smtp-sites > .toolbar, .smtp-sites > .toolbar > div:first-child { display:none; }
+  .smtp-sites:has(tr[aria-selected="true"]) > .card-header.toolbar { order:1; display:grid; grid-template-columns:minmax(0,1fr) 84px; align-items:center; gap:2px 8px;
+    position:sticky; top:auto; bottom:var(--pick-bottom, 0px); z-index:5; margin:0; padding:4px 20px 12px; border-top:1px solid var(--border); border-bottom:0; border-radius:0 0 4px 4px; background:var(--surface); box-shadow:none; }
+  .smtp-sites > .toolbar > .fleet-selection, .smtp-sites > .toolbar > .fleet-selection ~ .bulk-assign { display:contents; }
+  .smtp-sites > .toolbar :is(select, .btn) { width:100%; min-width:0; min-height:44px; margin:0; font-size:14px; }
+  /* Plain text, centred over Assign, which is what the bar is for. */
+  .smtp-sites #select-all-btn { padding:0; border-color:transparent; background:none; color:var(--text); }
+  .smtp-sites #assign-selected { padding:0; border-color:var(--primary); background:var(--primary); color:#fff; }
+  .smtp-sites .bulk-assign > select { padding-left:12px; padding-right:28px; background-position:right 10px center; font-size:16px; font-weight:400; text-overflow:ellipsis; }
+  .smtp-sites > .fleet-filter { flex-wrap:wrap; gap:10px; padding:14px 20px; }
+  .smtp-sites > .fleet-filter > input { flex:1 1 0; min-width:0; }
+  .smtp-sites .fleet-show { flex:0 1 auto; max-width:50%; }
+  .smtp-sites .fleet-show > summary { padding-left:12px; padding-right:34px; background-position:right 10px center; }
+  .smtp-sites > .fleet-filter > input, .smtp-sites .fleet-show > summary { min-height:44px; }
+  .smtp-sites #fleet-summary { flex:1 0 100%; margin:-4px 0 0; }
+  .smtp-sites #fleet-summary[hidden] { display:none; }
+
+  /* A site is two lines to read; Edit opens its controls under them. */
+  .fleet-table.smtp-site-table tr { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:0 12px; padding:9px 20px; }
+  .fleet-table.smtp-site-table td.site-cell { order:0; line-height:1.35; }
+  .smtp-site-table td.site-cell .hint { margin-top:2px; font-size:14px; }
+  .smtp-site-table .smtp-sum { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .smtp-site-table tr:not(.is-open) .smtp-details, .smtp-site-table tr.is-open .smtp-sum { display:none; }
+  .smtp-sum b { color:var(--warn); font-weight:400; }
+  .smtp-site-table td.smtp-edit { display:block; order:1; }
+  .smtp-edit .btn { min-width:66px; min-height:44px; padding:0 12px; }
+  .fleet-table.smtp-site-table td:is([data-label="Mail"], .wide-cell, .action-cell) { grid-column:1 / -1; order:2; }
+  .fleet-table.smtp-site-table tr:not(.is-open) td:is([data-label="Mail"], .wide-cell, .action-cell) { display:none; }
+  .fleet-table.smtp-site-table tr.is-open { gap:10px 12px; padding-bottom:16px; }
+  .smtp-site-table td select { width:100% !important; min-width:0; }
+  .smtp-site-table :is(.smtp-name, td select, .action-cell .btn) { min-height:44px; }
+  .smtp-from-line .hint { margin:0; }
+  /* Saved shows inside the name's own field. */
+  .smtp-site-table td.wide-cell { position:relative; }
+  .smtp-from-line .smtp-saved { position:absolute; top:1px; right:1px; display:flex; align-items:center; height:42px; padding:0 12px; border-radius:3px; background:var(--input-bg); }
+  .is-saved > :not(.smtp-saved) { visibility:visible; }
+  .smtp-site-table .action-cell .actions { display:grid; grid-template-columns:1fr 1fr; }
+  .smtp-site-table { overflow-anchor:none; }
+
+  /* The tab above already names the card. */
+  .smtp-profiles-header h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .smtp-profiles-header p.hint { margin:0; }
+  .smtp-profile-tools { gap:10px; }
+  .smtp-default-field { flex:1 1 0; min-width:0; }
+  .smtp-default-field select { width:100%; min-width:0; }
+  .smtp-profile-tools :is(select, .btn) { min-height:44px; }
+  /* The account in a few lines, its buttons beside its name: drawn 34px high, touched at 44. */
+  .fleet-table.smtp-profile-table tr { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:3px 12px; padding:14px 20px 16px; }
+  .fleet-table.smtp-profile-table td:is(.site-cell, .action-cell) { margin-bottom:5px; }
+  .fleet-table.smtp-profile-table td.action-cell { grid-area:1 / 2; }
+  .smtp-profile-table .action-cell .btn { position:relative; min-height:34px; padding:0 12px; font-size:13px; }
+  .smtp-profile-table .action-cell .btn::after { content:""; position:absolute; inset:-5px 0; }
+  .fleet-table.smtp-profile-table td:is(.wide-cell, .numeric) { grid-column:1 / -1; color:var(--muted); font-size:14px; text-align:left; }
+  .smtp-profile-table td .hint { display:inline; }
+  .smtp-profile-table td .hint::before { content:"\00b7"; margin:0 5px; }
+  .smtp-profile-table td.wide-cell .mono { font-size:13px; }
+}
+@media (min-width:700px) and (max-width:940px) {
+  .fleet-table.smtp-site-table tr.is-open { grid-template-columns:repeat(2,minmax(0,1fr)) auto; }
+  .fleet-table.smtp-site-table tr.is-open td.site-cell { grid-column:1 / 3; }
+  .fleet-table.smtp-site-table tr.is-open td.smtp-edit { justify-self:end; }
+  .fleet-table.smtp-site-table tr.is-open td:is([data-label="Mail"], .wide-cell, .action-cell) { grid-column:auto; align-self:start; }
+  .fleet-table.smtp-site-table tr.is-open:has(td.wide-cell:empty) td[data-label="Mail"] { grid-column:1 / 3; }
 }

@@ -128,7 +128,7 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
   return `<p class="cf-line" id="${p}-scopes-label">What the token is for</p>
     <div class="cf-scope-picks" role="group" aria-labelledby="${p}-scopes-label">${picks}</div>
     <div class="dialog-link" id="${p}-token-step">
-      <p class="cf-line hint">Choose the accounts and zones there. All zones also covers zones you add later.</p>
+      <p class="cf-line hint">All zones also covers zones you add later.</p>
       <details class="cf-perms"><summary>Permissions to check</summary><p id="${p}-token-permissions"></p></details>
       <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="cf-line hint">In Client IP Address Filtering, allow only this server:</p>
         <div class="dns-copy cf-ips"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>

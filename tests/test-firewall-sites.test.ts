@@ -250,12 +250,14 @@ function loadDashboard(
     call: (path: string, options?: unknown) => Promise<unknown>;
     confirmAction?: (options: { title?: string; text?: string; danger?: boolean }) => Promise<boolean>;
     notify?: (message: string, kind: string) => void;
+    announce?: (message: string) => void;
+    rowShown?: (domain: string) => boolean;
     busy?: (on: boolean) => void;
     repaintView?: (holder: unknown, html: string) => void;
   },
 ): DashboardClient {
   const factory = new Function(
-    "CLP_ROOT", "document", "plural", "call", "busy", "notify", "clearNotice", "confirmAction", "repaintView",
+    "CLP_ROOT", "document", "plural", "call", "busy", "notify", "announce", "rowShown", "clearNotice", "confirmAction", "repaintView",
     `${CLIENT_JS}\nreturn { setOne, setSelectedSites, paintFleetSelection, toggleAllSites, toggleSiteSelection };`,
   ) as (...args: unknown[]) => DashboardClient;
   return factory(
@@ -267,6 +269,8 @@ function loadDashboard(
     handlers.call,
     handlers.busy ?? (() => {}),
     handlers.notify ?? (() => {}),
+    handlers.announce ?? (() => {}),
+    handlers.rowShown ?? (() => true),
     () => {},
     handlers.confirmAction ?? (async () => true),
     handlers.repaintView ?? (() => {}),
@@ -739,7 +743,13 @@ test("switching a site repaints only the sites card from the change's own reply"
   dom.byId["cf-sites-card"] = card;
   const paths: string[] = [];
   const painted: unknown[] = [];
+  const toasts: string[] = [];
+  const said: string[] = [];
+  let visible = true;
   const client = loadDashboard(dom, {
+    notify: (message) => toasts.push(message),
+    announce: (message) => said.push(message),
+    rowShown: () => visible,
     call: async (path, options) => {
       paths.push(`${options ? "POST" : "GET"} ${path}`);
       return { ok: true, data: { changed: 1 }, html: "card" };
@@ -751,6 +761,14 @@ test("switching a site repaints only the sites card from the change's own reply"
   await client.setOne(input);
   expect(paths).toEqual(["POST /api/sites"]);
   expect(painted).toEqual([[true, "card"]]);
+  // The switch shows it, so it is only read out.
+  expect(toasts).toEqual([]);
+  const done = `${dom.rows[0]!.dataset.domain} now allows Cloudflare traffic only.`;
+  expect(said).toEqual([done]);
+  // A filter hid the row, so nothing else says which site changed.
+  visible = false;
+  await client.setOne(input);
+  expect([toasts, said]).toEqual([[done], [done]]);
 });
 
 test("automatic policy enables new site IDs and keeps hostname exceptions off", async () => {

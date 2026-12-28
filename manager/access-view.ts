@@ -127,14 +127,13 @@ function roleDefaultsPanel(view: AccessAdminView): string {
       </table>
     </div>
     <div class="access-save-bar">
-      <span class="hint" data-access-dirty-note>Changes take effect immediately on save.</span>
+      <span class="hint" data-access-dirty-note></span>
       <button class="btn btn-primary" type="button" data-access-save disabled onclick="saveAccessPolicy()">Save changes</button>
     </div>
   </div>
   <div class="card access-boundaries">
     <div class="access-boundaries-col">
       <h2>Always administrator-only</h2>
-      <p class="hint">Site Write never includes these.</p>
       <ul class="access-admin-list">${adminOnlyItems}</ul>
     </div>
     <div class="access-boundaries-col access-boundaries-where">
@@ -293,7 +292,7 @@ function usersPanel(view: AccessAdminView): string {
     <div class="access-users-list">${view.users.map((user) => userCard(user, view)).join("")}</div>
     ${search ? '<div class="card empty" id="access-user-none" hidden>No matching users.</div>' : ""}
     <div class="card access-save-bar access-users-save">
-      <span class="hint" data-access-dirty-note>Per-user overrides can raise or lower a user's role default, including setting Off.</span>
+      <span class="hint" data-access-dirty-note></span>
       <button class="btn btn-primary" type="button" data-access-save disabled onclick="saveAccessPolicy()">Save changes</button>
     </div>`;
 }
@@ -311,7 +310,6 @@ export function accessContent(view: AccessAdminView): string {
   ];
 
   return `<h1 class="visually-hidden">Delegated access</h1>
-    <div class="page-lead"><p>Choose which site tools CloudPanel Site Managers and Users can open on their own sites.</p></div>
     ${damagedAlert}
     ${sectionShellHtml("access", "Access sections", tabs, "roles")}`;
 }

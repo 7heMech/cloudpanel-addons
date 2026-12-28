@@ -142,7 +142,7 @@ export async function handle(
     }
     try {
       const [jobs, snap, mail] = await Promise.all([stagerService.listJobs(), snapshotOrEmpty(), stagerService.copyMail()]);
-      return htmlResponse(renderPage("Staging clones", jobsView(jobs, snap.age, snap.sites, snap.takenAt, mail)), { csrf });
+      return htmlResponse(renderPage("Stager", jobsView(jobs, snap.age, snap.sites, snap.takenAt, mail)), { csrf });
     } catch (err) {
       return htmlResponse(renderPage("Error", errorBlock(err)), { status: 500, csrf });
     }

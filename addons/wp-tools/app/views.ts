@@ -178,7 +178,7 @@ function sitesCard(data: WpDashboard): string {
   const batch = data.jobs.mainwp?.task === "mainwp-connect" && data.jobs.mainwp.domains.length > 1 ? data.jobs.mainwp : null;
   return `
     <div class="card card-table">
-      <div class="card-header${selectable ? " toolbar" : ""}"><h2>WordPress sites</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>${jobLine(batch)}
+      <div class="card-header${selectable ? " toolbar" : ""}"><h2>${titleTipHtml("wp-sites", "WordPress sites", "Sign in uses the site's first administrator.")}</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>${jobLine(batch)}
       ${fleetFilterHtml({
         count: sites.length,
         placeholder: "Find a site or user",
@@ -267,7 +267,7 @@ function defaultsCard(data: WpDashboard): string {
   return `
     <div class="card" id="wp-default-plugins">
       <div class="card-header"><h2>Default plugins</h2></div>
-      <p class="hint wp-defaults-note">The <a href="/site/new/wordpress">New WordPress Site</a> form starts with these, unless an account has saved its own default. Each site can still change them.</p>${
+      <p class="hint wp-defaults-note">The <a href="/site/new/wordpress">New WordPress Site</a> form starts with these, unless an account has saved its own default.</p>${
   data.pluginDefaultsError ? `
       <div class="alert wp-defaults-alert" role="alert">${esc(data.pluginDefaultsError)}. Adding a plugin below replaces the file, and with it each account's own default.</div>` : ""}
       <div class="wp-defaults-bar">
@@ -531,7 +531,6 @@ export function dashboardView(data: WpDashboard): string {
     <div class="page-heading">
       <div>
         <h1>WordPress Tools</h1>
-        <p>Sign in to any WordPress site on this server as its first administrator, and automate plugins and WP-Cron.</p>
       </div>
     </div>
     <div id="wp-dashboard">${dashboardBody(data)}</div>`;

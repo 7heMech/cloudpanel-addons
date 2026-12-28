@@ -41,16 +41,21 @@ domain contains a dot and is not another CloudPanel site. For example, `www.exam
 `example.com` unless `example.com` is a separate site, in which case it keeps
 `www.example.com`. `{from.local}` and
 `{from.domain}` keep the app's From only on the site's own domain or one of its
-extra sending domains (**Domains** on its row). Whenever the address changes, the original moves to
-`Reply-To` unless the message already has one, and the display name is kept.
+extra sending domains (**Domains** on its row). Whenever the address changes, the
+original moves to `Reply-To`, unless the message already has one or the original
+is WordPress's own `wordpress@` address, which is no mailbox.
+
+The display name is kept. Where an app sets none, or WordPress's own
+"WordPress", the site's **From name** is used, typed under From on its row. Enter
+saves it and goes to the next site.
 
 ## Other apps
 
 Node.js, Python and other apps send with `sendmail`, which the addon puts on the
 default PATH while any site is relayed, so Nodemailer's `sendmail: true`
-transport works as it is. Their From is sent as written, and Nodemailer also
-uses it as the envelope sender, which Postfix accepts only on the site's domain,
-one of its extra sending domains, or the profile's From.
+transport works as it is. Their From is sent as written, name included, and
+Nodemailer also uses it as the envelope sender, which Postfix accepts only on the
+site's domain, one of its extra sending domains, or the profile's From.
 
 ## Limits
 

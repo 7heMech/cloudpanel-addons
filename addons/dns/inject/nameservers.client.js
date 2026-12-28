@@ -82,7 +82,7 @@
           if (!reply || !reply.ok) {
             var err = document.createElement('div');
             err.className = 'alert alert-danger mb-0';
-            err.textContent = (reply && reply.error) || 'Request failed.';
+            err.textContent = (reply && reply.error) || 'DNS did not answer. Reload the page and try again.';
             feedback.appendChild(err);
             btn.disabled = false;
             btn.textContent = prev;
@@ -100,7 +100,7 @@
         .catch(function () {
           var err = document.createElement('div');
           err.className = 'alert alert-danger mb-0';
-          err.textContent = 'Request failed.';
+          err.textContent = 'DNS did not answer. Reload the page and try again.';
           feedback.appendChild(err);
           btn.disabled = false;
           btn.textContent = prev;

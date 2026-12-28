@@ -66,7 +66,7 @@ function guidesPage(view: SetupView): Page {
   return {
     id: "guides",
     title: "What do you want to do?",
-    note: "Pick as many guides as you like. A guide only shows its steps: nothing on this server changes until you act on one.",
+    note: "A guide only shows its steps: nothing on this server changes until you act on one.",
     body: `<div class="guide-picks" role="group" aria-labelledby="clp-guide-guides">${picks}</div>`,
     foot: `<button class="btn" type="button" data-guide-finish>No guide, just let me look around</button>
       <button class="btn btn-primary" type="button" data-guide-start="${SETUP_PATH}" disabled>Start</button>`,

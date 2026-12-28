@@ -234,7 +234,7 @@ function dnsAddPreset(select) {
   if (preset.mailcow) form.elements.namedItem('mailcow').checked = true;
   dnsSyncProfileSections();
   dnsRenderRows();
-  notify('Added the ' + preset.label + ' rows. Edit them as you need.', 'ok');
+  announce('Added the ' + preset.label + ' rows.');
 }
 
 function dnsInsert(token) {
@@ -438,7 +438,8 @@ async function dnsSetDefault(role, select) {
 
 async function dnsCheck(button) {
   button.textContent = 'Checking…';
-  if (!await dnsPost('/api/check', {})) button.textContent = 'Check now';
+  if (await dnsPost('/api/check', {})) announce('Checked.');
+  else button.textContent = 'Check now';
 }
 
 // --- plans and reviews ------------------------------------------------------
@@ -493,7 +494,7 @@ function dnsShowSite(domain) {
     html += '<div class="alert">Mailcow is not connected. Reconnect Mailcow on the Mailcow tab or change this domain\'s Mail role.</div>';
   }
   if (!plan) {
-    html += httpProfile || mailProfile ? '<p class="hint">Not checked yet. Check now reads it from your DNS provider.</p>'
+    html += httpProfile || mailProfile ? '<p class="hint">Not checked yet.</p>'
       : '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {

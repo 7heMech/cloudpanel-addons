@@ -503,7 +503,7 @@ function register(paths: SecurityKeysPaths, user: string, input: Record<string, 
     }
     const store = readStore(paths);
     if (account.id !== started.id || currentHandle(paths, store, user, account) !== handle) {
-      failAction("the registration is out of date; try again");
+      failAction("your panel account changed meanwhile; add the key again");
     }
     if (Object.values(store.users).some((entry) => entry.keys.some((key) => key.id === registration.credentialId))) {
       failAction("this key is already registered");

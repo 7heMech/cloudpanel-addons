@@ -1014,6 +1014,7 @@ describe("Setup client and route contracts", () => {
         matchMedia: () => ({ matches: false }),
       },
       navigator: { credentials: {} },
+      announce: () => {},
       location: { protocol: "https:", hostname: "clp.example.com", port: "", origin: "https://clp.example.com", hash: "" },
       history: { replaceState: () => {} },
       CSS: { escape: (v: string) => v },
@@ -1300,9 +1301,11 @@ describe("Setup client and route contracts", () => {
 
     const fetches: { url: string; body: unknown; csrf: string | undefined }[] = [];
     const notices: { msg: string; kind: string }[] = [];
+    const said: string[] = [];
     let shouldFail = false;
     const client = loadSetupClient({
       notify: (msg: string, kind: string) => notices.push({ msg, kind }),
+      announce: (msg: string) => said.push(msg),
       fetch: async (url: string, init?: { body?: string; headers?: Record<string, string> }) => {
         fetches.push({ url, body: init?.body ? JSON.parse(init.body) : null, csrf: init?.headers?.["X-CLP-Addons-CSRF"] });
         if (shouldFail) return new Response(JSON.stringify({ ok: false, error: "denied" }), { status: 400 });
@@ -1316,7 +1319,7 @@ describe("Setup client and route contracts", () => {
     answerButtons.push({ disabled: false, dataset: { setupShare: "on" } }, { disabled: false, dataset: { setupShare: "off" } });
     await client.setupAnswerUsageSharing({ dataset: answerButtons[0]!.dataset, parentNode });
     expect(fetches[0]).toEqual({ url: "/addons/api/usage-sharing", body: { enabled: true, first: true }, csrf: "tok" });
-    expect(notices[0]).toEqual({ msg: "The daily update check now shares addon usage.", kind: "ok" });
+    expect([said, notices]).toEqual([["The daily update check now shares addon usage."], []]);
     await client.setupAnswerUsageSharing({ dataset: answerButtons[1]!.dataset, parentNode });
     expect(fetches.find((fetched, index) => index > 0 && fetched.url === "/addons/api/usage-sharing")?.body).toEqual({ enabled: false, first: true });
 

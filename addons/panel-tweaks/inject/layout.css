@@ -9,6 +9,9 @@ body.modal-open, .modal-open .fixed-bottom { padding-right: 0 !important; }
   html { scrollbar-color: #868d96 transparent; }
   html.dark { scrollbar-color: #717985 transparent; }
 }
+/* Content never starts left of the logo, which stands at 20px. The Admin Area's stands beside its sidebar. */
+body .main-container > .container-limited-width:first-child { padding-inline: clamp(12px, 620px - 50%, 20px); }
 /* A site's pages nest a second container, 12px narrower on each side than
    Dashboard. The new-site forms' own has a width of its own. */
 body .container-limited-width > .container-limited-width:not(.new-site-container-fix) { padding-left: 0; padding-right: 0; }
+body .container-limited-width > .new-site-container-fix { padding-inline: clamp(0px, 50% - 388px, 12px); }

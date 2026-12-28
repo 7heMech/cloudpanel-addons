@@ -17,7 +17,6 @@
 .dialog-error:not([hidden]) + p { display: none; }
 @media (max-width: 760px) { .dialog-note { min-height: 21px; } }
 .hz-connect { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; padding-top: 16px; border-top: 1px solid var(--border); }
-.hz-connect .hint { margin: 0; flex: 1 1 320px; }
 /* A review's parts, whichever it has, one gap apart. */
 .fw-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 dialog .fw-review > * { margin: 0; }
@@ -36,7 +35,6 @@ dialog .fw-review > * { margin: 0; }
 .pg-list li { margin: 4px 0; overflow-wrap: anywhere; }
 p.pg-way-back { margin: 16px 0 0; padding-top: 16px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .pa-head h2 { margin: 0; }
-.pa-head .hint { margin: 6px 0 0; }
 .pa-leftover, .pa-alert { margin: 18px 0 0; }
 .pa-list { margin-top: 6px; }
 .pa-row { position: relative; }

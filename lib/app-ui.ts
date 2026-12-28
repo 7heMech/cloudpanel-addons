@@ -67,6 +67,11 @@ export function checkedAgo(iso: string | null, now: number): string {
   return hours < 48 ? `Checked ${plural(hours, "hour")} ago` : `Checked ${new Date(iso).toISOString().slice(0, 10)}`;
 }
 
+/** At the right of a page's title: when it was last checked, and a quiet way to check again. */
+export function pageCheckedHtml(iso: string | null, now: number, onclick: string): string {
+  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
+}
+
 /** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
 export function titleTipHtml(id: string, title: string, tip = ""): string {
   if (!tip) return title;
@@ -104,7 +109,6 @@ export interface ChangeLogLine {
 
 export function changeLogCardHtml(
   prefix: string,
-  subtitle: string,
   log: ChangeLogLine[],
   emptyText: string,
 ): string {
@@ -116,8 +120,7 @@ export function changeLogCardHtml(
       <td class="wide-cell"><strong>${esc(line.subject)}</strong>${where ? `<span class="hint">${esc(where)}</span>` : ""}</td>
       <td class="wide-cell ${prefix}-change-detail">${esc(line.detail)}${line.before ? `<span class="hint">Was: ${esc(line.before)}</span>` : ""}</td></tr>`;
   };
-  return `<div class="card card-table"><div class="card-header"><div><h2>Change log</h2>
-      <p class="hint">${subtitle}</p></div></div>
+  return `<div class="card card-table"><div class="card-header"><h2>Change log</h2></div>
     ${log.length
       ? `<div class="table-scroll"><table class="fleet-table ${prefix}-log-table"><tbody>${log.slice(0, 10).map(row).join("")}</tbody></table></div>
         ${log.length > 10 ? `<details class="${prefix}-log-more"><summary>Show ${plural(log.length - 10, "earlier change")}</summary>

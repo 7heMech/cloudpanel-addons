@@ -17,7 +17,8 @@ function exclusive(task) {
   return next;
 }
 
-function change(control, path, body, progress, done) {
+// `done` is a toast, for what the page does not show by itself; `said`, or "Saved.", is only read out.
+function change(control, path, body, progress, done, said) {
   if (control !== stRebootPending.control) flushRebootTime();
   return exclusive(async function () {
     clearNotice();
@@ -28,7 +29,8 @@ function change(control, path, body, progress, done) {
       finish();
       hold(false);
       repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
-      notify(done, 'ok');
+      if (done) notify(done, 'ok');
+      else announce(said || 'Saved.');
     } catch (error) {
       finish();
       if (control.type === 'checkbox') control.checked = !control.checked;
@@ -45,21 +47,21 @@ function change(control, path, body, progress, done) {
 }
 
 function setUpdates(input) {
-  return change(input, '/api/updates', { [input.dataset.setting]: input.checked }, switchText(input), 'Saved.');
+  return change(input, '/api/updates', { [input.dataset.setting]: input.checked }, switchText(input));
 }
 
 function setUpdateSchedule(select) {
-  return change(select, '/api/updates', { schedule: select.value }, 'Saving update schedule…', 'Saved.');
+  return change(select, '/api/updates', { schedule: select.value }, 'Saving update schedule…');
 }
 
 function setSwitch(input, name) {
-  return change(input, '/api/' + name, { enabled: input.checked }, switchText(input), 'Saved.');
+  return change(input, '/api/' + name, { enabled: input.checked }, switchText(input));
 }
 
 // Either way MySQL restarts, and the page waits for it to come back.
 function setDatabaseLoopback(input) {
   return change(input, '/api/database-loopback', { enabled: input.checked },
-    input.checked ? 'Binding MySQL to 127.0.0.1, which restarts it…' : 'Restarting MySQL on its own settings…',
+    input.checked ? 'Binding MySQL to 127.0.0.1, which restarts it…' : 'Restarting MySQL on its own settings…', '',
     input.checked ? 'MySQL accepts connections from this server only.' : 'MySQL uses its own settings again.');
 }
 
@@ -79,7 +81,7 @@ function setPanelPhp(select) {
 }
 
 function setLoginJails(input) {
-  return change(input, '/api/login-jails', { [input.dataset.setting]: input.checked }, switchText(input), 'Saved.');
+  return change(input, '/api/login-jails', { [input.dataset.setting]: input.checked }, switchText(input));
 }
 
 // One action on the server: every Hardening and Failed logins switch on, then
@@ -102,7 +104,7 @@ async function lockSettings(button) {
 }
 
 function setAccountMail(input) {
-  return change(input, '/api/account-mail', { [input.dataset.setting]: input.checked }, switchText(input), 'Saved.');
+  return change(input, '/api/account-mail', { [input.dataset.setting]: input.checked }, switchText(input));
 }
 
 function setAccountMailSender(event) {
@@ -119,7 +121,7 @@ function installFail2ban(button) {
 
 function unban(button) {
   const ip = button.dataset.ip;
-  return change(button, '/api/unban', { jail: button.dataset.jail, ip: ip }, 'Unblocking ' + ip + '…', ip + ' is unblocked.');
+  return change(button, '/api/unban', { jail: button.dataset.jail, ip: ip }, 'Unblocking ' + ip + '…', '', ip + ' is unblocked.');
 }
 
 function installUpdates(button) {
@@ -136,7 +138,7 @@ function flushRebootTime() {
   if (!pending.timer) return;
   clearTimeout(pending.timer);
   stRebootPending = { timer: 0, control: null, value: '' };
-  change(pending.control, '/api/updates', { rebootTime: pending.value }, 'Saving the reboot time…', 'Reboot timing saved.');
+  change(pending.control, '/api/updates', { rebootTime: pending.value }, 'Saving the reboot time…');
 }
 
 function setRebootTime(control) {
@@ -145,7 +147,7 @@ function setRebootTime(control) {
   time.hidden = !at;
   clearTimeout(stRebootPending.timer);
   stRebootPending = { timer: 0, control: null, value: '' };
-  if (!at) return change(control, '/api/updates', { rebootTime: 'now' }, 'Saving the reboot time…', 'Reboot timing saved.');
+  if (!at) return change(control, '/api/updates', { rebootTime: 'now' }, 'Saving the reboot time…');
   if (!time.value) return;
   if (control !== time) time.focus();
   stRebootPending = { timer: setTimeout(flushRebootTime, 1500), control: time, value: time.value };

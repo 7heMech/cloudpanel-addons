@@ -151,6 +151,8 @@ html.dark .access-unavailable { background: transparent; }
 }
 .card-table > .access-save-bar { padding: 16px 32px; background: var(--surface); }
 .access-save-bar .hint { margin: 0; }
+.access-save-bar .hint:empty { display: none; }
+.access-save-bar .btn { margin-left: auto; }
 .access-save-bar .hint.is-dirty { color: var(--warn); font-weight: 500; }
 .access-users-save { border-top: 1px solid var(--card-border); margin-top: 14px; }
 

@@ -22,7 +22,7 @@ import STYLE from "./views.css" with { type: "text" };
 interface Field {
   key: keyof PoolProfile;
   label: string;
-  hint: string;
+  hint?: string;
   /** The process manager modes php-fpm reads this directive under. */
   modes: readonly string[];
 }
@@ -62,7 +62,6 @@ const FIELDS: Field[] = [
   {
     key: "processIdleTimeout",
     label: "Idle timeout (seconds)",
-    hint: "Seconds an idle worker waits before it is stopped.",
     modes: ["ondemand"],
   },
   {
@@ -122,7 +121,7 @@ function profileField(field: Field, profile: PoolProfile): string {
   return `<div class="form-field" data-modes="${esc(field.modes.join(" "))}"${hidden}>
       <label for="category-${esc(field.key)}">${esc(field.label)}</label>
       <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}">
-      <div class="hint">${esc(field.hint)}</div>
+      ${field.hint ? `<div class="hint">${esc(field.hint)}</div>` : ""}
     </div>`;
 }
 
@@ -148,14 +147,13 @@ function categoryForm(profile: PoolProfile): string {
       </div>
       ${profileField(FIELDS.find((field) => field.key === "maxChildren")!, profile)}
     </div>
-    <details class="disclosure" id="category-more"><summary><div><span class="summary-title">More limits</span>
-      <span class="hint">Idle workers, recycling, request timeout, open files and a description.</span></div></summary>
+    <details class="disclosure" id="category-more"><summary><div><span class="summary-title">More limits</span></div></summary>
       <div class="form-grid">
         ${more}
         <div class="form-field form-field-full">
           <label for="category-description">Description</label>
           <input id="category-description" type="text" maxlength="240" autocomplete="off">
-          <div class="hint">Optional. Shown beside the name, to say when to pick it.</div>
+          <div class="hint">Optional.</div>
         </div>
       </div>
     </details>
@@ -277,7 +275,7 @@ export function dashboardView(state: ResourceLimitsState): string {
     ? `<div class="table-scroll"><table class="fleet-table"><thead><tr><th scope="col">Category</th><th scope="col">Limits</th>
         <th scope="col" class="numeric">Sites</th><th scope="col" class="action-cell">Actions</th></tr></thead>
       <tbody>${categoryRows}</tbody></table></div>`
-    : '<div class="empty">No categories yet. Create one to give a group of sites the same PHP-FPM limits.</div>'}
+    : '<div class="empty">No categories yet.</div>'}
   </div>`;
 
   const tabs: SectionTab[] = [
@@ -287,8 +285,7 @@ export function dashboardView(state: ResourceLimitsState): string {
   ];
 
   return `<div class="page-heading">
-    <div><h1>Resource Limits</h1>
-      <p>Limits for PHP workers, MySQL and Redis. PHP’s <code>memory_limit</code> and <code>upload_max_filesize</code> are in each site’s Settings tab in CloudPanel.</p></div>
+    <div><h1>Resource Limits</h1></div>
   </div>
   ${sectionShellHtml("resource-limits", "Resource Limits sections", tabs, "memory")}
   <dialog id="category-dialog" class="dialog-wide" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">

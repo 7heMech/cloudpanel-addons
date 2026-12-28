@@ -56,7 +56,8 @@ function withFailures(message, failures) {
   };
 }
 
-async function send(path, body, done, control, progress) {
+// `shown`: the page shows the result by itself, so it is only read out.
+async function send(path, body, done, control, progress, shown) {
   clearNotice();
   hold(true);
   const finish = control ? working(control, progress) : function () {};
@@ -69,7 +70,8 @@ async function send(path, body, done, control, progress) {
     const flash = withFailures(done, (reply.data || {}).failures);
     finish();
     paintResources(reply.html);
-    notify(flash.message, flash.kind);
+    if (!shown || flash.kind !== 'ok') notify(flash.message, flash.kind);
+    else announce(flash.message);
     return true;
   } catch (error) {
     finish();
@@ -134,7 +136,7 @@ async function deleteCategory(button) {
     danger: true,
   });
   if (!accepted) return;
-  await send('/api/categories/delete', { id: category.id }, 'Category deleted.');
+  await send('/api/categories/delete', { id: category.id }, 'Category deleted.', null, '', !count);
 }
 
 async function setDefaultCategory(select) {

@@ -86,9 +86,11 @@ Bypassed, and the test refuses it.
 The wrapper reads `/etc/clp-addons/smtp/<uid>.json`, root-owned and readable
 only by that site's group. It keeps the requested From when the template uses it
 and its domain is the site's own or granted, otherwise applies the template. It
-keeps the display name, moves the requested address to `Reply-To` whenever the
-address changes and the message has none, and replaces `-f` with the result. A
-site in no profile, or a blocked one, has a rule with no From: the wrapper
+keeps the display name, or uses the site's From name where there is none or it is
+WordPress's default "WordPress". It moves the requested address to `Reply-To`
+whenever the address changes and the message has none, except for `wordpress@` the
+site's domain, WordPress's default that is nobody's mailbox, and replaces `-f`
+with the result. A site in no profile, or a blocked one, has a rule with no From: the wrapper
 leaves its message alone and only drops an `-f` outside its domains, which
 Postfix would refuse, so the mail still goes out under its login. When it cannot
 apply a rule (no rule file, an untrusted one, unknown flags, or a message it
@@ -138,16 +140,23 @@ page into Sites (the default tab) and Profiles, and `#smtp-profiles` opens
 Profiles. In Sites, from six sites, a search and filters for Not handled,
 Discarded, Blocked and site type sit above the list, and the headings sort.
 Each site's Mail choice reads as what happens to its mail: Relay through a
-profile, Don't handle, or Discard (never delivered). Profiles lists the
-profiles that have an SMTP server, with where new sites' mail goes in its
-header. A `dont-send` default is called out above the tabs, since new sites'
-mail would be discarded. A site's extra sending domains
-show under its name, and its row opens the domains dialog and the test. Why a
+profile, Don't handle, or Discard (never delivered). Profiles lists the profiles
+that have an SMTP server, with where new sites' mail goes in its header. A
+`dont-send` default is called out above the tabs, since new sites' mail would be
+discarded. How many extra sending domains a site has stands with its user and
+type. Domains on its row edits them: the field suggests the zones DNS and
+Cloudflare last read (`lib/dns-zones.ts`) and the sites of the same profile,
+without what any other site or the account emails send as, since saving those is
+refused. On a phone a row is two lines, Edit opens its controls, and assigning
+is a bar at the bottom while sites are picked. The From name is typed under From
+and saved without redrawing the table, so many can be set in a row; it is a
+request of its own and never touches the domains. Only PHP and reverse proxy
+(Instatic) sites have it, since any other app's From is sent as written. Why a
 site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
-by Mail puts those first. From says in words what the app decides, as in Any
-name at example.com, and is empty for a site that is Not handled, Discarded,
-Blocked or Bypassed; the template itself shows under Profiles. Test is
-offered only for a site whose mail reaches a relay.
+by Mail puts those first. From also shows the address, in words where the app
+decides it, and is empty for a site that is Not handled, Discarded, Blocked or
+Bypassed; the template itself shows under Profiles. Test is offered only for a
+site whose mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
 (`journalctl SYSLOG_FACILITY=2`) for up to eight seconds: the queue ID that

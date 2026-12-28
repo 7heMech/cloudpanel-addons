@@ -169,7 +169,7 @@ export function panelGateCard(view: FirewallPageState["panelGate"]): string {
   const pending = !("error" in view) && view.pending;
   const card = (body: string, wayBack: boolean) => `
     <div class="card" id="panel-gate-card"${pending ? " data-pending" : ""}>
-      <div class="pa-head"><h2>Panel access</h2><p class="hint">Who can reach CloudPanel's sign-in.</p></div>${body}${wayBack ? `
+      <div class="pa-head"><h2>Panel access</h2></div>${body}${wayBack ? `
       <p class="hint pg-way-back">${WAY_BACK}</p>` : ""}
     </div>`;
   if ("error" in view) return card(`<div class="alert pa-alert" role="alert">${esc(view.error)}</div>`, true);
@@ -208,15 +208,13 @@ type Provider = "hetzner" | "netcup";
 type ProviderView = FirewallPageState[Provider];
 
 /** How a provider's card speaks, where the two differ. */
-const CARD: Record<Provider, { name: string; title: string; intro: string; noun: string; on: string; sshFix: string }> = {
+const CARD: Record<Provider, { name: string; title: string; noun: string; on: string; sshFix: string }> = {
   hetzner: {
     name: "Hetzner", title: "Hetzner Cloud Firewall",
-    intro: "Hetzner drops what these firewalls do not allow before it reaches this server.",
     noun: "firewall", on: "is attached too", sshFix: "",
   },
   netcup: {
     name: "netcup", title: "netcup firewall",
-    intro: "netcup drops what these policies do not allow before it reaches this server.",
     noun: "policy", on: "is on this server too", sshFix: ", and check that no policy of yours blocks it",
   },
 };
@@ -381,11 +379,11 @@ function pendingBody(provider: Provider, view: CloudPendingView): string {
       <div class="pv-status"><p class="hint" role="status" data-pending>Reading ${CARD[provider].name}…</p></div>`;
 }
 
-/** A provider's card: title, what it does and its sign-in on one row, then the switch and one line on this server. */
+/** A provider's card: title and its sign-in on one row, then the switch and one line on this server. */
 function providerCard(provider: Provider, lead: string, actions: string, body: string, dialogs: string): string {
   return `
     <div class="card hz-card" id="${provider}-card">
-      <div class="pv-head"><div class="pv-title"><h2>${CARD[provider].title}</h2><p class="hint">${CARD[provider].intro}</p>${lead}</div>${actions ? `<div class="actions pv-actions">${actions}</div>` : ""}</div>${body}
+      <div class="pv-head"><div class="pv-title"><h2>${CARD[provider].title}</h2>${lead}</div>${actions ? `<div class="actions pv-actions">${actions}</div>` : ""}</div>${body}
     </div>${dialogs}`;
 }
 
@@ -487,7 +485,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
   })).join("");
   const body = cf.connections.length
     ? `<div class="dns-setting-list">${rows}</div>`
-    : `<div class="hz-connect"><p class="hint">Connect a Cloudflare API token once. DNS and Firewall share the same connections.</p>
+    : `<div class="hz-connect">
         <button class="btn btn-primary" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button></div>`;
   const headerButton = cf.connections.length
     ? '<button class="btn" type="button" onclick="fwEditCloudflare(\'\')">Add Cloudflare connection</button>'
@@ -708,7 +706,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
             <thead><tr>${picks ? '<th scope="col" class="site-select"><input id="fw-edge-pick-all" type="checkbox" autocomplete="off" onchange="fwPickEdgeZones(this.checked)" aria-label="Select every zone that waits for review"></th>' : ""}<th scope="col">Zone</th><th scope="col">Current edge</th><th scope="col">Status</th><th scope="col" class="action-cell">Action</th></tr></thead>
             <tbody>${zoneRows}</tbody>
           </table></div>`
-        : '<div class="empty">No zones read yet. Choose Check now to read the Cloudflare zones of your sites.</div>'}
+        : '<div class="empty">No zones read yet.</div>'}
     </div>`;
 
   const logCard = edge.log.length
@@ -813,7 +811,7 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
 
   return `
     <div class="page-heading">
-      <div><h1>Firewall</h1><p>Who can reach this server's sites, panel and ports.</p></div>
+      <div><h1>Firewall</h1></div>
     </div>
     ${sectionShellHtml("firewall", "Firewall sections", tabs, "sites")}${cfDialog}${EDGE_REVIEW_DIALOG}${REVIEW_DIALOG}`;
 }

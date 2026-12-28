@@ -52,7 +52,7 @@ export async function handle(
   if (method === "GET" && (path === "/" || path === "/new")) {
     const csrf = newCsrfToken();
     try {
-      if (path === "/") return htmlResponse(page("Instatic instances", await dashboard(viewOpts)), { csrf });
+      if (path === "/") return htmlResponse(page("Instatic CMS", await dashboard(viewOpts)), { csrf });
       if (!canCreate) {
         return htmlResponse(
           page("Access denied", errorBlock("Creating new Instatic sites requires Site Manager or Administrator access with Site Write.")),
