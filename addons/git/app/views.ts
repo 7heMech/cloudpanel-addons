@@ -362,7 +362,7 @@ export function fleetView(sites: GitSiteStatus[]): string {
         <td data-label="Last deployment" class="deployment-cell">${deploymentCell(site)}</td>
         <td class="action-cell"><div class="actions">
           <button class="btn" type="button" onclick="deployGitSite('${esc(site.domain)}')"${available(site) ? "" : " disabled"}>${running(site) ? "Deploying…" : "Deploy"}</button>
-          <a class="btn" href="${BASE}/?domain=${encodeURIComponent(site.domain)}">Manage</a>
+          <a class="text-btn" href="${BASE}/?domain=${encodeURIComponent(site.domain)}">Manage</a>
         </div></td>
       </tr>`;
   };
@@ -391,12 +391,12 @@ export function fleetView(sites: GitSiteStatus[]): string {
           : `<div class="card-header toolbar">
         <h2>Configured sites</h2>
         ${FLEET_SELECTION_HTML}
-        <button class="btn btn-primary toolbar-end" type="button" data-needs-selection disabled onclick="deployGitSelected()">Deploy selected</button>
+        <button class="btn btn-primary toolbar-end when-picked" type="button" data-needs-selection disabled onclick="deployGitSelected()">Deploy selected</button>
       </div>
       ${filter}
       <div class="table-scroll"><table class="fleet-table git-fleet-table">
         <thead><tr>
-          <th scope="col" class="site-select"><input type="checkbox" id="select-all" aria-label="Select all sites" onchange="selectAllSites(this.checked)"></th>
+          <th scope="col" class="site-select"><input type="checkbox" id="select-all" aria-label="Select all sites" aria-describedby="picking-hint" onchange="selectAllSites(this.checked)"></th>
           <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="branch">Branch</th>
           <th scope="col" data-sort="checkout">Current checkout</th><th scope="col" data-sort="attention">Last deployment</th><th scope="col" aria-label="Actions"></th>
         </tr></thead>

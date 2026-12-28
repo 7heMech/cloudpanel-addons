@@ -201,10 +201,11 @@ test("rows picked with a click leave the keyboard one stop, and their actions sh
     return {
       box, attributes, hidden: false, dataset: { domain },
       setAttribute: (name: string, value: string) => attributes.set(name, value), removeAttribute: (name: string) => attributes.delete(name), hasAttribute: (name: string) => attributes.has(name),
-      querySelector: () => box,
+      querySelector: () => box, getBoundingClientRect: () => ({ top: basket.hidden ? 0 : 48 }),
     };
   });
   let cleared = 0;
+  let scrolled = 0;
   const all = el({ nextElementSibling: { focus: () => { cleared++; } } });
   const parts: Record<string, ReturnType<typeof el>> = { ".pick-idle": el(), ".pick-count": el(), "[data-pick-all]": all, '[role="status"]': el() };
   const basket = { ...el(), style: { setProperty: () => {} }, querySelector: (selector: string) => parts[selector] };
@@ -215,12 +216,14 @@ test("rows picked with a click leave the keyboard one stop, and their actions sh
   };
   const root = { activeElement: null as unknown, getElementById: () => null, querySelector: (selector: string) => selector.startsWith(".pick-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [] };
   const document = { addEventListener: () => {}, body: { style: { paddingBottom: "" } } };
-  const client = new Function("CLP_ROOT", "document", "window", "plural", `${FLEET_ROW_SELECTION_JS}\n${ROW_PICKING_JS}\nreturn { toggleSiteSelection, selectAllSites, clearPicked };`)(root, document, {}, String);
+  const client = new Function("CLP_ROOT", "document", "window", "plural", `${FLEET_ROW_SELECTION_JS}\n${ROW_PICKING_JS}\nreturn { toggleSiteSelection, selectAllSites, clearPicked };`)(root, document, { scrollBy: (_x: number, by: number) => { scrolled += by; } }, String);
   expect(basket.hidden).toBe(true);
   expect(rows[0]!.attributes.has("tabindex")).toBe(false);
   client.toggleSiteSelection({ type: "click", target: rows[1] }, rows[1]);
   expect([basket.hidden, parts[".pick-idle"]!.hidden, parts[".pick-count"]!.textContent, parts["[data-pick-all]"]!.hidden, card.has("has-picked")]).toEqual([false, true, "1 selected", false, true]);
   expect(rows[1]!.attributes.get("aria-selected")).toBe("true");
+  // What shows above the list does not move the row from under the finger.
+  expect(scrolled).toBe(48);
   root.activeElement = all;
   client.selectAllSites(true);
   // Select all hides itself, so the focus goes on to Clear.

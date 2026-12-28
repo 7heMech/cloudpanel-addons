@@ -3,7 +3,7 @@ import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
   ATTENTION_RANK, changeLogCardHtml, createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
-  fleetFilterHtml, filterWord, formFieldHtml, pageCheckedHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
+  fleetFilterHtml, filterWord, formFieldHtml, lineHtml, lineListHtml, newSitesHtml, pageCheckedHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
 import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
@@ -59,48 +59,31 @@ function cachedProfileOptions(profiles: Profile[], none: string): (selected: str
   };
 }
 
-function recordSummary(profile: Profile): string {
-  const types = [...new Set(profile.records.map((record) => record.type))].join(", ");
-  return profile.records.length ? `${plural(profile.records.length, "record")}<span class="hint">${esc(types)}</span>` : '<span class="hint">No records</span>';
+function recordTypes(profile: Profile): string {
+  return profile.records.length ? esc([...new Set(profile.records.map((record) => record.type))].join(", ")) : "No records";
 }
 
-/** A Mail profile that sets its domains up in Mailcow says so with its records. */
-function mailcowLine(profile: Profile, mailcowLinked: boolean): string {
+function mailcowNote(profile: Profile, mailcowLinked: boolean): string {
   if (!profile.mailcow) return "";
-  return mailcowLinked
-    ? '<span class="hint">Also sets up each domain in Mailcow</span>'
-    : '<span class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>';
+  return mailcowLinked ? "Also sets up each domain in Mailcow" : '<span class="badge tone-warn">Mailcow unlinked</span>';
 }
 
 /** What a profile's DMARC does, by its level where one row says it. */
-function dmarcLine(profile: DnsState["profiles"][number]): string {
+function dmarcNote(profile: DnsState["profiles"][number]): string {
   if (!profile.records.some(isDmarcRow)) return "";
   const level = profile.dmarc ? `DMARC p=${profile.dmarc.policy}` : "DMARC";
-  return `<span class="hint">${level}, ${profile.replaceDmarc ? "replaces what a domain has" : "added where a domain has none"}</span>`;
+  return `${level}, ${profile.replaceDmarc ? "replaces what a domain has" : "added where a domain has none"}`;
 }
 
-function httpProfileRow(profile: DnsState["profiles"][number]): string {
-  return `<tr data-profile="${esc(profile.id)}" data-role="http">
-    <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}${dmarcLine(profile)}</td>
-    <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
-    <td data-label="Actions" class="action-cell"><div class="actions">
-      <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'http')">Edit</button>
-      <button class="btn btn-danger" type="button" onclick="dnsDeleteProfile('${esc(profile.id)}')">Delete</button>
-    </div></td>
-  </tr>`;
-}
-
-function mailProfileRow(profile: DnsState["profiles"][number], mailcowLinked: boolean): string {
-  return `<tr data-profile="${esc(profile.id)}" data-role="mail">
-    <td class="site-cell"><strong>${esc(profile.name)}</strong><span class="dns-card-sites"> · ${plural(profile.sites, "domain")}</span></td>
-    <td data-label="Records">${recordSummary(profile)}${dmarcLine(profile)}${mailcowLine(profile, mailcowLinked)}</td>
-    <td data-label="Domains" class="numeric dns-sites-cell">${profile.sites}</td>
-    <td data-label="Actions" class="action-cell"><div class="actions">
-      <button class="btn" type="button" onclick="dnsEditProfile('${esc(profile.id)}', 'mail')">Edit</button>
-      <button class="btn btn-danger" type="button" onclick="dnsDeleteProfile('${esc(profile.id)}')">Delete</button>
-    </div></td>
-  </tr>`;
+function profileRow(profile: DnsState["profiles"][number], mailcowLinked: boolean): string {
+  return lineHtml({
+    attrs: ` data-profile="${esc(profile.id)}" data-role="${profile.role}"`,
+    name: profile.name,
+    onclick: `dnsEditProfile('${esc(profile.id)}', '${profile.role}')`,
+    what: recordTypes(profile),
+    note: [mailcowNote(profile, mailcowLinked), dmarcNote(profile)].filter(Boolean).join("<br>"),
+    count: plural(profile.sites, "domain"),
+  });
 }
 
 /** Whether a site's records come near a profile, and what to do about it has not been said. */
@@ -220,7 +203,7 @@ function accessRow(row: Access["rows"][number]): string {
 
 function connectionRow(connection: DnsState["connections"][number]): string {
   const provider = connection.provider ?? "cloudflare";
-  const badge = `<span class="badge dns-provider-badge">${esc(PROVIDER_LABELS[provider])}</span>`;
+  const badge = `<span class="badge">${esc(PROVIDER_LABELS[provider])}</span>`;
   const status = connection.active ? '<span class="tone-ok">Active</span>' : `<span class="tone-bad">${esc(connection.status === "unchecked" ? "Not checked" : "Not working")}</span>`;
   if (provider === "powerdns") {
     const meta = [
@@ -238,7 +221,7 @@ function connectionRow(connection: DnsState["connections"][number]): string {
       </div>
       <div class="actions">
         <button class="btn" type="button" onclick="dnsEditConnection('${esc(connection.id)}')">Edit</button>
-        <button class="btn btn-danger" type="button" onclick="dnsRemoveConnection('${esc(connection.id)}')">Remove</button>
+        <button class="text-btn is-danger" type="button" onclick="dnsRemoveConnection('${esc(connection.id)}')">Remove</button>
       </div>
     </div>`;
   }
@@ -364,7 +347,7 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
         </div>
         <div class="actions">
           <button class="btn" type="button" onclick="dnsEditMailcow()">Edit</button>
-          <button class="btn btn-danger" type="button" onclick="dnsRemoveMailcow()">Remove</button>
+          <button class="text-btn is-danger" type="button" onclick="dnsRemoveMailcow()">Remove</button>
         </div>
       </div>
       <div class="dns-setting-list">
@@ -412,9 +395,9 @@ function panelHostCard(state: DnsState): string {
     : "";
   const form = `<form class="dns-panel-host-form" onsubmit="dnsSavePanelHost(event)">
       <input id="dns-panel-host-name" name="name" aria-label="CloudPanel's domain" autocomplete="off" spellcheck="false" placeholder="k7m2p9x4.example.com"${zones ? ' list="dns-zone-list"' : ""} value="${esc(host?.name ?? "")}">${zones}
-      <button class="btn" type="button" onclick="dnsRandomPanelHost()">Random</button>
       <button class="btn" type="submit">${host ? "Change" : "Save"}</button>
-      ${host ? '<button class="btn btn-danger" type="button" onclick="dnsRemovePanelHost()">Remove</button>' : ""}</form>`;
+      <button class="text-btn" type="button" onclick="dnsRandomPanelHost()">Random</button>
+      ${host ? '<button class="text-btn is-danger" type="button" onclick="dnsRemovePanelHost()">Remove</button>' : ""}</form>`;
   let body = "";
   if (host) {
     const planProblems = host.plan?.problems ?? [];
@@ -588,8 +571,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const statuses = new Map<string, ReturnType<typeof siteStatus>>();
   let sitesHasBad = false;
   let sitesHasWarn = false;
-  const httpRows = httpProfiles.map((profile) => httpProfileRow(profile)).join("");
-  const mailRows = mailProfiles.map((profile) => mailProfileRow(profile, state.mailcow.linked)).join("");
+  const profileRows = (profiles: DnsState["profiles"]) => profiles.map((profile) => profileRow(profile, state.mailcow.linked)).join("");
   const sites = plain.map((site) => {
     const status = siteStatus(site, state.automatic);
     statuses.set(site.domain, status);
@@ -604,8 +586,8 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
       <div class="table-scroll"><table class="fleet-table dns-orphan-table"><tbody>${state.orphans.map((orphan) => `<tr>
         <td class="site-cell"><strong>${esc(orphan.domain)}</strong><span class="hint">${esc(plural(orphan.records, "record"))} in ${esc(orphan.zone)}</span></td>
         <td data-label="Actions" class="action-cell"><div class="actions">
-          <button class="btn" type="button" onclick="dnsForget('${esc(orphan.domain)}')">Keep</button>
           <button class="btn btn-danger" type="button" onclick="dnsRemoveRecords('${esc(orphan.domain)}')">Remove records</button>
+          <button class="text-btn" type="button" onclick="dnsForget('${esc(orphan.domain)}')">Keep</button>
         </div></td></tr>`).join("")}</tbody></table></div></div>` : "";
 
   const sitesPanel = `${waiting}${modeBar(state)}${takenNotice(state)}${orphans}${decideCard(state)}
@@ -637,27 +619,21 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
     </div>`;
 
   const edgeHint = hasCloudflare
-    ? state.firewallEnabled
-      ? ` Zone-wide Cloudflare SSL/TLS, Always HTTPS, and WAF rules live in <a href="${mountPath("firewall")}/#fw-edge-card">Firewall's Cloudflare edge tab</a>.`
-      : " Zone-wide Cloudflare SSL/TLS, Always HTTPS, and WAF rules live in the Firewall addon."
+    ? ` Zone-wide Cloudflare SSL/TLS, Always HTTPS, and WAF rules live in ${state.firewallEnabled
+      ? "Firewall, under Cloudflare edge" : "the Firewall addon"}.`
     : "";
-  const profilesPanel = `<div class="card card-table"><div class="card-header"><div><h2>HTTP profiles</h2>
-      <p class="hint">A domain set to DNS-only gets no web records.${edgeHint}</p></div>
-      <div class="dns-profile-tools">
-        <div class="dns-default-field"><label class="hint" for="dns-default-http">New sites HTTP</label>
-          <select id="dns-default-http" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select></div>
-        <button class="btn btn-primary" type="button" onclick="dnsEditProfile('', 'http')">New HTTP profile</button></div></div>
-      ${httpRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th class="numeric">Domains</th><th class="action-cell">Actions</th></tr></thead><tbody>${httpRows}</tbody></table></div>`
-        : '<div class="empty">No HTTP profiles yet. Create one from the Web preset.</div>'}
-    </div>
-    <div class="card card-table"><div class="card-header"><h2>Mail profiles</h2>
-      <div class="dns-profile-tools">
-        <div class="dns-default-field"><label class="hint" for="dns-default-mail">New sites Mail</label>
-          <select id="dns-default-mail" onchange="dnsSetDefault('mail', this)">${profileOptions(mailProfiles, state.defaultMailProfileId, MAIL_NONE)}</select></div>
-        <button class="btn" type="button" onclick="dnsEditProfile('', 'mail')">New Mail profile</button></div></div>
-      ${mailRows ? `<div class="table-scroll"><table class="fleet-table dns-profile-table"><thead><tr><th>Profile</th><th>Records</th><th class="numeric">Domains</th><th class="action-cell">Actions</th></tr></thead><tbody>${mailRows}</tbody></table></div>`
-        : '<div class="empty">No Mail profiles yet. Create one from Google Workspace, DMARC, or your own record templates.</div>'}
-    </div>`;
+  const newProfile = (role: string, label: string) =>
+    `<button class="text-btn" type="button" aria-label="Add profile, ${label}" onclick="dnsEditProfile('', '${role}')">Add<span class="lines-wide"> profile</span></button>`;
+  const profilesPanel = `${lineListHtml({
+      title: titleTipHtml("dns-http-profiles", "HTTP", `A domain set to DNS-only gets no web records.${edgeHint}`),
+      actions: newSitesHtml("dns-default-http", "dnsSetDefault('http', this)", profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE), "HTTP profile") + newProfile("http", "HTTP"),
+      rows: profileRows(httpProfiles), empty: "No HTTP profiles yet. Create one from the Web preset.",
+    })}
+    ${lineListHtml({
+      title: "Mail",
+      actions: newSitesHtml("dns-default-mail", "dnsSetDefault('mail', this)", profileOptions(mailProfiles, state.defaultMailProfileId, MAIL_NONE), "Mail profile") + newProfile("mail", "Mail"),
+      rows: profileRows(mailProfiles), empty: "No Mail profiles yet. Create one from Google Workspace, DMARC, or your own record templates.",
+    })}`;
 
   const accessCard = `<div class="card split-card">
     <div>
@@ -745,11 +721,11 @@ export const DIALOGS = `
           ${field("dns-dmarc-policy", "Mail that fails the check", '<select id="dns-dmarc-policy" name="dmarcPolicy"><option value="none">Is delivered, only reported (p=none)</option><option value="quarantine">Goes to spam (p=quarantine)</option><option value="reject">Is refused (p=reject)</option></select>')}
           ${field("dns-dmarc-reports", "Send reports to", '<input id="dns-dmarc-reports" name="dmarcReports" inputmode="email" autocomplete="off" spellcheck="false" placeholder="dmarc@example.com">', "Optional.")}
         </div>
-        <p class="hint dns-dmarc-kept" id="dns-dmarc-kept" hidden><span></span> <button class="dns-linkbtn" type="button" onclick="dnsDmarcAsRecord()">Edit as a record</button></p></div>
+        <p class="hint dns-dmarc-kept" id="dns-dmarc-kept" hidden><span></span> <button class="text-btn" type="button" onclick="dnsDmarcAsRecord()">Edit as a record</button></p></div>
       ${switchField("replaceDmarc", "Also replace DMARC that domains already have", "DNS then sets the level and report address, and puts back later edits.", "dns-dmarc-replace")}</div>
     <div id="dns-mailcow-section" hidden><h3 class="dns-section">Mailcow</h3>
     ${switchField("mailcow", "Set up each domain in Mailcow", "Adds the domain if it is missing, gives it a DKIM key, and lets the shared mailbox send as it. A Mailcow domain is never deleted.")}</div>
-    ${dialogSubmitHtml("Save profile")}
+    ${dialogSubmitHtml("Save profile", '<button class="btn btn-danger dialog-start" id="dns-profile-delete" type="button" onclick="dnsDeleteProfile(this.form.elements.namedItem(\'id\').value)">Delete</button>')}
   </form></dialog>
   <dialog id="dns-domain-dialog" class="dialog-wide" aria-labelledby="dns-domain-heading"><form id="dns-domain-form" onsubmit="dnsSaveDomain(event)">
     ${dialogHeaderHtml("dns-domain-heading", "Add domain")}
@@ -768,7 +744,7 @@ export const DIALOGS = `
   <dialog id="dns-site-dialog" class="dialog-wide" aria-labelledby="dns-site-heading">
     ${dialogHeaderHtml("dns-site-heading", "Site", "Close")}
     <div id="dns-site-body"></div>
-    <div class="actions dialog-actions"><button class="btn btn-danger dns-dialog-start" id="dns-site-remove" type="button" hidden onclick="dnsRemoveDomain(dnsSiteShown)">Remove domain</button><button class="btn btn-primary" id="dns-site-apply" type="button" onclick="dnsApplySite()">Apply now</button></div>
+    <div class="actions dialog-actions"><button class="btn btn-danger dialog-start" id="dns-site-remove" type="button" hidden onclick="dnsRemoveDomain(dnsSiteShown)">Remove domain</button><button class="btn btn-primary" id="dns-site-apply" type="button" onclick="dnsApplySite()">Apply now</button></div>
   </dialog>
   <dialog id="dns-connection-dialog" aria-labelledby="dns-connection-heading"><form id="dns-connection-form" onsubmit="dnsSaveConnection(event)">
     ${dialogHeaderHtml("dns-connection-heading", "Connect DNS")}

@@ -1,7 +1,6 @@
 @import "../../../lib/assets/job-progress.css";
 @import "../../../lib/assets/fleet-row-selection.css";
-.wp-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-.wp-status .btn { min-height: 32px; padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+.wp-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .wp-note { color: var(--muted); font-size: 13px; }
 .wp-note { white-space: nowrap; }
 .wp-short { display: none; }
@@ -85,7 +84,7 @@
   .wp-job.is-new { animation: none; }
 }
 .wp-status.is-working .badge::after { content: " · working…"; }
-@media (min-width: 941px) { .wp-status.is-working .btn { display: none; } }
+@media (min-width: 941px) { .wp-status.is-working .text-btn { display: none; } }
 .wp-defaults-note { margin: 0 0 14px; }
 .wp-defaults-alert { margin: 0 0 14px; }
 .wp-defaults-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 12px; }

@@ -83,7 +83,7 @@
   .git-fleet .commit-cell .mono { flex-shrink: 0; }
   .git-fleet .commit-cell .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .git-fleet td.action-cell { margin-top: 6px; }
-  .git-fleet td.action-cell .btn { flex: 1 1 0; }
+  .git-fleet td.action-cell .btn { flex: 1; }
 }
 @media (max-width: 760px) {
   .git-repo-form .form-grid { grid-template-columns: minmax(0, 1fr); }

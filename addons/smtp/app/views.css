@@ -1,4 +1,6 @@
 @import "../../../lib/assets/fleet-row-selection.css";
+@import "../../../lib/assets/line-list.css";
+#smtp-profiles { --what: 28%; }
 .smtp-setup { border-color:var(--primary); }
 .smtp-setup h2 { margin:0 0 4px; }
 .smtp-checklist { list-style:none; margin:0; padding:0; counter-reset:step; }
@@ -9,10 +11,6 @@
 .smtp-checklist > li > div:first-child { flex:1 1 auto; min-width:0; }
 .smtp-checklist strong { display:block; font-weight:600; }
 .smtp-step-control { flex:0 0 200px; text-align:right; }
-.smtp-profile-tools { display:flex; align-items:flex-end; gap:12px; flex-shrink:0; }
-.smtp-default-field label { display:block; margin:0 0 4px; }
-.smtp-default-field select { width:auto; min-width:240px; }
-.smtp-profile-tools .btn { white-space:nowrap; }
 .smtp-from-help { margin-top:20px; }
 .smtp-tokens { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:6px 16px; margin:0 0 12px; }
 .smtp-tokens dd { margin:0; }
@@ -49,16 +47,16 @@
 .smtp-test-result > span { display:block; margin-top:4px; overflow-wrap:anywhere; }
 .smtp-test-reason { font-size:14px; }
 #smtp-grants-dialog, #smtp-test-dialog { max-width:560px; }
-:is(.smtp-site-table,.smtp-profile-table) .hint { display:block; }
+.smtp-site-table .hint { display:block; }
 .smtp-site-table .smtp-problem { color:var(--warn); }
-.smtp-site-table .wide-cell,.smtp-profile-table .mono { overflow-wrap:anywhere; }
+.smtp-site-table .wide-cell { overflow-wrap:anywhere; }
 .smtp-site-table .action-cell .actions { justify-content:flex-end; }
 /* Tables, not cards: a hostname breaks only when it cannot fit its column, and
    a row holding two of them keeps CloudPanel's gutter only at its edges. */
 @media (min-width:941px) {
-  .smtp-site-table .site-cell,.smtp-profile-table .wide-cell { overflow-wrap:break-word; }
-  :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:first-child) { padding-left:12px; }
-  :is(.smtp-site-table,.smtp-profile-table) :is(th,td):not(:last-child) { padding-right:12px; }
+  .smtp-site-table .site-cell { overflow-wrap:break-word; }
+  .smtp-site-table :is(th,td):not(:first-child) { padding-left:12px; }
+  .smtp-site-table :is(th,td):not(:last-child) { padding-right:12px; }
   .smtp-site-table td select { min-width:240px; }
   .smtp-site-table td.wide-cell { min-width:174px; }
   .smtp-site-table tbody td { vertical-align:top; }
@@ -67,7 +65,6 @@
   .smtp-site-table tbody td.action-cell { padding-top:19px; }
   .smtp-site-table td .smtp-name { padding:8px 12px; }
   .smtp-from-only { padding-top:9px; }
-  .smtp-profile-table .action-cell .actions { justify-content:flex-end; }
 }
 /* The narrow desktop, and the wide one with the menu of sections beside the table. */
 @media (min-width:941px) and (max-width:1100px), (min-width:1240px) {
@@ -79,8 +76,6 @@
   #smtp-grants-domains, #smtp-likely li, #smtp-domains li, #smtp-grants-form .btn { min-height:44px; }
   #smtp-domains { max-height:max(110px, round(down, 100dvh - 260px, 44px) - 20px); }
   #smtp-domains button { flex-basis:44px; }
-  .smtp-profiles-header { flex-wrap:wrap; }
-  .smtp-profile-tools { width:100%; }
   .smtp-checklist > li { display:grid; grid-template-columns:28px minmax(0,1fr); gap:10px 14px; align-items:start; }
   .smtp-step-control { grid-column:2; text-align:left; }
 }
@@ -90,7 +85,7 @@
   .smtp-phone { display:revert; }
   .smtp-wide { display:none; }
   .skipped-note { padding:16px 20px 20px; }
-  .smtp-site-table td[data-label]::before, .smtp-profile-table td[data-label]::before { display:none; }
+  .smtp-site-table td[data-label]::before { display:none; }
 
   /* What acts on picked sites is a bar at the bottom while any are, after the list, so it covers no row at its end. */
   .smtp-sites { display:flex; flex-direction:column; }
@@ -101,7 +96,8 @@
   .smtp-sites > .toolbar > .fleet-selection, .smtp-sites > .toolbar > .fleet-selection ~ .bulk-assign { display:contents; }
   .smtp-sites > .toolbar :is(select, .btn) { width:100%; min-width:0; min-height:44px; margin:0; font-size:14px; }
   /* Plain text, centred over Assign, which is what the bar is for. */
-  .smtp-sites #select-all-btn { padding:0; border-color:transparent; background:none; color:var(--text); }
+  .smtp-sites #select-all-btn { width:100%; min-width:0; min-height:44px; color:var(--text); font-weight:500; text-align:center; text-decoration:none; }
+  .smtp-sites #select-all-btn::after { content:none; }
   .smtp-sites #assign-selected { padding:0; border-color:var(--primary); background:var(--primary); color:#fff; }
   .smtp-sites .bulk-assign > select { padding-left:12px; padding-right:28px; background-position:right 10px center; font-size:16px; font-weight:400; text-overflow:ellipsis; }
   .smtp-sites > .fleet-filter { flex-wrap:wrap; gap:10px; padding:14px 20px; }
@@ -134,23 +130,6 @@
   .smtp-site-table .action-cell .actions { display:grid; grid-template-columns:1fr 1fr; }
   .smtp-site-table { overflow-anchor:none; }
 
-  /* The tab above already names the card. */
-  .smtp-profiles-header h2 { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-  .smtp-profiles-header p.hint { margin:0; }
-  .smtp-profile-tools { gap:10px; }
-  .smtp-default-field { flex:1 1 0; min-width:0; }
-  .smtp-default-field select { width:100%; min-width:0; }
-  .smtp-profile-tools :is(select, .btn) { min-height:44px; }
-  /* The account in a few lines, its buttons beside its name: drawn 34px high, touched at 44. */
-  .fleet-table.smtp-profile-table tr { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:3px 12px; padding:14px 20px 16px; }
-  .fleet-table.smtp-profile-table td:is(.site-cell, .action-cell) { margin-bottom:5px; }
-  .fleet-table.smtp-profile-table td.action-cell { grid-area:1 / 2; }
-  .smtp-profile-table .action-cell .btn { position:relative; min-height:34px; padding:0 12px; font-size:13px; }
-  .smtp-profile-table .action-cell .btn::after { content:""; position:absolute; inset:-5px 0; }
-  .fleet-table.smtp-profile-table td:is(.wide-cell, .numeric) { grid-column:1 / -1; color:var(--muted); font-size:14px; text-align:left; }
-  .smtp-profile-table td .hint { display:inline; }
-  .smtp-profile-table td .hint::before { content:"\00b7"; margin:0 5px; }
-  .smtp-profile-table td.wide-cell .mono { font-size:13px; }
 }
 @media (min-width:700px) and (max-width:940px) {
   .fleet-table.smtp-site-table tr.is-open { grid-template-columns:repeat(2,minmax(0,1fr)) auto; }

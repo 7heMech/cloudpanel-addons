@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -188,16 +188,15 @@ function bulkOptions(categories: PoolCategory[]): string {
 }
 
 function categoryRow(category: PoolCategory, sites: number): string {
-  return `<tr data-category="${esc(JSON.stringify(category))}" data-sites="${sites}">
-    <td class="site-cell name-cell">${esc(category.name)}${category.description ? `<div class="hint">${esc(category.description)}</div>` : ""}</td>
-    <td class="limit-cell wide-cell" data-label="Limits">${esc(workerSummary(category.profile))}
-      <div class="hint">${esc(recycleSummary(category.profile))}</div></td>
-    <td class="numeric" data-label="Sites">${sites}</td>
-    <td class="action-cell" data-label="Actions"><div class="actions">
-      <button class="btn" type="button" onclick="openCategoryDialog(this)">Edit</button>
-      <button class="btn btn-danger" type="button" onclick="deleteCategory(this)">Delete</button>
-    </div></td>
-  </tr>`;
+  return lineHtml({
+    attrs: ` data-category="${esc(JSON.stringify(category))}" data-sites="${sites}"`,
+    name: category.name,
+    title: category.description && `${category.name}: ${category.description}`,
+    onclick: "openCategoryDialog(this)",
+    what: esc(workerSummary(category.profile)),
+    note: esc(recycleSummary(category.profile)),
+    count: plural(sites, "site"),
+  });
 }
 
 function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
@@ -247,7 +246,7 @@ export function dashboardView(state: ResourceLimitsState): string {
     ? `<div class="card-header toolbar">
         <h2>PHP sites</h2>
         ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end actions bulk-assign">
+        <div class="toolbar-end actions bulk-assign when-picked">
           <select id="bulk-category" data-keep aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
           <button class="btn" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign selected</button>
         </div>
@@ -258,25 +257,20 @@ export function dashboardView(state: ResourceLimitsState): string {
         ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
       ], summary: `${total} PHP site${total === 1 ? "" : "s"}` })}
       <div class="table-scroll"><table class="fleet-table php-sites-table"><thead><tr>
-        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"></th>
+        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
         <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>
       </tr></thead><tbody>${siteRows}</tbody></table></div>
       ${FLEET_FOOTER_HTML}`
     : '<div class="empty">No CloudPanel site runs PHP, so there is no PHP-FPM pool to tune.</div>'}
   </div>`;
 
-  const categoriesPanel = `<div class="card card-table" id="rl-categories"><div class="card-header category-header"><div><h2>Categories</h2>
-      <p class="hint">Limits apply to every site separately: one category on many sites multiplies its workers.</p></div>
-    <div class="category-tools">
-      <div class="default-field"><label class="hint" for="default-category">New sites join</label>
-        <select id="default-category" onchange="setDefaultCategory(this)">${categoryOptions(state.categories, state.defaultCategoryId)}</select></div>
-      <button class="btn btn-primary" type="button" onclick="openCategoryDialog(this)">New category</button></div></div>
-  ${state.categories.length
-    ? `<div class="table-scroll"><table class="fleet-table"><thead><tr><th scope="col">Category</th><th scope="col">Limits</th>
-        <th scope="col" class="numeric">Sites</th><th scope="col" class="action-cell">Actions</th></tr></thead>
-      <tbody>${categoryRows}</tbody></table></div>`
-    : '<div class="empty">No categories yet.</div>'}
-  </div>`;
+  const categoriesPanel = lineListHtml({
+    id: "rl-categories",
+    title: titleTipHtml("rl-categories", "Categories", "Limits apply to every site separately: one category on many sites multiplies its workers."),
+    actions: `${newSitesHtml("default-category", "setDefaultCategory(this)", categoryOptions(state.categories, state.defaultCategoryId))}
+      <button class="text-btn" type="button" aria-label="Add category" onclick="openCategoryDialog(this)">Add<span class="lines-wide"> category</span></button>`,
+    rows: categoryRows, empty: "No categories yet.",
+  });
 
   const tabs: SectionTab[] = [
     { id: "memory", label: "Memory", attention: memoryAttention(state.memory), content: memoryCard(state.memory, state.sites) },
@@ -292,7 +286,7 @@ export function dashboardView(state: ResourceLimitsState): string {
     ${dialogHeaderHtml("category-dialog-title", "New category")}
     <form novalidate onsubmit="event.preventDefault(); saveCategory()">
       ${categoryForm(DEFAULT_CATEGORY_PROFILE)}
-      ${dialogSubmitHtml("Save category")}
+      ${dialogSubmitHtml("Save category", '<button class="btn btn-danger dialog-start" id="category-delete" type="button" onclick="deleteCategory()">Delete</button>')}
     </form>
   </dialog>`;
 }

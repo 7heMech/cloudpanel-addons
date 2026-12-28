@@ -61,7 +61,7 @@ Read state is shared per server in `manager/news-seen.json` via the
 `<addon>@<release>#<hash>` for Changed so later notes added to the same release
 or reworded notes still appear. Reads ignore out-of-range keys and writes prune
 obsolete ones. On the Addons page an enabled addon with unread notes has a small
-Updated badge beside its name, or New, and pressing it puts them in
+Updated tag beside its name, or New, and pressing it puts them in
 the description's place, or under the name on a phone; pressed again, it closes them and is gone. Opening marks them read for every administrator, through a guarded
 POST that names the addon; opening the page or the addon does not, a link to the
 notes themselves, as in an update's pop-up, does. **Mark all
@@ -482,12 +482,10 @@ mirrors text to permanent status and alert live regions for screen readers.
 Tables use at most one solid button per card, muted styling for defaults, and
 row-sized switches.
 
-A badge is a coloured box, with one exception. In the status cells of a fleet
-table, and the phone cards its rows become, a normal state (`ok`, `plain` and
-`muted`: In sync, Deployed, a version, Not checked) is plain text as tall as the
-box, so in a list of dozens of sites the boxes left are the rows to look at.
-Problems and work in progress, queued jobs included, keep their box there, and
-so do Create, Update and Delete, wherever they stand.
+A `.badge` is coloured text, without a box. In the status cells of a fleet table,
+and the phone cards its rows become, a normal state (`ok`, `plain` and `muted`:
+In sync, Deployed, a version, Not checked) has no colour, so in a list of dozens
+of sites the coloured ones are the rows to look at.
 
 Every popup starts with `dialogHeaderHtml`, its title and the word that closes
 it, and most end with `.dialog-actions`; both stay in view while a long one
@@ -562,8 +560,17 @@ Key layout patterns:
   box; phones cut lists over 10 rows behind a Show all button via
   `FLEET_FOOTER_HTML` or `tbody[data-phone-cut]` with `phoneMoreHtml`, omitting
   the cut on list-ending pages via `FLEET_NONE_HTML`. Search, Select all via
-  `FLEET_SELECTION_HTML`, and bulk actions still cover `data-cut` rows; DNS
-  hides desktop bulk controls until a row is selected.
+  `FLEET_SELECTION_HTML`, and bulk actions still cover `data-cut` rows. What
+  acts on ticked rows is `.when-picked`: unseen but keeping its room on a desktop,
+  and gone on a phone, until a row is ticked. A hidden line tells screen readers
+  that ticking brings actions, the count is a live region, and when a repaint
+  takes the actions away the focus goes to Select all.
+- **Text actions.** `.text-btn` is the one look for an action that is not the main
+  one beside it, with `.is-danger` for one that destroys something. It is drawn as
+  text and touched at 44px.
+- **Lists whose rows open.** `lineListHtml` and `lineHtml` with `line-list.css`
+  draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
+  head says what new sites get, and deleting is in the window a row opens.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give

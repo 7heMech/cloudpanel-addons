@@ -68,7 +68,7 @@ function varnishCell(site: WpSiteView, available: boolean, job: WpJobView | null
   // Only a check says what a site needs; the backend installs if missing and activates.
   const status = record?.status;
   const action = !record || status === "active" ? ""
-    : `<button class="btn" type="button" data-domain="${domain}"${record.network ? " data-network" : ""}${job ? " disabled" : ""} onclick="installPlugin(this)">${
+    : `<button class="text-btn" type="button" data-domain="${domain}"${record.network ? " data-network" : ""}${job ? " disabled" : ""} onclick="installPlugin(this)">${
       status === "inactive" ? "Activate" : status === "error" ? "Retry" : "Install"}</button>`;
   return `<div class="wp-status${working(site, job)}" data-policy="varnish"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${action}</div>${
     record?.error ? `<div class="wp-error">${esc(record.error)}</div>` : ""}`;
@@ -97,7 +97,7 @@ function mainwpCell(site: WpSiteView, state: MainwpView, job: WpJobView | null):
     : record?.status === "inactive" ? "Activate" : record?.status === "not-connected" ? "" : "Install";
   // An unchecked site gets its button from a check, as for Varnish; a batch can still connect it.
   const action = verb && record && record.status !== "unsupported" && !state.cleanup && record.status !== "connected"
-    ? `<button class="btn" type="button" data-domain="${domain}"${state.remote ? " data-remote" : ""}${job ? " disabled" : ""} onclick="connectMainwp(this)">${verb}</button>`
+    ? `<button class="text-btn" type="button" data-domain="${domain}"${state.remote ? " data-remote" : ""}${job ? " disabled" : ""} onclick="connectMainwp(this)">${verb}</button>`
     : "";
   // A phone's half-width cell fits the short form beside the badge.
   const owner = record?.status !== "connected" ? ""
@@ -156,7 +156,7 @@ function batchToolbar(data: WpDashboard, count: number): string {
   return `
         ${FLEET_SELECTION_HTML}
         <div class="toolbar-end wp-batch">
-          <button class="btn" type="button" data-needs-selection disabled onclick="connectMainwpSelected()"><span class="wp-long">Connect selected to MainWP</span><span class="wp-short">Connect selected</span></button>
+          <button class="btn when-picked" type="button" data-needs-selection disabled onclick="connectMainwpSelected()"><span class="wp-long">Connect selected to MainWP</span><span class="wp-short">Connect selected</span></button>
           <button class="btn" type="button" data-count="${count}"${busy} onclick="connectMainwpAll(this)"><span class="wp-long">Connect all unconnected (${count})</span><span class="wp-short">Connect all (${count})</span></button>
         </div>`;
 }
@@ -193,7 +193,7 @@ function sitesCard(data: WpDashboard): string {
         <table class="fleet-table wp-site-table">
           <thead>
             <tr>${selectable ? `
-              <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites"${data.jobs.mainwp ? " disabled" : ""}></th>` : ""}
+              <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"${data.jobs.mainwp ? " disabled" : ""}></th>` : ""}
               <th scope="col" data-sort="domain">Site</th>
               <th scope="col" data-sort="varnish" title="The WordPress plugin that clears CloudPanel's Varnish cache when content changes">CLP Varnish Cache</th>${
   mainwp ? '\n              <th scope="col" data-sort="mainwp">MainWP Child</th>' : ""}
