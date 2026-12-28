@@ -399,7 +399,7 @@ function accountMailExample(now: number): string {
           <div class="st-example-top">${logosHtml(panelLogos())}<span>${when.slice(5, 16)}, ${when.slice(17, 22)}</span></div>
           <strong>Your password was changed</strong>
           <span>leo on panel.example.com</span>
-          <ul><li class="st-example-new">New password</li><li>2FA still on</li><li>1 passkey still works</li></ul>
+          <ul><li class="st-example-new">New password</li><li>2FA still on</li><li>1 passkey as before</li></ul>
           <b>Not you?</b>
           <p>Set a new password.<br>Check your 2FA and passkeys.<br>Check the users in the Admin Area.</p>
         </div>

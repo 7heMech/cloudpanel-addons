@@ -168,7 +168,8 @@ function factsOf(told: readonly Change[], all: readonly Change[], before: KnownA
         : [now.twoFactor === null ? ["none", "No 2FA"] as Fact : ["same", "2FA still on"] as Fact],
     ...told.includes("passkey") ? [["new", `New passkey, ${names(missing(before.passkeys, passkeys))}`] as Fact] : [],
     ...told.includes("passkey-gone") ? [["gone", `Passkey removed, ${names(missing(passkeys, before.passkeys))}`] as Fact] : [],
-    ...kept && read && !quiet("passkey", "passkey-gone") ? [["same", kept === 1 ? "1 passkey still works" : `${kept} passkeys still work`] as Fact] : [],
+    // Not "still works": Security Keys can be off, or refuse one.
+    ...kept && read && !quiet("passkey", "passkey-gone") ? [["same", `${kept} passkey${kept === 1 ? "" : "s"} as before`] as Fact] : [],
   ];
 }
 
