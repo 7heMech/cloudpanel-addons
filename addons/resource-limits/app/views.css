@@ -1,17 +1,11 @@
 @import "../../../lib/assets/tweak-rows.css";
-@import "../../../lib/assets/fleet-row-selection.css";
-@import "../../../lib/assets/line-list.css";
+@import "../../../lib/assets/line-table.css";
 #rl-categories { --what: 26%; }
-.limit-cell { white-space:nowrap; }
-.limit-cell .hint { white-space:normal; }
-.php-sites-table .site-cell .hint { display:block; }
-.php-sites-table td[data-label="Category"] select { width:270px; max-width:100%; }
+.php-sites { --site-column: .33; }
+.php-sites-table th:nth-child(2) { width: 12%; }
+.php-sites-table th:nth-child(3) { width: 25%; }
+.php-sites-table tr[data-category-id=""] select { color: var(--muted); }
 #category-more { margin-top:20px; padding-top:20px; border-top:1px solid var(--border); }
-/* The card each row becomes carries its own selection control. */
-@media (max-width:940px) {
-  .fleet-table.php-sites-table td.site-cell { flex-basis:100%; }
-}
-
 #clp-content select:disabled { opacity: .6; cursor: progress; }
 
 .mb { margin-top: 16px; font-size: 14px;

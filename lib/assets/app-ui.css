@@ -190,12 +190,12 @@ html.dark .card-header { background: var(--surface); }
    follows stays a scroll away and the bulk actions stay in view above the rows.
    A list that ends the page grows with it instead. */
 @media (min-width: 941px) {
-  .card:has(~ :not(dialog, script, style, template)) .table-scroll:has(> .fleet-table > tbody > tr:nth-child(13)) {
+  .card:has(~ :not(dialog, script, style, template)) .table-scroll:has(> table > tbody > tr:nth-child(13)) {
     max-height: min(68vh, 720px); overflow-y: auto; }
   /* The heading sticks and paints as one band: cells stuck one by one leave
      seams at fractional zoom that the rows show through. */
-  .card:has(~ :not(dialog, script, style, template)) .table-scroll:has(> .fleet-table > tbody > tr:nth-child(13)) thead {
-    position: sticky; top: 0; z-index: 2; background: var(--surface); box-shadow: 0 1px 0 var(--row-border); }
+  .card:has(~ :not(dialog, script, style, template)) .table-scroll:has(> table > tbody > tr:nth-child(13)) thead {
+    position: sticky; top: 0; z-index: 2; background: var(--thead, var(--surface)); box-shadow: 0 1px 0 var(--row-border); }
 }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 30px; }
 .stat .label { font-size: 18px; font-weight: 500; margin-bottom: 5px; }
@@ -231,7 +231,7 @@ td a:hover { color: var(--accent); }
 .tone-bad, .state-failed, .state-absent, .state-unknown, .state-maintenance { color: var(--bad); }
 .tone-muted, .state-queued, .state-unavailable { color: var(--muted); }
 /* A site table's column repeats its normal state on every row, so there it has no colour. */
-.fleet-table :is(td[data-label], .wp-status:not(.is-working)) > .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
+.fleet-table td[data-label] > .badge:is(.tone-ok, .state-done, .state-live) { color: var(--text); }
 /* The question mark beside a title, and what it shows. */
 .tip { position: relative; white-space: nowrap; }
 .tip button { position: relative; top: -1.5px; margin-left: 6px; width: 18px; height: 18px; padding: 0; border: 0; border-radius: 50%; background: rgb(127 143 153 / 18%);
@@ -264,7 +264,7 @@ td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); bord
 .text-btn:not(:disabled, [aria-disabled="true"], .is-danger):hover { color: var(--text); }
 .is-danger { color: var(--bad); }
 /* In a line of text it is told apart as a link is. */
-:is(.hint, .page-checked, .wp-status) .text-btn { color: var(--link); text-decoration: underline; }
+:is(.hint, .page-checked) .text-btn { color: var(--link); text-decoration: underline; }
 .text-btn::after { content: ""; position: absolute; inset: -12px -8px; }
 .btn-lg { min-height: 50px; padding: 8px 30px; }
 .btn-danger { color: var(--bad); border-color: var(--bad); }
@@ -324,9 +324,12 @@ p.hint { margin: 0 0 20px; }
 .hint.tone-warn { color: var(--warn); }
 .hint.tone-bad { color: var(--bad); }
 .card-header p.hint { margin: 5px 0 0; }
-.alert, .notice { border: 1px solid currentColor; border-radius: 4px; padding: 15px 20px; margin-bottom: 20px; font-size: 14px; }
-.alert { color: var(--bad); background: rgba(248,113,113,0.08); }
-.notice { color: var(--warn); background: rgba(251,191,36,0.08); }
+/* A highlight, not a box: only its heading has the colour. */
+.alert, .notice { margin-bottom: 20px; padding: 12px 16px; border-radius: 4px; color: var(--text); font-size: 14px; }
+.notice { background: color-mix(in srgb, var(--warn) 11%, transparent); }
+.alert { background: rgb(220 53 69 / 16%); }
+/* News, not a warning. */
+.notice.is-quiet { background: color-mix(in srgb, var(--muted) 14%, transparent); }
 .empty { color: var(--muted); padding: 25px; }
 .card > .empty { padding: 0; }
 .card-table > .empty { padding: 25px; }
@@ -336,6 +339,7 @@ dialog { --pad: 24px; background: var(--panel); color: var(--text); border: 1px 
 /* The visual viewport, so a phone's collapsing address bar cannot push the
    buttons under it. Ignored where dvh is unknown, which leaves the line above. */
 dialog { max-height: calc(92dvh - 20px); }
+dialog:focus { outline: 0; }
 dialog::backdrop { background: rgba(0,0,0,0.5); }
 .dialog-wide { max-width: 720px; }
 /* Both stay in reach while a long popup scrolls between them. */
@@ -361,11 +365,7 @@ dialog .form-field :is(select, input:not([type="checkbox"])), .dialog-actions > 
 dialog label { font-size: 14px; }
 dialog p { margin: 0 0 16px; }
 dialog .empty { padding: 0; }
-/* A highlight, not a box: only its heading has the colour. */
-dialog :is(.notice, .alert) { margin-bottom: 16px; padding: 10px 12px; border: 0; }
-dialog .notice { background: color-mix(in srgb, var(--warn) 11%, transparent); }
-dialog .alert { background: rgb(220 53 69 / 16%); }
-dialog :is(.notice, .alert) { color: var(--text); }
+dialog :is(.notice, .alert) { margin-bottom: 16px; padding: 10px 12px; }
 dialog .notice > strong { display: block; color: var(--warn); font-weight: 600; }
 dialog .notice > p { margin-bottom: 8px; }
 dialog .notice > :last-child { margin-bottom: 0; }
@@ -392,12 +392,11 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .copy-chip:hover { border-color: var(--accent); }
 .copy-chip:hover svg { color: var(--accent); }
 /* What is wrong is amber; what to do about it reads as text. */
-.task-notice > strong { display: block; font-size: 15px; font-weight: 600; }
+.task-notice > strong { display: block; color: var(--warn); font-size: 15px; font-weight: 600; }
 .task-notice > p, .tweak-row .task-notice > p { margin: 2px 0 0; color: var(--text); font-size: 14px; }
-.task-notice > ul { margin: 4px 0; padding-left: 20px; color: var(--text); overflow-wrap: anywhere; }
-.task-notice pre { color: var(--text); }
+.task-notice > ul { margin: 4px 0; padding-left: 20px; overflow-wrap: anywhere; }
 .task-notice > .copy-block, .task-notice-action { margin-top: 10px; }
-.card .task-notice { margin: 12px 0 0; padding: 12px 16px; }
+.card .task-notice { margin: 12px 0 0; }
 /* As far from the top as from the bottom of a block of one line. */
 .copy-block > .copy-button { position: absolute; top: 6px; right: 6px; padding: 6px 9px; }
 /* Clear of the log's own scrollbar. */
@@ -409,29 +408,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 }
 /* Room for a finger around the small button. */
 .copy-button::after { content: ""; position: absolute; inset: -6px; }
-.row-actions { min-width: 100px; }
-.row-actions summary { cursor: pointer; color: var(--link); list-style: none; }
-.row-actions summary::-webkit-details-marker { display: none; }
-.row-actions summary::after { content: ""; display: inline-block; margin: 0 0 3px 8px;
-  border: 4px solid transparent; border-top-color: currentColor; transform: translateY(3px); }
-.row-actions summary:hover { color: var(--accent); }
-.row-actions[open] summary { margin-bottom: 12px; }
-.row-actions .actions { max-width: 280px; justify-content: flex-end; margin-left: auto; }
-.row-actions .btn { padding: 5px 10px; }
-/* On a wide screen Manage opens a menu over the page rather than growing the
-   row; the shared script places it, since the table's scroll box would clip it. */
-@media (min-width: 941px) {
-  .row-actions[open] summary { margin-bottom: 0; }
-  .row-actions .actions { position: fixed; z-index: 1040; flex-direction: column; flex-wrap: nowrap; align-items: stretch;
-    gap: 2px; min-width: 190px; max-width: none; padding: 6px; background: var(--panel); border: 1px solid var(--card-border);
-    border-radius: 4px; box-shadow: 0 8px 28px rgb(0 0 0 / 16%); }
-  .row-actions .actions .btn { justify-content: flex-start; width: 100%; border-color: transparent; text-align: left; padding: 7px 12px; }
-  .row-actions .actions .btn:hover { background: var(--surface); }
-  .row-actions .actions .btn-danger:hover { background: var(--bad); }
-  /* The toggle event comes after the first frame, which would draw the menu
-     where it sits in the row before the script moves it. */
-  .row-actions:not([data-placed]) .actions { visibility: hidden; }
-}
 .site-inventory > summary { cursor: pointer; font-size: 18px; font-weight: 600; }
 .site-inventory[open] > summary { margin-bottom: 16px; }
 .addon-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; }
@@ -468,20 +444,11 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .switch-field { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; font-weight: 600; }
 .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
-.toolbar .toolbar-end { margin-left: auto; }
-/* A bulk choice, such as a profile, and the button that applies it. */
-.bulk-assign { gap: 12px; flex-wrap: nowrap; }
-.bulk-assign > select { width: auto; min-width: 200px; max-width: 100%; }
 .toolbar-note { color: var(--muted); font-size: 14px; font-weight: 400; }
-.fleet-selection { display: flex; align-items: center; gap: 12px; }
 /* The count and the buttons for picked rows keep their room while none are, so nothing moves when they show. */
 [data-short=""] { opacity: 0; }
 .toolbar:has([data-short=""]) .when-picked { visibility: hidden; }
-.card-header.toolbar > .fleet-selection { margin-left: auto; }
-.card-header.toolbar > .fleet-selection ~ * { margin-left: 0; }
-/* What the card says wraps before the buttons beside it do. */
-@media (min-width: 941px) { .mobile-select-all { display: none; } .card-header.toolbar > :first-child:has(~ .fleet-selection) { flex: 1 1 300px; min-width: 0; } }
-.alert-ok { color: var(--ok); background: rgb(35 119 75 / 8%); }
+@media (min-width: 941px) { .mobile-select-all { display: none; } }
 /* Messages stay in view however far the page is scrolled: top right under the
    panel's header, at the bottom on a phone, and at the other end when the
    pointer is where they would land (data-edge, set by notify()). The holder is
@@ -494,9 +461,10 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 #clp-flash[data-edge="bottom"] { bottom: 24px; }
 .clp-toast { display: flex; align-items: flex-start; gap: 12px; margin: 0; box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
   overflow-wrap: anywhere; }
-.clp-toast.alert { background: linear-gradient(rgb(248 113 113 / 12%), rgb(248 113 113 / 12%)), var(--panel); }
-.clp-toast.notice { background: linear-gradient(rgb(251 191 36 / 12%), rgb(251 191 36 / 12%)), var(--panel); }
-.clp-toast.alert-ok { background: linear-gradient(rgb(35 119 75 / 10%), rgb(35 119 75 / 10%)), var(--panel); }
+/* The same tints, over the panel's colour as the page shows through behind. */
+.clp-toast { --tint: rgb(220 53 69 / 16%); background: linear-gradient(var(--tint), var(--tint)), var(--panel); }
+.clp-toast.notice { --tint: color-mix(in srgb, var(--warn) 11%, transparent); }
+.clp-toast.alert-ok { --tint: rgb(35 119 75 / 18%); }
 .clp-toast .clp-flash-text { flex: 1 1 auto; min-width: 0; }
 .clp-toast .clp-flash-text a { color: inherit; text-decoration: underline; }
 .clp-toast .clp-flash-close { flex: 0 0 auto; margin: -4px -8px 0 0; padding: 2px 8px; border: 0; background: none;
@@ -546,9 +514,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .section-nav { position: sticky; top: 24px; flex-flow: column; gap: 2px; margin-bottom: 0; }
   .section-count, .section-badge { margin-left: auto; }
 }
-.fleet-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; padding: 0 32px 18px; }
-.fleet-filter > input { flex: 1 1 220px; max-width: 320px; }
-.fleet-filter select { width: auto; }
 /* The filter reads as a select, but opens a menu of options that each turn on
    and off, tinted and checked at the end of the row while on, a pixel apart so
    a run of them reads as separate toggles; it is drawn over the page
@@ -558,7 +523,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   background: var(--input-bg) url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2716%27 height=%2716%27 viewBox=%270 0 24 24%27 fill=%27none%27 stroke=%27%2394a3b8%27 stroke-width=%272%27 stroke-linecap=%27round%27 stroke-linejoin=%27round%27%3E%3Cpath d=%27m6 9 6 6 6-6%27/%3E%3C/svg%3E") no-repeat right 14px center / 16px 16px; }
 .fleet-show > summary::-webkit-details-marker { display: none; }
 .fleet-show > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.fleet-show.is-filtering > summary { border-color: var(--primary); }
 .fleet-show-menu { position: fixed; z-index: 1040; min-width: 230px; max-height: min(60vh, 420px); overflow-y: auto; padding: 6px 0;
   background: var(--panel); border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 6px 18px rgb(0 0 0 / 14%); }
 .fleet-show fieldset { margin: 0; padding: 4px 0; border: 0; }
@@ -579,15 +543,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   background: none; color: var(--link); font-size: 14px; text-align: left; cursor: pointer; }
 .fleet-show:not(.is-filtering) .fleet-show-clear { display: none; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-/* Sorting is by the headings, as on CloudPanel's Sites page with Panel Tweaks. */
-.fleet-table th[data-sort] { cursor: pointer; user-select: none; }
-.fleet-table th[data-sort]::after { content: "\2195"; margin-left: 6px; opacity: .35; }
-.fleet-table th[aria-sort="ascending"]::after { content: "\2191"; opacity: 1; }
-.fleet-table th[aria-sort="descending"]::after { content: "\2193"; opacity: 1; }
-.fleet-table th[data-sort]:hover { color: var(--text); }
-.fleet-table th[data-sort]:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
-.fleet-filter .hint { margin-left: auto; }
-.card-header + .fleet-filter { padding-top: 18px; }
 .fleet-table tr[hidden] { display: none !important; }
 .fleet-more { padding: 16px 20px; border-top: 1px solid var(--row-border); }
 .fleet-more .btn { width: 100%; }
@@ -701,28 +656,11 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .card-table:has(.fleet-table tr[aria-selected="true"]) > .card-header { position: sticky; top: 0; z-index: 5;
     background: var(--panel); box-shadow: 0 1px 0 var(--border); }
   html.dark .card-table:has(.fleet-table tr[aria-selected="true"]) > .card-header { background: var(--surface); }
-  .fleet-filter { padding: 0 20px 16px; }
-  .card-header + .fleet-filter { padding-top: 16px; }
-  .fleet-filter > input { flex-basis: 100%; max-width: none; }
-  .fleet-show { flex: 1 1 100%; min-width: 0; }
   .fleet-show > summary > span { overflow: hidden; text-overflow: ellipsis; }
-  .fleet-filter .hint { flex-basis: 100%; margin-left: 0; }
   .split-card { flex-wrap: wrap; }
   .split-card > :last-child { flex-basis: 100%; }
   .card-header.toolbar > :first-child { flex: 1 1 100%; }
-  /* The count and Select all share the title's line, at its right; a title too
-     wide for both sends them to the next line, still at the right. */
-  .card-header.toolbar > :first-child:has(+ .fleet-selection) { flex: 0 0 auto; max-width: 100%; }
   .toolbar:has([data-short=""]) .when-picked { display: none; }
-  /* The full count stays the text a screen reader reads; the short form is only drawn. */
-  .fleet-selection .toolbar-note { font-size: 0; }
-  .fleet-selection .toolbar-note::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 14px; }
-  .card-header.toolbar > .fleet-selection ~ * { flex: 1 1 100%; }
-  .card-header.toolbar > .fleet-selection ~ .actions > .btn { flex: 1 1 0; }
-  .card-header.toolbar > .fleet-selection ~ .bulk-assign { min-width: 0; }
-  .card-header.toolbar > .fleet-selection ~ .bulk-assign > select { flex: 1 1 0; min-width: 0; text-overflow: ellipsis;
-    padding-left: 12px; padding-right: 34px; background-position: right 10px center; }
-  .card-header.toolbar > .fleet-selection ~ .bulk-assign > .btn { flex: none; padding-left: 14px; padding-right: 14px; }
   .fleet-table tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 12px;
     padding: 16px 20px; border-top: 1px solid var(--row-border); }
   .fleet-table td { border: 0; padding: 0; max-width: none; text-align: left; white-space: normal; }
@@ -738,7 +676,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-table td[data-label] { flex: 1 1 calc(50% - 6px); min-width: 0; }
   .fleet-table td.wide-cell { flex-basis: 100%; }
   .fleet-table td:empty { display: none; }
-  .fleet-table .row-actions .actions { justify-content: flex-start; margin-left: 0; max-width: none; }
   /* Two buttons do not fit half a phone's width, and a badge wider than its
      half would reach into the cell beside it. */
   .fleet-table td.action-cell:has(.btn) { flex-basis: 100%; }

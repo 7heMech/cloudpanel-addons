@@ -74,8 +74,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   yes or no and a review open with Cancel focused, or the field for a typed word.
 - A dangerous button is outlined in red, and filled where a typed word unlocks
   it, which is typed beside it.
-- A warning is only an amber tint and an error only a red one: plain text and no
-  border. A warning's heading is amber.
+- A warning is only an amber tint, an error a red one and news a grey one, on a page
+  as in a popup: plain text and no border. A warning's heading is amber.
 - A yes or no says in one line what the title does not: what stops, what is lost
   and what stays. A review names in lists what changes, and in a sentence only
   what the lists do not say.

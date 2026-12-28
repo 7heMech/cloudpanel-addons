@@ -1,28 +1,21 @@
 @import "../../../lib/assets/job.css";
-@import "../../../lib/assets/fleet-row-selection.css";
+@import "../../../lib/assets/line-table.css";
 
-.instatic-table td[data-label] > :is(.badge, a):has(+ :is(.badge, a)) { margin-right: 4px; }
-.instatic-table .state-log { font-size: 14px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
-.instatic-table .state-log.tone-bad { color: var(--bad); }
-.instatic-table .state-log:hover { color: var(--text); }
-.state-reason { margin-top: 5px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-.btn-update { border-color: var(--warn); color: var(--warn); }
-.instatic-row-actions { display: flex; align-items: center; justify-content: flex-end; gap: 14px; }
-.instatic-row-actions .btn-update { padding: 5px 12px; }
-.instatic-phone-actions { display: none; }
-.sites-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
-@media (max-width: 940px) {
-  .instatic-table td.site-cell { flex-basis: 100%; }
-  /* Two columns leave no room beside the badge, so what it says stands below. */
-  .instatic-table td[data-label="State"] > a.state-log { display: block; margin-top: 6px; }
-  .instatic-row-actions { display: none; }
-  .instatic-phone-actions { display: flex; }
-  .instatic-phone-actions > .is-danger { margin-left: auto; }
-  /* A line of its own, so the selection count always fits beside the title. */
-  .sites-title { display: contents; }
-  .sites-title .toolbar-note { order: 1; flex: 1 1 100%; margin-top: -8px; }
-  .sites-title ~ .bulk-actions { order: 2; }
-}
+#instatic-sites { --site-column: .31; }
+.instatic-table th:nth-child(2) { width: 18%; }
+.instatic-table th:last-child { width: 122px; }
+.instatic-state { margin: 0 0 12px; color: var(--muted); }
+.state-log { color: inherit; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; }
+/* What can be done with a site: a line each, its effect in grey at the end. */
+.action-list { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--row-border); }
+.action-list > li { border-bottom: 1px solid var(--row-border); }
+.action-list > li:last-child { border-bottom: 0; }
+.action-list :is(a, button) { display: flex; align-items: center; justify-content: space-between; gap: 16px; box-sizing: border-box; width: 100%; min-height: 44px; padding: 8px 0;
+  border: 0; background: none; color: var(--text); font: inherit; font-size: 15px; text-align: left; text-decoration: none; cursor: pointer; }
+.action-list .hint { margin: 0; font-size: 13px; text-align: right; }
+.action-list .is-danger { color: var(--bad); }
+.action-list :is(a, button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (hover: hover) { .action-list :is(a, button):hover { background: rgb(127 143 153 / 9%); box-shadow: -12px 0 rgb(127 143 153 / 9%), 12px 0 rgb(127 143 153 / 9%); } }
 .logs-port { margin: 0 0 12px; }
 .job-step { margin-top: 0; margin-bottom: 8px; }
 .job-step:empty { display: none; }

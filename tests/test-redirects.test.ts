@@ -2100,7 +2100,7 @@ describe("UI layout and setup actions", () => {
       querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows
         : sel.includes("th[data-sort]") ? [{ dataset: { sort: "target" }, cellIndex: 1, setAttribute: () => {} }] : [],
     };
-    const { sortFleetBy } = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { sortFleetBy };`)(root, {}, String);
+    const { sortFleetBy } = new Function("CLP_ROOT", "window", "plural", `function paintPicking() {}\n${FLEET_ROW_SELECTION_JS}\nreturn { sortFleetBy };`)(root, {}, String);
     order = [];
     sortFleetBy("target");
     expect(order).toEqual(["d.example", "b.example", "c.example", "a.example"]);
@@ -2132,7 +2132,7 @@ test("a row names the status code and what is dropped only where they differ fro
   const row = (extra: { status?: 302; keepPath?: boolean; keepQuery?: boolean }) => dashboardContent({ ...state, redirects: [{
     source: "old.example", target: "https://example.com/new", status: 301, keepPath: true, keepQuery: true, mode: "local", standIn: true, plan: null, ...extra,
   }] });
-  expect(row({})).toContain('redir-target-plain"><span class="redir-target" title="https://example.com/new">example.com/new</span></td>');
-  expect(row({ status: 302, keepPath: false })).toContain('<span class="hint">302, drops path</span>');
-  expect(row({ keepPath: false, keepQuery: false })).toContain('<span class="hint">drops path and query</span>');
+  expect(row({})).toContain('<td title="https://example.com/new">example.com/new</td>');
+  expect(row({ status: 302, keepPath: false })).toContain(">example.com/new, 302, drops path</td>");
+  expect(row({ keepPath: false, keepQuery: false })).toContain(">example.com/new, drops path and query</td>");
 });

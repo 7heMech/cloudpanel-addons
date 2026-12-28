@@ -71,7 +71,7 @@ test("bulk assign counts a site that drifted from the chosen category as one tha
     const picker = { value: "lite", selectedIndex: 0, options: [{ textContent: "Lite" }] };
     const stubs = `send = async (_path, body) => { sent.push(body.domains); return true; };`;
     await new Function("selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
-      `function paintFleetSelection() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
+      `function paintFleetSelection() {} function setPicking() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
       () => rows.map((dataset) => ({ dataset })), sent,
       (message: string) => notes.push(message),
       async (options: { details: string[] }) => { details.push(options.details); return true; },

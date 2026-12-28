@@ -482,10 +482,10 @@ mirrors text to permanent status and alert live regions for screen readers.
 Tables use at most one solid button per card, muted styling for defaults, and
 row-sized switches.
 
-A `.badge` is coloured text, without a box. In the status cells of a fleet table,
-and the phone cards its rows become, a normal state (`ok`, `plain` and `muted`:
-In sync, Deployed, a version, Not checked) has no colour, so in a list of dozens
-of sites the coloured ones are the rows to look at.
+A `.badge` is coloured text, without a box. In a table of sites a normal state
+(`ok`, `plain` and `muted`: In sync, Deployed, a version, Not checked) has no
+colour, so in a list of dozens of sites the coloured ones are the rows to look
+at.
 
 Every popup starts with `dialogHeaderHtml`, its title and the word that closes
 it, and most end with `.dialog-actions`; both stay in view while a long one
@@ -554,28 +554,27 @@ Key layout patterns:
   render one setup card rather than empty config walls. Host-specific provider
   cards render nothing when the server is not on that host and has no saved
   credential.
-- **Responsive fleet tables.** Cell padding tightens below 1200px, rows become
-  labeled cards below 940px, and two-column grids stack below 760px. Clicking a
-  row outside controls ticks it; phones tint selected rows without checkboxes.
-  Desktop lists over 12 rows with cards below scroll inside a sticky-headed
-  box; phones cut lists over 10 rows behind a Show all button via
-  `FLEET_FOOTER_HTML` or `tbody[data-phone-cut]` with `phoneMoreHtml`, omitting
-  the cut on list-ending pages via `FLEET_NONE_HTML`. Search, Select all via
-  `FLEET_SELECTION_HTML`, and bulk actions still cover `data-cut` rows. What
-  acts on ticked rows is `.when-picked`: unseen but keeping its room on a desktop,
-  and gone on a phone, until a row is ticked. A hidden line tells screen readers
-  that ticking brings actions, the count is a live region, and when a repaint
-  takes the actions away the focus goes to Select all.
+- **Long lists.** On a computer a list over 12 rows with cards below it scrolls in
+  a box with a sticky head; a phone cuts one over 10 rows behind a Show all button,
+  via `FLEET_FOOTER_HTML` or `tbody[data-phone-cut]` with `phoneMoreHtml`, but not
+  where the list ends its page (`FLEET_NONE_HTML`). Search, Select all and bulk
+  actions still cover `data-cut` rows.
 - **Text actions.** `.text-btn` is the one look for an action that is not the main
   one beside it, with `.is-danger` for one that destroys something. It is drawn as
   text and touched at 44px.
 - **Lists whose rows open.** `lineListHtml` and `lineHtml` with `line-list.css`
   draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
   head says what new sites get, and deleting is in the window a row opens.
-- **Tables whose rows open.** `.line-table` with `line-table.css` draws the sites
-  of DNS and Git Deploy. A row is opened by script, as Safari does not let a link
-  in a table cover its whole row; `.line-open` in it is the link or button the
-  keyboard reaches.
+- **Tables of sites.** `.line-table` with `line-table.css` draws the sites of every
+  addon, one line each, under `tableHeadHtml`. A row is opened by script, as Safari
+  does not let a link in a table cover its whole row; `.line-open` in it is the
+  link or button the keyboard reaches. Where nothing opens (Firewall, Resource
+  Limits, WordPress Tools) the name is `.line-name` and what can be done is in the
+  row. On a phone the cells stack under the name and `.line-extra` ones go. The
+  zones of Firewall's Cloudflare edge, which hold a review each, keep
+  `.fleet-table`, whose rows become labeled cards below 940px.
+- **Notices.** `.notice` and `.alert` are a tint without a border, on a page as in a
+  popup; `.is-quiet` makes one grey, for news that is not a warning.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give
@@ -917,11 +916,12 @@ Tools' Connect all unconnected. Desktop `th[data-sort]` headings sort by text
 or `data-sort-<key>`, placing empty values last and breaking ties by domain;
 active filters and sort survive repaints and apply before the phone 10-row cut.
 
-`row-picking` is the same selection for a `.line-table`. Select in the head
-(`pickHeadHtml`), offered from two sites, makes a click on a row pick it instead
-of opening it, and shows the count, Select all, Cancel and the page's own actions,
-at the bottom of the screen on a phone. The checkbox is visually hidden and there
-for the keyboard only then; Escape stops. Its script goes on the page first.
+`SITE_TABLE_JS` is the script of a `.line-table`: opening, picking, sorting and
+searching. Select in the head, offered from two sites, makes a click on a row pick
+it instead of opening it, and shows the count, Select all, Cancel and the page's
+own actions, at the bottom of the screen on a phone. The checkbox is visually
+hidden and there for the keyboard only then; Escape stops. With a search the head's
+title and count are for screen readers alone.
 
 ## Reading the panel database
 

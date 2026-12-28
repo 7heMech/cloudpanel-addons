@@ -18,21 +18,18 @@ administrators can grant per-site `Read` or `Site Write` access under
 - **`Site Write`** allows toggling that site's maintenance state, editing its
   per-site bypass IPs, and editing or resetting that site's custom page.
 
-The overview reads every
-site's saved setting, template, bypasses and Nginx coverage, the global
-state and the default page, in one `sites` action call, which reads the panel database and the state
-directory once. The sites table comes first, with "N of M in maintenance" in its
-header counting what visitors get. A site's custom page and bypass count are a
-note under its name. Rows are selected by click or checkbox and "Turn on
-selected" or "Turn off selected" switch them through one bulk route and one
-`enable-many` or `disable-many` action, which reads the panel database once, so most of
-the fleet can go into maintenance without the global switch; turning sites on
-asks first, with their names. From six sites a search and filters (in
-maintenance, live, not covered, and the site type) sit above the table, whose
-headings sort. On a phone a site's status and its switch share one line,
-and only the switch keeps its label, since it is the site's own setting and can
-differ from the status. Every fleet change answers
-with the redrawn fleet, which the page repaints.
+The overview reads every site's saved setting, template, bypasses and Nginx
+coverage, the global state and the default page, in one `sites` action call,
+which reads the panel database and the state directory once. A site's line has
+its status, its bypasses and custom page, and its switch; a click opens the
+site's own page. The sites picked after Select are turned on or off together
+through one bulk route and one `enable-many` or `disable-many` action, which
+reads the panel database once, so most of the fleet can go into maintenance
+without the global switch; turning sites on asks first, with their names. From
+six sites a search and filters (in maintenance, live, not covered, and the site
+type) sit above the table, whose headings sort. The switch is the site's own
+setting and can differ from the status. Every fleet change answers with the
+redrawn fleet, which the page repaints.
 
 Above the table one card holds the global override, the page's main control: a
 switch that decides what visitors get for every site at once and changes nothing

@@ -514,7 +514,7 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       }
       case "set": {
         const { changed, sites } = await setSelected(paths, requestedDomains(options.input), action.enabled!, command);
-        return { changed, sites: siteViews(sites), forgeable: forgeable(options) };
+        return { changed, sites: siteViews(sites), autoEnableNewSites: readPolicy(paths.policyFile, paths.stateUid).autoEnableNewSites, forgeable: forgeable(options) };
       }
       case "reconcile": return reconcileNewSites(paths, command);
       case "protocols": return firewallStatus(protocols);

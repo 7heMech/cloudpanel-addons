@@ -55,23 +55,30 @@ function redirSetAutomatic(on) {
 
 function redirSyncWhere() {
   const form = CLP_ROOT.getElementById('redir-edit-form');
-  const mode = form.elements.namedItem('mode').value;
+  const redirect = redirFindEntry(redirShown);
+  const zone = redirect && redirect.plan && redirect.plan.zone;
   const hasCf = (redirState.connections || []).length > 0;
-  CLP_ROOT.getElementById('redir-where').textContent = mode === 'local'
+  CLP_ROOT.getElementById('redir-where').textContent = form.elements.namedItem('mode').value === 'local'
     ? 'A stand-in site on this server serves it, with a Let\'s Encrypt certificate. Other DNS records are left alone.'
-    : hasCf
-      ? 'Cloudflare serves it with a Single Redirect rule when a connected zone holds the domain. Otherwise a stand-in site on this server does.'
-      : 'A stand-in site on this server serves it, and gets a Let\'s Encrypt certificate once the domain points here.';
+    : zone
+      ? 'Cloudflare serves it, in the zone ' + zone.name + ' (' + zone.status + ') through ' + zone.connection + ', ' + zone.account + '.' + (redirect.standIn ? ' Its stand-in site here goes once that works.' : '')
+      : hasCf
+        ? 'Cloudflare serves it with a Single Redirect rule when a connected zone holds the domain. Otherwise a stand-in site on this server does.'
+        : 'A stand-in site on this server serves it, and gets a Let\'s Encrypt certificate once the domain points here.';
 }
 
+/** The window a row opens: what its last check found, then the redirect itself. */
 function redirEdit(source) {
   const redirect = source ? redirFindEntry(source) : null;
   const form = CLP_ROOT.getElementById('redir-edit-form');
+  redirShown = source;
   form.reset();
   const field = function (name) { return form.elements.namedItem(name); };
   field('source').value = redirect ? redirect.source : '';
-  field('source').readOnly = Boolean(redirect);
+  // The title names it, and it cannot be changed.
+  CLP_ROOT.getElementById('redir-source').closest('.form-field').hidden = Boolean(redirect);
   field('target').value = redirect ? redirect.target : '';
+  CLP_ROOT.getElementById('redir-target').closest('.form-field').classList.toggle('form-field-full', Boolean(redirect));
   field('status').value = String(redirect ? redirect.status : 301);
   field('mode').value = redirect && redirect.mode === 'local' ? 'local' : 'auto';
   field('keepPath').checked = redirect ? redirect.keepPath : true;
@@ -79,10 +86,39 @@ function redirEdit(source) {
   const hasCf = (redirState.connections || []).length > 0;
   CLP_ROOT.getElementById('redir-mode-field').hidden = !hasCf && !(redirect && redirect.mode === 'local');
   CLP_ROOT.getElementById('redir-delete-btn').hidden = !redirect;
-  CLP_ROOT.getElementById('redir-edit-heading').textContent = redirect ? 'Edit ' + redirect.source : 'Add redirect';
+  const heading = CLP_ROOT.getElementById('redir-edit-heading');
+  heading.textContent = redirect ? redirect.source : 'Add redirect';
+  const badge = redirect && CLP_ROOT.querySelector('tr[data-redirect="' + CSS.escape(source) + '"] .badge');
+  if (badge) heading.append(' ', badge.cloneNode(true));
+  CLP_ROOT.getElementById('redir-detail-body').innerHTML = redirect ? redirDetailHtml(redirect) : '';
   redirSyncWhere();
-  CLP_ROOT.getElementById('redir-detail-dialog').close();
   redirOpen('redir-edit-dialog');
+}
+
+/** What needs a look, and what the next check changes. */
+function redirDetailHtml(redirect) {
+  const plan = redirect.plan;
+  if (!plan) return '';
+  let html = planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, REDIR_CLIPBOARD) +
+    zoneChoiceHtml(plan.zoneChoices, 'redir-zone-choice', 'redirChooseZone()', 'redir');
+  if (plan.problems.length) return html;
+  const review = redirState.automatic && plan.held && (plan.replacedBy || plan.changes.length)
+    ? '<div class="task-notice-action"><button class="btn" type="button" onclick="redirReviewHeld()">Review changes</button></div>' : '';
+  if (plan.replacedBy) {
+    html += '<div class="notice">CloudPanel has the site ' + escHtml(plan.replacedBy) + ', which replaces this redirect. ' +
+      (!redirState.automatic ? 'Delete it, or turn on Automatic' + (plan.held ? ' and review it' : '') + ', to remove it.' : plan.held ? 'Nothing is removed until you review it. To keep the redirect, delete the site.' : 'The next check removes it.') + review + '</div>';
+  } else if (plan.held) {
+    html += '<div class="notice">Cloudflare connections changed, so moving this redirect waits until you ' +
+      (redirState.automatic ? '' : 'turn on Automatic, then ') + 'review the changes below.' + review + '</div>';
+  }
+  if (plan.changes.length) {
+    html += '<h3 class="redir-section">' + (redirState.automatic ? 'To change' : 'Differences, not changed until Redirects is Automatic') + '</h3>' +
+      planChangesHtml(plan.changes, 'redir');
+    if (redirState.automatic && !plan.held && plan.changes.some(function (change) { return change.action !== 'note'; })) {
+      html += '<p class="hint">The next check makes these, within 15 minutes.</p>';
+    }
+  }
+  return html;
 }
 
 function redirSave(event) {
@@ -105,69 +141,8 @@ function redirDelete() {
   redirPost('/api/redirects/delete', { source: source });
 }
 
-// --- Details dialog --------------------------------------------------------
-
-function redirShowDetail(source) {
-  const redirect = redirFindEntry(source);
-  if (!redirect) return;
-  redirShown = source;
-  const plan = redirect.plan;
-  const heading = CLP_ROOT.getElementById('redir-detail-heading');
-  heading.textContent = source;
-  const row = CLP_ROOT.querySelector('tr[data-redirect="' + CSS.escape(source) + '"]');
-  const chip = row && row.querySelector('.redir-status .badge');
-  if (chip) heading.appendChild(chip.cloneNode(true));
-
-  let html = '';
-  if (!plan) {
-    html += '<p class="hint">Not checked yet.</p>';
-  } else {
-    html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, REDIR_CLIPBOARD) +
-      zoneChoiceHtml(plan.zoneChoices, 'redir-zone-choice', 'redirChooseZone()', 'redir');
-    if (plan.replacedBy && !plan.problems.length) {
-      html += '<div class="notice">CloudPanel has the site ' + escHtml(plan.replacedBy) + ', which replaces this redirect. ' +
-        (!redirState.automatic ? 'Delete it, or turn on Automatic' + (plan.held ? ' and review it' : '') + ', to remove it.' : plan.held ? 'Nothing is removed until you review it. To keep the redirect, delete the site.' : 'The next check removes it.') + '</div>';
-    }
-    if (plan.held && !plan.replacedBy && !plan.problems.length) {
-      html += '<div class="notice">Cloudflare connections changed, so moving this redirect waits until you ' +
-        (redirState.automatic ? '' : 'turn on Automatic, then ') + 'review and confirm the changes below.</div>';
-    }
-    if (!plan.problems.length && plan.changes.length) {
-      html += '<h3 class="redir-section">' + (redirState.automatic ? 'To change' : 'Differences, not changed until Redirects is Automatic') + '</h3>' +
-        planChangesHtml(plan.changes, 'redir');
-      if (redirState.automatic && !plan.held && plan.changes.some(function (change) { return change.action !== 'note'; })) {
-        html += '<p class="hint">The next check makes these, within 15 minutes.</p>';
-      }
-    }
-  }
-
-  const kept = [redirect.keepPath && 'path', redirect.keepQuery && 'query string'].filter(Boolean);
-  const served = redirect.mode === 'local'
-    ? 'A stand-in site on this server (forced local)'
-    : plan && plan.zone
-      ? 'Cloudflare' + (redirect.standIn ? ' (stand-in site retires once active)' : '')
-      : redirect.standIn
-        ? 'A stand-in site on this server'
-        : (redirState.connections || []).length
-          ? 'Cloudflare if a zone matches, else a stand-in site on this server'
-          : 'A stand-in site on this server, once Redirects is Automatic';
-  html += '<h3 class="redir-section">Redirect</h3><dl class="redir-facts">' +
-    '<dt>Redirects to</dt><dd class="redir-change-detail">' + escHtml(redirect.target) + '</dd>' +
-    '<dt>Status</dt><dd>' + redirect.status + (kept.length ? ' · keeps the ' + kept.join(' and ') : '') + '</dd>' +
-    '<dt>Served by</dt><dd>' + escHtml(served) + '</dd>';
-  if (plan && plan.zone) {
-    html += '<dt>Zone</dt><dd>' + escHtml(plan.zone.name) + ' · ' + escHtml(plan.zone.status) + '</dd>' +
-      '<dt>Through</dt><dd>' + escHtml(plan.zone.connection) + ' · ' + escHtml(plan.zone.account) + '</dd>';
-  }
-  html += '</dl>';
-  CLP_ROOT.getElementById('redir-detail-body').innerHTML = html;
-  const reviewBtn = CLP_ROOT.getElementById('redir-detail-review');
-  reviewBtn.hidden = !(redirState.automatic && plan && plan.held && !plan.problems.length && (plan.replacedBy || plan.changes.length));
-  redirOpen('redir-detail-dialog');
-}
-
 function redirReviewHeld() {
-  redirPost('/api/redirects/review', { source: redirShown }, CLP_ROOT.getElementById('redir-detail-dialog'));
+  redirPost('/api/redirects/review', { source: redirShown }, CLP_ROOT.getElementById('redir-edit-dialog'));
 }
 
 async function redirChooseZone() {
@@ -177,7 +152,7 @@ async function redirChooseZone() {
     zone: redirect.plan.zoneChoices[0].zone,
     connectionId: choice[0],
     zoneId: choice[1],
-  }, CLP_ROOT.getElementById('redir-detail-dialog'));
+  }, CLP_ROOT.getElementById('redir-edit-dialog'));
 }
 
 // --- Find & take over in Cloudflare ----------------------------------------

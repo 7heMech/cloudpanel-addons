@@ -61,18 +61,19 @@ processes holding pipes or locks. Output caps at 64 KiB per stream and errors
 truncate to 500 sanitized characters. All Varnish routes stay admin-only.
 
 The page uses `.section-shell` to split Sites, New sites, and Settings, hiding
-unconfigured MainWP controls until a Dashboard is picked. Ticking sites only
-connects them to MainWP, so the checkboxes and connect buttons are left out
-while every site that can be connected is. Mutations repaint from
-`/api/dashboard`.
+unconfigured MainWP controls until a Dashboard is picked. A site has nothing to
+open: Sign in is in its row, and so is Connect, Install or Activate beside the
+state it answers, with the reason of a failure under it. Picking sites only
+connects them to MainWP, so Select and the connect buttons are left out while
+every site that can be connected is. Mutations repaint from `/api/dashboard`.
 
-A running job's progress sits in the section that starts it, below the
-control pressed: each policy's job under its setting on Settings, a batch
-connection under the Sites table's toolbar, and a one-site job as **working**
-on its row. A line the page has not shown unfolds and a finished one folds
-away, both skipped under `prefers-reduced-motion`, so nothing jumps; a reload
-draws it in place. Starting a job raises no message, since the line says it
-runs in the background; its end does.
+A running job's progress sits in the section that starts it, below the control
+pressed: each policy's job under its setting on Settings, a batch connection
+under the Sites table's head, and a one-site job as **working** on its row. A
+line the page has not shown unfolds and a finished one folds away, both skipped
+under `prefers-reduced-motion`, so nothing jumps; a reload draws it in place.
+Starting a job raises no message, since the line says it runs in the background;
+its end does.
 
 ## What is in the site
 

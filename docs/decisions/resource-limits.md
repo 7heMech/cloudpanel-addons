@@ -55,17 +55,12 @@ replace their limits silently.
 Everything is decided at `/addons/resource-limits/`, split with the shared
 `.section-shell` into Memory (with its combined budget), PHP sites (with a drift
 notice when there is drift), and Categories (with the choice of category for new
-sites in its header). The site table carries
-selection and a bulk assignment, because moving forty sites is the ordinary
-operation; from six sites it has a search and filters for drifted, PHP
-version and category, and its headings sort. Each site shows
-its PHP version under its name, and under Now running whether that is no longer
-its category's limits. A category's description wraps rather than being cut, as
-it says when to pick it. A site row selects as a whole with a
-highlighted state and keyboard support. Desktop retains the conventional
-checkbox; at 940px or narrower, where rows become cards, it is omitted and the
-width goes to the site card. Category pickers remain independent controls and
-never alter selection.
+sites in its header). The site table carries selection and a bulk assignment,
+because moving forty sites is the ordinary operation; from six sites it has a
+search and filters for drifted, PHP version and category, and its headings sort.
+Now running shows a site's limits, and whether they are no longer its
+category's. A category's description wraps rather than being cut, as it says
+when to pick it. A site has nothing to open: its category is picked in its row.
 
 The category editor is a popup showing the name, process manager
 and max children, which are what a category is chosen by; idle or spare

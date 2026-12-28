@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, pickBoxHtml, plural, SITE_TABLE_JS, tableHeadHtml, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -161,7 +161,7 @@ function categoryForm(profile: PoolProfile): string {
 }
 
 export const CLIENT_JS = `
-${FLEET_ROW_SELECTION_JS}
+${SITE_TABLE_JS}
 ${TWEAK_ROW_JS}
 ${MEMORY_JS}
 ${CLIENT_JS_BODY}`;
@@ -202,12 +202,13 @@ function categoryRow(category: PoolCategory, sites: number): string {
 function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
   const category = categories.find((candidate) => candidate.id === site.categoryId);
   const show = [site.drifted ? "drifted" : "", filterWord("php", `PHP ${site.phpVersion}`), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
-  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(workerSummary(site.current))}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-    <td class="site-cell">${esc(site.domain)}<span class="hint">PHP ${esc(site.phpVersion)}</span></td>
-    <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
-    <td class="limit-cell wide-cell" data-label="Now running">${esc(workerSummary(site.current))}${
-      site.drifted ? `<div class="hint"><span class="tone-warn">${category ? `Not ${esc(category.name)}'s limits` : "Not its category's limits"}</span></div>` : ""}</td>
+  const domain = esc(site.domain);
+  const running = workerSummary(site.current);
+  return `<tr data-domain="${domain}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(running)}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}">
+    <td class="site-cell">${pickBoxHtml(site.domain)}<span class="line-name">${domain}</span></td>
+    <td class="line-extra">PHP ${esc(site.phpVersion)}</td>
+    <td><select id="category-${domain}" aria-label="Category for ${domain}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
+    <td>${site.drifted ? `<span class="badge tone-warn">Not ${category ? esc(category.name) : "its category"}'s limits</span>: ${esc(running.charAt(0).toLowerCase() + running.slice(1))}` : esc(running)}</td>
   </tr>`;
 }
 
@@ -241,25 +242,21 @@ export function dashboardView(state: ResourceLimitsState): string {
       action: `<button class="btn" type="button" onclick="repairDrifted()">Put ${drifted === 1 ? "it" : "them"} back now</button>`,
     })
     : ""}
-  <div class="card card-table">
+  <div class="card lines php-sites">
   ${total
-    ? `<div class="card-header toolbar">
-        <h2>PHP sites</h2>
-        ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end actions bulk-assign when-picked">
-          <select id="bulk-category" data-keep aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
-          <button class="btn" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign selected</button>
-        </div>
-      </div>
-      ${fleetFilterHtml({ count: total, filters: [
-        { value: "drifted", label: "Drifted" },
-        ...valueFilters("PHP", "php", state.sites.map((site) => `PHP ${site.phpVersion}`)),
-        ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
-      ], summary: `${total} PHP site${total === 1 ? "" : "s"}` })}
-      <div class="table-scroll"><table class="fleet-table php-sites-table"><thead><tr>
-        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
-        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>
-      </tr></thead><tbody>${siteRows}</tbody></table></div>
+    ? `${tableHeadHtml({
+        title: "PHP sites", count: total,
+        filter: fleetFilterHtml({ count: total, filters: [
+          { value: "drifted", label: "Drifted" },
+          ...valueFilters("PHP", "php", state.sites.map((site) => `PHP ${site.phpVersion}`)),
+          ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
+        ], summary: `${total} PHP site${total === 1 ? "" : "s"}` }),
+        actions: `<select id="bulk-category" aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
+          <button class="btn btn-primary" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign</button>`,
+      })}
+      <table class="line-table php-sites-table"><thead><tr>
+        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="php">Runs</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>
+      </tr></thead><tbody>${siteRows}</tbody></table>
       ${FLEET_FOOTER_HTML}`
     : '<div class="empty">No CloudPanel site runs PHP, so there is no PHP-FPM pool to tune.</div>'}
   </div>`;

@@ -1,23 +1,17 @@
 @import "../../../lib/assets/job-progress.css";
-@import "../../../lib/assets/fleet-row-selection.css";
-.wp-status { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.wp-note { color: var(--muted); font-size: 13px; }
-.wp-note { white-space: nowrap; }
-.wp-short { display: none; }
+@import "../../../lib/assets/line-table.css";
+.wp-status { display: flex; align-items: baseline; gap: 0 14px; min-width: 0; }
+.wp-note { color: var(--muted); font-size: 13px; white-space: nowrap; }
 .wp-error { margin-top: 6px; color: var(--bad); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
-@media (min-width: 941px) {
-  .wp-site-table th:not(:first-child), .wp-site-table td:not(:first-child) { padding-left: 20px; }
-  .wp-site-table th:not(:last-child), .wp-site-table td:not(:last-child) { padding-right: 20px; }
-  .wp-site-table td.site-cell { min-width: 200px; }
-  .wp-status { flex-wrap: nowrap; }
-}
-/* Beside the menu of sections: a status too long for its column wraps. */
-@media (min-width: 1240px) {
-  .wp-status { flex-wrap: wrap; }
-  .wp-site-table th:not(:first-child), .wp-site-table td:not(:first-child) { padding-left: 12px; }
-  .wp-site-table th:not(:last-child), .wp-site-table td:not(:last-child) { padding-right: 12px; }
-}
-.wp-batch { display: flex; gap: 12px; }
+.wp-sites { --site-column: .4; }
+.wp-sites.has-mainwp { --site-column: .32; }
+.wp-site-table th:nth-child(2) { width: 15%; }
+.wp-sites.has-mainwp th:nth-child(2) { width: 13%; }
+.wp-sites.has-mainwp th:nth-child(3) { width: 19%; }
+.wp-site-table th:last-child { width: 92px; }
+/* A name of its own line stays level with the first line of a cell that says why. */
+.wp-site-table tr:has(.line-why) td { vertical-align: top; line-height: 46px; }
+.wp-site-table tr:has(.line-why) .line-why { line-height: 18px; }
 .wp-section h3 { margin: 0 0 6px; font-size: 16px; }
 .wp-section p.hint { margin: 0; }
 .wp-section p.hint.wp-cron-summary { margin-top: 6px; }
@@ -35,10 +29,12 @@
 .mainwp-controls .mainwp-picker { flex: 1 1 320px; }
 .wp-section .mainwp-note { margin-top: 14px; color: var(--muted); font-size: 14px; }
 @media (max-width: 940px) {
-  .wp-site-table td.site-cell { flex-basis: 100%; }
-  .wp-long { display: none; }
-  .wp-short { display: inline; }
-  .wp-site-table td.action-cell .btn { width: 100%; }
+  /* On a phone each plugin has its name. */
+  .wp-site-table td.policy-cell { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: baseline; }
+  .wp-site-table td.policy-cell::before { content: attr(data-label); font-size: 13px; }
+  .wp-site-table td.policy-cell > .line-why { grid-column: 1 / -1; }
+  .wp-status { flex-wrap: wrap; }
+  .wp-site-table tr:has(.line-why) td { line-height: 22px; }
   /* The switch stays on its name's line; the text and any other control go below. */
   .wp-section .split-card { gap: 0 24px; }
   .wp-section .split-card h3 { position: relative; }
@@ -51,7 +47,6 @@
   .mainwp-controls .mainwp-picker { flex-basis: 100%; }
   .mainwp-picker select { max-width: none; flex-basis: 100%; }
   .mainwp-controls .btn { flex: 1 1 auto; }
-  .wp-batch .btn { flex: 1 1 0; min-width: 0; padding-inline: 8px; }
 }
 .wp-jobs { display: grid; gap: 12px; padding: 18px 32px; }
 @media (max-width: 940px) { .wp-jobs { padding: 16px 20px; } }
@@ -73,12 +68,8 @@
 .wp-job .job-progress-bar::-moz-progress-bar { background: var(--primary); }
 .wp-section > .wp-job .job-progress { padding-top: 14px; }
 @media (max-width: 940px) { .wp-job .job-progress-head .job-progress-note { margin-left: 0; } }
-.card-table > .wp-job .job-progress { max-width: none; padding: 18px 32px 0; }
-.wp-job + .fleet-filter { padding-top: 18px; }
-@media (max-width: 940px) {
-  .card-table > .wp-job .job-progress { padding: 16px 20px 0; }
-  .wp-job + .fleet-filter { padding-top: 16px; }
-}
+.lines > .wp-job .job-progress { max-width: none; padding: 0 24px 16px; }
+@media (max-width: 940px) { .lines > .wp-job .job-progress { padding: 0 16px 16px; } }
 @media (prefers-reduced-motion: reduce) {
   .wp-job { transition: none; }
   .wp-job.is-new { animation: none; }
@@ -153,11 +144,5 @@
 @media (max-width: 940px) {
   .wp-plugin-result { gap: 10px; padding-left: 12px; }
   .wp-new-site-table td.site-cell, .wp-new-site-table td[data-label="Plugins"] { flex-basis: 100%; }
-}
-/* Each policy's column holds a chip and its button with room to spare, so the
-   two never run together; an error wraps rather than widening its column. */
-@media (min-width: 941px) {
-  .wp-site-table td[data-label] { min-width: 240px; }
-  .wp-site-table .wp-error { max-width: 420px; }
 }
 .wp-password-manager { flex: 0 0 auto; width: auto; min-width: 170px; }

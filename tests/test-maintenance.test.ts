@@ -490,18 +490,15 @@ const fleetOf = (sites: MaintenanceSiteView[], global = false, bypasses: string[
   global: { global, bypasses }, sites, defaultPage,
 });
 
-test("the fleet counts what visitors get, in the table's header", () => {
+test("a site's line says what visitors get, its page and its bypasses", () => {
   const rendered = fleetView(fleetOf([
     site({ domain: "maintenance.example.com", enabled: true, customTemplate: true, bypasses: ["203.0.113.8"] }),
     site({ domain: "live.example.com" }),
     site({ domain: "unknown.example.com", error: "status unavailable" }),
   ]));
-  expect(rendered).toContain("1 of 3 in maintenance");
   expect(rendered).toContain(">Unavailable</span>");
   expect(rendered).not.toContain('class="card stats"');
-  // Page and bypasses are a note under the site, not columns.
-  expect(rendered).toContain('<div class="hint">Custom page · 1 bypass</div>');
-  expect(rendered).not.toContain('data-label="Page"');
+  expect(rendered).toContain('<td class="line-extra">Custom page, 1 bypass</td>');
   // An unreadable site cannot be selected or switched.
   expect(rendered).toMatch(/aria-label="Select unknown\.example\.com" disabled/);
   // The global card comes before the table, which ends the page without a phone cut.
@@ -514,14 +511,11 @@ test("the global override covers a site whose own setting could not be read", ()
   // Nginx serves the override from one file for every site, so an unreadable
   // saved setting changes what the page knows, not what visitors are getting.
   const globalOn = fleetView(fleetOf(sites, true));
-  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="unknown.example.com">In maintenance (global)</span>');
-  expect(globalOn).toContain("2 of 2 in maintenance");
-  expect(globalOn).toContain('<div class="hint">status unavailable</div>');
+  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="unknown.example.com" title="status unavailable">In maintenance (global)</span>');
   expect(globalOn).toContain("Global maintenance is on: every site serves the maintenance page.");
 
   const globalOff = fleetView(fleetOf(sites, false));
-  expect(globalOff).toContain('<span class="badge state-unavailable" data-status-domain="unknown.example.com">Unavailable</span>');
-  expect(globalOff).toContain("0 of 2 in maintenance");
+  expect(globalOff).toContain('<span class="badge state-unavailable" data-status-domain="unknown.example.com" title="status unavailable">Unavailable</span>');
   expect(globalOff).not.toContain("Global maintenance is on");
 });
 
@@ -529,13 +523,11 @@ test("a site Nginx does not cover is never drawn as in maintenance", () => {
   const uncovered = site({ domain: "new.example.com", enabled: true, uncovered: "Nginx has no vhost for it yet" });
   const rendered = fleetView(fleetOf([site({ enabled: true }), uncovered], true));
   expect(rendered).toContain('<span class="badge state-uncovered" data-status-domain="new.example.com" title="Nginx has no vhost for it yet">Not covered</span>');
-  expect(rendered).toContain('<div class="hint">Nginx has no vhost for it yet.</div>');
-  expect(rendered).toContain("1 of 2 in maintenance");
   expect(rendered).toContain("except the 1 site Nginx does not cover");
   // Off and outside the override, it is live, and the note still says why a switch would do nothing.
   const off = fleetView(fleetOf([{ ...uncovered, enabled: false }]));
   expect(off).toContain(">Live</span>");
-  expect(off).toContain("Not covered: Nginx has no vhost for it yet.");
+  expect(off).toContain('>Live</span>, <span title="Nginx has no vhost for it yet">not covered</span></td>');
 
   const page = siteView(uncovered, { domain: uncovered.domain, custom: false, html: "" }, "", true);
   expect(page).toContain(">Not covered</span>");
@@ -545,12 +537,13 @@ test("a site Nginx does not cover is never drawn as in maintenance", () => {
 
 test("the fleet selects rows and switches the selected sites, with search from six sites", () => {
   const few = fleetView(fleetOf([site()]));
-  expect(few).toContain('onclick="toggleSiteSelection(event, this)"');
-  expect(few).toContain('<button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(true)">Turn on selected</button>');
-  expect(few).toContain('<button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(false)">Turn off selected</button>');
   expect(few).not.toContain('id="fleet-find"');
+  expect(few).not.toContain('id="pick-start"');
   const many = fleetView(fleetOf(Array.from({ length: 6 }, (_, i) => site({ domain: `s${i}.example.com` }))));
   expect(many).toContain('id="fleet-find"');
+  expect(many).toContain('id="pick-start" type="button" onclick="setPicking(true)">Select</button>');
+  expect(many).toContain('<button class="btn btn-danger" type="button" data-needs-selection disabled onclick="toggleSelected(true)">Turn on</button>');
+  expect(many).toContain('<button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(false)">Turn off</button>');
   expect(many).toContain('<input type="checkbox" value="maintenance" data-group="Status" onchange="pickFleetFilter()"> In maintenance</label>');
 });
 
@@ -580,9 +573,9 @@ test("the global confirmation says what visitors get, and names only the excepti
   const ask = async (rows: ReturnType<typeof row>[], enabled: boolean): Promise<{ text: string; details: string[] }> => {
     let asked: any;
     const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: (selector: string) => selector.startsWith(".maintenance-fleet-table") ? rows : [], addEventListener() {} };
-    const { toggle } = new Function("CLP_ROOT", "confirmAction", "plural",
+    const { toggle } = new Function("CLP_ROOT", "document", "confirmAction", "plural",
       `${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\nreturn { toggle: toggleGlobalMaintenance };`)(
-      root, async (options: unknown) => { asked = options; return false; }, (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`,
+      root, { addEventListener() {} }, async (options: unknown) => { asked = options; return false; }, (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`,
     ) as { toggle: (enabled: boolean) => Promise<void> };
     await toggle(enabled);
     return asked;
@@ -663,7 +656,6 @@ test("the site page puts the switch beside its status and folds bypasses and the
   expect(html).toContain('<textarea id="template-editor" aria-label="Maintenance page HTML" spellcheck="false" hidden>');
   expect(html).toContain('<iframe id="template-preview" title="Maintenance page preview" sandbox></iframe>');
   expect(html).toContain('<div class="editor-tabs" role="tablist" hidden>');
-  expect(layout("Maintenance", html, { admin: true })).not.toContain("display: contents");
 });
 
 test("the global card edits the default page with the site page's editor", () => {
@@ -672,7 +664,7 @@ test("the global card edits the default page with the site page's editor", () =>
   expect(builtIn).toContain('<span class="summary-title">Default maintenance page</span><span class="hint" id="template-kind">Built-in</span>');
   expect(builtIn).toContain('<textarea id="template-editor" aria-label="Default maintenance page HTML" spellcheck="false" hidden>&lt;p&gt;built-in&lt;/p&gt;</textarea>');
   expect(builtIn).toMatch(/id="reset-template"[^>]*hidden>/);
-  expect(builtIn.indexOf('id="default-page"')).toBeLessThan(builtIn.indexOf("<h2>Sites</h2>"));
+  expect(builtIn.indexOf('id="default-page"')).toBeLessThan(builtIn.indexOf("maintenance-fleet-table"));
   const edited = fleetView(fleetOf([site()], false, [], { custom: true, html: "<p>edited</p>" }));
   expect(edited).toContain('id="template-kind">Edited</span>');
   expect(edited).not.toMatch(/id="reset-template"[^>]*hidden>/);
@@ -695,9 +687,9 @@ function repaintHarness(options: { value: string; focused?: boolean }) {
     getElementById: (id: string) => id === "default-page" ? (painted ? fresh : editor) : ids[id] ?? null,
     querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, activeElement: options.focused ? inner : null,
   };
-  const { repaintFleet } = new Function("CLP_ROOT", "repaintView", "notify", "clpBusyFocus", "stubInit",
+  const { repaintFleet } = new Function("CLP_ROOT", "document", "repaintView", "notify", "clpBusyFocus", "stubInit",
     `${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\ninitTemplateEditor = stubInit;\nreturn { repaintFleet };`)(
-    root, () => { painted = true; }, () => {}, null, () => { reinitialised = true; },
+    root, { addEventListener() {} }, () => { painted = true; }, () => {}, null, () => { reinitialised = true; },
   ) as { repaintFleet: (reply: { html: string }) => void };
   repaintFleet({ html: "<p>fleet</p>" });
   return { painted, kept: () => kept, reinitialised, parts, inner };

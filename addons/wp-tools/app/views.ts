@@ -1,7 +1,7 @@
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_PROGRESS_JS, fleetFilterHtml,
-  jobProgressHtml, sectionShellHtml, titleTipHtml, type SectionTab,
+  ATTENTION_RANK, createAddonChrome, FLEET_FOOTER_HTML, JOB_PROGRESS_JS, fleetFilterHtml,
+  jobProgressHtml, pickBoxHtml, sectionShellHtml, SITE_TABLE_JS, tableHeadHtml, titleTipHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import type { WpJobView, WpSiteView } from "../action";
@@ -21,7 +21,7 @@ import SCRIPT from "./views.client.js" with { type: "text" };
 export const { layout } = createAddonChrome({
   base: BASE,
   css: STYLE,
-  script: `${FLEET_ROW_SELECTION_JS}\n${JOB_PROGRESS_JS}\n${SCRIPT}`,
+  script: `${SITE_TABLE_JS}\n${JOB_PROGRESS_JS}\n${SCRIPT}`,
 });
 
 const PLUGIN_STATUS: Record<VarnishPluginStatus, [label: string, tone: string]> = {
@@ -41,9 +41,9 @@ const MAINWP_STATUS: Record<MainwpStatus, [label: string, tone: string]> = {
   error: ["Check failed", "state-failed"],
 };
 
-function checkedTitle(checkedAt: string): string {
+function checkedTitle(checkedAt: string, note = ""): string {
   const checked = checkedAt.replace("T", " ").slice(0, 16);
-  return checked ? ` title="Checked ${esc(checked)} UTC"` : "";
+  return checked || note ? ` title="${note}${checked ? `Checked ${esc(checked)} UTC` : ""}"` : "";
 }
 
 function varnishBadge(site: WpSiteView): [label: string, tone: string] {
@@ -60,8 +60,8 @@ function working(site: WpSiteView, job: WpJobView | null): string {
 }
 
 function varnishCell(site: WpSiteView, available: boolean, job: WpJobView | null): string {
-  if (!available) return '<span class="toolbar-note">Unavailable</span>';
-  if (!site.varnishCache) return '<span class="hint" title="Varnish Cache is off for this site in CloudPanel, so the plugin has nothing to purge">Varnish off</span>';
+  if (!available) return "Unavailable";
+  if (!site.varnishCache) return '<span title="Varnish Cache is off for this site in CloudPanel, so the plugin has nothing to purge">Off</span>';
   const domain = esc(site.domain);
   const record = site.varnishPlugin;
   const [label, tone] = varnishBadge(site);
@@ -71,7 +71,7 @@ function varnishCell(site: WpSiteView, available: boolean, job: WpJobView | null
     : `<button class="text-btn" type="button" data-domain="${domain}"${record.network ? " data-network" : ""}${job ? " disabled" : ""} onclick="installPlugin(this)">${
       status === "inactive" ? "Activate" : status === "error" ? "Retry" : "Install"}</button>`;
   return `<div class="wp-status${working(site, job)}" data-policy="varnish"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${action}</div>${
-    record?.error ? `<div class="wp-error">${esc(record.error)}</div>` : ""}`;
+    record?.error ? `<div class="line-why">${esc(record.error)}</div>` : ""}`;
 }
 
 /** Sites a batch can connect to a Dashboard on this server: checked or not, anything not already connected. */
@@ -99,20 +99,13 @@ function mainwpCell(site: WpSiteView, state: MainwpView, job: WpJobView | null):
   const action = verb && record && record.status !== "unsupported" && !state.cleanup && record.status !== "connected"
     ? `<button class="text-btn" type="button" data-domain="${domain}"${state.remote ? " data-remote" : ""}${job ? " disabled" : ""} onclick="connectMainwp(this)">${verb}</button>`
     : "";
-  // A phone's half-width cell fits the short form beside the badge.
-  const owner = record?.status !== "connected" ? ""
-    : record.ownedConnection ? '<span class="wp-note" title="Connected by WordPress Tools">by <span class="wp-long">WordPress Tools</span><span class="wp-short">WP Tools</span></span>' : "";
-  return `<div class="wp-status${working(site, job)}" data-policy="mainwp"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt) : ""}>${label}</span>${
-    owner}${action}</div>${record?.error ? `<div class="wp-error">${esc(record.error)}</div>` : ""}`;
+  return `<div class="wp-status${working(site, job)}" data-policy="mainwp"><span class="badge ${tone}"${record ? checkedTitle(record.checkedAt, record.status === "connected" && record.ownedConnection ? "Connected by WordPress Tools. " : "") : ""}>${label}</span>${
+    action}</div>${record?.error ? `<div class="line-why">${esc(record.error)}</div>` : ""}`;
 }
 
 function siteRow(site: WpSiteView, data: WpDashboard, mainwp: boolean, selectable: boolean): string {
   const domain = esc(site.domain);
-  const select = selectable
-    ? ` tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"` : "";
-  const box = selectable ? `
-                <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${
-    connectable(site, data.mainwp) && !data.jobs.mainwp ? "" : " disabled"}></td>` : "";
+  const box = selectable ? pickBoxHtml(site.domain, !connectable(site, data.mainwp) || Boolean(data.jobs.mainwp)) : "";
   // The filter and each status column's sort go by the chips the row shows.
   const varnish = site.varnishCache && !data.varnishError ? varnishBadge(site) : null;
   const child = mainwp && site.domain !== data.mainwp.dashboard ? mainwpBadge(site, data.mainwp) : null;
@@ -126,11 +119,12 @@ function siteRow(site: WpSiteView, data: WpDashboard, mainwp: boolean, selectabl
     child && data.mainwp.sites[site.domain]?.status !== "connected" && data.mainwp.sites[site.domain]?.status !== "unsupported" ? "mainwp" : "",
   ].filter(Boolean).join(" ");
   return `
-              <tr data-domain="${domain}" data-find="${esc(`${site.domain} ${site.user}`)}" data-show="${show}" data-sort-varnish="${data.varnishError ? "" : rank(varnish)}" data-sort-mainwp="${childRank}"${select}>${box}
-                <td class="site-cell">${domain}<div class="hint">${esc(site.user)}</div></td>
-                <td data-label="CLP Varnish Cache">${varnishCell(site, !data.varnishError, data.jobs.varnish)}</td>${
-  mainwp ? `\n                <td data-label="MainWP Child">${mainwpCell(site, data.mainwp, data.jobs.mainwp)}</td>` : ""}
-                <td class="action-cell"><button class="btn" type="button" data-domain="${domain}" onclick="signIn(this)">Sign in</button></td>
+              <tr data-domain="${domain}" data-find="${esc(`${site.domain} ${site.user}`)}" data-show="${show}" data-sort-varnish="${data.varnishError ? "" : rank(varnish)}" data-sort-mainwp="${childRank}">
+                <td class="site-cell">${box}<span class="line-name">${domain}</span></td>
+                <td class="line-extra">${esc(site.user)}</td>
+                <td class="policy-cell" data-label="Varnish">${varnishCell(site, !data.varnishError, data.jobs.varnish)}</td>${
+  mainwp ? `\n                <td class="policy-cell" data-label="MainWP">${mainwpCell(site, data.mainwp, data.jobs.mainwp)}</td>` : ""}
+                <td class="action-cell"><div class="line-end"><button class="text-btn" type="button" data-domain="${domain}" aria-label="Sign in to ${domain}" title="Signs in as the site's first administrator" onclick="signIn(this)">Sign in</button></div></td>
               </tr>`;
 }
 
@@ -151,22 +145,12 @@ function jobLine(job: WpJobView | null): string {
 
 const heading = (id: string, title: string, tip = ""): string => `<h3>${titleTipHtml(id, title, tip)}</h3>`;
 
-function batchToolbar(data: WpDashboard, count: number): string {
-  const busy = data.jobs.mainwp ? " disabled" : "";
-  return `
-        ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end wp-batch">
-          <button class="btn when-picked" type="button" data-needs-selection disabled onclick="connectMainwpSelected()"><span class="wp-long">Connect selected to MainWP</span><span class="wp-short">Connect selected</span></button>
-          <button class="btn" type="button" data-count="${count}"${busy} onclick="connectMainwpAll(this)"><span class="wp-long">Connect all unconnected (${count})</span><span class="wp-short">Connect all (${count})</span></button>
-        </div>`;
-}
-
 function sitesCard(data: WpDashboard): string {
   const sites = data.sites;
   if (sites.length === 0) {
     return `
-    <div class="card card-table">
-      <div class="card-header"><h2>WordPress sites</h2></div>
+    <div class="card lines">
+      <div class="lines-head"><h2>WordPress sites</h2></div>
       <div class="empty">No site on this server has a WordPress in it.</div>
     </div>`;
   }
@@ -177,33 +161,37 @@ function sitesCard(data: WpDashboard): string {
   // A one-site job shows on its row; a batch, under the buttons that started it.
   const batch = data.jobs.mainwp?.task === "mainwp-connect" && data.jobs.mainwp.domains.length > 1 ? data.jobs.mainwp : null;
   return `
-    <div class="card card-table">
-      <div class="card-header${selectable ? " toolbar" : ""}"><h2>${titleTipHtml("wp-sites", "WordPress sites", "Sign in uses the site's first administrator.")}</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>${jobLine(batch)}
-      ${fleetFilterHtml({
-        count: sites.length,
-        placeholder: "Find a site or user",
-        filters: [
-          { value: "attention", label: "Needs attention" },
-          ...(data.varnishError ? [] : [{ value: "varnish", label: "CLP Varnish Cache not active" }]),
-          ...(mainwp ? [{ value: "mainwp", label: "MainWP not connected" }] : []),
-        ],
-        summary: `${sites.length} sites`,
-      })}
-      <div class="table-scroll">
-        <table class="fleet-table wp-site-table">
-          <thead>
-            <tr>${selectable ? `
-              <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"${data.jobs.mainwp ? " disabled" : ""}></th>` : ""}
-              <th scope="col" data-sort="domain">Site</th>
-              <th scope="col" data-sort="varnish" title="The WordPress plugin that clears CloudPanel's Varnish cache when content changes">CLP Varnish Cache</th>${
-  mainwp ? '\n              <th scope="col" data-sort="mainwp">MainWP Child</th>' : ""}
-              <th scope="col" class="action-cell"></th>
-            </tr>
-          </thead>
-          <tbody>${sites.map((site) => siteRow(site, data, mainwp, selectable)).join("")}
-          </tbody>
-        </table>
-      </div>
+    <div class="card lines wp-sites${mainwp ? " has-mainwp" : ""}">
+      ${tableHeadHtml({
+        title: "WordPress sites", count: sites.length,
+        filter: fleetFilterHtml({
+          count: sites.length,
+          placeholder: "Find a site or user",
+          filters: [
+            { value: "attention", label: "Needs attention" },
+            ...(data.varnishError ? [] : [{ value: "varnish", label: "CLP Varnish Cache not active" }]),
+            ...(mainwp ? [{ value: "mainwp", label: "MainWP not connected" }] : []),
+          ],
+          summary: `${sites.length} sites`,
+        }),
+        ...selectable ? {
+          idle: `<button class="text-btn" type="button"${data.jobs.mainwp ? " disabled" : ""} onclick="connectMainwpAll()">Connect all<span class="lines-wide"> unconnected</span> (${unconnected})</button>`,
+          actions: `<button class="btn btn-primary" type="button" data-needs-selection disabled onclick="connectMainwpSelected()">Connect<span class="lines-wide"> to MainWP</span></button>`,
+        } : {},
+      })}${jobLine(batch)}
+      <table class="line-table wp-site-table">
+        <thead>
+          <tr>
+            <th scope="col" data-sort="domain">Site</th>
+            <th scope="col" data-sort="user">User</th>
+            <th scope="col" data-sort="varnish" title="CLP Varnish Cache, the WordPress plugin that clears CloudPanel's Varnish cache when content changes">Varnish</th>${
+  mainwp ? '\n            <th scope="col" data-sort="mainwp" title="MainWP Child, the plugin a MainWP Dashboard manages the site through">MainWP</th>' : ""}
+            <th scope="col" aria-label="Sign in"></th>
+          </tr>
+        </thead>
+        <tbody>${sites.map((site) => siteRow(site, data, mainwp, selectable)).join("")}
+        </tbody>
+      </table>
       ${FLEET_FOOTER_HTML}
     </div>`;
 }

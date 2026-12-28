@@ -206,12 +206,13 @@ async function assignSelected() {
     danger: !id,
   });
   if (!accepted) return;
-  await send('/api/assign', {
+  const saved = await send('/api/assign', {
     domains: rows.map(function (row) { return row.dataset.domain; }),
     categoryId: id,
   }, id
     ? plural(rows.length, 'site') + ' now follow ' + label + '.'
     : plural(rows.length, 'site') + ' are back on the CloudPanel limits.');
+  if (saved) setPicking(false);
 }
 
 // Drift is what a PHP version change leaves behind: CloudPanel rewrites the
@@ -249,10 +250,4 @@ async function repairDrifted() {
   if (html !== null) paintResources(html);
   hold(false);
   notify(flash.message, flash.kind);
-}
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', paintFleetSelection);
-} else {
-  paintFleetSelection();
 }
