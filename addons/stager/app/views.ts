@@ -32,11 +32,12 @@ function stateBadge(job: JobView, id = ""): string {
   return `<span class="badge ${jobStateClass(job.state)}"${id ? ` id="${id}"` : ""}>${esc(jobStateLabel(job.state))}</span>`;
 }
 
-/** `Sep 10`, with its year once that is not this one. */
+/** `Sep 10`, with its year once that is not this one. The binary has no Intl. */
 function dayText(iso: string): string {
   const at = new Date(iso);
   if (Number.isNaN(at.getTime())) return "";
-  return at.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC", ...at.getUTCFullYear() === new Date().getUTCFullYear() ? {} : { year: "numeric" } });
+  const [, day, month, year] = at.toUTCString().split(" ");
+  return `${month} ${Number(day)}${at.getUTCFullYear() === new Date().getUTCFullYear() ? "" : `, ${year}`}`;
 }
 
 /** How a job ended and when, or what it is doing now. */
