@@ -275,7 +275,7 @@ async function setupFetch(url, body, fallbackError) {
   let reply = null;
   try { reply = await response.json(); } catch (error) {}
   if (!response.ok || !reply || !reply.ok) {
-    throw new Error((reply && reply.error) || fallbackError || ('the server did not answer (' + response.status + '); reload the page and try again'));
+    throw new Error((reply && reply.error) || fallbackError || ('the server could not do this (error ' + response.status + ')'));
   }
   return reply;
 }

@@ -14,4 +14,4 @@ body .main-container > .container-limited-width:first-child { padding-inline: cl
 /* A site's pages nest a second container, 12px narrower on each side than
    Dashboard. The new-site forms' own has a width of its own. */
 body .container-limited-width > .container-limited-width:not(.new-site-container-fix) { padding-left: 0; padding-right: 0; }
-@media (max-width: 760px) { body .container-limited-width > .new-site-container-fix { padding-left: 0; padding-right: 0; } }
+body .container-limited-width > .new-site-container-fix { padding-inline: clamp(0px, 50% - 388px, 12px); }

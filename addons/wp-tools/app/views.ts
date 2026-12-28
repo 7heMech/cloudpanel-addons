@@ -130,7 +130,7 @@ function siteRow(site: WpSiteView, data: WpDashboard, mainwp: boolean, selectabl
                 <td class="site-cell">${domain}<div class="hint">${esc(site.user)}</div></td>
                 <td data-label="CLP Varnish Cache">${varnishCell(site, !data.varnishError, data.jobs.varnish)}</td>${
   mainwp ? `\n                <td data-label="MainWP Child">${mainwpCell(site, data.mainwp, data.jobs.mainwp)}</td>` : ""}
-                <td class="action-cell"><button class="btn" type="button" data-domain="${domain}" title="As the site's first administrator" onclick="signIn(this)">Sign in</button></td>
+                <td class="action-cell"><button class="btn" type="button" data-domain="${domain}" onclick="signIn(this)">Sign in</button></td>
               </tr>`;
 }
 
@@ -178,7 +178,7 @@ function sitesCard(data: WpDashboard): string {
   const batch = data.jobs.mainwp?.task === "mainwp-connect" && data.jobs.mainwp.domains.length > 1 ? data.jobs.mainwp : null;
   return `
     <div class="card card-table">
-      <div class="card-header${selectable ? " toolbar" : ""}"><h2>WordPress sites</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>${jobLine(batch)}
+      <div class="card-header${selectable ? " toolbar" : ""}"><h2>${titleTipHtml("wp-sites", "WordPress sites", "Sign in uses the site's first administrator.")}</h2>${selectable ? batchToolbar(data, unconnected) : ""}</div>${jobLine(batch)}
       ${fleetFilterHtml({
         count: sites.length,
         placeholder: "Find a site or user",

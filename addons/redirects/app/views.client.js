@@ -43,7 +43,8 @@ function redirConfirm() {
 
 async function redirCheck(button) {
   button.textContent = 'Checking…';
-  if (!await redirPost('/api/check', {})) button.textContent = 'Check now';
+  if (await redirPost('/api/check', {})) announce('Checked.');
+  else button.textContent = 'Check now';
 }
 
 function redirSetAutomatic(on) {

@@ -438,7 +438,8 @@ async function dnsSetDefault(role, select) {
 
 async function dnsCheck(button) {
   button.textContent = 'Checking…';
-  if (!await dnsPost('/api/check', {})) button.textContent = 'Check now';
+  if (await dnsPost('/api/check', {})) announce('Checked.');
+  else button.textContent = 'Check now';
 }
 
 // --- plans and reviews ------------------------------------------------------

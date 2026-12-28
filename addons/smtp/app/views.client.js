@@ -83,7 +83,7 @@ async function smtpDeleteProfile(id) {
     confirmLabel: 'Delete',
     danger: true,
   });
-  if (accepted) smtpPost('/api/profiles/delete', { id: id }, 'Deleted ' + smtpProfileName(id) + '.', true);
+  if (accepted) smtpPost('/api/profiles/delete', { id: id }, 'Deleted ' + smtpProfileName(id) + '.', !details.length);
 }
 
 async function smtpSetDefault(select) {

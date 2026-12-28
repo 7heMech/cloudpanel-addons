@@ -69,7 +69,7 @@ export function checkedAgo(iso: string | null, now: number): string {
 
 /** At the right of a page's title: when it was last checked, and a quiet way to check again. */
 export function pageCheckedHtml(iso: string | null, now: number, onclick: string): string {
-  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button type="button" onclick="${onclick}">Check now</button></p>`;
+  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
 }
 
 /** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */

@@ -136,7 +136,7 @@ async function deleteCategory(button) {
     danger: true,
   });
   if (!accepted) return;
-  await send('/api/categories/delete', { id: category.id }, 'Category deleted.', null, '', true);
+  await send('/api/categories/delete', { id: category.id }, 'Category deleted.', null, '', !count);
 }
 
 async function setDefaultCategory(select) {
