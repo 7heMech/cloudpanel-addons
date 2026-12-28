@@ -66,8 +66,8 @@ locked, `rm /etc/clp-addons/locks.json`, then lock those addons again. If
 ## Automatic updates
 
 1. Open **Addons → System Tweaks**. If `unattended-upgrades` is missing, choose
-   **Install unattended-upgrades**. It can take up to ten minutes when apt is
-   busy.
+   **Install it** beside **Install updates automatically**. It can take up to ten
+   minutes when apt is busy.
 2. Switch on **Install updates automatically**. It runs every hour by default,
    from `apt-daily.timer` and `apt-daily-upgrade.timer`, and installs the
    distro's security updates and every PHP version CloudPanel ships. Its options

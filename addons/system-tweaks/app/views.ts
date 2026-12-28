@@ -101,23 +101,23 @@ function phpGap(status: UpdatesStatus): string {
 const nextRun = (status: UpdatesStatus) => status.enabled && status.timer.next
   ? `Next run ${esc(status.timer.next.replace(/^[A-Z][a-z]{2} /, "").replace(/(\d\d:\d\d):\d\d/, "$1"))}` : "";
 
-/** When the box restarts by itself: the next update run sees the flag and reboots, then or at its set time, whose timezone stands beside the setting. */
-function selfReboot(status: UpdatesStatus): string {
+/** When the box restarts by itself: the next update run sees the flag and reboots, then or at its set time. `zoned`: the timezone stands beside the setting already. */
+function selfReboot(status: UpdatesStatus, zoned: boolean): string {
   if (!status.enabled || !status.reboot) return "";
   const time = status.rebootTime || "now";
   const when = time === "now" ? "The next update run restarts the server."
     : /^\+\d+$/.test(time) ? `The server restarts ${esc(time.slice(1))} minutes after the next update run.`
-    : `The next update run plans it for ${esc(time)}${status.managed ? "" : ` ${esc(status.timezone)}`}.`;
+    : `The next update run plans it for ${esc(time)}${zoned ? "" : ` ${esc(status.timezone)}`}.`;
   return ` ${when}${status.rebootWithUsers ? "" : " It is skipped while anyone is logged in."}`;
 }
 
 /** Why a reboot waits, for its line, and what to do once it has waited too long. */
-function rebootNeeded(status: UpdatesStatus, now: number): Pick<Row, "note" | "below"> {
+function rebootNeeded(status: UpdatesStatus, now: number, zoned: boolean): Pick<Row, "note" | "below"> {
   const required = status.rebootRequired;
   if (!required) return {};
   const overdue = !status.reboot && now - Date.parse(required.since) > REBOOT_OVERDUE_DAYS * DAY_MS;
   return {
-    note: `${badge(`Needed since ${required.since.slice(0, 10)}`, "warn")}${required.packages.length ? ` for ${esc(required.packages.join(", "))}` : ""}.${selfReboot(status)}`,
+    note: `${badge(`Needed since ${required.since.slice(0, 10)}`, "warn")}${required.packages.length ? ` for ${esc(required.packages.join(", "))}` : ""}.${selfReboot(status, zoned)}`,
     below: overdue ? taskNotice({
       title: `The server still runs the old ${required.packages.some((name) => name.startsWith("linux-")) ? "kernel" : "code"}`,
       text: `Automatic reboot is off. Restart the server, or switch on ${status.managed ? "" : "Install updates automatically, then "}Reboot when required.`,
@@ -126,7 +126,7 @@ function rebootNeeded(status: UpdatesStatus, now: number): Pick<Row, "note" | "b
 }
 
 function rebootLine(status: UpdatesStatus, settings: UpdateSettings, now: number): string {
-  const { note, below = "" } = rebootNeeded(status, now);
+  const { note, below = "" } = rebootNeeded(status, now, status.managed && settings.reboot);
   if (!status.managed) return note ? settingLine({ key: "reboot-needed", title: "Reboot", note, below, control: "" }) : "";
   const at = settings.rebootTime !== "now";
   const effective = status.rebootTime || "now";

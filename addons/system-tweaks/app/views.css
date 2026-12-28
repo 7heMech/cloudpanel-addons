@@ -20,6 +20,7 @@
 #clp-content select:disabled { opacity: .6; cursor: progress; }
 .st-line-note { padding: 12px 24px; font-size: 14px; }
 .st-line-note > .st-status { margin: 0 !important; }
+.st-line-note > .st-fold { margin-top: 10px; color: var(--muted); }
 .st-sent { grid-template-columns: 32% 22% minmax(0, 1fr) auto; }
 .st-sent > :first-child { color: var(--text); font-size: 15px; }
 @media (max-width: 760px) {
