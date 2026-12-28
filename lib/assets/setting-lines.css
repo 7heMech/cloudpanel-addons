@@ -62,5 +62,5 @@
   .setting-state { grid-column: 1 / -1; order: 1; margin-top: -4px; padding-bottom: 11px; }
   .setting-below { order: 2; }
   /* As wide as the row, where the title is not. */
-  .setting .tip [role="tooltip"] { width: calc(100% + 60px); }
+  .setting:has(> .setting-side) .tip [role="tooltip"] { width: calc(100% + 60px); }
 }

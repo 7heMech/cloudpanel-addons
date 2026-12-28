@@ -2531,14 +2531,16 @@ test("the page shows update options only once updates are on, and says what sile
   expect(managed).toContain("The next update run restarts the server.");
 
   // A required reboot says when the box restarts by itself.
-  const rebootAt = (rebootTime: string, next = "Sat 2026-10-24 06:32:16 UTC") => dashboardView({
+  const rebootAt = (rebootTime: string, next = "Sat 2026-10-24 06:32:16 UTC", reboot = true) => dashboardView({
     ...state,
-    settings: { ...DEFAULT_UPDATE_SETTINGS, enabled: true, reboot: true },
+    settings: { ...DEFAULT_UPDATE_SETTINGS, enabled: true, reboot },
     updates: { ...updates, managed: true, reboot: true, rebootTime, timezone: "Europe/Berlin", timer: { state: "enabled", next } },
   }, now);
   expect(rebootAt("04:00")).toContain(
     "The next update run plans it for 04:00.");
   expect(rebootAt("04:00")).toContain("<span>Europe/Berlin</span>");
+  // Another apt file turned it on, so no timezone stands beside the setting.
+  expect(rebootAt("04:00", "", false)).toContain("The next update run plans it for 04:00 Europe/Berlin.");
   expect(rebootAt("04:00")).toContain("Next run 2026-10-24 06:32 UTC");
   expect(rebootAt("+15", "")).toContain("The server restarts 15 minutes after the next update run.");
   expect(rebootAt("04:00")).not.toContain("logged in");
