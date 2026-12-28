@@ -436,7 +436,7 @@ describe("shared client DOM guards", () => {
     };
     const stubWin = {
       addEventListener() {},
-      matchMedia: () => ({ matches: false }),
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
       scrollX: 0,
       scrollY: 0,
       scrollTo() {},

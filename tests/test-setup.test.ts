@@ -23,6 +23,7 @@ import { isSwitchVerb } from "../addons/system-tweaks/app/service";
 import { loginJailsCheck, panelCertCheck, phpMyAdminCheck, realIpCheck, updatesCheck } from "../addons/system-tweaks/setup";
 import { newSitePluginsCheck } from "../addons/wp-tools/setup";
 import type { LoginJailsStatus } from "../addons/system-tweaks/login-jails";
+import { sectionShellHtml } from "../lib/app-ui";
 import type { SetupStep } from "../lib/addon-definition";
 import { issuedFor, panelCustomDomainCertificate } from "../lib/panel-custom-domain";
 import {
@@ -35,6 +36,7 @@ import { firstRunHtml } from "../manager/first-run-view";
 import * as stepUp from "../manager/step-up";
 import { setupErrorPage, setupPage } from "../manager/views";
 import type { SetupItem, SetupView } from "../manager/setup";
+import { type El, newPage } from "./page-dom";
 
 const uid = process.getuid!();
 let dir: string;
@@ -1233,7 +1235,7 @@ describe("Setup client and route contracts", () => {
     );
     const api = fn(
       { querySelectorAll: () => [active.shell] },
-      { getElementById: (id: string) => (id === "dns-panel-host" ? active.innerAnchor : null) },
+      { getElementById: (id: string) => (id === "dns-panel-host" ? active.innerAnchor : null), addEventListener: () => {} },
       { get hash() { return currentHash; } },
       { replaceState: (_s: unknown, _t: string, url: string) => { currentHash = url; } },
       class CustomEvent { constructor(public type: string, public init?: unknown) {} },
@@ -1256,6 +1258,46 @@ describe("Setup client and route contracts", () => {
     api.initSectionShells();
     expect(active.panels[0]!.hidden).toBe(true);
     expect(active.panels[1]!.hidden).toBe(false);
+  });
+
+  test("on a phone, four sections or more are a menu that opens from the chosen one's name", () => {
+    const tabs = ["Sites", "Edge & cache", "Access", "Log"].map((label, index) => ({ id: `s${index}`, label, count: index, content: "x" }));
+    expect(sectionShellHtml("fw", "Firewall sections", tabs)).toContain('<span>Sites</span><span class="visually-hidden">(Firewall sections)</span>');
+    expect(sectionShellHtml("few", "Few", tabs.slice(1))).not.toContain("section-pick");
+    const { page, document } = newPage();
+    page.body.innerHTML = sectionShellHtml("fw", "Firewall sections", tabs);
+    const [shell, pick] = [page.body.querySelector(".section-shell")!, page.body.querySelector(".section-pick")!];
+    Object.assign(shell, { dispatchEvent: () => true });
+    expect(page.body.querySelector(`[id="${pick.getAttribute("aria-controls")}"]`)!.className).toBe("section-nav");
+    const start = appUiClientSource.indexOf("const clpActiveSections = {};");
+    const closedOther: boolean[] = [];
+    const location = { hash: "#s1" };
+    new Function("CLP_ROOT", "document", "location", "history", "CustomEvent", "clpHoldSelectWidths", "clpOpenMenu",
+      `${appUiClientSource.slice(start, appUiClientSource.indexOf("window.addEventListener('hashchange'", start))}\ninitSectionShells();`)(
+      document, document, location, { replaceState: (_s: unknown, _t: string, url: string) => { location.hash = url; } }, class {}, () => {}, (open: boolean) => closedOther.push(open));
+    const at = () => [pick.querySelector("span")!.textContent, pick.getAttribute("aria-expanded"), location.hash];
+    const send = (el: El, type: string, event: object = {}) => el.listeners[type]!.forEach((listen) => listen({ preventDefault() {}, ...event }));
+    const press = (target: El) => { send(page.body, "pointerdown", { target }); if (shell.contains(target)) send(shell, "click", { target }); };
+
+    expect(at()).toEqual(["Edge & cache", "false", "#s1"]);
+    press(pick);
+    expect(at()).toEqual(["Edge & cache", "true", "#s1"]);
+    // One menu at a time, the header's included.
+    expect(closedOther).toEqual([false]);
+    const access = page.body.querySelector('[data-section-tab="s2"]')!;
+    access.focus();
+    press(access);
+    expect(at()).toEqual(["Access", "false", "#s2"]);
+    expect(page.active).toBe(pick);
+    press(pick);
+    press(page.body);
+    expect(at()[1]).toBe("false");
+    press(pick);
+    page.active = page.body;
+    send(page.body, "keydown", { key: "Escape" });
+    expect(at()[1]).toBe("false");
+    // Only a focus that was in the menu comes back to its button.
+    expect(page.active).toBe(page.body);
   });
 
   test("usage sharing card renders at top while unanswered and collapses to a bottom toggle once answered", async () => {
