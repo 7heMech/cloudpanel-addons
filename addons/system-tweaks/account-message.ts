@@ -65,7 +65,7 @@ const gap = (height: number) => `<tr><td height="${height}" style="height: ${hei
 const table = (rows: string, attributes = "") => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"${attributes}>${rows}</table>`;
 
 const image = (name: string, { width, height }: MailImage, alt: string, kind: string, style: string) =>
-  `<img class="${kind}" src="cid:${name}" width="${width}" height="${height}" alt="${esc(alt)}" style="${style}; width: ${width}px; height: ${height}px; border: 0; vertical-align: middle">`;
+  `<img class="${kind}" src="cid:${name}@account-mail" width="${width}" height="${height}" alt="${esc(alt)}" style="${style}; width: ${width}px; height: ${height}px; border: 0; vertical-align: middle">`;
 
 function masthead(logos: MailLogos | null, panel: string, when: string): string {
   const [day, time = ""] = when.split(", ");
@@ -121,11 +121,11 @@ ${gap(36)}
 const base64 = (bytes: Buffer) => bytes.toString("base64").match(/.{1,76}/g)!;
 const textPart = (type: string, body: string) => [`Content-Type: ${type}; charset=utf-8`, "Content-Transfer-Encoding: base64", "", ...base64(Buffer.from(body))];
 const imagePart = (name: string, { bytes }: MailImage) => [
-  `Content-Type: image/png; name="${name}.png"`, "Content-Transfer-Encoding: base64", `Content-ID: <${name}>`, `Content-Disposition: inline; filename="${name}.png"`, "", ...base64(bytes),
+  `Content-Type: image/png; name="${name}.png"`, "Content-Transfer-Encoding: base64", `Content-ID: <${name}@account-mail>`, `Content-Disposition: inline; filename="${name}.png"`, "", ...base64(bytes),
 ];
 function multipart(kind: string, parts: string[][]): string[] {
   const boundary = `clp-${crypto.randomUUID()}`;
-  return [`Content-Type: multipart/${kind}; boundary="${boundary}"`, "", ...parts.flatMap((part) => [`--${boundary}`, ...part]), `--${boundary}--`, ""];
+  return [`Content-Type: multipart/${kind}; ${kind === "related" ? 'type="text/html"; ' : ""}boundary="${boundary}"`, "", ...parts.flatMap((part) => [`--${boundary}`, ...part]), `--${boundary}--`, ""];
 }
 
 /** The whole message, ready for sendmail; `to` must have been checked as one address. */

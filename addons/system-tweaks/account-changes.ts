@@ -155,8 +155,8 @@ function changesOf(before: KnownAccount, now: PanelAccount, passkeys: Passkey[])
   ];
 }
 
-/** The account after `told`: what changed, and what did not. A change that is not told, as its switch is off, is left out. */
-function factsOf(told: readonly Change[], all: readonly Change[], before: KnownAccount, now: PanelAccount, passkeys: Passkey[]): Fact[] {
+/** The account after `told`: what changed, and what did not. Left out are a change that is not told, as its switch is off, and passkeys that were not `read`. */
+function factsOf(told: readonly Change[], all: readonly Change[], before: KnownAccount, now: PanelAccount, passkeys: Passkey[], read: boolean): Fact[] {
   const quiet = (...changes: Change[]) => changes.some((change) => all.includes(change) && !told.includes(change));
   const names = (list: Passkey[]) => list.map((key) => key.name).join(", ");
   const kept = passkeys.length - missing(before.passkeys, passkeys).length;
@@ -168,7 +168,7 @@ function factsOf(told: readonly Change[], all: readonly Change[], before: KnownA
         : [now.twoFactor === null ? ["none", "No 2FA"] as Fact : ["same", "2FA still on"] as Fact],
     ...told.includes("passkey") ? [["new", `New passkey, ${names(missing(before.passkeys, passkeys))}`] as Fact] : [],
     ...told.includes("passkey-gone") ? [["gone", `Passkey removed, ${names(missing(passkeys, before.passkeys))}`] as Fact] : [],
-    ...kept ? [["same", kept === 1 ? "1 passkey still works" : `${kept} passkeys still work`] as Fact] : [],
+    ...kept && read && !quiet("passkey", "passkey-gone") ? [["same", kept === 1 ? "1 passkey still works" : `${kept} passkeys still work`] as Fact] : [],
   ];
 }
 
@@ -185,9 +185,12 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
   const { now } = look;
   const next: KnownAccounts = {};
   const keys = new Map<string, Passkey[]>();
+  const unread = new Set<string>();
   for (const account of look.accounts) {
     const id = String(account.id);
-    keys.set(id, look.passkeys(account) ?? known?.[id]?.passkeys ?? []);
+    const passkeys = look.passkeys(account);
+    if (!passkeys) unread.add(id);
+    keys.set(id, passkeys ?? known?.[id]?.passkeys ?? []);
     next[id] = remember(account, known?.[id], keys.get(id)!, now);
   }
   const notices: Notice[] = [];
@@ -203,7 +206,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
     const line = (done: string, who: string): Words["about"] => [who && `${done} by ${who} on`, ""];
     const others = (what: string, except?: string): Fact => {
       const names = look.accounts.filter((account) => isAdmin(account) && String(account.id) !== except).map(({ user }) => user);
-      return ["same", `${names.length} ${what}${names.length === 1 ? "" : "s"}${names.length <= MAX_NAMED ? `: ${names.join(", ")}` : ""}`];
+      return ["same", `${names.length} ${what}${names.length === 1 ? "" : "s"}${names.length && names.length <= MAX_NAMED ? `: ${names.join(", ")}` : ""}`];
     };
     for (const account of look.accounts) {
       const id = String(account.id);
@@ -229,7 +232,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
           title: `${one ? one.short : `${list.length} changes`}: ${user}`,
           subject: one ? [`${whose} ${one.what} on`, one.happened] : [`${several} on`, ""], heading: one ? `${whose} ${one.what} ${one.happened}` : several,
           about: [`${user} on`, who && `, changed by ${who}`],
-          facts: factsOf(list, changes, before, account, keys.get(id)!),
+          facts: factsOf(list, changes, before, account, keys.get(id)!, !unread.has(id)),
         };
       };
       const own = changes.filter((change) => on[CHANGES[change].of]);

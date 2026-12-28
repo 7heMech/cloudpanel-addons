@@ -408,7 +408,7 @@ undone again before then sends none.
 3. Choose **Send me a test and turn on**. The page names the address it goes to,
    your own in CloudPanel. Once another server accepts it, the emails are on.
 
-**Tell people about a sign-in from a new browser** is off by default. CloudPanel
+**Sign-in from a new browser** is off by default. CloudPanel
 records a sign-in before the 2FA code, so this email can also mean someone only
 had the password. Signing in with a passkey sends none.
 
@@ -419,7 +419,7 @@ asks for your 2FA code or a passkey, and every administrator gets a last email.
 Nothing changes when that email cannot be sent. Disabling SMTP Relay asks too
 while the emails go through it.
 
-**Last emails** shows what was sent and what a mail server refused. A refused one
+**Sent** lists the last 20 emails, with what a mail server refused. A refused one
 also appears under **Action needed** in Setup for up to seven days, or until a
 later one to that address arrives. To see the timer, run `systemctl status clp-addons-account-mail.timer`.
 
