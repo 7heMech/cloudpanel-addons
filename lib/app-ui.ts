@@ -358,8 +358,8 @@ export interface SectionTab {
 }
 
 /**
- * Shared view switcher for multi-section addons: a sticky left rail in the
- * margin on wide screens (1400px+) and an underline tab strip below that.
+ * Shared view switcher for multi-section addons: a sticky menu left of the
+ * content on wide screens (1240px+), and above it on narrower ones.
  */
 export function sectionShellHtml(id: string, label: string, tabs: SectionTab[], activeId?: string): string {
   const initial = activeId && tabs.some((tab) => tab.id === activeId) ? activeId : tabs[0]?.id ?? "";
