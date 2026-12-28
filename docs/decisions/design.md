@@ -36,7 +36,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   Select all, Cancel and what acts on the picked rows then take the head's place,
   or the bottom of the screen on a phone.
 - A table of sites is one line per site under small grey headings: the name bold,
-  the rest grey, and colour only for what needs a look.
+  the rest grey, and colour only for what needs a look. Its search takes the
+  title's place and is as wide as the column of sites.
 - Buttons that act on picked rows, and their count, show only while a row is
   picked. On a computer they keep their room, so nothing moves.
 - A row has one button at most, for the main thing done there. Its other actions

@@ -127,7 +127,7 @@ GitHub summary for other remotes) and an Other providers & CI summary with the
 generic POST. A site nobody has connected yet shows only the connection form.
 
 `/addons/git/` is the fleet view: each configured site's branch, checkout and
-latest deployment. The Last deployment cell says when and why a site needs
+latest deployment. The Last deployment cell says when, or why a site needs
 attention: it is absent from CloudPanel or its settings are unreadable, its
 deployment failed, its SSH remote has no deploy key, or the last delivery the
 token let in deployed nothing for a reason other than another branch. Once the

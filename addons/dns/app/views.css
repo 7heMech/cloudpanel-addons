@@ -18,11 +18,11 @@ p.dns-mixed-note { margin:10px 0 0; }
 .dns-taken .hint { display:block; margin-top:4px; }
 .dns-taken .actions { flex-shrink:0; flex-wrap:nowrap; }
 #dns-zone-account { width:auto; min-width:240px; max-width:100%; display:block; margin-bottom:4px; }
-.dns-site-table th:nth-child(1) { width:32%; }
+.dns-site-card { --site-column:.32; }
 .dns-site-table th:nth-child(2) { width:15%; }
 .dns-site-table th:nth-child(3) { width:14%; }
 .dns-site-table th:nth-child(4) { width:18%; }
-.dns-mailcow-table th:first-child { width:38%; }
+.dns-mailcow-table { --site-column:.38; }
 :is(.dns-site-table, .dns-mailcow-table) th:last-child { width:48px; }
 .line-table .site-cell:has(.dns-redirected) .line-open { max-width:calc(100% - 82px); }
 .line-table .dns-redirected, .line-table .dns-redirected:hover { margin-left:10px; color:var(--muted); font-weight:400; text-decoration:underline; text-underline-offset:3px; }

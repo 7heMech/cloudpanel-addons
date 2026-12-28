@@ -228,10 +228,11 @@ export { ROW_PICKING_JS };
 
 /**
  * The head of a `.line-table`, with `line-table.css` and `ROW_PICKING_JS`: what
- * acts on picked rows takes the place of `idle` once Select is pressed.
+ * acts on picked rows takes the place of `idle` once Select is pressed. A search
+ * takes the title's place.
  */
 export function pickHeadHtml(options: { title: string; count: number; filter?: string; idle?: string; actions: string }): string {
-  return `<div class="lines-head" data-picking><h2>${esc(options.title)} <span class="hint">${options.count}</span></h2>
+  return `<div class="lines-head" data-picking><h2${options.filter ? ' class="visually-hidden"' : ""}>${esc(options.title)} <span class="hint">${options.count}</span></h2>
       <span class="visually-hidden" role="status"></span>${options.filter ?? ""}
       <div class="lines-actions pick-idle">${options.count > 1 ? '<button class="text-btn" id="pick-start" type="button" onclick="setPicking(true)">Select</button>' : ""}${options.idle ?? ""}</div>
       <div class="lines-actions pick-basket" hidden><span class="pick-count" aria-hidden="true"></span>

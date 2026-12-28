@@ -319,9 +319,9 @@ function deploymentCell(site: GitSiteStatus): string {
   if (!site.siteType) return '<span class="badge state-failed">No longer in CloudPanel</span>';
   if (!site.configured) return '<span class="badge state-failed">Its settings cannot be read</span>';
   const problem = site.keyMissing ? "Deploy key missing" : job?.state !== "failed" && deliveryRefused(site) ? "Last push not deployed" : "";
-  return `${problem ? `<span class="badge tone-warn git-problem">${problem}</span>` : ""}${job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span> ${relativeTime(job.startedAt || job.createdAt)}`
-    : site.commit ? `None in the last ${JOB_RETENTION_DAYS} days`
-    : "Not deployed"}`;
+  if (problem) return `<span class="badge tone-warn">${problem}</span>`;
+  return job ? `<span class="badge ${jobStateClass(job.state)}">${esc(stateLabel(job.state))}</span> ${relativeTime(job.startedAt || job.createdAt)}`
+    : site.commit ? `None in the last ${JOB_RETENTION_DAYS} days` : "Not deployed";
 }
 
 /** Why a site needs the operator, or "" when it does not. */

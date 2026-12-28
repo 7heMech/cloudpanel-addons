@@ -4,14 +4,16 @@
 .lines-head h2 .hint { margin-left: 4px; font-size: 14px; font-weight: 400; }
 .lines-head .btn { padding: 6px 16px; white-space: nowrap; }
 .pick-count { color: var(--text); font-size: 14px; white-space: nowrap; }
-.lines-head > .fleet-filter { flex: 0 1 auto; flex-wrap: nowrap; gap: 16px; min-width: 0; margin-right: auto; padding: 0; }
-.lines-head:has(> .fleet-filter) > h2 { margin-right: 0; }
-.lines-head .fleet-filter > input { flex: 0 1 220px; min-width: 90px; height: 36px; min-height: 0; padding: 0 12px; font-size: 14px; }
+.lines-head > .fleet-filter { display: contents; }
+.lines-head > .fleet-filter ~ .lines-actions { margin-left: auto; }
+/* The search ends where the column of sites does, and what follows it lines up with the next one. */
+.lines-head .fleet-filter > input { flex: 0 1 calc(var(--site-column) * (100% + 48px) - 34px); min-width: 90px; max-width: none; height: 36px; min-height: 0; padding: 0 12px; font-size: 14px; }
 .lines-head .fleet-filter .hint { margin: 0; white-space: nowrap; }
 .lines-head .fleet-show { flex: none; }
 .lines-head .fleet-show > summary { min-height: 46px; padding: 0 20px 0 0; border: 0; background-color: transparent; background-position: right 0 center; background-size: 15px; font-size: 14px; }
 .lines-head .fleet-show.is-filtering > summary { color: var(--link); font-weight: 600; }
 
+.line-table th:first-child { width: calc(var(--site-column) * 100%); }
 .line-table { table-layout: fixed; color: var(--muted); font-size: 14px; line-height: 22px; }
 .line-table :is(th, td) { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line-table :is(th, td):first-child { padding-left: 24px; }
@@ -44,15 +46,16 @@
   .line-table tbody tr:has(.line-open):hover .line-go { color: var(--text); }
 }
 /* On the tint the usual grey is too faint. */
-.line-table tbody tr[aria-selected="true"], .line-table tbody tr[aria-selected="true"]:hover { --muted: color-mix(in srgb, var(--text) 45%, gray); background: rgb(38 125 221 / 14%); }
+.line-table tbody tr[aria-selected="true"], .line-table tbody tr[aria-selected="true"]:hover { --muted: color-mix(in srgb, var(--text) 45%, gray); color: var(--muted); background: rgb(38 125 221 / 14%); }
 .line-table tr:has(:is(.line-open, .site-checkbox):focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (forced-colors: active) { .line-table tr[aria-selected="true"] { outline: 3px solid Highlight; outline-offset: -3px; } }
 .lines-foot { padding: 11px 24px; border-top: 1px solid var(--row-border); color: var(--muted); font-size: 13px; line-height: 18px; }
 
 @media (min-width: 941px) {
   .is-picking > .lines-head { position: sticky; top: 0; z-index: 5; border-radius: 4px 4px 0 0; background: var(--panel); }
-  .is-picking > .lines-head:has(> .fleet-filter) > h2 { display: none; }
-  .lines-head:has(> .fleet-filter), .lines-head > .lines-actions { gap: 4px 18px; }
+  .lines-head:has(> .fleet-filter) { gap: 4px 20px; }
+  .lines-head > .lines-actions { flex: none; gap: 4px 18px; }
+  .is-picking #fleet-summary { display: none; }
 }
 @media (max-width: 940px) {
   .line-table, .line-table tbody { display: block; }
@@ -61,9 +64,8 @@
   .line-table td:is(*, :first-child, :last-child) { display: block; width: auto; height: auto; padding: 0; border: 0; }
   .line-table .site-cell { overflow: visible; }
   .line-table .line-open { white-space: normal; overflow-wrap: anywhere; }
-  .lines-head > .fleet-filter { order: 1; flex: 1 0 100%; margin: 0 0 12px; }
-  .lines-head:has(> .fleet-filter) > h2 { margin-right: auto; }
-  .lines-head .fleet-filter > input { flex: 1; height: 44px; font-size: 16px; }
+  .lines-head .fleet-filter > input { flex: 1 0 100%; height: 44px; margin-top: 12px; font-size: 16px; }
+  .lines-head .fleet-show { flex: 0 1 auto; }
   .lines-foot { padding: 11px 16px; }
   .pick-basket { position: fixed; right: 20px; bottom: calc(var(--pick-bottom, 0px) + 12px); left: 20px; z-index: 980; flex-wrap: wrap; gap: 4px 20px; padding: 6px 8px 8px 16px;
     border: 1px solid var(--border); border-radius: 4px; background: var(--panel); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
@@ -73,6 +75,7 @@
   .pick-basket:has(select)::after { content: ""; order: 1; flex-basis: 100%; }
   .pick-basket:has(select) > :is(select, .btn) { order: 2; }
   .pick-basket:has(select) > .btn { margin-left: auto; }
+  @media (max-width: 480px) { .lines-head #fleet-summary { display: none; } }
   @media (max-width: 360px) { .pick-basket > .btn { margin-left: auto; } }
   /* At its end the page's last line is not under the basket. */
   .is-picking { margin-bottom: 130px; }
