@@ -1,7 +1,6 @@
 import { CLI_VERSION } from "../lib/version";
 import { fatal, Fatal, log, requireRoot } from "../lib/log";
 import { errorMessage } from "../lib/errors";
-import { CLOUDPANEL_RANGE } from "../lib/cloudpanel-version";
 import { stdio } from "../lib/stdio";
 import type { ManagerOps } from "../manager/action";
 import {
@@ -31,7 +30,6 @@ ${addonUsage}
   clp-addons self-uninstall --yes
   clp-addons --version
 
-CloudPanel: ${CLOUDPANEL_RANGE.min} or newer
 Addons: ${CLI_ADDON_NAMES.join(", ")}`);
 }
 
@@ -277,6 +275,14 @@ async function main(): Promise<number> {
       const { cmdStatus } = await import("./status");
       await cmdStatus();
       return 0;
+    }
+    // install.sh asks the binary it downloaded, naming the installed version if
+    // there is one. Exit 3 is a refusal; a release from before this exits 2.
+    case "check-cloudpanel": {
+      const { CLOUDPANEL_RANGE, panelRefusal, readPanelVersion } = await import("../lib/cloudpanel-version");
+      const refusal = panelRefusal(CLI_VERSION.replace(/^v/, ""), CLOUDPANEL_RANGE, readPanelVersion().version, rest[0]?.replace(/^v/, "") || null);
+      if (refusal) log.plain(refusal);
+      return refusal ? 3 : 0;
     }
     case "setup": await cmdSetup(rest); return 0;
     case "share-usage": await cmdShareUsage(rest); return 0;

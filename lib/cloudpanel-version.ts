@@ -5,20 +5,30 @@
 // before downloading the release itself.
 import { readFileSync } from "node:fs";
 import { run } from "./command";
+import { compareSemver, VERSION_TAG_RE } from "./semver";
 
 /**
  * Upstream versions, compared without the Debian revision: the oldest and the
  * newest CloudPanel this release was checked against. Raise `max` once a
- * release is checked on a newer CloudPanel. An update to a release refuses a
- * CloudPanel below its `min`; otherwise install and update only warn.
+ * release is checked on a newer CloudPanel. Below `min`, a new install and an
+ * update to the release are refused; otherwise they only warn. Raising `min`
+ * takes an entry in `previous`: the last release for the CloudPanel left behind,
+ * and that release's own `min`.
  */
-export const CLOUDPANEL_RANGE: CloudPanelRange = { min: "2.5.4", max: "2.5.4" };
+export const CLOUDPANEL_RANGE: CloudPanelRange = { min: "2.5.4", max: "2.5.4", previous: [] };
 
 export const CLOUDPANEL_RANGE_ASSET = "cloudpanel.json";
 
 export interface CloudPanelRange {
   min: string;
   max: string;
+  previous?: PreviousRelease[];
+}
+
+/** The last clp-addons release, without its `v`, that runs on a CloudPanel from `min` up to the next entry's. */
+export interface PreviousRelease {
+  release: string;
+  min: string;
 }
 
 const UPSTREAM_RE = /^\d+(?:\.\d+)*$/;
@@ -53,9 +63,29 @@ export function parseRange(text: string): CloudPanelRange | null {
   let value: unknown;
   try { value = JSON.parse(text); } catch { return null; }
   if (typeof value !== "object" || value === null) return null;
-  const { min, max } = value as { min?: unknown; max?: unknown };
+  const { min, max, previous } = value as { min?: unknown; max?: unknown; previous?: unknown };
   if (typeof min !== "string" || typeof max !== "string" || !UPSTREAM_RE.test(min) || !UPSTREAM_RE.test(max)) return null;
-  return compareUpstream(min, max) <= 0 ? { min, max } : null;
+  if (compareUpstream(min, max) > 0) return null;
+  // Only an offer, so an entry that cannot be read is left out.
+  const older = (Array.isArray(previous) ? previous : []).filter((entry: Partial<PreviousRelease> | null): entry is PreviousRelease =>
+    typeof entry?.release === "string" && VERSION_TAG_RE.test(`v${entry.release}`) && typeof entry.min === "string" && UPSTREAM_RE.test(entry.min));
+  return { min, max, ...(older.length ? { previous: older.map((entry) => ({ release: entry.release, min: entry.min })) } : {}) };
+}
+
+/**
+ * Why `release` cannot go on this CloudPanel, and what to do instead, or null.
+ * `current` is the clp-addons version it would replace; null on a new server.
+ */
+export function panelRefusal(release: string, range: CloudPanelRange, panel: string | null, current: string | null): string | null {
+  if (rangeFit(panel, range) !== "below") return null;
+  const installed = upstreamVersion(panel!);
+  const fits = (range.previous ?? []).filter((entry) => compareUpstream(entry.min, installed) <= 0)
+    .sort((a, b) => compareSemver(b.release, a.release))[0]?.release;
+  const why = `clp-addons ${release} needs CloudPanel ${range.min} or newer, and this server runs ${installed}. Update CloudPanel with clp-update, then try again`;
+  if (!fits || (current !== null && compareSemver(fits, current) <= 0)) return why;
+  return current === null
+    ? `${why}, or install the last release for CloudPanel ${installed}: curl -fsSL https://clp.7he.dev/install.sh | bash -s -- --version=v${fits}`
+    : `${why}, or run clp-addons update --version=v${fits} for the last release that supports CloudPanel ${installed}`;
 }
 
 export function describeRange(range: CloudPanelRange = CLOUDPANEL_RANGE): string {

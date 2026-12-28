@@ -127,33 +127,25 @@ ok "checksum verified"
 # Beside its target, since /tmp can be mounted noexec.
 STAGED="${CLI_TARGET}.new"
 install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$STAGED"
-# Another version over the installed one is an update. A binary that does not say
-# its version is broken, and replacing it is what the installer is for.
+# A binary that does not say its version is broken, and replacing it is what the
+# installer is for.
+current=""
+target=$("$STAGED" --version 2>/dev/null || true)
 if [[ -x $CLI_TARGET ]]; then
   current=$("$CLI_TARGET" --version 2>/dev/null || true)
-  target=$("$STAGED" --version 2>/dev/null || true)
-  if [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ && -n $target && ${current#v} != "${target#v}" ]]; then
-    # An older release cannot read all that a newer one saved.
-    # sort -V puts a tilde before the end of the line, so 2.2.0-rc.1 comes before 2.2.0.
-    if [[ $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
-      die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
-    fi
-    # The binary names the oldest CloudPanel it can be updated to on. A version
-    # counts only once dpkg has finished installing it, as in clp-addons update.
-    if [[ $("$STAGED" --help 2>/dev/null || true) =~ $'\n''CloudPanel: '([0-9.]+) ]]; then
-      minimum=${BASH_REMATCH[1]}
-      panel=$(dpkg-query -W -f='${Version}\t${db:Status-Abbrev}' cloudpanel 2>/dev/null || true)
-      if [[ $panel == *$'\t'?'i ' ]]; then
-        panel=${panel%%$'\t'*}
-        panel=${panel#*:}
-        panel=${panel%%[-+~]*}
-        if [[ $panel =~ ^[0-9]+(\.[0-9]+)*$ && $panel != "$minimum" ]] \
-          && [[ $(printf '%s\n' "$panel" "$minimum" | sort -V | head -1) == "$panel" ]]; then
-          die "clp-addons ${target#v} needs CloudPanel ${minimum} or newer, and this server runs ${panel}; nothing was changed. Update CloudPanel with clp-update, then try again"
-        fi
-      fi
-    fi
+  [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ ]] || current=""
+fi
+if [[ -n $target && ${current#v} != "${target#v}" ]]; then
+  # An older release cannot read all that a newer one saved.
+  # sort -V puts a tilde before the end of the line, so 2.2.0-rc.1 comes before 2.2.0.
+  if [[ -n $current && $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
+    die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
   fi
+  # The binary knows the CloudPanel it needs; it exits 3 with the reason when
+  # this one is older. A release from before that check does not know the command.
+  fits=0
+  refusal=$("$STAGED" check-cloudpanel "$current" 2>/dev/null) || fits=$?
+  [[ $fits != 3 ]] || die "nothing was installed: ${refusal}"
 fi
 # The binary names the addons its release has, so a mistyped one stops here,
 # with nothing installed yet.

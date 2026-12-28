@@ -14,7 +14,7 @@ import { NGINX_MAINTENANCE_BLOCK, reconcileNginxMaintenance } from "../addons/ma
 import { applyClpctlGuard } from "../addons/system-tweaks/clpctl-guard";
 import { backupCompressionStatus, reconcileBackupCompression, DEFAULT_BACKUP_COMPRESSION } from "../addons/system-tweaks/backup-compression";
 import { baselineFiles, hasBaseline, readBaselineVersion, rebaselineVerdict } from "../lib/baseline";
-import { compareUpstream, conffileMd5, owningPackage, packageVersion, parseRange, readPanelVersion, unplacedPanelVersion, rangeFit, upstreamVersion } from "../lib/cloudpanel-version";
+import { CLOUDPANEL_RANGE, compareUpstream, conffileMd5, owningPackage, packageVersion, panelRefusal, parseRange, readPanelVersion, unplacedPanelVersion, rangeFit, upstreamVersion } from "../lib/cloudpanel-version";
 import { cmdStatus } from "../cli/status";
 import { holdAdvice, holdSummary } from "../lib/panel-holds";
 
@@ -354,6 +354,48 @@ test("the pinned security mitigations stay pinned on a CloudPanel version the te
   expect(existsSync(join(dir, "orig"))).toBe(false);
 });
 
+test("a refusal names the newest earlier release that fits, unless it is already installed", () => {
+  const range = { min: "2.7.0", max: "2.7.1", previous: [{ release: "2.5.4", min: "2.5.4" }, { release: "2.6.10", min: "2.6.0" }, { release: "2.6.9", min: "2.6.0" }] };
+  expect(panelRefusal("2.7.0", range, "2.7.0-1+clp-bookworm", null)).toBeNull();
+  expect(panelRefusal("2.7.0", range, null, null)).toBeNull();
+  const why = (panel: string) => `clp-addons 2.7.0 needs CloudPanel 2.7.0 or newer, and this server runs ${panel}. Update CloudPanel with clp-update, then try again`;
+  expect(panelRefusal("2.7.0", range, "2.6.1-1+clp-bookworm", null))
+    .toBe(`${why("2.6.1")}, or install the last release for CloudPanel 2.6.1: curl -fsSL https://clp.7he.dev/install.sh | bash -s -- --version=v2.6.10`);
+  expect(panelRefusal("2.7.0", range, OLD, "2.5.0"))
+    .toBe(`${why("2.5.4")}, or run clp-addons update --version=v2.5.4 for the last release that supports CloudPanel 2.5.4`);
+  expect(panelRefusal("2.7.0", range, OLD, "2.5.4")).toBe(why("2.5.4"));
+  expect(panelRefusal("2.7.0", range, "2.5.3-1", null)).toBe(why("2.5.3"));
+});
+
+test("a release that needs a newer CloudPanel than 2.5.4 names the last stable release for the older one", () => {
+  const { min, max, previous = [] } = CLOUDPANEL_RANGE;
+  expect(parseRange(JSON.stringify(CLOUDPANEL_RANGE))).toEqual({ min, max, ...(previous.length ? { previous } : {}) });
+  for (const entry of previous) {
+    expect(entry.release).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(compareUpstream(entry.min, min)).toBeLessThan(0);
+  }
+  if (compareUpstream(min, "2.5.4") > 0) expect(previous.some((entry) => entry.min === "2.5.4")).toBe(true);
+});
+
+test("check-cloudpanel exits 3 with the reason when dpkg reports an older CloudPanel", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-check-"));
+  try {
+    const check = (answer: string) => {
+      writeFileSync(join(dir, "dpkg-query"), `#!/bin/sh\nprintf '${answer}'\n`, { mode: 0o755 });
+      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/index.ts"), "check-cloudpanel", ""], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+      return { code: result.exitCode, out: result.stdout.toString() };
+    };
+    const old = check("2.5.3-1+clp-bookworm\\tii ");
+    expect(old.code).toBe(3);
+    expect(old.out).toContain(`needs CloudPanel ${CLOUDPANEL_RANGE.min} or newer, and this server runs 2.5.3`);
+    expect(check(`${CLOUDPANEL_RANGE.min}-1+clp-bookworm\\tii `)).toEqual({ code: 0, out: "" });
+    // dpkg has not finished with it, so its version says nothing yet.
+    expect(check("2.5.3-1+clp-bookworm\\tiU ")).toEqual({ code: 0, out: "" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("versions compare without their Debian revision, and only an installed package has one", () => {
   expect(upstreamVersion(OLD)).toBe("2.5.4");
   expect(upstreamVersion("1:2.5.10-1")).toBe("2.5.10");
@@ -364,6 +406,8 @@ test("versions compare without their Debian revision, and only an installed pack
   expect(rangeFit(NEW, range)).toBe("above");
   expect(rangeFit(null, range)).toBe("unknown");
   expect(parseRange('{"min":"2.5.4","max":"2.6"}')).toEqual({ min: "2.5.4", max: "2.6" });
+  expect(parseRange('{"min":"2.6","max":"2.6","previous":[{"release":"2.5.4","min":"2.5.4"},{"release":"latest","min":"2.5.4"},null]}'))
+    .toEqual({ min: "2.6", max: "2.6", previous: [{ release: "2.5.4", min: "2.5.4" }] });
   expect(parseRange('{"min":"2.6","max":"2.5"}')).toBeNull();
   expect(parseRange('{"min":"2.5.4"}')).toBeNull();
   expect(parseRange("not json")).toBeNull();

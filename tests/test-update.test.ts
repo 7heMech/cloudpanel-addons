@@ -843,6 +843,20 @@ test("install warns on a CloudPanel outside the release's range but installs", a
   expect(calls).toContain("loadLocal");
 });
 
+test("install refuses a new server below the minimum, and only warns on an existing one, whose binary is already replaced", async () => {
+  installedPanel = "2.5.3-1+clp-bookworm";
+  await cmdInstall(["--local=/tmp/clp-addons-artifacts"]);
+  expect(calls.some((call) => call.startsWith("log.warn:CloudPanel 2.5.3-1+clp-bookworm is older than this release supports"))).toBe(true);
+  expect(calls).toContain("loadLocal");
+
+  resetState();
+  installedPanel = "2.5.3-1+clp-bookworm";
+  hasInstalledAddon = false;
+  installedOnBox(true, false);
+  await expect(cmdInstall(["--local=/tmp/clp-addons-artifacts"])).rejects.toThrow(`needs CloudPanel ${__cloudpanelVersion.CLOUDPANEL_RANGE.min} or newer, and this server runs 2.5.3`);
+  expect(calls).not.toContain("loadLocal");
+});
+
 test("a release that fails its checks is never written, and the message says nothing changed", async () => {
   resolvedReleaseTag = "v1.3.0";
   verificationFailure = "provenance verification failed for clp-addons-linux-x64: bad signature";

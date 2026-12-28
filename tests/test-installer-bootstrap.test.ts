@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CLOUDPANEL_RANGE } from "../lib/cloudpanel-version";
 
 const ARTIFACTS = ["clp-addons-linux-x64", "clp-addons-linux-arm64"];
 
@@ -14,8 +13,8 @@ function bootstrap(
   installed: string | null = null,
   /** `plain` is a release from before the gzipped binary; `other` one whose gzipped file holds other bytes. */
   packed: "same" | "plain" | "other" = "same",
-  /** CloudPanel's version and dpkg status, `ii ` when none is given; empty when dpkg knows none. */
-  panel = "2.6.0-1+clp-bookworm",
+  /** How the downloaded binary answers check-cloudpanel. */
+  check = "exit 0",
 ): { status: number | null; events: string[]; output: string; replaced: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
@@ -28,7 +27,7 @@ function bootstrap(
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
     }
-    const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\n[ "$1" != --help ] || { printf "clp-addons 1.2.3\\n\\nCloudPanel: 2.6.0 or newer\\nAddons: instatic, stager, system-tweaks\\n"; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
+    const binary = `#!/bin/sh\n[ "$1" != check-cloudpanel ] || { printf "check:%s\\n" "$2" >> "$BOOTSTRAP_LOG"; ${check}; }\n` + '[ "$1" != --version ] || { echo 1.2.3; exit; }\n[ "$1" != --help ] || { printf "clp-addons 1.2.3\\n\\nAddons: instatic, stager, system-tweaks\\n"; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n';
     const sum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", binary, "hex") : "0".repeat(64);
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, artifact), binary);
     const gz = Bun.gzipSync(packed === "other" ? `${binary}# changed\n` : binary);
@@ -55,11 +54,6 @@ step() { :; }
 ok() { :; }
 warn() { printf '%s\\n' "$*" >&2; }
 die() { printf '%s\\n' "$*" >&2; exit 1; }
-dpkg-query() {
-  [[ "$*" == '-W -f=\${Version}\\t\${db:Status-Abbrev} cloudpanel' ]] || { printf 'unexpected dpkg-query %s\\n' "$*" >&2; return 2; }
-  [[ -n $TEST_PANEL ]] || return 1
-  [[ $TEST_PANEL == *$'\\t'* ]] && printf '%s' "$TEST_PANEL" || printf '%s\\tii ' "$TEST_PANEL"
-}
 uname() { printf '%s\\n' "$TEST_MACHINE"; }
 curl() {
   local output= url=
@@ -92,7 +86,7 @@ install() {
     writeFileSync(script, harness);
     const log = join(root, "events");
     const result = spawnSync("/bin/bash", [script], {
-      env: { PATH: bin, TEST_ROOT: root, BOOTSTRAP_LOG: log, TEST_MACHINE: machine, TEST_GITHUB: github, TEST_FALLBACK: fallback, TEST_PANEL: panel },
+      env: { PATH: bin, TEST_ROOT: root, BOOTSTRAP_LOG: log, TEST_MACHINE: machine, TEST_GITHUB: github, TEST_FALLBACK: fallback },
       encoding: "utf8",
       timeout: 10_000,
     });
@@ -117,8 +111,8 @@ test("the latest release comes from GitHub, is checked and handed every addon in
   expect(result.status, result.output).toBe(0);
   const base = `${GITHUB}/latest/download`;
   expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64.gz`]);
-  expect(result.events.slice(2)).toHaveLength(1);
-  expect(result.events[2]).toStartWith("clp:install instatic stager --local=");
+  expect(result.events.slice(2)).toHaveLength(2);
+  expect(result.events[3]).toStartWith("clp:install instatic stager --local=");
 });
 
 test("an addon name the release does not have stops before anything is installed", () => {
@@ -209,39 +203,40 @@ test.each([
   if (!allowed) expect(result.output).toContain("run clp-addons update --version=v1.2.3");
 });
 
-test.each([
-  // Another version is an update: it needs the release's minimum CloudPanel.
-  ["echo 1.2.2", "2.5.4-3+clp-bookworm", false], ["echo 1.2.2", "2.6.0-1+clp-bookworm", true], ["echo 1.2.2", "2.10.0-1+clp-bookworm", true],
-  ["echo 1.2.2", "1:2.5.4-3+clp-bookworm", false], ["echo 1.2.2", "2.5.4-3+clp-bookworm\thi ", false],
-  // dpkg gives no version to compare, or has not finished with the package.
-  ["echo 1.2.2", "", true], ["echo 1.2.2", "2.5.4-3+clp-bookworm\tiU ", true], ["echo 1.2.2", "2.5.4-3+clp-bookworm\trc ", true],
-  // The same release again, a broken binary and a new server.
-  ["echo broken; exit 1", "2.5.4-3+clp-bookworm", true],
-  ["echo 1.2.3", "2.5.4-3+clp-bookworm", true], ["exit 1", "2.5.4-3+clp-bookworm", true], [null, "2.5.4-3+clp-bookworm", true],
-] as const)("over `%s` on CloudPanel '%s' the installer goes on: %p", (installed, panel, allowed) => {
-  const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed, "same", panel);
-  expect(result.status === 0, result.output).toBe(allowed);
-  expect(result.replaced).toBe(allowed);
-  expect(result.left).toEqual([]);
-  if (!allowed) expect(result.output).toContain("clp-addons 1.2.3 needs CloudPanel 2.6.0 or newer, and this server runs 2.5.4; nothing was changed");
+test("a CloudPanel the release refuses stops the installer before anything is replaced, on a new server and over another version", () => {
+  const refuses = "echo needs CloudPanel 2.6.0; exit 3";
+  for (const [installed, asked] of [[null, ""], ["echo v1.2.2", "v1.2.2"], ["echo broken; exit 1", ""]] as const) {
+    const refused = bootstrap("latest", "good", "", "x86_64", "up", "up", installed, "same", refuses);
+    expect(refused.status).toBe(1);
+    expect(refused.output).toContain("nothing was installed: needs CloudPanel 2.6.0");
+    expect(refused.events).toContain(`check:${asked}`);
+    expect(refused.replaced).toBe(false);
+    expect(refused.left).toEqual([]);
+    expect(installs(refused.events)).toEqual([]);
+  }
+  // The installed release put back is not asked about.
+  const same = bootstrap("latest", "good", "", "x86_64", "up", "up", "echo 1.2.3", "same", refuses);
+  expect(same.status, same.output).toBe(0);
+  expect(same.replaced).toBe(true);
 });
 
-test("the binary's help has the lines the installer reads", () => {
-  const { stdout } = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "cli/index.ts"), "--help"], { stdout: "pipe", stderr: "pipe" });
-  expect(stdout.toString()).toMatch(new RegExp(`\\nCloudPanel: ${CLOUDPANEL_RANGE.min.replaceAll(".", "\\.")} or newer\\nAddons: [a-z0-9, -]+`));
+test("a release from before check-cloudpanel installs", () => {
+  const result = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", null, "same", "echo usage; exit 2");
+  expect(result.status, result.output).toBe(0);
+  expect(result.replaced).toBe(true);
 });
 
 test("with no addons named, only the binary and its services are installed", () => {
   const result = bootstrap("latest", "good", "");
   expect(result.status, result.output).toBe(0);
-  expect(result.events[2]).toStartWith("clp:install --local=");
+  expect(result.events[3]).toStartWith("clp:install --local=");
 });
 
 test("an aarch64 host downloads the arm64 binary", () => {
   const result = bootstrap("latest", "good", "", "aarch64");
   expect(result.status, result.output).toBe(0);
   expect(result.events[1]).toBe(`get:${GITHUB}/latest/download/clp-addons-linux-arm64.gz`);
-  expect(result.events[2]).toStartWith("clp:install --local=");
+  expect(result.events[3]).toStartWith("clp:install --local=");
 });
 
 test("an architecture no release is built for stops before downloading", () => {

@@ -13,7 +13,7 @@ import { loadLocal } from "./release";
 import { fatal, log, requireRoot } from "../lib/log";
 import { setupOff } from "../manager/setup";
 import { prepareStepUp } from "../manager/step-up";
-import { CLOUDPANEL_RANGE, describeRange, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
+import { CLOUDPANEL_RANGE, describeRange, panelRefusal, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
 import { parseFlags } from "./flags";
 import { changeLock, lockFailure, type LockFiles } from "../lib/lock-addon";
 
@@ -32,9 +32,9 @@ export async function cmdInstall(argv: string[]): Promise<void> {
   const chosen = [...new Set(positional)].map((name) => resolveAddon(name));
   const specs = [...chosen];
   return withOperationLock(`install ${positional.join(", ") || "clp-addons"}`, async () => {
-    warnOutsidePanelRange();
     // Read before anything is installed, so a re-run of the installer is not mistaken for a first one.
     const fresh = freshBox();
+    checkPanelRange(fresh);
     let artifactsInstalled = false;
     // Re-running the installer on an older box must not leave a renamed addon behind until repair.
     const renames = migrateOldAddonNames();
@@ -95,15 +95,19 @@ export function lockNewInstall(fresh: boolean, files?: LockFiles): boolean {
 }
 
 /**
- * A warning, not a refusal: the hash and anchor checks keep the addons off any
- * CloudPanel page they were not built for, and System Tweaks' fixes matter
- * most on exactly the box that is behind or ahead.
+ * install.sh has already refused a CloudPanel below the minimum, but a copy
+ * saved from an earlier release does not, so a new box is refused here too. On
+ * an existing one the binary is already replaced, and stopping would leave it
+ * half installed. Anything else only warns: the hash and anchor checks keep the
+ * addons off any CloudPanel page they were not built for.
  */
-function warnOutsidePanelRange(): void {
+function checkPanelRange(fresh: boolean): void {
   const reading = readPanelVersion();
   const installed = reading.version;
   const fit = rangeFit(installed);
   if (fit === "within") return;
+  const refusal = fresh ? panelRefusal(CLI_VERSION.replace(/^v/, ""), CLOUDPANEL_RANGE, installed, null) : null;
+  if (refusal) fatal(refusal);
   const range = describeRange(CLOUDPANEL_RANGE);
   if (fit === "unknown") return log.warn(`${unplacedPanelVersion(reading)}; this release supports CloudPanel ${range}`);
   log.warn(fit === "below"

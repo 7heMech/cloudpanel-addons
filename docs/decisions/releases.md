@@ -226,19 +226,25 @@ A release states the CloudPanel versions it supports as `CLOUDPANEL_RANGE` in
 revision), compared numerically. `max` rises when a release is checked on a
 newer CloudPanel.
 
-`min` is a floor for updates: `update` refuses a release whose `min` is newer
-than the installed CloudPanel, before it replaces anything, and says to run
-`clp-update` first. That lets a release drop a protection the CloudPanel it
-needs has built in, without a server on an older one losing it. Putting the
-installed release back is not refused. Releases up to 2.5.0 only warn, so the
-new binary they hand over to checks its own `min` before it changes anything,
-and they roll back. `install.sh` over another version is an update too: it reads
-`min` from the downloaded binary's `--help` and stops before replacing the
-installed one.
+`min` is a floor: a new install of a release, and an update to it, are refused on
+an older CloudPanel before anything is replaced. That lets a release drop a
+protection the CloudPanel it needs has built in, without a server on an older one
+going without it. The refusal says to run `clp-update`, and names the last release
+for the installed CloudPanel when the range's `previous` has one newer than what is
+installed: `previous` lists, for each CloudPanel left behind, the last release that
+runs on it and that release's own `min`. Putting the installed release back is not
+refused.
 
-Everything else only warns: a new install below `min`, and any install or
-update above `max`, where the template and vhost checks already keep the addons
-off any page that changed
+- `update` reads the range of the release it is about to install.
+- Releases up to 2.5.0 only warn, so the new binary they hand over to checks its
+  own `min` before it changes anything, and they roll back.
+- `install.sh` runs the downloaded binary's `check-cloudpanel`, which exits 3 with
+  the reason. A release from before that command installs as it always did.
+- `install` refuses a new server itself, for a saved copy of an older `install.sh`.
+  On an existing one that copy has already replaced the binary, so it only warns.
+
+Above `max`, installs and updates only warn, since the template and vhost checks
+already keep the addons off any page that changed
 ([After a CloudPanel upgrade](platform.md#after-a-cloudpanel-upgrade)).
 `status` shows the installed CloudPanel against the range.
 

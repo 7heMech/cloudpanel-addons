@@ -27,8 +27,8 @@ import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
 import { prepareStepUp } from "../manager/step-up";
 import {
-  CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET, type CloudPanelRange, describeRange, parseRange, rangeFit, readPanelVersion,
-  unplacedPanelVersion, upstreamVersion,
+  CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET, describeRange, panelRefusal, parseRange, rangeFit, readPanelVersion,
+  unplacedPanelVersion,
 } from "../lib/cloudpanel-version";
 
 async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManagerRestart?: () => void): Promise<void> {
@@ -73,13 +73,6 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
   }
 }
 
-/** Why `target` cannot replace another version here, or null: a CloudPanel older than its minimum. */
-function panelRefusal(target: string, range: CloudPanelRange, installed: string | null): string | null {
-  return rangeFit(installed, range) === "below"
-    ? `clp-addons ${target} needs CloudPanel ${range.min} or newer, and this server runs ${upstreamVersion(installed!)}. Update CloudPanel with clp-update, then try again`
-    : null;
-}
-
 /**
  * Refuses a release whose minimum CloudPanel is newer than the installed one,
  * unless it is the installed release put back. Anything else outside the
@@ -93,7 +86,7 @@ function checkPanelRange(current: string, target: string, text: string | null): 
   const range = parseRange(text);
   if (!range) return log.warn(`${CLOUDPANEL_RANGE_ASSET} in release v${target} is not a CloudPanel version range; updating without checking it`);
   const fit = rangeFit(installed, range);
-  const refusal = panelRefusal(target, range, installed);
+  const refusal = panelRefusal(target, range, installed, current);
   if (refusal && current !== target) fatal(`${refusal}.\nNothing was changed: v${current} is still installed`);
   if (refusal) log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; update CloudPanel with clp-update`);
   if (fit === "above") log.warn(`clp-addons ${target} was checked against CloudPanel ${describeRange(range)}; this server runs ${installed}, so a CloudPanel page that changed in a way the addons no longer fit stays paused until a release supports it`);
@@ -227,8 +220,9 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
     && currentArtifactsMatch(requested.replace(/^v/, ""));
   // Releases up to 2.5.0 only warn about the range, so the installed copy
   // refuses too, before it changes anything, and they put themselves back.
-  if (flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && flags["updated-from"].replace(/^v/, "") !== current) {
-    const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version);
+  const outgoing = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" ? flags["updated-from"].replace(/^v/, "") : current;
+  if (outgoing !== current) {
+    const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version, outgoing);
     if (tooOld) fatal(tooOld);
   }
   const step = options.onStep ?? log.step;
