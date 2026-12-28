@@ -163,7 +163,7 @@ describe("the DNS connection popup", () => {
   Object.assign(form, { elements: { namedItem: named }, reset() {} });
   const buttons = () => form.querySelectorAll("[data-connect]").map((button) => [button.closest("#dns-provider-powerdns") ? "powerdns" : "cloudflare", button.type, button.disabled, button.textContent]);
   const client = new Function("CLP_ROOT", "document", "dnsOpenStub",
-    `function paintFleetSelection() {}\nfunction clearDialogError() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
+    `function paintFleetSelection() {}\nfunction paintPicking() {}\nfunction clearDialogError() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
     document, document, () => {}) as { dnsEditConnection(id: string, provider?: string): void; dnsSelectProvider(provider: string): void };
 
   test("only the shown panel's Connect submits, as Enter presses a form's first submit button", () => {
