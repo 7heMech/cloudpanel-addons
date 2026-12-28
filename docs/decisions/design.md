@@ -8,8 +8,11 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - One line per setting. What only some people need goes behind a "?" beside the
   title; what nobody needs goes.
-- No line repeats what the title, a field or a button already says, and a page
-  has no description under its title.
+- Too much text is slop. Never explain the obvious: no line says what a title,
+  a field, a button or the page already shows, or what a button will do, and a
+  page has no description under its title. A line stays only if someone would
+  choose wrong or get stuck without it, such as what stops working. When in
+  doubt, cut it.
 - A result the page already shows gets no toast; `announce` reads it out. It gets
   one when a filter hides the row it changed.
 - Name a state for what it is, such as Creating, not Running.
