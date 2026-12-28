@@ -97,6 +97,7 @@
   .smtp-sites > .toolbar :is(select, .btn) { width:100%; min-width:0; min-height:44px; margin:0; font-size:14px; }
   /* Plain text, centred over Assign, which is what the bar is for. */
   .smtp-sites #select-all-btn { width:100%; min-width:0; min-height:44px; color:var(--text); font-weight:500; text-align:center; text-decoration:none; }
+  .smtp-sites #select-all-btn::after { content:none; }
   .smtp-sites #assign-selected { padding:0; border-color:var(--primary); background:var(--primary); color:#fff; }
   .smtp-sites .bulk-assign > select { padding-left:12px; padding-right:28px; background-position:right 10px center; font-size:16px; font-weight:400; text-overflow:ellipsis; }
   .smtp-sites > .fleet-filter { flex-wrap:wrap; gap:10px; padding:14px 20px; }

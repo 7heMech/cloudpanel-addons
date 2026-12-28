@@ -695,14 +695,15 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
           <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))} · <button class="text-btn" type="button" onclick="fwCheckEdge()">Check now</button></p></div>
         </div>
         ${picks ? `<div class="fw-edge-zones-picks" role="group" aria-label="Selected zones">
-          <button class="text-btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button>
+          <span class="visually-hidden" id="fw-edge-picking-hint">Selecting zones shows what can be done with them.</span>
+          <button class="text-btn mobile-select-all" id="fw-edge-pick-all-btn" type="button" aria-describedby="fw-edge-picking-hint" onclick="fwPickEdgeZones(!this.dataset.every)">Select all</button>
           <span class="toolbar-note" id="fw-edge-picked" role="status" data-short="">No zones selected</span>
           <button class="btn when-picked" id="fw-edge-review-picked" type="button" disabled onclick="fwReviewPickedZones()">Review selected</button>
         </div>` : ""}
       </div>
       ${edge.zones.length
         ? `<div class="table-scroll"><table class="fleet-table fw-edge-zone-table">
-            <thead><tr>${picks ? '<th scope="col" class="site-select"><input id="fw-edge-pick-all" type="checkbox" autocomplete="off" onchange="fwPickEdgeZones(this.checked)" aria-label="Select every zone that waits for review"></th>' : ""}<th scope="col">Zone</th><th scope="col">Current edge</th><th scope="col">Status</th><th scope="col" class="action-cell">Action</th></tr></thead>
+            <thead><tr>${picks ? '<th scope="col" class="site-select"><input id="fw-edge-pick-all" type="checkbox" autocomplete="off" onchange="fwPickEdgeZones(this.checked)" aria-label="Select every zone that waits for review" aria-describedby="fw-edge-picking-hint"></th>' : ""}<th scope="col">Zone</th><th scope="col">Current edge</th><th scope="col">Status</th><th scope="col" class="action-cell">Action</th></tr></thead>
             <tbody>${zoneRows}</tbody>
           </table></div>`
         : '<div class="empty">No zones read yet.</div>'}

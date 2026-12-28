@@ -48,8 +48,8 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    Mailcow domains; if any domains still assign Mailcow as their Mail role, the
    Mailcow tab, affected sites, and Setup show a warning until you reconnect
    Mailcow or change their Mail role.
-3. **Profiles.** Open **Profiles** to manage **HTTP profiles** and **Mail
-   profiles** separately. Each CloudPanel site combines an HTTP role (**Site**
+3. **Profiles.** Open **Profiles** to manage **HTTP** and **Mail**
+   profiles separately. Each CloudPanel site combines an HTTP role (**Site**
    via an HTTP profile such as **Web**, or **DNS-only** with no web records)
    with an independent Mail role (**None**, **Mailcow**, **Google Workspace**,
    **DMARC**, or any custom Mail profile). Each row is a record every assigned

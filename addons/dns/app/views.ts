@@ -620,7 +620,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
 
   const edgeHint = hasCloudflare
     ? ` Zone-wide Cloudflare SSL/TLS, Always HTTPS, and WAF rules live in ${state.firewallEnabled
-      ? `<a href="${mountPath("firewall")}/#fw-edge-card">Firewall's Cloudflare edge tab</a>` : "the Firewall addon"}.`
+      ? "Firewall, under Cloudflare edge" : "the Firewall addon"}.`
     : "";
   const newProfile = (role: string, label: string) =>
     `<button class="text-btn" type="button" aria-label="Add profile, ${label}" onclick="dnsEditProfile('', '${role}')">Add<span class="lines-wide"> profile</span></button>`;
