@@ -508,6 +508,9 @@ test("the page is one card until a test was accepted, then says what does not wo
   expect(card(on)).toContain("Save and send me a test");
   expect(card(on)).not.toContain("An example email");
   expect(card(on)).not.toContain("st-status");
+  expect(card(on)).toContain("From security@example.com through this server");
+  expect(card(on)).not.toContain("<h2>Sent</h2>");
+  expect(card({ ...on, profileId: "p", profiles: [{ id: "p", name: "<Post>" }] })).toContain("through &lt;Post&gt;</span>");
   expect(card({ ...on, running: false })).toContain("Not applied");
   expect(card({ ...on, problem: "no such table: user" })).toContain("no change is noticed");
   expect(card({ ...on, relayOff: true })).toContain("SMTP Relay is off");
@@ -515,4 +518,13 @@ test("the page is one card until a test was accepted, then says what does not wo
   expect(failed).toContain("Not delivered");
   expect(failed).toContain("Password changed: &lt;b&gt;");
   expect(failed).toContain("550 &lt;no&gt;");
+  const detail = "host mx.example.net[203.0.113.25] said: 550 User unknown (in reply to RCPT TO command)";
+  expect(card({ ...on, mail: [{ title: "Test", to: "leo@example.com", at: NOW, state: "failed", detail }] })).toContain(`title="${detail}">550 User unknown</span>`);
+  expect(card({ ...on, mail: [{ title: "Test", to: "leo@example.com", at: NOW, state: "sent", detail }] })).not.toContain("User unknown");
+});
+
+test("under root's lock an account email that is on cannot be switched off on the page", () => {
+  const html = accountMailCards({ ...NO_ACCOUNT_MAIL, from: "security@example.com", running: true, password: true, signIns: false }, true, NOW);
+  const disabled = (key: string) => new RegExp(`data-setting="${key}"[^>]*disabled`).test(html);
+  expect([disabled("password"), disabled("signIns")]).toEqual([true, false]);
 });

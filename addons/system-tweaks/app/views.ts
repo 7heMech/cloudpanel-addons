@@ -1,5 +1,5 @@
 import { esc } from "../../../lib/app-http";
-import { createAddonChrome, logosHtml, sinceText, TWEAK_ROW_JS, sectionShellHtml, whenText, type SectionTab } from "../../../lib/app-ui";
+import { createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, lineHtml, lineListHtml, logosHtml, sinceText, TWEAK_ROW_JS, sectionShellHtml, whenText, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { commandBlock, commandHtml, RUN_REPAIR, taskNotice } from "../../../lib/notices";
 import { panelLogos } from "../../../lib/panel-logos";
@@ -11,7 +11,7 @@ import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from ".
 import { MOTD_TWEAK } from "../motd";
 import { undelivered, type AccountMailState, type SentMail } from "../account-mail";
 import type { AccountMailSwitches } from "../account-changes";
-import { badge, fold, listing, lockableRow, mismatchLine, settingRow, stateRow, statusLine, unknown, type Status } from "./rows";
+import { badge, fold, listing, lockableLine, lockableRow, mismatchLine, settingRow, stateRow, statusLine, unknown, type Status } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
@@ -375,22 +375,18 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
     </div>`;
 }
 
-function accountMailForm(state: AccountMailState, viewer: string): string {
-  const first = !state.from;
+function accountMailFields(state: AccountMailState, viewer: string, focus = ""): string {
   // Before the first test, a mail service is the better start.
-  const chosen = first ? state.profiles[0]?.id ?? null : state.profileId;
+  const chosen = state.from ? state.profileId : state.profiles[0]?.id ?? null;
   const option = (id: string, name: string, selected: boolean) => `<option value="${esc(id)}"${selected ? " selected" : ""}>${esc(name)}</option>`;
   const to = Object.hasOwn(state.testTo, viewer) && state.testTo[viewer] || "your CloudPanel email address";
   return `
-      <form class="st-sender${first ? "" : " st-sender-line"}" onsubmit="setAccountMailSender(event)">
         <div class="form-field"><label for="account-mail-through">Send through</label>
-          <select id="account-mail-through" name="profileId">${option("", "This server", !chosen)}${
+          <select id="account-mail-through" name="profileId"${focus}>${option("", "This server", !chosen)}${
   state.profiles.map((profile) => option(profile.id, `${profile.name} (SMTP Relay)`, profile.id === chosen)).join("")}</select></div>
         <div class="form-field"><label for="account-mail-from">From</label>
           <input id="account-mail-from" name="from" type="email" required maxlength="254" autocomplete="off" placeholder="security@example.com" value="${esc(state.from)}"></div>
-        <button class="btn btn-primary" type="submit">${first ? "Send me a test and turn on" : "Save and send me a test"}</button>
-      </form>
-      <p class="hint st-suggest">The test goes to ${esc(to)}.${state.profiles.length ? "" : ` Mail sent straight from a server often lands in spam; a profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.`}</p>`;
+        <p class="hint">The test goes to ${esc(to)}.${state.profiles.length ? "" : ` Mail sent straight from a server often lands in spam; a profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.`}</p>`;
 }
 
 /** What an email looks like, before there is one; drawn like account-message.ts writes it. */
@@ -410,16 +406,16 @@ function accountMailExample(now: number): string {
       </div>`;
 }
 
-const MAIL_STATES: Record<SentMail["state"], string> = { sent: "Sent", waiting: badge("Waiting", "info"), failed: badge("Not delivered", "bad") };
+const MAIL_STATES = { waiting: badge("Waiting", "info"), failed: badge("Not delivered", "bad") };
 
-function mailList(mail: SentMail[]): string {
-  if (!mail.length) return "";
-  return fold("account-mail-list", mail.length === 1 ? "Last email" : `Last ${mail.length} emails`, `
-          <table class="st-table"><tbody>${mail.map((each) => `
-            <tr><td><span class="st-name">${esc(each.title)}</span><span class="hint st-detail">${esc(each.to)} · <span title="${esc(whenText(new Date(each.at).toISOString()))}">${esc(sinceText(new Date(each.at).toISOString()))}</span></span>${
-  each.detail && each.state !== "sent" ? `<span class="hint st-detail">${esc(each.detail)}</span>` : ""}</td>
-              <td class="st-state">${MAIL_STATES[each.state]}</td></tr>`).join("")}
-          </tbody></table>`);
+/** Without which server said it and to what, which only the hover text tells. */
+const refusal = (detail: string) => detail.replace(/^host \S+ said: /, "").replace(/ \(in reply to [A-Z ]+ command\)$/, "");
+
+function mailLine(mail: SentMail): string {
+  const at = new Date(mail.at).toISOString();
+  return `
+      <li class="line st-sent"><span>${esc(mail.title)}</span><span class="line-what">${esc(mail.to)}</span><span class="line-note"${mail.state === "sent" ? ">" : ` title="${esc(mail.detail)}">${esc(refusal(mail.detail))}`}</span><span class="line-count" title="${esc(whenText(at))}">${
+  mail.state === "sent" ? esc(sinceText(at)) : MAIL_STATES[mail.state]}</span></li>`;
 }
 
 function accountMailAttention(state: AccountMailState, now: number): "warn" | undefined {
@@ -431,35 +427,38 @@ function accountMailAttention(state: AccountMailState, now: number): "warn" | un
 export function accountMailCards(state: AccountMailState, locked: boolean, now: number, viewer = ""): string {
   if (!state.from) {
     return `
-    <div class="card" id="account-emails">
-      <div class="card-header"><h2>Account emails</h2></div>
+    <div class="card st-mail-first" id="account-emails">
+      <div class="lines-head"><h2>Account emails</h2></div>
       <div class="st-mail-setup">
-        <div>
-      <p class="st-lead">Warns people when something changes on their CloudPanel account.</p>${accountMailForm(state, viewer)}
-        </div>${accountMailExample(now)}
+        <form onsubmit="setAccountMailSender(event)">${accountMailFields(state, viewer)}
+          <button class="btn btn-primary" type="submit">Send me a test and turn on</button>
+        </form>${accountMailExample(now)}
       </div>
     </div>`;
   }
-  const row = (key: keyof AccountMailSwitches, title: string, description: string) => lockableRow("set-account-mail", {
-    key, title, description, checked: state[key], onchange: "setAccountMail(this)",
-  }, locked);
+  const line = (key: keyof AccountMailSwitches, title: string) => lockableLine("set-account-mail", { key, title, checked: state[key], onchange: "setAccountMail(this)" }, locked);
   const on = state.password || state.twoFactor || state.admins || state.signIns;
   const status: Status = on && state.problem ? { text: `${badge("Not working", "warn")} <span>CloudPanel's accounts cannot be read, so no change is noticed.</span>`, why: state.problem }
     : on && !state.running ? mismatchLine(true, false) : state.leftover ? `${badge("Not removed", "warn")} <span>${RUN_REPAIR}</span>` : "";
-  const last = state.mail.find((mail) => mail.state === "sent");
+  const profile = state.profiles.find(({ id }) => id === state.profileId);
   return `
-    <div class="card" id="account-emails">
-      <div class="card-header"><h2>Account emails</h2></div>${status ? statusLine(status) : ""}
-      <div class="tweak-list">${row("password", "Tell people when their password or email address changes", "A new address is told at the old one too.")}${
-  row("twoFactor", "Tell people when their 2FA or passkeys change", "2FA turned on, off or set up again, and a passkey added or removed.")}${
-  row("admins", "Tell administrators about administrators", "One added or removed, or a change to another one's account.")}${
-  row("signIns", "Tell people about a sign-in from a new browser", "Also warns when only the password was right and the 2FA code is still missing.")}
-      </div>
-    </div>
-    <div class="card" id="account-mail-sending">
-      <div class="card-header"><h2>Sending${last ? `<span class="st-title-state"> · Last one sent ${esc(sinceText(new Date(last.at).toISOString()))}</span>` : ""}</h2></div>${
-  state.relayOff ? statusLine(`${badge("SMTP Relay is off", "warn")} <span>These emails go straight from this server until it is on again.</span>`) : ""}${accountMailForm(state, viewer)}${mailList(state.mail)}
-    </div>`;
+    ${lineListHtml({
+      id: "account-emails", title: "Account emails", actions: "", empty: "",
+      rows: `${status ? `<li class="st-line-note">${statusLine(status)}</li>` : ""}${
+        line("password", "Password or email address changed")}${
+        line("twoFactor", "2FA or passkeys changed")}${
+        line("admins", "Administrators added, removed or changed")}${
+        line("signIns", "Sign-in from a new browser")}
+      ${lineHtml({
+        name: "Sending", onclick: "openDialog('account-mail-dialog')", count: "",
+        what: `From ${esc(state.from)} through ${esc(profile?.name ?? "this server")}`,
+        note: state.relayOff ? badge("SMTP Relay is off", "warn") : "",
+      })}`,
+    })}${state.mail.length ? lineListHtml({ title: "Sent", actions: "", empty: "", rows: state.mail.map(mailLine).join("") }) : ""}
+    <dialog id="account-mail-dialog" aria-labelledby="account-mail-heading"><form onsubmit="setAccountMailSender(event)">
+      ${dialogHeaderHtml("account-mail-heading", "Sending")}${accountMailFields(state, viewer, " autofocus")}
+      ${dialogSubmitHtml("Save and send me a test")}
+    </form></dialog>`;
 }
 
 const LOCK_NOTE = `Switches here and under Failed logins can go on but not off, and Panel PHP only moves to a newer version. To unlock, run ${commandHtml("clp-addons unlock system-tweaks")} as root.`;

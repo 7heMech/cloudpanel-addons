@@ -570,7 +570,8 @@ Key layout patterns:
   text and touched at 44px.
 - **Lists whose rows open.** `lineListHtml` and `lineHtml` with `line-list.css`
   draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
-  head says what new sites get, and deleting is in the window a row opens.
+  head says what new sites get, and deleting is in the window a row opens. System
+  Tweaks' account emails use them too, with each switch on a line of its own.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give

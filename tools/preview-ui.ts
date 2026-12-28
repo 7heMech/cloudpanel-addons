@@ -1342,7 +1342,7 @@ function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimits
   };
 }
 
-/** ?mail=none is before the first test, =failed an email that was refused, =relayoff with SMTP Relay off. */
+/** ?mail=none is before the first test, =failed an email that was refused, =relayoff with SMTP Relay off, =unread accounts that cannot be read. */
 function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
   const mode = url.searchParams.get("mail");
   const now = Date.now();
@@ -1351,7 +1351,7 @@ function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
   return {
     password: true, twoFactor: true, admins: true, signIns: false, from: mode === "none" ? "" : "security@example.com",
     profileId: mode === "none" || mode === "relayoff" ? null : "postmark", profiles: mode === "relayoff" ? [] : [{ id: "postmark", name: "Postmark" }, { id: "agency", name: "Agency mailbox" }],
-    ...mode === "relayoff" && { relayOff: true as const }, testTo: { admin: "anna@example.com" }, running: mode !== "none", leftover: false, problem: "",
+    ...mode === "relayoff" && { relayOff: true as const }, testTo: { admin: "anna@example.com" }, running: mode !== "none", leftover: false, problem: mode === "unread" ? "no such table: user" : "",
     mail: mode === "none" ? [] : [
       ...failed ? [{ title: "Password changed: leo", to: "leo@example.net", at: hours(2), state: "failed" as const, detail: "host mx.example.net[203.0.113.25] said: 550 5.1.1 User unknown (in reply to RCPT TO command)" }] : [],
       { title: "New administrator: mike", to: "anna@example.com", at: hours(49), state: "sent", detail: "" },

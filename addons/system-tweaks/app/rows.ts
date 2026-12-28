@@ -1,6 +1,6 @@
 // The pieces a tweak's row on the page is made of; each tweak module renders its own row with them.
 import { esc } from "../../../lib/app-http";
-import { badgeHtml, settingRowHtml, type SettingRow } from "../../../lib/app-ui";
+import { badgeHtml, settingRowHtml, switchHtml, type SettingRow } from "../../../lib/app-ui";
 import { commandHtml, commandsHtml, RUN_REPAIR } from "../../../lib/notices";
 import { declaresLock } from "../../../lib/root-locks";
 import type { SystemTweaksVerb } from "../tweak";
@@ -17,6 +17,12 @@ export function lockableRow(verb: SystemTweaksVerb, row: Row, locked: boolean): 
   if (!frozen(verb, locked)) return settingRow(row);
   // On and off again would end on: the lock lets it go only one way.
   return settingRow({ ...row, disabled: row.disabled || !!row.checked, extra: row.extra?.replace(REMOVE, REMOVE_LOCKED) });
+}
+
+/** The same on one line of a list, for a switch whose title says all of it. */
+export function lockableLine(verb: SystemTweaksVerb, row: Omit<Row, "description">, locked: boolean): string {
+  return `
+      <li class="st-line"><span>${esc(row.title)}</span>${switchHtml({ ...row, disabled: row.disabled || (frozen(verb, locked) && !!row.checked) })}</li>`;
 }
 
 /** A switch row: its verb's route is the verb without `set-`. */
