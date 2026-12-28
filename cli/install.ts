@@ -14,6 +14,7 @@ import { fatal, log, requireRoot } from "../lib/log";
 import { setupOff } from "../manager/setup";
 import { prepareStepUp } from "../manager/step-up";
 import { CLOUDPANEL_RANGE, describeRange, panelRefusal, rangeFit, readPanelVersion, unplacedPanelVersion } from "../lib/cloudpanel-version";
+import { compareSemver } from "../lib/semver";
 import { parseFlags } from "./flags";
 import { changeLock, lockFailure, type LockFiles } from "../lib/lock-addon";
 
@@ -32,7 +33,13 @@ export async function cmdInstall(argv: string[]): Promise<void> {
   const chosen = [...new Set(positional)].map((name) => resolveAddon(name));
   const specs = [...chosen];
   return withOperationLock(`install ${positional.join(", ") || "clp-addons"}`, async () => {
-    checkPanelRange();
+    const current = installedTag();
+    const release = CLI_VERSION.replace(/^v/, "");
+    // An older release cannot read all that a newer one saved.
+    if (current && compareSemver(release, current) < 0) {
+      fatal(`nothing was installed: clp-addons ${current} is newer than ${release}; to go back, run clp-addons update --version=v${release}`);
+    }
+    checkPanelRange(release, current);
     // Read before anything is installed, so a re-run of the installer is not mistaken for a first one.
     const fresh = freshBox();
     let artifactsInstalled = false;
@@ -95,17 +102,14 @@ export function lockNewInstall(fresh: boolean, files?: LockFiles): boolean {
 }
 
 /**
- * Refuses a CloudPanel below the minimum before anything is installed, unless it
- * is the installed release put back. Anything else only warns: the hash and
- * anchor checks keep the addons off any CloudPanel page they were not built for.
+ * Refuses a CloudPanel below the minimum, except to put the installed release
+ * back. Above it only warns: a page that changed is left alone anyway.
  */
-function checkPanelRange(): void {
+function checkPanelRange(release: string, current: string | null): void {
   const reading = readPanelVersion();
   const installed = reading.version;
   const fit = rangeFit(installed);
   if (fit === "within") return;
-  const release = CLI_VERSION.replace(/^v/, "");
-  const current = installedTag();
   const refusal = current === release ? null : panelRefusal(release, CLOUDPANEL_RANGE, installed, current);
   if (refusal) fatal(`nothing was installed: ${refusal}`);
   const range = describeRange(CLOUDPANEL_RANGE);

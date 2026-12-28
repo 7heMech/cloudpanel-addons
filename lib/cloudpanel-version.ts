@@ -9,11 +9,9 @@ import { compareSemver } from "./semver";
 
 /**
  * Upstream versions, compared without the Debian revision: the oldest and the
- * newest CloudPanel this release was checked against. Raise `max` once a
- * release is checked on a newer CloudPanel. Below `min`, a new install and an
- * update to the release are refused; otherwise they only warn. Raising `min`
- * takes an entry in `previous`: the last release for the CloudPanel left behind,
- * and that release's own `min`.
+ * newest CloudPanel this release was checked against. Installs and updates are
+ * refused below `min` and only warn above `max`. AGENTS.md says when to raise
+ * each, and what then goes in `previous`.
  */
 export const CLOUDPANEL_RANGE: CloudPanelRange = { min: "2.5.4", max: "2.5.4", previous: [] };
 
@@ -66,7 +64,6 @@ export function parseRange(text: string): CloudPanelRange | null {
   const { min, max, previous } = value as { min?: unknown; max?: unknown; previous?: unknown };
   if (typeof min !== "string" || typeof max !== "string" || !UPSTREAM_RE.test(min) || !UPSTREAM_RE.test(max)) return null;
   if (compareUpstream(min, max) > 0) return null;
-  // Only an offer, so an entry that cannot be read is left out.
   const older = (Array.isArray(previous) ? previous : []).filter((entry: Partial<PreviousRelease> | null): entry is PreviousRelease =>
     typeof entry?.release === "string" && /^\d+\.\d+\.\d+$/.test(entry.release) && typeof entry.min === "string" && UPSTREAM_RE.test(entry.min));
   return { min, max, ...(older.length ? { previous: older.map((entry) => ({ release: entry.release, min: entry.min })) } : {}) };

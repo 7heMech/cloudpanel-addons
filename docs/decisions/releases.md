@@ -238,8 +238,8 @@ refused.
 - `update` reads the range of the release it is about to install.
 - Releases up to 2.5.0 only warn, so the new binary they hand over to checks its
   own `min` before it changes anything, and they roll back.
-- `install`, which `install.sh` runs, reads the range from the binary itself. The
-  binary puts itself in place only after that check, so the script needs none.
+- `install`, which `install.sh` runs, checks before the binary puts itself in
+  place, so the script needs no check of its own.
 
 Above `max`, installs and updates only warn, since the template and vhost checks
 already keep the addons off any page that changed
@@ -260,24 +260,24 @@ or did not answer.
 
 `install.sh` checks the host, downloads the binary for its architecture from
 GitHub's `/releases/latest/download` or the `--version` tag, gzipped when
-`SHA256SUMS` lists that copy, checks it against `SHA256SUMS`, and installs it.
-It makes no GitHub API call. It then runs `clp-addons install --local=DIR` with
-the addons from `--addons`, if any. With none it installs the manager and its
+`SHA256SUMS` lists that copy, checks it against `SHA256SUMS`, and runs its
+`install --local=DIR` with the addons from `--addons`, if any. It makes no GitHub
+API call. The binary makes every other check, such as the addon names and
+CloudPanel's version, before it puts itself in place, so a refusal or a download
+that does not run leaves the server as it was. With no addons it installs the manager and its
 CloudPanel hooks with every addon off, the state disabling the last addon
 leaves, and the operator enables addons on the Addons page or in the
-`clp-addons` menu. It never asks, so it needs no terminal. The addon names and
-what each addon needs, such as Docker, live only in the binary, so the script
-reads the names from the downloaded one's `--help` and stops at one the release
-does not have, before it replaces anything.
+`clp-addons` menu. It never asks, so it needs no terminal.
 
 It ends with the pages of the addons it was given, or, given none, with the
 Addons page and the optional guides under `/addons/setup` (left out while root
 has Setup off). It recommends no addon.
 
-Over an installed binary it refuses to go to an older version: an older release
-cannot read all that a newer one saved, and `clp-addons update --version` checks
-that and keeps the replaced binary for a rollback. An installed binary that does
-not say its version is broken and is replaced.
+An older release cannot read all that a newer one saved, so `install` refuses to
+replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
+stops when another version is installed and names `clp-addons update --version`,
+which checks what can go back and keeps the replaced binary for a rollback. An
+installed binary that does not run is replaced.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone

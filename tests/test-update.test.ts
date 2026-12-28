@@ -847,6 +847,15 @@ test("install warns on a CloudPanel outside the release's range but installs", a
   expect(calls).toContain("loadLocal");
 });
 
+test("install refuses an unknown addon, and a release older than the installed one, before anything changes", async () => {
+  for (const name of ["stagger", "instatic stager", ""]) {
+    await expect(cmdInstall([name, "--local=/tmp/clp-addons-artifacts"])).rejects.toThrow(`unknown addon '${name}'`);
+  }
+  installedManifest = artifactManifest.replace('"tag":"1.2.3"', '"tag":"1.10.0-rc.1"');
+  await expect(cmdInstall(["--local=/tmp/clp-addons-artifacts"])).rejects.toThrow("clp-addons 1.10.0-rc.1 is newer than 1.2.3; to go back, run clp-addons update --version=v1.2.3");
+  expect(calls).toEqual([]);
+});
+
 test("install refuses a CloudPanel below the minimum on a new server and over another release, and only warns over the same one", async () => {
   const { min } = __cloudpanelVersion.CLOUDPANEL_RANGE;
   // No manifest is a new server.

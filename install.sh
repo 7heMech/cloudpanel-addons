@@ -53,45 +53,34 @@ ok "dependencies available"
 
 IFS=',' read -r -a ADDON_LIST <<< "$SELECTED"
 
-# GitHub first, so its download counts stay whole; clp.7he.dev only when GitHub
-# cannot answer, as from an IPv6-only server, since github.com has no IPv6.
-# "latest" is the newest release that is not a prerelease, on both. A
-# prerelease tag carries a hyphen, so --version refuses one too.
+# For when GitHub cannot answer, as from an IPv6-only server.
 FALLBACK="https://clp.7he.dev/releases"
 if [[ $VERSION == "latest" ]]; then
   BASE="https://github.com/${REPO}/releases/latest/download"
 else
   [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "not a stable release tag: $VERSION"
+  if installed=$("$CLI_TARGET" --version 2>/dev/null) && [[ v${installed#v} != "$VERSION" ]]; then
+    die "clp-addons ${installed#v} is already installed; run clp-addons update --version=${VERSION}"
+  fi
   BASE="https://github.com/${REPO}/releases/download/${VERSION}"
 fi
 
-TMP=$(mktemp -d)
-cleanup() { rm -rf "$TMP" "${CLI_TARGET}.new"; }
-trap cleanup EXIT
+# Not in /tmp, which can be mounted noexec.
+TMP=$(mktemp -d "${CLI_TARGET}.XXXXXX")
+trap 'rm -rf "$TMP"' EXIT
 
-sum_of() { awk -v f="$1" '$2 == f || $2 == "*" f { print $1; exit }' "${TMP}/SHA256SUMS"; }
-check_sum() {
-  local expected
-  expected=$(sum_of "$1")
-  [[ -n $expected ]] || { warn "SHA256SUMS does not list $1"; return 1; }
-  [[ $(sha256sum "${TMP}/$1" | awk '{print $1}') == "$expected" ]] || { warn "checksum mismatch for $1"; return 1; }
-}
+sum_of() { grep -E "^[0-9a-f]{64} [ *]$1\$" "${TMP}/SHA256SUMS"; }
+check_sum() { (cd "$TMP" && sum_of "$1" | sha256sum -c --status) || { warn "checksum mismatch for $1"; return 1; }; }
 
-# The checksum catches a broken download. Provenance protects updates, which
-# the installed binary verifies; it cannot protect this one, because a
-# substituted binary would come with a substituted install.sh.
-# Returns 1 when the source could not answer (unreachable, 403, 429, 5xx, a bad
-# download), and 2 when it answered with something else, such as a 404.
-# Takes the gzipped binary, under half the size, when the release lists one.
+# Returns 1 when another source may do better, 2 when the answer is final, such as a 404.
 fetch_from() {
   local base=$1 packed="${ARTIFACT}.gz"
-  # A stalled source gives up after a minute below 1 KB/s.
   local limits=(--connect-timeout 20 --speed-limit 1024 --speed-time 60)
   local file rc code quiet
   for file in SHA256SUMS binary; do
     if [[ $file == binary ]]; then
       file=$ARTIFACT
-      [[ -z $(sum_of "$packed") ]] || file=$packed
+      if sum_of "$packed" >/dev/null; then file=$packed; fi
     fi
     quiet=(--progress-bar)
     [[ $file != SHA256SUMS ]] || quiet=(-s)
@@ -124,27 +113,6 @@ if (( status )); then
 fi
 ok "checksum verified"
 
-# Beside its target, since /tmp can be mounted noexec.
-STAGED="${CLI_TARGET}.new"
-install -o root -g root -m 0755 "${TMP}/${ARTIFACT}" "$STAGED"
-# An older release cannot read all that a newer one saved. A binary that does
-# not say its version is broken, and replacing it is what the installer is for.
-if [[ -x $CLI_TARGET ]]; then
-  current=$("$CLI_TARGET" --version 2>/dev/null || true)
-  target=$("$STAGED" --version 2>/dev/null || true)
-  # sort -V puts a tilde before the end of the line, so 2.2.0-rc.1 comes before 2.2.0.
-  if [[ $current =~ ^v?[0-9]+\.[0-9]+\.[0-9]+ && -n $target && ${current#v} != "${target#v}" ]] \
-    && [[ $(printf '%s\n' "${current#v}" "${target#v}" | tr - '~' | sort -V | tail -1) == "$(tr - '~' <<< "${current#v}")" ]]; then
-    die "clp-addons ${current#v} is installed and newer than ${target#v}; to go back, run clp-addons update --version=v${target#v}"
-  fi
-fi
-# The binary names the addons its release has, so a mistyped one stops here,
-# with nothing installed yet.
-if (( ${#ADDON_LIST[@]} )) && [[ $("$STAGED" --help 2>/dev/null || true) =~ $'\n''Addons: '([a-z0-9, -]+) ]]; then
-  known=${BASH_REMATCH[1]}
-  for addon in "${ADDON_LIST[@]}"; do
-    [[ $addon =~ ^[a-z0-9-]+$ && " ${known//,/} " == *" $addon "* ]] || die "unknown addon '$addon'; nothing was installed. Available: $known"
-  done
-fi
-# It puts itself in place, once it has checked CloudPanel's version.
-"$STAGED" install "${ADDON_LIST[@]}" --local="$TMP"
+# The binary checks the server, then puts itself in place.
+chmod 0755 "${TMP}/${ARTIFACT}"
+"${TMP}/${ARTIFACT}" install "${ADDON_LIST[@]}" --local="$TMP"

@@ -74,10 +74,8 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
 }
 
 /**
- * Refuses a release whose minimum CloudPanel is newer than the installed one,
- * unless it is the installed release put back. Anything else outside the
- * range, or a range or version that cannot be read, only warns: the template
- * checks hold back any page that changed.
+ * Refuses a CloudPanel below the release's minimum, except to put the installed
+ * release back. Anything else only warns: a page that changed is left alone anyway.
  */
 function checkPanelRange(current: string, target: string, text: string | null): void {
   if (text === null) return;
@@ -218,8 +216,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   // back, on a rate limit or a network blip. Files that do not match still ask.
   const handedOff = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && VERSION_TAG_RE.test(requested)
     && currentArtifactsMatch(requested.replace(/^v/, ""));
-  // Releases up to 2.5.0 only warn about the range, so the installed copy
-  // refuses too, before it changes anything, and they put themselves back.
+  // Releases up to 2.5.0 only warn, so the installed copy refuses and they roll back.
   const outgoing = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" ? flags["updated-from"].replace(/^v/, "") : current;
   if (outgoing !== current) {
     const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version, outgoing);

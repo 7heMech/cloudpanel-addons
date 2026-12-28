@@ -22,12 +22,12 @@ function bootstrap(
     const fixtures = join(root, "fixtures");
     mkdirSync(bin);
     mkdirSync(fixtures);
-    for (const cmd of ["bash", "gzip", "sha256sum", "mktemp", "head", "awk", "install", "rm", "cp", "cat", "mv", "sort", "tail", "tr"]) {
+    for (const cmd of ["bash", "gzip", "sha256sum", "mktemp", "grep", "chmod", "rm", "cp", "cat"]) {
       const executable = Bun.which(cmd);
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
     }
-    const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\n[ "$1" != --help ] || { printf "clp-addons 1.2.3\\n\\nAddons: instatic, stager, system-tweaks\\n"; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n[ -z "$TEST_REFUSES" ] || { echo "needs a newer CloudPanel" >&2; exit 1; }\ncat "$0" > "$TEST_ROOT/clp-addons"\n';
+    const binary = '#!/bin/sh\n[ "$1" != --version ] || { echo 1.2.3; exit; }\nprintf "clp:%s\\n" "$*" >> "$BOOTSTRAP_LOG"\n[ -z "$TEST_REFUSES" ] || { echo "needs a newer CloudPanel" >&2; exit 1; }\ncat "$0" > "$TEST_ROOT/clp-addons"\n';
     const sum = checksum === "good" ? Bun.CryptoHasher.hash("sha256", binary, "hex") : "0".repeat(64);
     for (const artifact of ARTIFACTS) writeFileSync(join(fixtures, artifact), binary);
     const gz = Bun.gzipSync(packed === "other" ? `${binary}# changed\n` : binary);
@@ -38,8 +38,7 @@ function bootstrap(
     if (installed !== null) writeFileSync(join(root, "clp-addons"), `#!/bin/sh\n${installed}\n`, { mode: 0o755 });
 
     // The architecture check and the download and install tail of the real
-    // script, with fixture bytes in place of downloads and install without its
-    // owner flags.
+    // script, with fixture bytes in place of downloads.
     const source = readFileSync(join(import.meta.dir, "..", "install.sh"), "utf8");
     const archStart = source.indexOf('case "$(uname -m)" in');
     const archEnd = source.indexOf("esac\n", archStart) + "esac\n".length;
@@ -70,16 +69,6 @@ curl() {
   [[ $url != https://github.com/* || $TEST_GITHUB != down ]] || return 7
   [[ $url != https://clp.7he.dev/* || $TEST_FALLBACK == up ]] || return 22
   if [[ -n $output ]]; then command cp "$TEST_ROOT/fixtures/\${url##*/}" "$output"; else command cat "$TEST_ROOT/fixtures/\${url##*/}"; fi
-}
-install() {
-  local args=()
-  while (( $# )); do
-    case "$1" in
-      -o|-g) shift 2 ;;
-      *) args+=("$1"); shift ;;
-    esac
-  done
-  command install "\${args[@]}"
 }
 ` + source.slice(archStart, archEnd) + source.slice(start);
     const script = join(root, "bootstrap.sh");
@@ -113,26 +102,6 @@ test("the latest release comes from GitHub, is checked and handed every addon in
   expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64.gz`]);
   expect(result.events.slice(2)).toHaveLength(1);
   expect(result.events[2]).toStartWith("clp:install instatic stager --local=");
-});
-
-test("an addon name the release does not have stops before anything is installed", () => {
-  for (const addons of ["stagger", "stager stagger", "tweaks"]) {
-    const result = bootstrap("latest", "good", addons);
-    expect(result.status).not.toBe(0);
-    expect(result.output).toContain("Available: instatic, stager, system-tweaks");
-    expect(result.output).toContain(`unknown addon '${addons.split(" ").at(-1)}'; nothing was installed`);
-    expect(result.replaced).toBe(false);
-    expect(result.left).toEqual([]);
-    expect(installs(result.events)).toEqual([]);
-  }
-  // One name with a space in it, as --addons="instatic stager" gives, is not two that happen to stand together in the list.
-  for (const addons of ['"instatic stager"', '""', "stager ''"]) {
-    const result = bootstrap("latest", "good", addons);
-    expect(result.status).not.toBe(0);
-    expect(result.output).toContain("nothing was installed");
-    expect(result.replaced).toBe(false);
-  }
-  expect(bootstrap("latest", "good", "system-tweaks").status).toBe(0);
 });
 
 test("clp.7he.dev serves the latest release when GitHub cannot", () => {
@@ -192,15 +161,15 @@ test("a release without a gzipped binary installs from the plain one, and a gzip
 });
 
 test.each([
-  ["echo 1.2.2", true], ["echo v1.2.3", true], ["echo 1.2.3-rc.10", true], ["echo 0.0.0-dev", true], ["exit 1", true],
-  ["echo 1.2.4", false], ["echo 1.10.0", false], ["echo 2.2.0-rc.4", false],
-])("a box whose binary runs `%s` is installed over: %p", (installed, allowed) => {
-  const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed);
+  ["echo 1.2.2", false], ["echo v1.2.4", false], ["echo 2.2.0-rc.4", false], ["echo 1.2.3", true], ["exit 1", true], [null, true],
+] as const)("--version over a binary that runs `%s` installs: %p; another version is left to update", (installed, allowed) => {
+  const result = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", installed);
   expect(result.status === 0, result.output).toBe(allowed);
   expect(result.replaced).toBe(allowed);
-  expect(installs(result.events)).toHaveLength(allowed ? 1 : 0);
   expect(result.left).toEqual([]);
-  if (!allowed) expect(result.output).toContain("run clp-addons update --version=v1.2.3");
+  if (allowed) return;
+  expect(result.events).toEqual([]);
+  expect(result.output).toContain("run clp-addons update --version=v1.2.3");
 });
 
 test("a binary that refuses to install leaves the server as it was", () => {
