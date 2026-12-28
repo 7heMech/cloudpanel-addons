@@ -120,6 +120,7 @@ async function deployGitSelected() {
   }
   busy(false);
   jobs.forEach(followGitJob);
+  setPicking(false);
   if (failed.length) notify('Some deployments did not start. ' + failed.join(' '), 'error');
   else notify('Started ' + plural(domains.length, 'deployment') + '.', 'ok');
 }

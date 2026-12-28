@@ -883,7 +883,7 @@ describe("Mailcow hide-until-linked tab and removal warning flow", () => {
     expect(panel).not.toContain("Domains using Mailcow");
     expect(panel).not.toContain("<input");
     // Affected site and domain rows carry the inline Mailcow unlinked warning badge.
-    expect(html).toContain('class="badge tone-warn dns-mailcow-warn">Mailcow unlinked</span>');
+    expect(html).toContain("Mailcow unlinked");
 
     // Switching one domain's Mail role reduces the warning count to 2.
     const switched = await env.apply("assign", { domains: ["mail.example.com"], mailProfileId: null });

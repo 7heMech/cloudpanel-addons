@@ -358,8 +358,15 @@ async function dnsAssignMail(select) {
 }
 
 function dnsReadyToAssign() {
-  CLP_ROOT.getElementById('assign-selected').disabled = !CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value;
+  const button = CLP_ROOT.getElementById('assign-selected');
+  if (button) button.disabled = !selectedRows().length || (!CLP_ROOT.getElementById('bulk-http').value && !CLP_ROOT.getElementById('bulk-mail').value);
 }
+
+const dnsPaintPicking = paintPicking;
+paintPicking = function (picked) {
+  dnsPaintPicking(picked);
+  dnsReadyToAssign();
+};
 
 function dnsPicked(group) {
   return Array.from(group.querySelectorAll('.pick-list :checked')).map(function (box) { return box.value; });
@@ -423,7 +430,7 @@ async function dnsAssignSelected() {
     });
     if (!accepted) return;
   }
-  dnsPost('/api/assign', body);
+  if (await dnsPost('/api/assign', body)) setPicking(false);
 }
 
 async function dnsSetDefault(role, select) {
