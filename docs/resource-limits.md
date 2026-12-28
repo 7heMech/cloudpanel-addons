@@ -46,7 +46,7 @@ what the kernel kills first when memory runs out.
    This protection is independent of the profile and sizing switches.
 
 To turn sizing off, switch off **Size MySQL to this server** and **Cap Redis**.
-The budget then says that it only previews the saved profile's sizes.
+The budget still counts them at the profile's sizes.
 Each service returns to its own configured limits: Redis at once, MySQL at its
 next restart. The out-of-memory protection has its own switch.
 

@@ -172,11 +172,10 @@ process, which is MySQL, and every site loses its database.
 
 Settings hold a profile (`balanced`, `database` or `cache`) and three switches,
 never a size. Choosing a profile does not enable a service's sizing switch.
-The budget always assumes both sizing switches are on, and a line under it names
-the services whose switch is off. A row does not repeat its switch: it shows
+The budget always assumes both sizing switches are on, which its "?" says. A row does not repeat its switch: it shows
 what the service uses, and a coloured word only when something waits or is not
-applied. Its texts stay true while the switch is off. What an operator can lose by
-switching on stays in view: connections over MySQL's limit, and keys at Redis's cap.
+applied. Its texts stay true while the switch is off. That Redis's cap can cost a site
+its job queue stays in view; the rest is behind the "?" and in the guide.
 The Redis row shows use against the profile's cap only when its switch is
 enabled and the live values match the profile, so an operator's own matching
 limit does not look like an active addon cap. Out-of-memory protection is independent of sizing.

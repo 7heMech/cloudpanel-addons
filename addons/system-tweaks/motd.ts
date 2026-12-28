@@ -173,7 +173,7 @@ export const MOTD_TWEAK = tweak<{ serverInfoMotd: boolean }, { motd?: MotdOption
   row: ({ motd }, locked) => switchRow("set-motd", {
     key: "serverInfoMotd",
     title: "Server info at SSH login",
-    tip: "Load, memory, disk use, pending updates and a needed reboot, in place of CloudPanel's banner. Site users see it too.",
+    tip: "Site users see it too.",
     checked: motd.enabled,
     below: statusLine(motdLine(motd)),
   }, locked),

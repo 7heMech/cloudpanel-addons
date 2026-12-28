@@ -188,7 +188,7 @@ export const REAL_IP_TWEAK = tweak<{ blockForgedRealIp: boolean }, { realIp?: Re
   row: ({ realIp }, locked) => switchRow("set-real-ip", {
     key: "blockForgedRealIp",
     title: "Block forged visitor IPs",
-    note: "Leave it off behind a public proxy other than Cloudflare: sites would lose their visitors' IPs.",
+    note: "Leave it off behind a proxy other than Cloudflare.",
     checked: realIp.blockForged,
     below: statusLine(realIpLine(realIp)),
   }, locked),

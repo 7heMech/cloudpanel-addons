@@ -351,7 +351,7 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
     oom: { inPlace: true }, varnishMb: 512, memcachedMb: 64,
   };
   const html = dashboardView({ ...base, memory });
-  expect(html).toContain("MySQL and Redis are shown at the profile&#x27;s sizes, but both switches below are off.");
+  expect(html).toContain("MySQL and Redis count as if their switches were on, and PHP");
   expect(html).toContain(">Pending</span>");
   expect(html).toContain("CloudPanel's values come back at MySQL's next restart.");
   expect(html).toContain(`with Redis's own limit of ${plan.redisMb} MB`);
@@ -359,7 +359,6 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
   expect(html).not.toMatch(/data-setting="memory-(?:mysql|redis)"[^>]* checked/);
 
   const enabled = dashboardView({ ...base, memory: { ...memory, settings: { ...memory.settings, redis: true } } });
-  expect(enabled).toContain("MySQL is shown at the profile&#x27;s size, but its switch below is off.");
   expect(enabled).toContain(`Using 1 MB of ${plan.redisMb} MB`);
   expect(enabled).not.toContain("with Redis's own limit");
 });
@@ -372,11 +371,10 @@ test("no Memory row describes itself as on while its switch is off", async () =>
     redis: { installed: true, maxmemoryMb: 0, policy: "noeviction", usedMb: 212, capped: false, problem: "" },
     oom: { inPlace: false }, varnishMb: 512, memcachedMb: 64,
   }, []);
-  expect(card).toContain("More connections at once than its limit get");
-  expect(card).toContain("At the cap, it deletes the keys used least recently.");
-  expect(card).toContain("The kernel then kills a site's PHP worker");
+  expect(card).toContain("Past its connection limit, sites get a Too many connections error.");
+  expect(card).toContain("Leave it off if a site keeps a job queue in Redis.");
   expect(card).toContain("Using 212 MB, with no limit</div>");
-  expect(card).toContain('<p class="st-status">With this off, the kernel usually kills MySQL first, the largest process.</p>');
+  expect(card).not.toContain("st-status");
 });
 
 test("what is wrong with a memory setting is in view, not behind its question mark or in a window", async () => {
@@ -553,15 +551,15 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
   const categorised = { ...site, categoryId: "lite", categoryName: "Lite" };
   expect(memoryCard(memory, [categorised])).not.toContain("switch below is off");
   expect(memoryCard(memory, [categorised])).toContain("PHP worst case <b>768 MB</b>");
-  expect(memoryCard(memory, [categorised])).toContain("Every PHP worker at its memory_limit fits in RAM.");
+  expect(memoryCard(memory, [categorised])).not.toContain("mb-verdict");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: -1 }])).toContain("1 site has an unlimited or unreadable memory_limit");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: null }])).toContain(">Unknown</span>");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: 4096 }])).toContain("Lower Lite&#x27;s worker limit");
   const stock = { ...site, current: { ...STOCK_PROFILE } };
   const drifted = { ...stock, domain: "blog.example.com", categoryId: "lite", categoryName: "Lite", drifted: true };
-  expect(memoryCard(memory, [stock])).toContain("63 GB of it is 1 site on CloudPanel&#x27;s 250 workers: give it a category in <a href=\"#sites\">PHP sites</a>.");
+  expect(memoryCard(memory, [stock])).toContain("1 site can take 63 GB: give it a category in <a href=\"#sites\">PHP sites</a>.");
   expect(memoryCard(memory, [drifted])).toContain("put it back in its category in <a href=\"#sites\">PHP sites</a>.");
-  expect(memoryCard(memory, [stock, drifted])).toContain("2 sites on CloudPanel&#x27;s 250 workers: give them a category, or put them back in theirs, in <a href=\"#sites\">PHP sites</a>.");
+  expect(memoryCard(memory, [stock, drifted])).toContain(": check their categories in <a href=\"#sites\">PHP sites</a>.");
   // A pool edited by hand is not on CloudPanel's workers, so it must not hide the category to lower.
   const edited = { ...drifted, current: { ...STOCK_PROFILE, maxChildren: 6 } };
   const standard = { ...site, categoryId: "standard", categoryName: "Standard", memoryLimitMb: 4096 };

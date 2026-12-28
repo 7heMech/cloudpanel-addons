@@ -13,10 +13,10 @@ full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
 A row is one line, `settingLineHtml`: its name and its switch, with what stops
-working for sites or people behind the "?". A consequence the person at the page
-runs into themselves stays under the name: that SSH guessing protection can block
-them, that a blocked address loses every site, that a MySQL update interrupts
-sites. A row has a status under it only when the server disagrees with the
+working for sites or people behind the "?". What makes a setting wrong for
+some servers stays under the name: that SSH guessing protection can block the
+person at the page, and that visitors' IPs behind another proxy need the switch
+off. A row has a status under it only when the server disagrees with the
 switch, something needs doing, or a fact decides whether anything does, and the
 status is one plain sentence that says what to do or that nothing is needed.
 Details such as the certificate's fingerprint, where MySQL listens or which PHP

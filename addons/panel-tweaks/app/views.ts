@@ -40,26 +40,24 @@ const COPY: TweakCopy[] = [
     key: "autoSsl",
     category: "Sites",
     title: "SSL for new sites",
-    tip: "Adds a ticked Let's Encrypt option to the new-site forms. The page must stay open until the certificate is issued.",
+    tip: "Keep the new site's page open until the certificate is issued.",
   },
   {
     key: "sitesTable",
     category: "Sites",
     title: "Search, sort and extra columns",
-    tip: "Also an application filter and a CSV download. Each browser remembers its own columns.",
   },
   {
     key: "diskUsage",
     category: "Sites",
     title: "Measured site sizes",
-    tip: "A Disk column with the size of each site's files and databases, measured about every 6 hours.",
+    tip: "Files and databases, about every 6 hours.",
     parent: "sitesTable",
   },
   {
     key: "sitesMobile",
     category: "Sites",
     title: "Sites list as cards on a phone",
-    tip: "And in any other window up to 1100px wide.",
   },
   {
     key: "actionMenu",
@@ -80,19 +78,17 @@ const COPY: TweakCopy[] = [
     key: "panelApp",
     category: "Panel",
     title: "Install as an app",
-    tip: "A browser can then install CloudPanel with its own icon and window, and pages open a little sooner. Needs a panel domain with a valid certificate.",
+    tip: "Needs a panel domain with a valid certificate.",
   },
   {
     key: "deviceTheme",
     category: "Panel",
     title: "Device theme on first visit",
-    tip: "CloudPanel's theme switch decides after that.",
   },
   {
     key: "branding",
     category: "Branding",
     title: "Theme & Branding",
-    tip: "Your own logos, favicon, CSS and footer on every CloudPanel page, login included. Off keeps what you set.",
   },
 ];
 

@@ -37,26 +37,22 @@ const ALL_MODES = PM_MODES;
 const FIELDS: Field[] = [
   {
     key: "maxChildren",
-    label: "Max children",
-    hint: "The most PHP workers a site in this category may run at once. Each one holds its own memory.",
+    label: "Max PHP workers",
     modes: ALL_MODES,
   },
   {
     key: "startServers",
     label: "Start servers",
-    hint: "Workers started with the pool.",
     modes: ["dynamic"],
   },
   {
     key: "minSpareServers",
     label: "Min spare servers",
-    hint: "Idle workers kept ready for the next request.",
     modes: ["dynamic"],
   },
   {
     key: "maxSpareServers",
     label: "Max spare servers",
-    hint: "Idle workers kept before the extra ones are stopped.",
     modes: ["dynamic"],
   },
   {
@@ -67,27 +63,26 @@ const FIELDS: Field[] = [
   {
     key: "maxRequests",
     label: "Max requests per worker",
-    hint: "Requests a worker serves before it restarts. 0 never restarts it, so a leaking extension keeps its memory.",
+    hint: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "requestTerminateTimeout",
     label: "Request timeout (seconds)",
-    hint: "Seconds one request may run before its worker is killed. 0 turns the limit off.",
+    hint: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "rlimitFiles",
     label: "Open file limit",
-    hint: "Files and sockets one worker may hold open.",
     modes: ALL_MODES,
   },
 ];
 
 const PM_LABELS: Record<string, string> = {
-  ondemand: "On demand",
-  dynamic: "Dynamic",
-  static: "Static",
+  ondemand: "On demand, stops idle workers",
+  dynamic: "Dynamic, keeps some ready",
+  static: "Static, keeps all running",
 };
 
 function pmLabel(mode: string): string {
@@ -126,7 +121,7 @@ function profileField(field: Field, profile: PoolProfile): string {
 }
 
 /**
- * The category dialog: name, process manager and max children, which are what
+ * The category dialog: name, process manager and most workers, which are what
  * a category is chosen by, and the rest behind More limits.
  */
 function categoryForm(profile: PoolProfile): string {
@@ -143,7 +138,6 @@ function categoryForm(profile: PoolProfile): string {
       <div class="form-field">
         <label for="category-pm">Process manager</label>
         <select id="category-pm" data-field="pm" onchange="paintProfileModes()">${modeOptions}</select>
-        <div class="hint">On demand starts a worker per request and stops it when idle. Dynamic keeps a pool warm. Static keeps every worker running.</div>
       </div>
       ${profileField(FIELDS.find((field) => field.key === "maxChildren")!, profile)}
     </div>
@@ -151,9 +145,8 @@ function categoryForm(profile: PoolProfile): string {
       <div class="form-grid">
         ${more}
         <div class="form-field form-field-full">
-          <label for="category-description">Description</label>
+          <label for="category-description">Description (optional)</label>
           <input id="category-description" type="text" maxlength="240" autocomplete="off">
-          <div class="hint">Optional.</div>
         </div>
       </div>
     </details>

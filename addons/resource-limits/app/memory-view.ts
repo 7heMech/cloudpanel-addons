@@ -1,7 +1,7 @@
 import { STOCK_PROFILE, type PoolSiteState } from "../action";
 import { esc } from "../../../lib/app-http";
 import { RUN_REPAIR } from "../../../lib/notices";
-import { badgeHtml as badge, settingLineHtml, settingListHtml, type SettingLine } from "../../../lib/app-ui";
+import { badgeHtml as badge, plural, settingLineHtml, settingListHtml, titleTipHtml, type SettingLine } from "../../../lib/app-ui";
 import { CONNECTION_MB, type MemoryProfile } from "../memory";
 import type { ResourceMemoryState } from "../memory-settings";
 
@@ -43,7 +43,8 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const stock = counted.filter((site) => (site.categoryId === null || site.drifted) && site.current.maxChildren === STOCK_PROFILE.maxChildren);
   const loose = stock.filter((site) => site.categoryId === null).length;
   const stockMb = stock.reduce((sum, site) => sum + worst(site), 0);
-  const fix = loose === stock.length ? "give them a category" : loose ? "give them a category, or put them back in theirs," : "put them back in their category";
+  const one = stock.length === 1;
+  const fix = loose === stock.length ? `give ${one ? "it" : "them"} a category` : loose ? "check their categories" : `put ${one ? "it back in its" : "them back in their"} category`;
   const categoryTotals = new Map<string, number>();
   for (const site of counted) {
     if (stock.includes(site)) continue;
@@ -59,7 +60,7 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const why = servicesMb >= plan.ramMb
     ? esc("The services alone take more than RAM: choose another profile, or give Varnish or Memcached less.")
     : stock.length
-    ? `${esc(`${size(stockMb)} of it is ${stock.length === 1 ? "1 site" : `${stock.length} sites`} on CloudPanel's ${STOCK_PROFILE.maxChildren} workers: ${stock.length === 1 ? fix.replace("them", "it").replace("their", "its") : fix}`)} in <a href="#sites">PHP sites</a>.`
+    ? `${plural(stock.length, "site")} can take ${esc(size(stockMb))}: ${fix} in <a href="#sites">PHP sites</a>.`
     : biggest?.[0] ? esc(`Lower ${biggest[0]}'s worker limit, or its sites' memory_limit.`)
     : biggest ? `Give the sites without a category one in <a href="#sites">PHP sites</a>.` : "";
   const uncounted = sites.length - counted.length;
@@ -68,16 +69,12 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
     ? `${badge(`${size(overMb)} over`, "warn")} <span>${why}${uncounted ? ` ${esc(unknown)}` : ""}</span>`
     : uncounted
       ? `${badge("Unknown", "warn")} <span>${esc(unknown)}</span>`
-      : "Every PHP worker at its memory_limit fits in RAM.";
-  const off = [state.mysql.installed && !state.settings.mysql ? "MySQL" : "", state.redis.installed && !state.settings.redis ? "Redis" : ""].filter(Boolean);
-  const preview = off.length === 2 ? "MySQL and Redis are shown at the profile's sizes, but both switches below are off."
-    : off.length ? `${off[0]} is shown at the profile's size, but its switch below is off.` : "";
+      : "";
   return `
       <div class="mb" id="memory-budget">
         <div class="mb-bar${over ? " mb-bar-over" : ""}" role="img" aria-label="${esc(`${size(plan.ramMb)} RAM: ${[...parts, { ...php, mb: phpMb }].map((part) => `${part.name} ${size(part.mb)}`).join(", ")}`)}">${blocks}${free}</div>
-        <ul class="mb-legend">${legend}</ul>${preview ? `
-        <p class="mb-preview">${esc(preview)}</p>` : ""}
-        <p class="mb-verdict">${verdict}</p>
+        <ul class="mb-legend">${legend}</ul>${verdict ? `
+        <p class="mb-verdict">${verdict}</p>` : ""}
       </div>`;
 }
 
@@ -109,8 +106,7 @@ function redisMemory(state: Memory): Pick<SettingLine, "state" | "below"> {
 }
 
 function oomMemory(state: Memory): Pick<SettingLine, "below"> {
-  if (!state.settings.oom) return { below: statusLine("With this off, the kernel usually kills MySQL first, the largest process.") };
-  return state.oom.inPlace ? {} : { below: statusLine(`${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`) };
+  return !state.settings.oom || state.oom.inPlace ? {} : { below: statusLine(`${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`) };
 }
 
 export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): string {
@@ -121,30 +117,28 @@ export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): 
   const line = (key: "mysql" | "redis" | "oom", options: Omit<SettingLine, "key">) =>
     settingLineHtml({ key: `memory-${key}`, checked: settings[key], onchange: "setMemory(this)", ...options });
   return settingListHtml({
-    title: "Memory",
+    title: titleTipHtml("memory", "Memory", "MySQL and Redis count as if their switches were on, and PHP as if every worker used its whole memory_limit."),
     actions: `<span class="lines-fact">${esc(size(state.plan.ramMb))} RAM</span>`,
     note: memoryBudget(state, sites),
     rows: `${settingLineHtml({
       key: "memory-profile",
       title: "Memory profile",
-      tip: "What Size MySQL and Cap Redis use. The sizes are worked out again when either starts, so a resized server gets new ones at its next boot.",
+      tip: "How much Size MySQL and Cap Redis give each.",
       control: `<select id="memory-profile" aria-label="Memory profile" data-current="${esc(settings.profile)}" onchange="setMemory(this)">${(Object.keys(PROFILE_NAMES) as MemoryProfile[])
         .map((profile) => `<option value="${profile}"${profile === settings.profile ? " selected" : ""}>${esc(PROFILE_NAMES[profile])}</option>`).join("")}</select>`,
     })}${line("mysql", {
       title: "Size MySQL to this server",
-      tip: "CloudPanel allows 512 connections, too many for a small server. The switch does not restart MySQL: new sizes apply at its next restart.",
-      note: "More connections at once than its limit get a Too many connections error.",
+      tip: "Past its connection limit, sites get a Too many connections error. Applies at MySQL's next restart.",
       disabled: !state.mysql.installed && !settings.mysql,
       ...mysqlMemory(state),
     })}${line("redis", {
       title: "Cap Redis",
-      tip: "At the memory profile's share. Applies at once.",
-      note: "At the cap, it deletes the keys used least recently. Leave it off if a site keeps data in Redis it cannot lose, such as a job queue.",
+      tip: "At the cap, Redis deletes the keys used least recently.",
+      note: "Leave it off if a site keeps a job queue in Redis.",
       disabled: !state.redis.installed && !settings.redis,
       ...redisMemory(state),
     })}${line("oom", {
       title: "Protect MySQL and nginx when memory runs out",
-      tip: "The kernel then kills a site's PHP worker, which fails one request, instead of MySQL or nginx, which takes every site down.",
       ...oomMemory(state),
     })}`,
   });

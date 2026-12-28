@@ -2453,7 +2453,7 @@ test("System Tweaks exposes panel PHP state and validates its change action", as
   expect(state.panelPhp).toMatchObject({ wanted: "", stock: null, choices: [] });
   await expect(act(b, ["set-panel-php"], { php: 8.4 })).rejects.toThrow("php must be a version");
   await expect(act(b, ["set-panel-php"], { php: "8.4" })).rejects.toThrow("is not the CloudPanel PHP-FPM unit");
-  expect(dashboardView(state)).toContain('<h3>Panel <span class="tip">PHP<button');
+  expect(dashboardView(state)).toContain('<h3>Panel PHP</h3>');
 });
 
 test("systemTweaksMaintenance still reconciles panel PHP when upkeep fails", async () => {

@@ -40,11 +40,10 @@ const editButton = (what: string, dialog: string) => `<button class="text-btn" t
 /** Under the Theme & Branding switch, and shown only while it is on. */
 export function brandingLines(branding: Branding): string {
   return `${line("customLogo", "Custom logo", branding, {
-    tip: "Up to 512 KB each: SVG, PNG or JPG, and ICO instead of JPG for the favicon. An empty one keeps CloudPanel's own.",
+    tip: "SVG, PNG or JPG up to 512 KB. The favicon takes ICO instead of JPG.",
     below: `<ul class="branding-tiles">${TILES.map((one) => tile(one, branding)).join("")}
         </ul>`,
   })}${line("customCss", "Custom CSS", branding, { action: editButton("custom CSS", "branding-css") })}${line("showFooter", "Show footer", branding, {
-    tip: "Off hides CloudPanel's footer on every page. Your own items replace its links; the language selector stays.",
     action: editButton("the footer", "branding-footer"),
   })}`;
 }
