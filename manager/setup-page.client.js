@@ -156,53 +156,18 @@ function setupSnapshotDom() {
   const guides = {};
   setupGuides().forEach(function (guide) {
     const states = {};
-    const branches = {};
     guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
       states[row.dataset.setupStep] = row.dataset.setupState;
-      if (row.dataset.setupBranchOf) branches[row.dataset.setupStep] = row.dataset.setupBranchOf;
     });
-    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states, branches: branches };
+    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states };
   });
   return { guides: guides, open: Object.assign({}, clpSetupOpen) };
 }
 
 function setupAnimateDiff(guide, before) {
-  if (setupCalm()) return;
-  const freed = [];
-  const parentsToDraw = new Set();
   guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    const id = row.dataset.setupStep;
-    const now = row.dataset.setupState;
-    const prev = before.states[id];
-    if (prev === 'blocked' && now !== 'blocked') {
-      freed.push({ row: row, parent: before.branches[id] || '' });
-      if (before.branches[id]) parentsToDraw.add(before.branches[id]);
-    }
+    if (before.states[row.dataset.setupStep] === 'blocked' && row.dataset.setupState !== 'blocked') setupFlash(row, 'just-unlocked', 1600);
   });
-  freed.forEach(function (entry, idx) {
-    entry.row.classList.add('just-unlocked');
-    if (entry.parent) {
-      entry.row.style.setProperty('--d', ((idx + 1) * 90) + 'ms');
-      entry.row.classList.add('just-promoted');
-      const ghost = document.createElement('span');
-      ghost.className = 'setup-arm is-ghost';
-      ghost.setAttribute('aria-hidden', 'true');
-      entry.row.insertBefore(ghost, entry.row.firstChild);
-    }
-  });
-  parentsToDraw.forEach(function (parentId) {
-    const parentRow = setupRow(guide, parentId);
-    if (parentRow) parentRow.classList.add('rail-draw');
-  });
-  if (freed.length) {
-    setTimeout(function () {
-      guide.querySelectorAll('.just-unlocked, .just-promoted, .rail-draw').forEach(function (el) {
-        el.classList.remove('just-unlocked', 'just-promoted', 'rail-draw');
-        el.style.removeProperty('--d');
-      });
-      guide.querySelectorAll('.setup-arm.is-ghost').forEach(function (el) { el.remove(); });
-    }, 1600);
-  }
 }
 
 /**

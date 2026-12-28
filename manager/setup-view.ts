@@ -53,29 +53,6 @@ export function setupShows(view: SetupView): boolean {
   return !view.off && (pressingActions(view).length > 0 || openGuides(view).length > 0);
 }
 
-/**
- * Locked steps that sit directly beneath their prerequisite hang off it as
- * indented dashed tree branches.
- */
-function branches(steps: SetupItem[]): Map<string, string> {
-  const ids = steps.map((step) => step.id);
-  const parent = new Map<string, string>();
-  steps.forEach((step, index) => {
-    if (step.state !== "blocked" || !step.blockedBy?.length) return;
-    const reqId = step.blockedBy.filter((req) => ids.includes(req.id)).at(-1)?.id;
-    if (!reqId) return;
-    const at = ids.indexOf(reqId);
-    if (at < 0 || at >= index) return;
-    for (let k = at + 1; k < index; k++) {
-      if (parent.get(ids[k]!) !== reqId) return;
-    }
-    parent.set(step.id, reqId);
-  });
-  return parent;
-}
-
-const CUSTOM_DOMAIN_LINK = '<a href="/admin/settings" target="_blank" rel="noopener noreferrer">Admin → Settings → Custom Domain</a>';
-
 /** No i, l, o, 0 or 1, as in the browser's own. */
 function randomLabel(): string {
   const letters = "abcdefghjkmnpqrstuvwxyz";
@@ -124,7 +101,6 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
     ? `<div class="notice setup-adopt-note"><span>CloudPanel already uses <strong>${esc(ctx.customDomain.name)}</strong>.</span>
         <button class="btn" type="button" data-setup-adopt-host="${esc(ctx.customDomain.name)}">Manage in Cloudflare</button></div>`
     : "";
-  const copyOpen = `<button class="${ctx.dnsAutomatic ? "btn btn-primary" : "text-btn"}" type="button" data-setup-copy-open="${esc(ctx.dnsPanelHost ?? "")}" data-setup-open-url="/admin/settings">Copy &amp; open Custom Domain</button>`;
   return `<ol class="setup-substeps">
     <li class="${ctx.dnsPanelHost ? "is-done" : ""}">
       <div>
@@ -135,11 +111,11 @@ function panelHostInline(step: SetupItem, ctx: SetupContext | undefined, guideId
     </li>
     <li class="${ctx.customDomain?.issued ? "is-done" : ""}">
       <div>
-        <strong>Enter it under ${CUSTOM_DOMAIN_LINK}</strong>
+        <strong>Enter it under <a href="/admin/settings" target="_blank" rel="noopener noreferrer" data-setup-copy="${esc(ctx.dnsPanelHost ?? "")}">Custom Domain</a></strong>
         ${ctx.dnsPanelHost && !ctx.dnsAutomatic ? '<p class="hint">Turn on Automatic DNS records first, so the record exists when CloudPanel checks the name.</p>' : ""}
         <div class="setup-controls">${!ctx.dnsPanelHost ? "" : ctx.dnsAutomatic
-          ? `${copyOpen}<button class="text-btn" type="button" data-setup-refresh>Check again</button>`
-          : `<a class="btn btn-primary" href="/addons/dns/#dns-mode">Open Automatic DNS records</a>${copyOpen}`}${skipBtn}</div>
+          ? `<button class="btn btn-primary" type="button" data-setup-copy-open="${esc(ctx.dnsPanelHost)}" data-setup-open-url="/admin/settings">Copy &amp; open Custom Domain</button><button class="text-btn" type="button" data-setup-refresh>Check again</button>`
+          : `<a class="btn btn-primary" href="/addons/dns/#dns-mode">Open Automatic DNS records</a>`}${skipBtn}</div>
       </div>
     </li>
   </ol>`;
@@ -208,25 +184,14 @@ function stepRowHtml(
   step: SetupItem,
   guideId: string,
   isOpen: boolean,
-  branchParent: string | undefined,
-  isBranchEnd: boolean,
-  hasBranch: boolean,
   allStepsById: Map<string, SetupItem>,
   ctx: SetupContext | undefined,
 ): string {
-  const cls = [
-    "setup-step",
-    `is-${step.state}`,
-    isOpen && "is-open",
-    branchParent && "is-branch",
-    branchParent && isBranchEnd && "is-branch-end",
-    hasBranch && "has-branch",
-  ].filter(Boolean).join(" ");
-  const arm = branchParent ? '<span class="setup-arm" aria-hidden="true"></span>' : "";
+  const cls = `setup-step is-${step.state}${isOpen ? " is-open" : ""}`;
 
   if (step.state === "blocked") {
     const reqs = step.blockedBy ?? [];
-    const targetId = branchParent ?? reqs[0]?.id ?? "";
+    const targetId = reqs[0]?.id ?? "";
     const targetStep = allStepsById.get(targetId);
     const needsText = reqs.length ? `Needs ${reqs.map((req) => req.title).join(" and ")}` : step.reason;
     const targetTitle = targetStep?.title ?? reqs[0]?.title ?? "prerequisite";
@@ -247,7 +212,7 @@ function stepRowHtml(
             : `<a class="btn btn-primary" href="${esc(returnHref(step.href, step.id))}">Add a security key</a>`}</div>
         </div>`
       : "";
-    return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="blocked"${branchParent ? ` data-setup-branch-of="${esc(branchParent)}"` : ""}>${arm}
+    return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="blocked">
       <button class="setup-step-head is-jump" type="button" data-setup-jump="${esc(targetId)}" data-setup-from="${esc(step.id)}" data-setup-blocked-box title="Go to ${esc(targetTitle)}">
         <span class="setup-mark" aria-hidden="true">${MARK.blocked}</span>
         <span class="setup-step-line">
@@ -268,7 +233,7 @@ function stepRowHtml(
     : "";
   const showFinding = !(step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled));
 
-  return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="${esc(step.state)}">${arm}
+  return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="${esc(step.state)}">
     <button class="setup-step-head" type="button" data-setup-toggle="${esc(step.id)}" aria-expanded="${isOpen ? "true" : "false"}" aria-controls="setup-body-${esc(guideId)}-${esc(step.id)}">
       <span class="setup-mark" aria-hidden="true">${MARK[markKey]}</span>
       <span class="setup-step-line">
@@ -335,16 +300,7 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
   const items = guideItems(view, guide);
   const byId = new Map(items.map((step) => [step.id, step]));
   const openId = items.find((step) => step.state === "todo")?.id;
-  const tree = branches(items);
-  const rows = items.map((step, index) => {
-    const next = items[index + 1];
-    const parent = tree.get(step.id);
-    return stepRowHtml(
-      step, guide.id, step.id === openId,
-      parent, Boolean(parent && (!next || tree.get(next.id) !== parent)), Boolean(next && tree.get(next.id) === step.id),
-      byId, view.context,
-    );
-  }).join("");
+  const rows = items.map((step) => stepRowHtml(step, guide.id, step.id === openId, byId, view.context)).join("");
   return `<section class="setup-sheet setup-guide" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
   <div class="setup-guide-head">
     <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>

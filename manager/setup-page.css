@@ -39,31 +39,22 @@ html.dark #setup-page-root {
 .setup-guide-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 14px 24px; border-bottom: 1px solid var(--border); }
 .setup-guide-head h2, .setup-picker h2 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; }
 
-.setup-steps { --pad: 24px; --indent: 30px; --mid: calc(var(--pad) + 12px); --my: 25px;
+.setup-steps { --pad: 24px; --mid: calc(var(--pad) + 12px);
   list-style: none; margin: 0; padding: 0 0 8px; }
 .setup-steps:has(> .setup-step:last-child.is-open) { padding-bottom: 0; }
 
-/* Connected vertical step rail + Neon-inspired indented dashed tree branches for locked dependents. */
+/* The rail; what leads into a locked step is dashed. */
 .setup-step { position: relative; display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; column-gap: 14px; padding: 0 var(--pad); }
 .setup-step::before, .setup-step::after { content: ""; position: absolute; left: calc(var(--mid) - .5px); border-left: 1px solid var(--setup-rail); }
 .setup-step::before { top: 0; height: 12px; }
 .setup-step::after { top: 38px; bottom: 0; }
 .setup-step:first-child::before, .setup-step:last-child::after { display: none; }
-.setup-step.is-blocked:not(.is-branch)::before, .setup-step.is-blocked:not(.is-branch)::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
+.setup-step.is-blocked::before, .setup-step:has(+ .is-blocked)::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
 .setup-step.is-open { background: var(--setup-band); box-shadow: inset 0 1px 0 var(--row-border), inset 0 -1px 0 var(--row-border); }
 .setup-step:last-child.is-open { box-shadow: inset 0 1px 0 var(--row-border); }
 /* The guide's own head has a line below it already. */
 .setup-step:first-child.is-open { box-shadow: inset 0 -1px 0 var(--row-border); }
 .setup-step:only-child.is-open { box-shadow: none; }
-
-.setup-step.has-branch::after { border-left-style: dashed; border-left-color: var(--setup-dash); }
-.setup-step.is-branch { padding-left: calc(var(--pad) + var(--indent)); }
-.setup-step.is-branch::before { height: calc(var(--my) + .5px); border-left-style: dashed; border-left-color: var(--setup-dash); }
-.setup-step.is-branch::after { top: calc(var(--my) + .5px); border-left-style: dashed; border-left-color: var(--setup-dash); }
-.setup-step.is-branch.is-branch-end::after { display: none; }
-.setup-step.is-branch.is-branch-end:not(:last-child)::after { display: block; border-left-style: solid; border-left-color: var(--setup-rail); }
-.setup-arm { position: absolute; left: calc(var(--mid) - .5px); top: calc(var(--my) - .5px); width: calc(var(--indent) - 8.5px); height: 0;
-  border-top: 1px dashed var(--setup-dash); pointer-events: none; }
 
 .setup-step-head { grid-column: 1 / 3; display: flex; align-items: flex-start; gap: 14px;
   width: 100%; margin: 0; padding: 14px 0 12px; background: none; border: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; }
@@ -98,11 +89,11 @@ html.dark #setup-page-root {
   fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
 .setup-step-head.is-jump:is(:hover, :focus-visible) .setup-go.is-up { transform: translateY(-2px); }
 
-/* Prerequisite trace & focus pulse when jumping from a locked sub-step. */
+/* Prerequisite trace & focus pulse when jumping from a locked step. */
 @keyframes setup-trace { 0%, 45% { border-color: var(--accent); } }
 @keyframes setup-trace-ring { 0%, 45% { stroke: var(--accent); stroke-dasharray: none; } }
 .setup-step.trace-from::after, .setup-step.trace-mid::before, .setup-step.trace-mid::after,
-.setup-step.trace-to::before, .setup-step.trace-to > .setup-arm { animation: setup-trace .9s ease-out; }
+.setup-step.trace-to::before { animation: setup-trace .9s ease-out; }
 .setup-step.trace-to .setup-lock-ring { animation: setup-trace-ring .9s ease-out; }
 .setup-host-input.is-pulse { animation: setup-pulse-input .7s ease-out; }
 @keyframes setup-pulse-input {
@@ -119,18 +110,11 @@ html.dark #setup-page-root {
 /* Live unlock transition when a prerequisite completes. */
 .setup-step.just-unlocked { animation: setup-unlocked 1.4s ease-out; }
 @keyframes setup-unlocked { from { background-color: color-mix(in srgb, var(--accent) 10%, transparent); } }
-.setup-step.just-promoted > .setup-step-head, .setup-step.just-promoted > .setup-step-body { animation: setup-promote .46s cubic-bezier(.2, .7, .2, 1) var(--d, 0ms) both; }
-@keyframes setup-promote { from { transform: translateX(var(--indent)); } }
-.setup-step.just-promoted .setup-mark { animation: setup-mark-in .46s ease-out var(--d, 0ms) both; }
+.setup-step.just-unlocked .setup-mark { animation: setup-mark-in .46s ease-out; }
 @keyframes setup-mark-in { from { opacity: .35; transform: scale(.8); } }
-.setup-arm.is-ghost { border-top: 1px solid var(--accent); transform-origin: left center; animation: setup-retract .46s cubic-bezier(.2, .7, .2, 1) var(--d, 0ms) both; }
-@keyframes setup-retract { to { transform: scaleX(0); opacity: 0; } }
-.setup-step.rail-draw::after, .setup-step.just-promoted::before, .setup-step.just-promoted:not(:last-child)::after { animation: setup-draw .42s ease-out var(--d, 0ms) both; }
-@keyframes setup-draw { from { clip-path: inset(0 0 100% 0); } }
 
 @media (prefers-reduced-motion: reduce) {
   #setup-page-root *, #setup-page-root *::before, #setup-page-root *::after { animation: none !important; transition: none !important; }
-  .setup-arm.is-ghost { display: none; }
 }
 
 /* Open step body and inline flows. */
@@ -218,7 +202,7 @@ select.setup-host-zone { width: auto; max-width: 100%; text-overflow: ellipsis; 
   .setup-action-row { grid-template-columns: 24px minmax(0, 1fr); row-gap: 10px; }
   .setup-action-cta { grid-column: 2; }
   .setup-guide-head, .setup-picker :is(h2, li) { padding-left: 14px; padding-right: 14px; }
-  .setup-steps { --pad: 14px; --indent: 24px; }
+  .setup-steps { --pad: 14px; }
   .setup-step { column-gap: 10px; }
   .setup-step-head { gap: 10px; }
   .setup-step-note { margin-left: 0; text-align: left; flex-basis: 100%; }

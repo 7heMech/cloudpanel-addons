@@ -58,6 +58,7 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A new random value is the rotate icon inside the field, at its right.
 - A field that is already saved shows Save only once it differs. A button never
   says just Change.
+- A link names only the place it opens, not the way there.
 - A sign-in or 2FA form has one shape: the main button and "Use a passkey" equal
   on one line under the fields, without icons. Without a passkey the main button
   takes the line. Cancel is plain text beside the title.

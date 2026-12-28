@@ -507,7 +507,9 @@ describe("collecting the checklist", () => {
     // Save waits for a change, so what comes next is the one button in sight.
     expect(host.match(/class="btn[ "]/g)).toHaveLength(2);
     expect(host).toContain('<button class="btn" type="submit" hidden>Save</button>');
-    expect(host).toContain('data-setup-copy-open="panel.example.com"');
+    // The link copies the name as it opens, so no second way there stands beside the button.
+    expect(host).toMatch(/Enter it under <a href="[^"]*" target="_blank" rel="noopener noreferrer" data-setup-copy="panel\.example\.com">Custom Domain<\/a>/);
+    expect(host).not.toContain("data-setup-copy-open");
     expect(host).toContain('data-setup-skip="panel-hostname"');
   });
 
@@ -572,7 +574,6 @@ describe("collecting the checklist", () => {
     expect(blocked.find((entry) => entry.id === "panel-gate")!.blockedBy).toEqual([{ id: "dns-connection", title: "dns-connection" }]);
     const html = setupPanelHtml({ off: false, guides: ["domain", "new-sites"], actions: [], steps: blocked });
     expect(html).not.toContain("Unavailable");
-    expect(html).toContain('data-setup-branch-of="dns-connection"');
     expect(html).toContain('data-setup-jump="dns-connection"');
     expect(html).toContain("Needs dns-connection");
     expect(html).toContain("setup-go is-up");
