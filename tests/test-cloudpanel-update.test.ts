@@ -377,26 +377,6 @@ test("a release that needs a newer CloudPanel than 2.5.4 names the last stable r
   if (compareUpstream(min, "2.5.4") > 0) expect(previous.some((entry) => entry.min === "2.5.4")).toBe(true);
 });
 
-test("check-cloudpanel exits 3 with the reason when dpkg reports an older CloudPanel", () => {
-  const dir = mkdtempSync(join(tmpdir(), "clp-check-"));
-  try {
-    const check = (answer: string, installed = "") => {
-      writeFileSync(join(dir, "dpkg-query"), `#!/bin/sh\n[ "$*" = '-W -f=\${Version}\t\${db:Status-Abbrev} cloudpanel' ] || exit 2\nprintf '${answer}'\n`, { mode: 0o755 });
-      const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/index.ts"), "check-cloudpanel", installed], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
-      return { code: result.exitCode, out: result.stdout.toString() };
-    };
-    const old = check("2.5.3-1+clp-bookworm\\tii ");
-    expect(old.code).toBe(3);
-    expect(old.out).toContain(`needs CloudPanel ${CLOUDPANEL_RANGE.min} or newer, and this server runs 2.5.3`);
-    expect(check("2.5.3-1+clp-bookworm\\tii ", "v1.2.2")).toMatchObject({ code: 3 });
-    expect(check(`${CLOUDPANEL_RANGE.min}-1+clp-bookworm\\tii `)).toEqual({ code: 0, out: "" });
-    // dpkg has not finished with it, so its version says nothing yet.
-    expect(check("2.5.3-1+clp-bookworm\\tiU ")).toEqual({ code: 0, out: "" });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test("versions compare without their Debian revision, and only an installed package has one", () => {
   expect(upstreamVersion(OLD)).toBe("2.5.4");
   expect(upstreamVersion("1:2.5.10-1")).toBe("2.5.10");

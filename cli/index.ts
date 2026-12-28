@@ -276,14 +276,6 @@ async function main(): Promise<number> {
       await cmdStatus();
       return 0;
     }
-    // install.sh asks the binary it downloaded, naming the installed version if
-    // there is one. Exit 3 is a refusal; a release from before this exits 2.
-    case "check-cloudpanel": {
-      const { CLOUDPANEL_RANGE, panelRefusal, readPanelVersion } = await import("../lib/cloudpanel-version");
-      const refusal = panelRefusal(CLI_VERSION.replace(/^v/, ""), CLOUDPANEL_RANGE, readPanelVersion().version, rest[0]?.replace(/^v/, "") || null);
-      if (refusal) log.plain(refusal);
-      return refusal ? 3 : 0;
-    }
     case "setup": await cmdSetup(rest); return 0;
     case "share-usage": await cmdShareUsage(rest); return 0;
     case "self-uninstall": {

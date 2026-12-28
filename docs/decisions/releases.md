@@ -238,10 +238,8 @@ refused.
 - `update` reads the range of the release it is about to install.
 - Releases up to 2.5.0 only warn, so the new binary they hand over to checks its
   own `min` before it changes anything, and they roll back.
-- `install.sh` runs the downloaded binary's `check-cloudpanel`, which exits 3 with
-  the reason. A release from before that command installs as it always did.
-- `install` refuses a new server itself, for a saved copy of an older `install.sh`,
-  and removes the binary that copy put in place. On an existing one that copy has already replaced the binary, so it only warns.
+- `install`, which `install.sh` runs, reads the range from the binary itself. The
+  binary puts itself in place only after that check, so the script needs none.
 
 Above `max`, installs and updates only warn, since the template and vhost checks
 already keep the addons off any page that changed
@@ -279,7 +277,7 @@ has Setup off). It recommends no addon.
 Over an installed binary it refuses to go to an older version: an older release
 cannot read all that a newer one saved, and `clp-addons update --version` checks
 that and keeps the replaced binary for a rollback. An installed binary that does
-not say its version is broken and is replaced; a downloaded one is not installed.
+not say its version is broken and is replaced.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone

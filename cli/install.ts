@@ -5,8 +5,8 @@ import { bootstrapProvision, applyEnable, readEarlierNotes, sayEnabling } from "
 import { type AddonSpec } from "../lib/addon-definition";
 import { dailyCheck, recordNewsSince } from "../manager/action";
 import { withOperationLock } from "../lib/operation-lock";
-import { ARTIFACT_MANIFEST_PATH, CLI_BIN } from "../lib/paths";
-import { lstatSync, rmSync } from "node:fs";
+import { ARTIFACT_MANIFEST_PATH } from "../lib/paths";
+import { lstatSync } from "node:fs";
 import { ensureDirs, ensureRequiredUnits, ensureServiceUser } from "./provision";
 import { CLI_VERSION } from "../lib/version";
 import { loadLocal } from "./release";
@@ -32,9 +32,9 @@ export async function cmdInstall(argv: string[]): Promise<void> {
   const chosen = [...new Set(positional)].map((name) => resolveAddon(name));
   const specs = [...chosen];
   return withOperationLock(`install ${positional.join(", ") || "clp-addons"}`, async () => {
+    checkPanelRange();
     // Read before anything is installed, so a re-run of the installer is not mistaken for a first one.
     const fresh = freshBox();
-    checkPanelRange(fresh);
     let artifactsInstalled = false;
     // Re-running the installer on an older box must not leave a renamed addon behind until repair.
     const renames = migrateOldAddonNames();
@@ -95,24 +95,19 @@ export function lockNewInstall(fresh: boolean, files?: LockFiles): boolean {
 }
 
 /**
- * install.sh has already refused a CloudPanel below the minimum, but a copy
- * saved from an earlier release does not, so a new box is refused here too. On
- * an existing one the binary is already replaced, and stopping would leave it
- * half installed. Anything else only warns: the hash and anchor checks keep the
- * addons off any CloudPanel page they were not built for.
+ * Refuses a CloudPanel below the minimum before anything is installed, unless it
+ * is the installed release put back. Anything else only warns: the hash and
+ * anchor checks keep the addons off any CloudPanel page they were not built for.
  */
-function checkPanelRange(fresh: boolean): void {
+function checkPanelRange(): void {
   const reading = readPanelVersion();
   const installed = reading.version;
   const fit = rangeFit(installed);
   if (fit === "within") return;
-  const refusal = fresh ? panelRefusal(CLI_VERSION.replace(/^v/, ""), CLOUDPANEL_RANGE, installed, null) : null;
-  if (refusal) {
-    // That copy already put this binary in place, and install.sh would take the
-    // older release the refusal names for a downgrade.
-    rmSync(CLI_BIN, { force: true });
-    fatal(refusal);
-  }
+  const release = CLI_VERSION.replace(/^v/, "");
+  const current = installedTag();
+  const refusal = current === release ? null : panelRefusal(release, CLOUDPANEL_RANGE, installed, current);
+  if (refusal) fatal(`nothing was installed: ${refusal}`);
   const range = describeRange(CLOUDPANEL_RANGE);
   if (fit === "unknown") return log.warn(`${unplacedPanelVersion(reading)}; this release supports CloudPanel ${range}`);
   log.warn(fit === "below"
