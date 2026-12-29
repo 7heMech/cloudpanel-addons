@@ -7,9 +7,11 @@
 .lines-note { margin: -4px 0 0; padding: 0 24px 16px; font-size: 14px; line-height: 24px; text-wrap: pretty; }
 .setting { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 24px; min-height: 47px; padding: 0 24px; color: var(--muted); font-size: 14px; line-height: 20px; }
 .setting-main { min-width: 0; padding: 11px 0; }
-.setting-main > h3 { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
-.setting-main > h3:last-child { margin: 1px 0 -1px; }
-.setting-main > p { margin: 1px 0 0; text-wrap: pretty; }
+.setting-main > h3 { margin: 1px 0 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
+.setting-main > h3:last-child { margin-bottom: -1px; }
+.setting-main > p { margin: 0; text-wrap: pretty; }
+/* Without a line above it: an even height, so nothing in it lies between two pixels. */
+.lines-body > .setting:first-child { min-height: 46px; }
 .setting-side, .setting-controls { display: flex; align-items: center; gap: 16px; }
 /* Level with the name, also above a second line of words. */
 .setting:has(> .setting-main > p) > .setting-side { align-self: start; min-height: 46px; }
@@ -22,13 +24,14 @@
 /* Belongs to the setting above it. */
 .setting.is-sub { --tree: color-mix(in srgb, var(--muted) 45%, var(--panel)); min-height: 38px; padding-left: 48px; }
 .lines-body > .setting.is-sub { border-top: 0; }
+.setting:not(.is-sub) + .setting.is-sub { margin-top: -8px; }
 .setting.is-sub > .setting-main { padding-block: 7px; }
 .setting.is-sub:has(> .setting-main > p) > .setting-side { min-height: 38px; }
 .lines .setting.is-sub select { height: 38px; }
 .setting.is-sub:not(:has(+ .is-sub)) { padding-bottom: 5px; }
 :is(.setting.is-sub, .setting.is-plain) h3 { font-weight: 400; }
 /* The line from the setting above to each one that belongs to it. Without a top or left it starts at the name, however tall the row is. */
-.setting.is-sub h3::before { content: ""; position: absolute; width: 11px; height: 26px; margin: -15px 0 0 -18px; border: solid var(--tree); border-width: 0 0 1px 1px; border-bottom-left-radius: 5px; }
+.setting.is-sub h3::before { content: ""; position: absolute; width: 11px; height: 20px; margin: -9px 0 0 -18px; border: solid var(--tree); border-width: 0 0 1px 1px; border-bottom-left-radius: 5px; }
 .setting.is-sub:has(+ .is-sub)::after { content: ""; position: absolute; inset: 0 auto 0 30px; border-left: 1px solid var(--tree); }
 /* Words that open a window. */
 .setting-more { position: relative; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; cursor: pointer; }
@@ -56,13 +59,14 @@
 .line[data-tone] .line-open { color: var(--warn); white-space: normal; }
 @media (min-width: 941px) { .line[data-tone] { grid-template-columns: minmax(0, 1fr) auto auto auto 14px; } }
 @media (max-width: 940px) {
-  .setting { gap: 0 16px; min-height: 52px; padding-inline: 16px; }
+  .setting { gap: 0 16px; min-height: 53px; padding-inline: 16px; }
+  .lines-body > .setting:first-child { min-height: 52px; }
   .setting.is-sub { min-height: 44px; padding-left: 32px; }
   .lines .setting.is-sub select { height: 44px; }
   .setting-main { padding: 8px 0; }
   .setting-main:has(> p) { padding-block: 11px; }
   .setting-main > h3 { line-height: 22px; }
-  .setting.is-sub h3::before { width: 8px; margin: -16px 0 0 -12px; }
+  .setting.is-sub h3::before { width: 8px; height: 23px; margin: -13px 0 0 -12px; }
   .setting.is-sub:has(+ .is-sub)::after { left: 20px; }
   .lines-note, .lines > .st-working { padding-inline: 16px; }
   .lines > :is(.task-notice, .alert) { margin-inline: 16px; }
