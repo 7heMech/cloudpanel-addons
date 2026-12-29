@@ -627,7 +627,7 @@ one line with its title that starts the guide, without its steps or how many are
 done, since not picking one leaves nothing undone. Those with nothing left to do
 come last and say Already set up or Skipped. The descriptions are for the
 first-run pop-up only. A started guide's card counts nothing either; each step
-has its own mark. Setup lists only what is set
+ends in its own sign. Setup lists only what is set
 up once, so using an addon day to day, such as making a staging copy, is no
 step. Step names show only once their guide is started, one card per started
 guide. A guide names its steps in order by id; a test refuses a step that no
@@ -681,8 +681,8 @@ backups lives in `manager/setup.ts`. A step named after the card it opens has
 that card's title, and its button names the addon. A guide also lists every
 prerequisite of its steps, so it can be finished by itself, and `orderSteps`
 places dependent steps directly under their last prerequisite. Blocked steps
-stay visible inline with a lock marker and jump to their prerequisite on click
-instead of opening empty panels. An open step says what its check found and has
+stay visible inline, name their prerequisite and jump to it on click instead of
+opening empty panels, and a skipped step has only Undo. An open step says what its check found and has
 one button; what else it offers, such as Skip, is text beside it, as Stop guide is
 in the guide's head and Check again at the foot of the page. `why` is one short
 line, shown while the step is open, only for a step someone would get wrong

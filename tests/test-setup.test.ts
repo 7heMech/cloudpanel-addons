@@ -445,7 +445,7 @@ describe("collecting the checklist", () => {
     expect(quiet).not.toContain("Enable in Addons");
     expect(quiet).not.toContain("data-setup-refresh");
 
-    const line = '<li class="setup-pick" data-setup-pick="secure"><button type="button" data-setup-start="secure" aria-label="Secure this server: start guide">Secure this server</button>';
+    const line = '<li data-setup-pick="secure"><button class="setup-row" type="button" data-setup-start="secure" aria-label="Secure this server: start guide"><span class="setup-title">Secure this server</span>';
     expect(quiet).toContain(line);
     expect(quiet).not.toContain("Block repeated failed logins");
 
@@ -487,7 +487,7 @@ describe("collecting the checklist", () => {
     const item = (id: string, state: SetupItem["state"]): SetupItem => ({ id, title: id, href: "/", addon: null, state, reason: "r" });
     const html = setupPanelHtml({ off: false, actions: [], steps: [item("login-jails", "done"), item("smtp-relay", "todo"), item("php-limits", "skipped")] });
     expect([...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(["mail", "secure", "new-sites"]);
-    const said = [...html.matchAll(/data-setup-pick="([\w-]+)" data-setup-ended="\w+">[^]*?<span class="setup-had-end"><span>([^<]*)</g)].map((match) => [match[1], match[2]]);
+    const said = [...html.matchAll(/data-setup-pick="([\w-]+)" data-setup-ended="\w+">[^]*?<span class="setup-note">([^<]*)</g)].map((match) => [match[1], match[2]]);
     expect(said).toEqual([["secure", "Already set up"], ["new-sites", "Skipped"]]);
   });
 
@@ -508,7 +508,7 @@ describe("collecting the checklist", () => {
     expect(host.match(/class="btn[ "]/g)).toHaveLength(2);
     expect(host).toContain('<button class="btn" type="submit" hidden>Save</button>');
     // The link copies the name as it opens, so no second way there stands beside the button.
-    expect(host).toMatch(/Enter it under <a href="[^"]*" target="_blank" rel="noopener noreferrer" data-setup-copy="panel\.example\.com">Custom Domain<\/a>/);
+    expect(host).toMatch(/enter the name under <a href="[^"]*" target="_blank" rel="noopener noreferrer" data-setup-copy="panel\.example\.com">Custom Domain<\/a>/);
     expect(host).not.toContain("data-setup-copy-open");
     expect(host).toContain('data-setup-skip="panel-hostname"');
   });
@@ -576,7 +576,6 @@ describe("collecting the checklist", () => {
     expect(html).not.toContain("Unavailable");
     expect(html).toContain('data-setup-jump="dns-connection"');
     expect(html).toContain("Needs dns-connection");
-    expect(html).toContain("setup-go is-up");
     // Each guide lists the step its locked one waits on.
     expect(html.match(/data-setup-step="dns-connection"/g)).toHaveLength(2);
 
@@ -641,7 +640,7 @@ describe("collecting the checklist", () => {
     const panelStart = guidedHtml.indexOf('data-setup-panel="panel-hostname"');
     const panelCard = guidedHtml.slice(panelStart, guidedHtml.indexOf("data-setup-panel=\"panel-gate\"", panelStart));
     expect(panelCard).toContain("Copy &amp; open Custom Domain");
-    expect(panelCard).toContain('href="/admin/settings?clp-setup=panel-hostname"');
+    expect(panelCard).toContain('data-setup-open-url="/admin/settings?clp-setup=panel-hostname"');
     expect(panelCard).toContain('id="setup-panel-host-domain-k7m2p9x4.example.com" data-keep');
     expect(panelCard).toContain('data-setup-copy-open="k7m2p9x4.example.com"');
     expect(panelCard).not.toContain("onclick=\"setupCopy");

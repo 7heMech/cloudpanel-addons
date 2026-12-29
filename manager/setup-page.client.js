@@ -3,9 +3,6 @@ let clpSetupLastFocusCheck = 0;
 let clpSetupRefreshTicket = 0;
 let clpSetupGuideBusy = false;
 
-const SETUP_MARK_TODO = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>';
-const SETUP_MARK_HERE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>';
-
 function setupCalm() {
   return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
@@ -56,39 +53,35 @@ function setupSetHash(id) {
 function setupSetStepOpen(guide, stepId) {
   clpSetupOpen[guide.dataset.setupGuide] = stepId || '';
   guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    const state = row.dataset.setupState;
-    if (state === 'blocked') return;
+    const head = row.querySelector('[data-setup-toggle]');
+    if (!head) return;
     const isOpen = row.dataset.setupStep === stepId;
     row.classList.toggle('is-open', isOpen);
-    const head = row.querySelector('[data-setup-toggle]');
-    if (head) head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    const body = row.querySelector('.setup-step-body');
-    if (body) body.hidden = !isOpen;
-    const aside = row.querySelector('.setup-step-aside');
-    if (aside) aside.hidden = isOpen;
-    if (state === 'todo') {
-      const mark = row.querySelector('.setup-mark');
-      if (mark) mark.innerHTML = isOpen ? SETUP_MARK_HERE : SETUP_MARK_TODO;
-    }
+    head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    row.querySelector('.setup-step-body').hidden = !isOpen;
   });
 }
 
-/** Opens a step, or for a locked one the step it waits on, which its guide always lists. */
-function setupJumpTo(guide, targetId, fromStepId) {
+/** Opens a step, or for a locked one the step it waits on, which its guide always lists. A skipped one has only its Undo. */
+function setupJumpTo(guide, targetId) {
   const targetRow = guide && setupRow(guide, targetId);
   if (!targetRow) return;
   if (targetRow.dataset.setupState === 'blocked') {
     const need = targetRow.querySelector('[data-setup-jump]');
-    if (need && need.dataset.setupJump !== targetId) setupJumpTo(guide, need.dataset.setupJump, targetId);
+    if (need && need.dataset.setupJump !== targetId) setupJumpTo(guide, need.dataset.setupJump);
     return;
   }
-  setupSetStepOpen(guide, targetId);
-  setupSetHash(targetId);
+  if (targetRow.dataset.setupState === 'skipped') {
+    setupFlash(targetRow, 'is-flash', 1500);
+  } else {
+    setupSetStepOpen(guide, targetId);
+    setupSetHash(targetId);
+  }
 
   const control = targetRow.querySelector('.setup-host-input')
     || targetRow.querySelector('.setup-step-body .btn-primary')
     || targetRow.querySelector('.setup-step-body .btn')
-    || targetRow.querySelector('[data-setup-toggle]');
+    || targetRow.querySelector('button');
   if (control) {
     const rect = control.getBoundingClientRect();
     if (rect.top < 12 || rect.bottom > window.innerHeight - 12) {
@@ -100,18 +93,8 @@ function setupJumpTo(guide, targetId, fromStepId) {
     }
   }
 
-  if (fromStepId) {
-    const rows = Array.from(guide.querySelectorAll('[data-setup-step]'));
-    const a = rows.indexOf(targetRow);
-    const b = rows.indexOf(setupRow(guide, fromStepId));
-    if (a >= 0 && b > a) {
-      rows.slice(a, b + 1).forEach(function (el, idx) {
-        setupFlash(el, idx === 0 ? 'trace-from' : idx === b - a ? 'trace-to' : 'trace-mid', 1000);
-      });
-    }
-  }
-  const targetTitleEl = targetRow.querySelector('.setup-step-title');
-  const title = targetTitleEl ? targetTitleEl.textContent.replace(/^(Done|Open|Skipped|Waiting|Does not apply):\s*/, '').trim() : targetId;
+  const targetTitleEl = targetRow.querySelector('.setup-title');
+  const title = targetTitleEl ? targetTitleEl.textContent.replace(/^(Done|Open|Does not apply):\s*/, '').trim() : targetId;
   setupAnnounce('Moved to ' + title + '.');
 }
 
@@ -166,7 +149,7 @@ function setupSnapshotDom() {
 
 function setupAnimateDiff(guide, before) {
   guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    if (before.states[row.dataset.setupStep] === 'blocked' && row.dataset.setupState !== 'blocked') setupFlash(row, 'just-unlocked', 1600);
+    if (before.states[row.dataset.setupStep] === 'blocked' && row.dataset.setupState !== 'blocked') setupFlash(row, 'is-flash', 1500);
   });
 }
 
@@ -183,7 +166,7 @@ function setupShowTarget(id, moved) {
     : guide && setupRow(guide, id);
   // A locked step's prerequisite has already been brought forward.
   if (!row || row.dataset.setupState === 'blocked') return;
-  const control = row.querySelector(action ? '.setup-action-cta .btn' : '[data-setup-toggle]');
+  const control = row.querySelector(action ? '.btn' : 'button');
   row.scrollIntoView({ block: 'nearest' });
   if (moved && control) control.focus({ preventScroll: true });
   if (action) setupFlash(control, 'is-pulse', 800);
@@ -277,7 +260,7 @@ function setupNextFocus(root, place, body) {
   if (!guide) return heading;
   const undone = body && (body.unskip);
   const next = row && (undone || row.dataset.setupState === 'todo') ? row : guide.querySelector('.is-open') || row;
-  return (next && next.querySelector('.setup-step-head')) || guide.querySelector('[data-setup-stop]');
+  return (next && next.querySelector('button')) || guide.querySelector('[data-setup-stop]');
 }
 
 /** Hands the focus a repaint dropped to what stands in its place; one that went elsewhere meanwhile stays. */
@@ -522,7 +505,7 @@ async function setupHandleClick(event) {
   const guide = event.target.closest && event.target.closest('[data-setup-guide]');
   const jump = event.target.closest && event.target.closest('[data-setup-jump]');
   if (jump) {
-    setupJumpTo(guide, jump.dataset.setupJump, jump.dataset.setupFrom || '');
+    setupJumpTo(guide, jump.dataset.setupJump);
     return;
   }
   const toggle = event.target.closest && event.target.closest('[data-setup-toggle]');

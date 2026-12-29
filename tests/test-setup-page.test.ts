@@ -76,6 +76,12 @@ describe("the keyboard focus on Setup", () => {
     const locked = open(view({ steps: [step("login-jails"), step("updates", "skipped")] }));
     await locked.click('[data-setup-unskip="updates"]', view({ steps: [step("login-jails"), step("updates", "blocked", { requires: ["login-jails"], blockedBy: [{ id: "login-jails", title: "A" }] })] }));
     expect(locked.focus).toBe("jump=login-jails");
+    // Behind a skipped one it leads to its Undo, and the step that is open stays open.
+    const behind = view({ steps: [step("login-jails", "skipped"), step("updates", "blocked", { requires: ["login-jails"], blockedBy: [{ id: "login-jails", title: "A" }] }), step("phpmyadmin")] });
+    const skipped = open(behind);
+    await skipped.click('[data-setup-jump="login-jails"]', behind);
+    expect(skipped.focus).toBe("unskip=login-jails");
+    expect(skipped.root.querySelector(".is-open")!.dataset.setupStep).toBe("phpmyadmin");
   });
 
   test("goes to the guide's row once it ended or was stopped, and to its first open step once started", async () => {
@@ -146,13 +152,13 @@ describe("what Setup says when a guide ends", () => {
     expect(stopped.notices).toEqual([]);
   });
 
-  test("its row has the mark and words of a guide that was skipped whole", () => {
+  test("its row says whether it was skipped whole, and can start again after any skip", () => {
     const row = (steps: SetupItem[]) => {
       const el = open(view({ steps })).root.querySelector('[data-setup-pick="secure"]')!;
-      return [el.dataset.setupEnded, el.querySelector(".setup-had-end span")?.textContent ?? el.closest("section")!.querySelector("h2")!.textContent, el.querySelector("path")!.attrs.get("stroke")];
+      return [el.dataset.setupEnded, el.querySelector(".setup-note")?.textContent ?? el.closest("section")!.querySelector("h2")!.textContent, el.querySelector(".setup-end")!.textContent];
     };
-    expect(row([step("login-jails", "skipped"), step("updates", "skipped")])).toEqual(["skipped", "Skipped", "var(--muted)"]);
-    expect(row([step("login-jails", "done"), step("updates", "skipped")])).toEqual(["finished", "Already set up", "var(--panel)"]);
+    expect(row([step("login-jails", "skipped"), step("updates", "skipped")])).toEqual(["skipped", "Skipped", "Start again"]);
+    expect(row([step("login-jails", "done"), step("updates", "skipped")])).toEqual(["finished", "Already set up", "Start again"]);
   });
 
   test("each guide and step button's name begins with the words on it", () => {

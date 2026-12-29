@@ -52,6 +52,10 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A row whose window holds all that can be done is one line, two or three on a
   phone, that ends in an arrow and has no button. Deleting is in the window, at
   the left.
+- A card has one left edge: its title, its rows and what a row opens start there,
+  with no mark, number or line before them. At the right of a row stands what was
+  found and one sign: a check for done, an arrow for what opens, an arrow up for
+  what waits on another row. What is left to do is bold.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
