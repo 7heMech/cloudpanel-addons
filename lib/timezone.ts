@@ -63,9 +63,10 @@ export function systemTimezone(
   return "UTC";
 }
 
-/** A time as people in that zone read it, "27 December 2026, 15:00 (Europe/Berlin)"; in UTC where the server does not know the zone. */
+/** A time as people in that zone read it, "27 Dec 2026, 15:00 CET"; in UTC where the server does not know the zone. */
 export function timeInZone(at: number, zone: string): string {
   const known = VALID_ZONE.test(zone) && existsSync(`/usr/share/zoneinfo/${zone}`) ? zone : "UTC";
-  const result = runCommand("date", ["-d", `@${Math.floor(at / 1000)}`, "+%-d %B %Y, %H:%M"], 5_000, { TZ: `:${known}`, LC_ALL: "C" });
-  return result.ok ? `${result.stdout.trim()} (${known.replaceAll("_", " ")})` : new Date(at).toUTCString();
+  const result = runCommand("date", ["-d", `@${Math.floor(at / 1000)}`, "+%-d %b %Y, %H:%M %Z"], 5_000, { TZ: `:${known}`, LC_ALL: "C" });
+  // Zones without a name of their own give a bare offset, such as "-03".
+  return result.ok ? result.stdout.trim().replace(/ (?=[+-]\d+$)/, " UTC") : new Date(at).toUTCString();
 }

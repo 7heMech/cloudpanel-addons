@@ -179,8 +179,7 @@ export const PHPMYADMIN_TWEAK = tweak<{ protectPhpMyAdmin: boolean }, { phpMyAdm
   row: ({ phpMyAdmin }, locked) => switchRow("set-phpmyadmin", {
     key: "protectPhpMyAdmin",
     title: "Lock down phpMyAdmin",
-    description: "Stops crafted phpMyAdmin addresses from getting around the panel's basic auth, and hides phpMyAdmin files nobody needs.",
     checked: phpMyAdmin.enabled,
-    extra: statusLine(phpMyAdminLine(phpMyAdmin)),
+    below: statusLine(phpMyAdminLine(phpMyAdmin)),
   }, locked),
 });

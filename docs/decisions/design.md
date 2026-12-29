@@ -6,8 +6,13 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 ## Text
 
-- One line per setting. What only some people need goes behind a "?" beside the
-  title; what nobody needs goes.
+- One line per setting: its name, and at the right its state and its control. What
+  turning it on changes goes behind a "?" beside the name; what nobody needs goes.
+- A note about a field goes behind a "?" beside its label, not under the field.
+  What a choice does can be in the choice's own words.
+- What is wrong, and what to do about it, is always in view, never only behind a
+  "?". So is what can hurt whoever flips the switch, unless it passes by itself,
+  such as a block that ends after an hour.
 - Too much text is slop. Never explain the obvious: no line says what a title,
   a field, a button or the page already shows, or what a button will do, and a
   page has no description under its title. A line stays only if someone would
@@ -26,6 +31,10 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   dot stands between them. Colour is for what needs a look or is in progress.
 - A state is coloured text without a box. The text beside it stays grey, unless
   it says something failed and the state does not.
+- In a table a long reason stands behind a "?" after the state, so the row stays one
+  line.
+- A setting's state is itself the link to its details, such as "Valid until
+  2029-01-30" opening the certificate.
 - Two things keep a tag: the certificates in the Sites list, where only the ones
   to look at have a colour, and New, Updated and Recommended beside an
   addon's name.
@@ -35,7 +44,7 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - Rows and tiles have no visible checkboxes. A click picks one, shown by a
   slight background without a border, and one button acts on everything picked.
   The checkbox stays for the keyboard and screen readers.
-- In a table whose rows open, picking starts with Select in the head. The count,
+- In a table of sites, picking starts with Select in the head. The count,
   Select all, Cancel and what acts on the picked rows then take the head's place,
   or the bottom of the screen on a phone.
 - A table of sites is one line per site under small grey headings: the name bold,
@@ -52,10 +61,15 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A row whose window holds all that can be done is one line, two or three on a
   phone, that ends in an arrow and has no button. Deleting is in the window, at
   the left.
-- A card has one left edge: its title, its rows and what a row opens start there,
-  with no mark, number or line before them. At the right of a row stands what was
-  found and one sign: a check for done, an arrow for what opens, an arrow up for
-  what waits on another row. What is left to do is bold.
+- A setting that belongs to the one above it is indented, is not bold, and its
+  separating line starts where its name does.
+- On a phone a setting's control stays beside its name and its state goes below.
+- A setting that is a long text has Edit beside its switch, which opens the text in
+  a window. Pictures stay on the page, under their setting, to be compared.
+- A card of steps or of things to start has one left edge: its title, its rows and
+  what a row opens start there, with no mark, number or line before them. At the
+  right of a row stands what was found and one sign: a check for done, an arrow for
+  what opens, an arrow up for what waits on another row. What is left to do is bold.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
@@ -85,8 +99,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   yes or no and a review open with Cancel focused, or the field for a typed word.
 - A dangerous button is outlined in red, and filled where a typed word unlocks
   it, which is typed beside it.
-- A warning is only an amber tint and an error only a red one: plain text and no
-  border. A warning's heading is amber.
+- A warning is only an amber tint, an error a red one and news a grey one, on a page
+  as in a popup: plain text and no border. A warning's heading is amber.
 - A yes or no says in one line what the title does not: what stops, what is lost
   and what stays. A review names in lists what changes, and in a sentence only
   what the lists do not say.

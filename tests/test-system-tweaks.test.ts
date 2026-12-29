@@ -20,7 +20,9 @@ import {
   DEFAULT_UPDATE_SETTINGS, SCHEDULE_ERROR, UPDATE_SCHEDULES, validUpdateSchedule, type UpdatesStatus,
 } from "../addons/system-tweaks/updates";
 import { iniBoolean, iniSetting, phpDefaultUploadProgress, UPLOAD_GUARD_TWEAK, uploadProgressStatus, type FpmUploadProgress } from "../addons/system-tweaks/upload-progress";
-import { fold, lockableRow, mismatchLine, reasonFold, statusLine } from "../addons/system-tweaks/app/rows";
+import { settingLineHtml } from "../lib/app-ui";
+import { PANEL_CERT_TWEAK } from "../addons/system-tweaks/panel-cert";
+import { lockableRow, mismatchLine, reasonFold, statusLine } from "../addons/system-tweaks/app/rows";
 import { dashboardView } from "../addons/system-tweaks/app/views";
 import { isSwitchVerb } from "../addons/system-tweaks/app/service";
 import { releaseRealIp } from "../addons/system-tweaks/real-ip";
@@ -32,7 +34,7 @@ import { DATABASE_FILE } from "../addons/system-tweaks/database";
 import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
 import { VHOST_GUARD_SCRIPT } from "../addons/system-tweaks/vhost-guard";
 import { FILE_MANAGER_GUARD_SCRIPT } from "../addons/system-tweaks/file-manager-guard";
-import { TWEAK_ROW_JS } from "../lib/app-ui";
+import { SETTING_LINES_JS } from "../lib/app-ui";
 import { RUN_REPAIR } from "../lib/notices";
 import { lockedAddons } from "../lib/root-locks";
 
@@ -691,8 +693,7 @@ test("a box whose operator already turned updates on reads as configured outside
   expect(state.updates.managed).toBe(false);
   expect(state.updates.outsideSource).toBe("20auto-upgrades");
   expect(state.settings.enabled).toBe(false);
-  expect(rowOf(dashboardView(state), "enabled")).toContain("Updates already install by themselves, set up outside System Tweaks.");
-  expect(dashboardView(state)).toContain("<dt>Set up in</dt><dd>20auto-upgrades</dd>");
+  expect(rowOf(dashboardView(state), "enabled")).toContain("Updates already install by themselves, set up in 20auto-upgrades, outside System Tweaks.");
 });
 
 test("root's lock keeps the protections that are on, on, and leaves the rest of the page as it was", async () => {
@@ -720,16 +721,16 @@ test("root's lock keeps the protections that are on, on, and leaves the rest of 
 test("Hardening's header offers Lock settings until root's lock is there, then shows it", async () => {
   const state = await act(box(), ["state"]);
   const header = (html: string) => html.slice(html.indexOf("<h2>Hardening</h2>"), html.indexOf("</div>", html.indexOf("<h2>Hardening</h2>")));
-  const pageHeading = (html: string) => html.slice(html.indexOf('<div class="page-heading">'), html.indexOf('<div class="card">'));
+  const pageHeading = (html: string) => html.slice(html.indexOf('<div class="page-heading">'), html.indexOf('<div class="card'));
   expect(header(dashboardView(state))).toContain('onclick="lockSettings(this)">Lock settings</button>');
   // The lock leaves the page's other settings alone, so it is not at the top of the page.
   expect(pageHeading(dashboardView(state))).not.toContain("lockSettings");
   for (const lock of ["locked", "damaged"] as const) {
     const html = dashboardView(state, Date.now(), lock);
     expect(html).not.toContain("lockSettings(this)");
-    expect(header(html)).toContain(">Locked by root</span>");
+    expect(header(html)).toContain("Locked by root</span>");
     expect(pageHeading(html)).not.toContain("notice");
-    expect(html.indexOf(lock === "locked" ? 'class="hint st-lock-note"' : "Root's lock file cannot be trusted")).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
+    expect(html.indexOf(lock === "locked" ? 'class="lines-note"' : "Root's lock file cannot be trusted")).toBeGreaterThan(html.indexOf("<h2>Hardening</h2>"));
   }
 });
 
@@ -867,17 +868,15 @@ test("the gateway waits for the longest an install can take", async () => {
 
 /** The page's script against a stand-in DOM: each POST waits for `replies` to answer it. */
 function systemTweaksClient() {
-  // As the page has it: working() is shared, in TWEAK_ROW_JS.
-  const source = TWEAK_ROW_JS + readFileSync(join(import.meta.dir, "../addons/system-tweaks/app/views.client.js"), "utf8");
+  // As the page has it: working() is shared, in SETTING_LINES_JS.
+  const source = SETTING_LINES_JS + readFileSync(join(import.meta.dir, "../addons/system-tweaks/app/views.client.js"), "utf8");
   const events: string[] = [];
   const replies: { path: string; body: string; answer: (body: unknown) => void; fail: (error: Error) => void }[] = [];
   const lines: { textContent: string; removed: boolean }[] = [];
-  const row = {
-    querySelector: () => ({ after: (line: { textContent: string }) => events.push(`working: ${line.textContent}`) }),
-  };
+  const row = { append: (line: { textContent: string }) => events.push(`working: ${line.textContent}`) };
   const control = (label: string) => ({
     dataset: {} as Record<string, string>, type: "checkbox", checked: true, id: "",
-    getAttribute: () => label, closest: (selector: string) => (selector === ".tweak-row" ? row : null),
+    getAttribute: () => label, closest: (selector: string) => (selector === ".setting" ? row : null),
   });
   const document = {
     createElement: () => {
@@ -887,8 +886,8 @@ function systemTweaksClient() {
       return line;
     },
   };
-  const client = new Function("call", "busy", "notify", "announce", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document", "location", "confirmAction",
-    `${source}\nreturn { installUpdates, setUpdates, setUpdateSchedule, setPanelPhp, setSwitch, lockSettings };`)(
+  const client = new Function("call", "busy", "notify", "announce", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document", "location", "confirmAction", "clearDialogError", "showDialogError", "releaseToast",
+    `${source}\nreturn { installUpdates, setUpdates, setUpdateSchedule, setPanelPhp, setSwitch, lockSettings, setAccountMailSender };`)(
     (path: string, options: { body: string }) => new Promise((answer, fail) => {
       events.push(`POST ${path} ${options.body}`);
       replies.push({ path, body: options.body, answer, fail });
@@ -904,7 +903,10 @@ function systemTweaksClient() {
     // The page is repainted from each reply; reloading it would lose the notice.
     { reload: () => events.push("reload") },
     async () => true,
-  ) as Record<"installUpdates" | "setUpdates" | "setUpdateSchedule" | "setPanelPhp" | "lockSettings", (control: unknown) => Promise<void>> & { setSwitch: (control: unknown, name: string) => Promise<void> };
+    () => {},
+    (_dialog: unknown, message: string) => events.push(`in the popup: ${message}`),
+    () => events.push("toast gone"),
+  ) as Record<"installUpdates" | "setUpdates" | "setUpdateSchedule" | "setPanelPhp" | "lockSettings" | "setAccountMailSender", (control: unknown) => Promise<void>> & { setSwitch: (control: unknown, name: string) => Promise<void> };
   return { client, control, events, replies, lines };
 }
 
@@ -932,12 +934,43 @@ test("every on/off switch on the page posts to a route that runs its verb", asyn
   await pending;
 });
 
+test("a refused test email says so in the popup it was sent from, which waits and fails there", async () => {
+  const { client, events, replies } = systemTweaksClient();
+  const closing: (() => void)[] = [];
+  let open = true;
+  const dialog = { addEventListener: (_type: string, run: () => void) => closing.push(run), removeEventListener: (_type: string, run: () => void) => closing.splice(closing.indexOf(run), 1) };
+  const button = { dataset: {}, type: "submit", closest: (selector: string) => (
+    selector.includes(".dialog-actions") ? { after: (line: { textContent: string }) => events.push(`below the button: ${line.textContent}`) }
+      : selector === ".setting" ? {}
+      : selector === "dialog" || (selector === "dialog[open]" && open) ? dialog : null) };
+  const form = { querySelector: () => button, elements: { from: { value: "security@example.com" }, profileId: { value: "" } } };
+  const pending = client.setAccountMailSender({ preventDefault() {}, target: form });
+  await Bun.sleep(650);
+  replies[0]!.fail(new Error("The test was refused"));
+  await pending;
+  expect(events).toEqual([
+    "busy", "below the button: Sending the test, which can take half a minute…",
+    'POST /api/account-mail-sender {"from":"security@example.com","profileId":null}', "idle", "in the popup: The test was refused",
+  ]);
+  expect(closing).toEqual([]);
+
+  // Closed while it works, the page says what it waits for, and then what went wrong.
+  events.length = 0;
+  const second = client.setAccountMailSender({ preventDefault() {}, target: form });
+  await Bun.sleep(0);
+  open = false;
+  closing.forEach((run) => run());
+  replies[1]!.fail(new Error("The test was refused"));
+  await second;
+  expect(events.slice(3)).toEqual(["warn: Sending the test, which can take half a minute… Other settings wait until it finishes.", "toast gone", "idle", "error: The test was refused"]);
+});
+
 // The header button is in no row, so its working line once had nowhere to go:
 // the page froze with every control held and nothing posted.
 test("Lock settings in Hardening's header posts and says it is running under the header", async () => {
   const { client, events, replies } = systemTweaksClient();
   const heading = { after: (line: { textContent: string }) => events.push(`heading: ${line.textContent}`) };
-  const button = { dataset: {}, type: "button", closest: (selector: string) => (selector.includes(".card-header") ? heading : null) };
+  const button = { dataset: {}, type: "button", closest: (selector: string) => (selector.includes(".lines-head") ? heading : null) };
   const pending = client.lockSettings(button);
   await Bun.sleep(0);
   expect(events).toEqual(["busy", "heading: Switching everything on, then locking…", "POST /api/lock-settings {}"]);
@@ -1531,7 +1564,7 @@ test("settings.json keeps its format and the state names its parts in a fixed or
 
 /** One row of the page, so a status can be shown to be missing from it. */
 function rowOf(html: string, key: string): string {
-  const row = html.split(`id="tweak-${key}"`)[1]?.split('class="tweak-row"')[0];
+  const row = html.split(`id="tweak-${key}"`)[1]?.split('<li class="')[0];
   if (!row) throw new Error(`no row ${key}`);
   return row;
 }
@@ -1666,7 +1699,6 @@ test("the page shows telemetry as blocked, waiting for repair, sending, or witho
   expect(rowOf(html({ enabled: true, agent: true, blocked: true, problem: "" }), "blockTelemetry")).not.toContain("st-status");
   expect(rowOf(html({ enabled: true, agent: true, blocked: false, problem: "" }), "blockTelemetry")).toContain("Not applied");
   const sending = rowOf(html({ enabled: false, agent: true, blocked: false, problem: "" }), "blockTelemetry");
-  expect(sending).toContain("every panel user&#x27;s name and email");
   expect(sending).not.toContain("st-status");
   expect(html({ enabled: true, agent: false, blocked: false, problem: "" })).toContain("is not installed here, so nothing needs doing.");
 });
@@ -2064,8 +2096,8 @@ test("failed downloads retain the package URL in expandable details and escape t
   expect(updates.lastRun?.outcome).toBe("failed");
   expect(updates.lastRun?.message).toContain("php8.2-bcmath.deb");
   const html = dashboardView({ updates, settings: { ...DEFAULT_UPDATE_SETTINGS }, uploadProgress: { guard: true, fpms: [] }, realIp: { blockForged: true, trustsAnyAddress: false, problem: "" }, accountMail: NO_ACCOUNT_MAIL, phpMyAdmin: { enabled: true, active: true, problem: "" }, vhostGuard: { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] }, phpPools: { enabled: true, active: true, problem: "" }, fileManagerGuard: { enabled: true, active: true }, panelCert: { kind: "generated" as const, replace: true }, backupCompression: { enabled: false, level: 3, threads: 1, active: false, supported: true, installed: true, problem: "" }, telemetry: { enabled: true, agent: true, blocked: true, problem: "" }, motd: { enabled: true, script: true, banner: false }, clpctlGuard: { error: "" }, panelPhp: { error: "" }, loginJails: { error: "" }, database: { error: "" } });
-  expect(html).toContain("A package download failed (HTTP 404).");
-  expect(html).toContain('<details class="st-run-details"><summary>Failure details</summary>');
+  expect(html).toContain(`<span class="badge tone-bad">A package download failed (HTTP 404)</span>, 2026-10-23 16:11:29`);
+  expect(html).toContain('<h2 id="last-run-title">Failure details</h2>');
   expect(html).toContain("php8.2-bcmath.deb failed to download, aborting &lt;script&gt;");
   expect(html).not.toContain("<script>");
 });
@@ -2103,8 +2135,8 @@ test("a reboot time this cannot express starts as right after the run, and a lat
   state = await act(b, ["set-updates"], { rebootTime: "02:00" });
   expect(state.updates.rebootTime).toBe("+15");
   const html = dashboardView(state);
-  expect(html).toContain("Another apt file sets it to 15 minutes after the run, and wins.");
-  expect(html).toContain(`<span class="hint">${state.updates.timezone}</span>`);
+  expect(html).toContain("Another apt file sets the reboot to 15 minutes after the run, and wins.");
+  expect(html).toContain(`<span>${state.updates.timezone}</span>`);
 });
 
 test("invalid reboot times cannot change settings or inject apt directives", async () => {
@@ -2380,7 +2412,7 @@ test("invalid update schedules are rejected by the action and /api/updates witho
 test("the page renders the update schedule control, and setUpdateSchedule posts and reverts on error", async () => {
   const b = box();
   const offHtml = dashboardView(await act(b, ["state"]));
-  expect(offHtml).toContain("Installs the system&#x27;s security updates and every CloudPanel PHP version.");
+  expect(offHtml).toContain("The system's security updates and every CloudPanel PHP version.");
   expect(offHtml).not.toContain('id="update-schedule"');
 
   const expected: Record<"hourly" | "6h" | "daily", string> = {
@@ -2421,7 +2453,7 @@ test("System Tweaks exposes panel PHP state and validates its change action", as
   expect(state.panelPhp).toMatchObject({ wanted: "", stock: null, choices: [] });
   await expect(act(b, ["set-panel-php"], { php: 8.4 })).rejects.toThrow("php must be a version");
   await expect(act(b, ["set-panel-php"], { php: "8.4" })).rejects.toThrow("is not the CloudPanel PHP-FPM unit");
-  expect(dashboardView(state)).toContain("<h3>Panel PHP<button");
+  expect(dashboardView(state)).toContain('<h3>Panel PHP</h3>');
 });
 
 test("systemTweaksMaintenance still reconciles panel PHP when upkeep fails", async () => {
@@ -2477,9 +2509,10 @@ test("the page shows update options only once updates are on, and says what sile
   expect(outside).toContain("Switch this on to include CloudPanel's PHP.");
   expect(outside).not.toContain("skip CloudPanel's PHP");
   // Partly covered is not covered, and a pool that turns upload progress back on is not Off.
-  expect(outside).toContain("Repositories: 1 of 3 covered, 1 partly");
+  expect(outside).toContain("1 of 3 covered, 1 partly");
   expect(outside).toContain('<span class="badge tone-warn">Partly</span>');
-  expect(outside).toContain("One PHP pool turns it on again. Remove that setting unless a site needs it; the pool is named under PHP versions.");
+  expect(rowOf(outside, "uploadProgressGuard")).toContain(`onclick="openDialog('tweak-uploadProgressGuard-details')">1 PHP pool turns it on again</button>`);
+  expect(outside).toContain("Remove that setting from the pool named here, unless a site needs it.");
   expect(outside).toContain("<strong>The server still runs the old kernel</strong>");
   // Reboot when required is only on the page once updates are.
   expect(outside).toContain("switch on Install updates automatically, then Reboot when required.");
@@ -2494,19 +2527,22 @@ test("the page shows update options only once updates are on, and says what sile
   expect(managed).toContain('<option value="now" selected>Right after the update run</option>');
   expect(managed).not.toContain("skip CloudPanel's PHP");
   expect(managed).not.toContain("still runs the old kernel");
-  expect(outside).not.toContain("Automatic reboot is on");
-  expect(managed).toContain("Automatic reboot is on: the next update run restarts the server.");
+  expect(outside).not.toContain("The next update run");
+  expect(managed).toContain("The next update run restarts the server.");
 
   // A required reboot says when the box restarts by itself.
-  const rebootAt = (rebootTime: string, next = "Sat 2026-10-24 06:32:16 UTC") => dashboardView({
+  const rebootAt = (rebootTime: string, next = "Sat 2026-10-24 06:32:16 UTC", reboot = true) => dashboardView({
     ...state,
-    settings: { ...DEFAULT_UPDATE_SETTINGS, enabled: true, reboot: true },
+    settings: { ...DEFAULT_UPDATE_SETTINGS, enabled: true, reboot },
     updates: { ...updates, managed: true, reboot: true, rebootTime, timezone: "Europe/Berlin", timer: { state: "enabled", next } },
   }, now);
   expect(rebootAt("04:00")).toContain(
-    "Automatic reboot is on: the next update run schedules a restart for 04:00 Europe/Berlin.");
-  expect(rebootAt("04:00")).toContain("<dt>Next run</dt><dd>Sat 2026-10-24 06:32:16 UTC</dd>");
-  expect(rebootAt("+15", "")).toContain("Automatic reboot is on: the server restarts 15 minutes after the next update run.");
+    "The next update run plans it for 04:00.");
+  expect(rebootAt("04:00")).toContain("<span>Europe/Berlin</span>");
+  // Another apt file turned it on, so no timezone stands beside the setting.
+  expect(rebootAt("04:00", "", false)).toContain("The next update run plans it for 04:00 Europe/Berlin.");
+  expect(rebootAt("04:00")).toContain("Next run 2026-10-24 06:32 UTC");
+  expect(rebootAt("+15", "")).toContain("The server restarts 15 minutes after the next update run.");
   expect(rebootAt("04:00")).not.toContain("logged in");
   // apt can be told to skip the reboot while someone is logged in.
   expect(dashboardView({
@@ -2527,6 +2563,7 @@ test("set-login-jails stores the jails, and without fail2ban the page offers to 
   const html = dashboardView(state);
   expect(html).toContain("Install fail2ban");
   expect(html).toContain("These switches need fail2ban, python3-systemd and nftables.");
+  expect(html).toContain("Install fail2ban below.");
 });
 
 test("the Failed logins card lists bans with an Unblock each, and warns about what sshd accepts", () => {
@@ -2542,22 +2579,22 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
     sshd: { password: true, keyboard: false, rootLogin: "yes" },
   };
   const html = dashboardView({ ...base, loginJails: jails });
-  expect(html).toContain(`data-jail="clp-addons-panel" data-ip="203.0.113.7" onclick="unban(this)">Unblock</button>`);
+  expect(html).toContain(`data-jail="clp-addons-panel" data-ip="203.0.113.7" aria-label="Unblock 203.0.113.7" onclick="unban(this)">Unblock</button>`);
   expect(html).toContain("Panel, until 2026-11-04 12:18:24");
-  expect(html).toContain(`<details class="st-fold" id="st-bans">`);
-  expect(html).toContain("<strong>SSH accepts passwords, root's too</strong>");
+  expect(html).toContain('id="st-bans"');
+  expect(html).toContain(`onclick="openDialog('ssh-passwords')">SSH accepts passwords, root&#x27;s too</button>`);
   expect(html).toContain(`<pre>${Bun.escapeHTML("printf '%s\\n' 'PasswordAuthentication no' 'PermitRootLogin prohibit-password' >> /etc/ssh/sshd_config.d/10-keys-only.conf\nsystemctl reload ssh")}</pre>`);
   const keyboard = dashboardView({ ...base, loginJails: { ...jails, sshd: { password: false, keyboard: true, rootLogin: "prohibit-password" } } });
-  expect(keyboard).toContain("<strong>SSH accepts passwords</strong>");
+  expect(keyboard).toContain(">SSH accepts passwords</button>");
   expect(keyboard).toContain(Bun.escapeHTML("'KbdInteractiveAuthentication no' >>"));
   expect(rowOf(html, "panel")).not.toContain("st-status");
   expect(rowOf(html, "ssh")).not.toContain("st-status");
   const quiet = dashboardView({ ...base, loginJails: { ...jails, bans: [], sshd: { password: false, keyboard: false, rootLogin: "prohibit-password" } } });
-  expect(quiet).toContain("Blocked addresses: none");
+  expect(quiet).toContain("No address is blocked.");
   expect(quiet).not.toContain("SSH accepts");
   expect(dashboardView({ ...base, loginJails: { ...jails, panelLog: null } })).toContain("so failed logins cannot be counted");
   const domain = (customDomain: typeof jails.customDomain) => dashboardView({ ...base, loginJails: { ...jails, customDomain } });
-  expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("An address blocked for failed logins through cp.example.com loses every site on this server for that hour.");
+  expect(domain({ name: "cp.example.com", logged: true, supported: true })).toContain("An address blocked through cp.example.com loses every site on this server too.");
   expect(domain({ name: "cp.example.com", logged: false, supported: true })).toContain("<strong>Logins through cp.example.com are not counted yet</strong>");
   expect(domain({ name: "cp.example.com", logged: false, supported: false })).toContain("more than one server block");
   // Which jails run is unknown, so nothing says this one does not.
@@ -2571,14 +2608,13 @@ test("the Failed logins card lists bans with an Unblock each, and warns about wh
 
 
 test("details a repaint has to keep open carry an id of their own", () => {
-  expect(fold("php-versions", "PHP versions", "")).toContain('<details class="st-fold" id="st-php-versions">');
   const id = (why: string) => /id="([^"]+)"/.exec(reasonFold(why))![1];
   expect(id("one")).toBe(id("one"));
   expect(id("one")).not.toBe(id("two"));
 });
 
 test("while root's lock is on, a protection left on the server is removed after unlocking, not by switching it on", () => {
-  const row = (locked: boolean) => lockableRow("set-vhost-guard", { key: "x", title: "x", description: "", checked: false, extra: statusLine(mismatchLine(false, true)) }, locked);
+  const row = (locked: boolean) => lockableRow("set-vhost-guard", { key: "x", title: "x", checked: false, below: statusLine(mismatchLine(false, true)) }, locked);
   expect(row(false)).toContain("To remove it from the server, switch it on and off again.");
   expect(row(true)).not.toContain("server, switch it on");
   expect(row(true)).toContain("clp-addons unlock system-tweaks");
@@ -2588,9 +2624,9 @@ test("the upload-progress row counts PHP versions, not pools of one, and repairs
   const fpm = (over: Partial<FpmUploadProgress>): FpmUploadProgress => ({ label: "PHP 8.4", version: "8.4", enabled: false, setBy: "clp-addons", source: "/etc/php/8.4/fpm/conf.d/99-clp-addons.ini", offWithoutGuard: false, poolsOn: [], ...over });
   const row = (fpms: FpmUploadProgress[]) => UPLOAD_GUARD_TWEAK.row!({ uploadProgress: { guard: true, fpms } } as Parameters<NonNullable<typeof UPLOAD_GUARD_TWEAK.row>>[0], false);
   const turnedOn = { enabled: true, setBy: "config" as const, overridden: true as const };
-  expect(row([fpm({ version: "8.1" }), fpm(turnedOn), fpm({ ...turnedOn, label: "CloudPanel (PHP 8.4)" })])).toContain("turns it on again for one PHP version.");
+  expect(row([fpm({ version: "8.1" }), fpm(turnedOn), fpm({ ...turnedOn, label: "CloudPanel (PHP 8.4)" })])).toContain(">1 PHP version turns it on again</button>");
   expect(row([fpm({ enabled: true })])).toContain(`Not applied</span> <span>${RUN_REPAIR}`);
-  expect(row([fpm({ enabled: true })])).not.toContain("Another PHP setting");
+  expect(row([fpm({ enabled: true })])).not.toContain("on again");
 });
 
 test("remote backup compression saves only after validation, survives repair, and withdraws with the addon", async () => {
@@ -2624,7 +2660,7 @@ test("remote backup compression saves only after validation, survives repair, an
   expect(tabWarns({ ...unsupported, enabled: false })).toBe(false);
   expect(html).toContain("Compress remote backups with Zstandard");
   expect(html).toContain("Worker threads");
-  expect(html).toContain("<summary>How to restore a backup</summary>");
+  expect(html).toContain("How to restore a backup</h2>");
   writeFileSync(remoteCommand, original);
   await systemTweaksMaintenance(b.options);
   expect(readFileSync(remoteCommand, "utf8")).toContain("clp-addons:backup-zstd:3:1");
@@ -3229,6 +3265,7 @@ test("the panel certificate's row has a status only for the shared certificate o
     expect(panelCertLine({ kind: "unknown", replace, problem: "unreadable" })).toMatchObject({ why: "unreadable" });
     expect(panelCertLine({ kind: "shared", replace })).toContain("The panel still uses CloudPanel's default certificate.");
     expect(panelCertDetails({ kind: "shared", replace })).toBe("");
+    expect(panelCertDetails({ kind: "own", replace })).toContain("This is not CloudPanel's shared certificate, so it is left alone.");
   }
   expect(panelCertLine({ kind: "shared", replace: true })).toContain(RUN_REPAIR);
   expect(panelCertLine({ kind: "shared", replace: false })).toContain("Switch this on to replace it.");
@@ -3236,4 +3273,79 @@ test("the panel certificate's row has a status only for the shared certificate o
   const expires = "2029-01-12T11:13:22.000Z";
   expect(panelCertDetails({ kind: "generated", replace: true, expires })).toContain("2029-01-12, replaced by itself before then");
   expect(panelCertDetails({ kind: "generated", replace: false, expires })).toContain("<dd>2029-01-12</dd>");
+});
+
+test("a setting is one line, and what is wrong with it stands outside its question mark", () => {
+  const html = settingLineHtml({
+    key: "x", title: "Block <it>", tip: "Stops tools.", note: "Leave it off here.", checked: true, onchange: "save(this)",
+    details: { label: "2 pools", title: "Pools", html: "<p>a, b</p>", tone: "warn" }, below: statusLine(mismatchLine(true, false)),
+  });
+  expect(html).toContain('<li class="setting" id="tweak-x">');
+  expect(html).toContain('<h3>Block <span class="tip">&lt;it&gt;<button type="button"');
+  expect(html).toContain('<span role="tooltip" id="tweak-x-tip">Stops tools.</span>');
+  expect(html).toContain("<p>Leave it off here.</p>");
+  expect(html).toMatch(/<input id="tweak-x-switch" type="checkbox" data-setting="x" onchange="save\(this\)" checked/);
+  expect(html).toContain(`<button class="badge tone-warn setting-more" type="button" aria-haspopup="dialog" onclick="openDialog('tweak-x-details')">2 pools</button>`);
+  expect(html).toContain('<dialog id="tweak-x-details" aria-labelledby="tweak-x-details-title">');
+  expect(html.split('<div class="setting-below">')[1]).toContain("Not applied</span>");
+  const plain = settingLineHtml({ key: "y", title: "Y", control: "", sub: true });
+  expect(plain).toContain('class="setting is-sub"');
+  for (const part of ["tip", "<p>", "setting-side", "setting-below", "dialog", "checkbox"]) expect(plain).not.toContain(part);
+});
+
+test("no two parts of the page share an id, and every link to a setting still finds it", async () => {
+  const b = box();
+  fakeFail2ban(b);
+  await act(b, ["set-login-jails"], { panel: true, ssh: true });
+  await act(b, ["set-updates"], { enabled: true, reboot: true });
+  const html = dashboardView({ ...await act(b, ["state"]), accountMail: { ...NO_ACCOUNT_MAIL, from: "security@example.com", running: true } });
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]!);
+  expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+  expect(ids).toEqual(expect.arrayContaining(["st-updates", "st-failed-logins", "account-emails", "tweak-replacePanelCert", "tweak-blockForgedRealIp", "tweak-protectPhpMyAdmin"]));
+  expect([...html.matchAll(/openDialog\('([^']+)'\)/g)].map((match) => match[1]!).filter((id) => !ids.includes(id))).toEqual([]);
+});
+
+test("nothing that is wrong is said only behind a question mark", async () => {
+  const b = box();
+  const state = await act(b, ["state"]);
+  /** What the page shows before anything is opened. */
+  const shown = (change: Partial<SystemTweaksState>, lock: "unlocked" | "locked" | "damaged" = "unlocked") => dashboardView({ ...state, ...change }, Date.parse("2026-10-25T00:00:00Z"), lock)
+    .replace(/<span role="tooltip"[\s\S]*?<\/span>/g, "").replace(/<dialog[\s\S]*?<\/dialog>/g, "").replace(/<details[\s\S]*?<\/details>/g, "");
+  const updates = { ...state.updates, installed: true, enabled: true, managed: true, listsUpdated: true, stale: undefined, configUnknown: undefined };
+  const php = { wanted: "8.4", stock: "8.1", running: "8.1", choices: [{ version: "8.1", installed: "8.1.34" }, { version: "8.4", installed: "8.4.25" }] };
+  const guard = { enabled: true, active: true, stored: [], homeLogs: [], ownLogrotate: [] };
+  const cases: [Partial<SystemTweaksState>, string][] = [
+    [{ updates: { ...updates, installed: false } }, "Not installed"],
+    [{ updates: { ...updates, listsUpdated: false } }, "Package lists are not refreshed automatically"],
+    [{ updates: { ...updates, coverage: [{ name: "CloudPanel PHP", detail: "8.3", covered: "none" }] } }, "CloudPanel's PHP is not updated automatically"],
+    [{ updates: { ...updates, enabled: false, overriddenBy: "99local" } }, "Another apt file, 99local, turns updates off again."],
+    [{ updates: { ...updates, reboot: true, rebootTime: "05:00" }, settings: { ...state.settings, reboot: true, rebootTime: "03:30" } }, "Another apt file sets the reboot to 05:00, and wins."],
+    [{ updates: { ...updates, reboot: false, rebootRequired: { since: "2026-10-20T00:00:00Z", packages: [] } } }, "Needed since 2026-10-20"],
+    [{ updates: { ...updates, reboot: false, rebootRequired: { since: "2026-10-01T00:00:00Z", packages: ["linux-image"] } } }, "The server still runs the old kernel"],
+    [{ updates: { ...updates, lastRun: { at: "2026-10-23", outcome: "failed", packages: [], message: "disk full" } as never } }, '<span class="badge tone-bad">Failed</span>'],
+    [{ panelPhp: { ...php, failure: { php: "8.4", at: "2026-10-24T22:00:00Z", error: "no answer" } } as never }, "PHP 8.4 failed"],
+    [{ panelPhp: { ...php, wanted: "" } as never }, "PHP 8.1 no longer gets security fixes."],
+    [{ panelPhp: { error: "no systemd" } }, "no systemd"],
+    [{ vhostGuard: { ...guard, stored: [{ domain: "a.example.com", field: "root" }] as never } }, "Some saved site settings would be refused now"],
+    [{ vhostGuard: { ...guard, active: false, homeLogs: ["a.example.com"] } }, "1 site still keeps nginx logs in the site user's home"],
+    [{ vhostGuard: { ...guard, ownLogrotate: ["a.example.com"] } }, "1 site still keeps a logrotate file edited by hand"],
+    [{ panelCert: { kind: "shared", replace: true } }, "Shared</span>"],
+    [{ panelCert: { kind: "generated", replace: true, expires: "2020-01-12T11:13:22.000Z" } }, "Expired 2020-01-12"],
+    [{ loginJails: { error: "no answer from fail2ban" } }, "no answer from fail2ban"],
+    [{ backupCompression: { ...state.backupCompression, enabled: true, active: false, supported: true, installed: false } }, "This needs zstd."],
+  ];
+  for (const [change, says] of cases) expect(shown(change)).toContain(says);
+  expect(shown({}, "locked")).toContain("clp-addons unlock system-tweaks");
+  expect(shown({}, "damaged")).toContain("Root's lock file cannot be trusted");
+});
+
+test("the certificate's state opens its details, whoever made it", () => {
+  const row = (panelCert: SystemTweaksState["panelCert"]) => PANEL_CERT_TWEAK.row!({ panelCert } as SystemTweaksState, false);
+  const link = (label: string) => `onclick="openDialog('tweak-replacePanelCert-details')">${label}</button>`;
+  const expires = "2099-01-30T11:13:22.000Z";
+  expect(row({ kind: "generated", replace: true, expires, fingerprint: "AA:BB" })).toContain(link("Valid until 2099-01-30"));
+  expect(row({ kind: "own", replace: true, expires })).toContain(link("Valid until 2099-01-30"));
+  expect(row({ kind: "own", replace: true })).toContain(link("Certificate details"));
+  expect(row({ kind: "shared", replace: true })).not.toContain("openDialog");
+  expect(row({ kind: "shared", replace: true, customDomain: "cp.example.com" })).toContain(link("Certificate details"));
 });

@@ -15,6 +15,8 @@ html.dark .clp-sk-elsewhere { color: #e9bb6c; }
 html.dark .clp-sk-keys, html.dark .clp-sk-keys li { border-color: var(--clp-border-color); }
 html.dark .clp-sk-meta { color: var(--clp-text-secondary, #9b9b9b); }
 .clp-sk-none { margin: 0 0 16px; color: #9ca3af; }
+.clp-sk-emails { margin: 16px 0 0; overflow-wrap: anywhere; }
+.clp-sk-emails a { color: inherit; text-decoration: underline; }
 /* Every gap in the card is the 16px CloudPanel leaves under a paragraph,
    including between the name field and its button once they stack. */
 .clp-sk-add { display: flex; flex-wrap: wrap; gap: 16px 10px; }

@@ -215,14 +215,15 @@ function loadPending() {
 }
 
 async function setDomains(domains, enabled, shown) {
-  if (!domains.length) return;
+  if (!domains.length) return false;
   const state = await change('/api/sites', { domains: domains, enabled: enabled }, 'Could not update the Cloudflare setting: ');
-  if (!state) return;
+  if (!state) return false;
   const one = domains.length === 1;
   const done = (one ? domains[0] : plural(domains.length, 'site')) + (enabled ? ' now allow' : ' no longer allow') + (one ? 's' : '') + ' Cloudflare traffic only.';
   // The change landed; what is on screen is what could not be refreshed, and
   // saying only that it worked would hide rows that are no longer true.
   notifyState(state, done, shown && rowShown(domains[0]));
+  return true;
 }
 
 async function setSelectedSites(enabled) {
@@ -242,7 +243,7 @@ async function setSelectedSites(enabled) {
     confirmLabel: enabled ? 'Enable' : 'Disable',
     danger: enabled,
   });
-  if (accepted) await setDomains(rows.map(function (row) { return row.domain; }), enabled);
+  if (accepted && await setDomains(rows.map(function (row) { return row.domain; }), enabled)) setPicking(false);
 }
 
 // A single row is the common correction after a fleet-wide change, so it acts

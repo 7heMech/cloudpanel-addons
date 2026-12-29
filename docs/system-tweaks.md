@@ -66,8 +66,8 @@ locked, `rm /etc/clp-addons/locks.json`, then lock those addons again. If
 ## Automatic updates
 
 1. Open **Addons → System Tweaks**. If `unattended-upgrades` is missing, choose
-   **Install unattended-upgrades**. It can take up to ten minutes when apt is
-   busy.
+   **Install it** beside **Install updates automatically**. It can take up to ten
+   minutes when apt is busy.
 2. Switch on **Install updates automatically**. It runs every hour by default,
    from `apt-daily.timer` and `apt-daily-upgrade.timer`, and installs the
    distro's security updates and every PHP version CloudPanel ships. Its options
@@ -85,11 +85,10 @@ The page makes one change at a time: while one runs, its row shows **Working**
 and the other settings are disabled until it finishes.
 
 **Last run** shows the last result from
-`/var/log/unattended-upgrades/unattended-upgrades.log`, with the packages under
-**What was installed**. Expand **Failure details**
-for the complete error, including the package URL if recorded. HTTP 404 means
+`/var/log/unattended-upgrades/unattended-upgrades.log`. Open it for the packages
+it installed, or for the complete error, including the package URL if recorded. HTTP 404 means
 the repository did not provide the requested package; it is not a successful
-update. **Reboot** appears when an update such as a kernel needs a restart. With
+update. When an update such as a kernel needs a restart, the page says since when. With
 automatic reboot on, it says when the server restarts by itself; with it off,
 the page warns after a week.
 
@@ -98,11 +97,11 @@ Switch on **Reboot when required** to allow automatic restarts, then choose
 leave the field or stop typing. The time uses the server timezone shown next to it, not your browser's.
 Switching updates on the first time keeps the reboot policy your apt files
 already had. If a later apt file sets another time, the page says so under the
-control. Changes affect future update runs and do not reschedule or cancel an
+setting. Changes affect future update runs and do not reschedule or cancel an
 already queued shutdown.
 
 If updates were already on before System Tweaks, the page says they are set up
-outside System Tweaks and names your file under **Set up in**. If that setup
+outside System Tweaks and names your file. If that setup
 leaves out CloudPanel's PHP, switch on **Install updates automatically** to add
 it. Switching off removes only
 `/etc/apt/apt.conf.d/52clp-addons-unattended-upgrades` and System Tweaks'
@@ -165,10 +164,10 @@ already stored remotely.
 ## PHP upload-progress mitigation
 
 Every installation turns off `session.upload_progress.enabled` on each PHP-FPM,
-CloudPanel's own included, with `99-clp-addons-upload-progress.ini`. Open
-**PHP versions** under the switch to see each FPM's effective value and which
-file set it. The page shows **Check** when a PHP setting or a pool turns it on
-again. Switching the mitigation
+CloudPanel's own included, with `99-clp-addons-upload-progress.ini`. Open the
+number of PHP versions beside the switch to see each FPM's effective value and
+which file set it. When a PHP setting or a pool turns it on again, that link says
+so instead. Switching the mitigation
 off removes only that file. It comes back if System Tweaks is disabled.
 
 ## Panel PHP
@@ -214,8 +213,8 @@ permissions and refuses files writable outside root and the panel's group.
 **Use a unique panel certificate** is on by default. It replaces CloudPanel's
 default port 8443 certificate with one generated on this server for its hostname
 and IP addresses. The server signs it itself, so your browser warns the first
-time. Compare the SHA-256 fingerprint under **Certificate details** with the one
-in the warning, then accept it. After that there is nothing to do until the
+time. Open **Valid until** beside the switch, compare the SHA-256 fingerprint
+there with the one in the warning, then accept it. After that there is nothing to do until the
 certificate is replaced, in the last 30 days before it expires.
 
 Any certificate you installed yourself stays untouched. A CloudPanel custom
@@ -355,8 +354,8 @@ offers several wrong keys counts as failing, so make sure yours offers the right
 key first.
 
 SSH records failures even without fail2ban installed. When you switch the jail
-on, it reads the last hour of those logs, so addresses can appear in **Blocked
-addresses** immediately. These are actual bans on this server.
+on, it reads the last hour of those logs, so addresses can appear under **Blocked**
+immediately. These are actual bans on this server.
 
 Both need fail2ban. If it is missing, choose **Install fail2ban**, which installs
 `fail2ban`, `python3-systemd` and `nftables`. Switching both jails off, or
@@ -370,7 +369,7 @@ nothing; use Cloudflare's rate limiting there. Add your
 own addresses to `ignoreip` under `[DEFAULT]` in `/etc/fail2ban/jail.local`,
 keeping `127.0.0.1/8 ::1`, then run `fail2ban-client reload`.
 
-Blocked addresses are listed under the jails, each with **Unblock**. Over SSH:
+**Blocked** lists the addresses, each with **Unblock**. Over SSH:
 
 ```bash
 fail2ban-client status clp-addons-panel   # or clp-addons-domain, sshd
@@ -405,20 +404,21 @@ undone again before then sends none.
    Without one the emails leave straight from this server, and many land in spam.
 2. Open **System Tweaks → Account emails**, choose what to send through, and
    enter a **From** address your mail service lets you use.
-3. Choose **Save and send me a test**. It goes to your own CloudPanel email
-   address. Once another server accepts it, the emails are on.
+3. Choose **Send me a test and turn on**. The page names the address it goes to,
+   your own in CloudPanel. Once another server accepts it, the emails are on.
 
-**Tell people about a sign-in from a new browser** is off by default. CloudPanel
+**Sign-in from a new browser** is off by default. CloudPanel
 records a sign-in before the 2FA code, so this email can also mean someone only
 had the password. Signing in with a passkey sends none.
 
 When an email address changes, the old one is told too and keeps getting that
-account's emails for seven days. Switching an email off or changing the sender
+account's emails for seven days. With Security Keys enabled, everyone sees on
+CloudPanel's **Account → Security** page where theirs go. Switching an email off or changing the sender
 asks for your 2FA code or a passkey, and every administrator gets a last email.
 Nothing changes when that email cannot be sent. Disabling SMTP Relay asks too
 while the emails go through it.
 
-**Last emails** shows what was sent and what a mail server refused. A refused one
+**Sent** lists the last 20 emails, with what a mail server refused. A refused one
 also appears under **Action needed** in Setup for up to seven days, or until a
 later one to that address arrives. To see the timer, run `systemctl status clp-addons-account-mail.timer`.
 
@@ -489,8 +489,8 @@ does the same while System Tweaks is off.
 **MySQL on this server only** is off by default; **Lock settings** turns it on.
 Under **Hardening**, it says whether the firewall already keeps other machines
 out (nothing needs doing) or lets them reach MySQL (**Open**), and names any
-client connected from another address. **Where MySQL listens** has the addresses
-and ports. The page also warns when the `root` account still logs in with a
+client connected from another address. The link beside the switch has the
+addresses and ports MySQL listens on. The page also warns when the `root` account still logs in with a
 default or empty password.
 
 Switch on **MySQL on this server only** to restrict MySQL or MariaDB to local

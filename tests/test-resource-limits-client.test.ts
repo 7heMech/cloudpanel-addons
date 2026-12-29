@@ -1,20 +1,18 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TWEAK_ROW_JS } from "../lib/app-ui";
+import { SETTING_LINES_JS } from "../lib/app-ui";
 
 function resourceMemoryClient() {
-  // As the page has it: working() is shared, in TWEAK_ROW_JS.
-  const source = TWEAK_ROW_JS + ["memory.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
+  // As the page has it: working() is shared, in SETTING_LINES_JS.
+  const source = SETTING_LINES_JS + ["memory.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
   const events: string[] = [];
   const replies: { path: string; body: string; answer: (body: unknown) => void }[] = [];
   const lines: { textContent: string; removed: boolean }[] = [];
-  const row = {
-    querySelector: () => ({ after: (line: { textContent: string }) => events.push(`working: ${line.textContent}`) }),
-  };
+  const row = { append: (line: { textContent: string }) => events.push(`working: ${line.textContent}`) };
   const control = (label: string) => ({
     dataset: {} as Record<string, string>, type: "checkbox", checked: true, id: "",
-    getAttribute: () => label, closest: (selector: string) => (selector === ".tweak-row" ? row : null),
+    getAttribute: () => label, closest: (selector: string) => (selector === ".setting" ? row : null),
   });
   const document = {
     createElement: () => {
@@ -66,20 +64,20 @@ test("MySQL sizing keeps progress visible until the reply and explains that a re
 
 test("bulk assign counts a site that drifted from the chosen category as one that changes", async () => {
   const source = readFileSync(join(import.meta.dir, "../addons/resource-limits/app/views.client.js"), "utf8");
-  const run = async (rows: Record<string, string>[]) => {
-    const notes: string[] = [], details: string[][] = [], sent: string[][] = [];
+  const run = async (rows: Record<string, string>[], outcome = "ok") => {
+    const notes: string[] = [], details: string[][] = [], sent: string[][] = [], picking: boolean[] = [];
     const picker = { value: "lite", selectedIndex: 0, options: [{ textContent: "Lite" }] };
-    const stubs = `send = async (_path, body) => { sent.push(body.domains); return true; };`;
-    await new Function("selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
+    const stubs = `send = async (_path, body) => { sent.push(body.domains); return ${JSON.stringify(outcome)}; };`;
+    await new Function("setPicking", "selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
       `function paintFleetSelection() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
-      () => rows.map((dataset) => ({ dataset })), sent,
+      (on: boolean) => picking.push(on), () => rows.map((dataset) => ({ dataset })), sent,
       (message: string) => notes.push(message),
       async (options: { details: string[] }) => { details.push(options.details); return true; },
       (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`,
       { getElementById: () => picker, querySelector: () => null, querySelectorAll: () => [] },
       { addEventListener() {} },
     );
-    return { notes, details, sent };
+    return { notes, details, sent, picking };
   };
   const drifted = { domain: "a.example.com", categoryId: "lite", drifted: "true" };
   const there = { domain: "b.example.com", categoryId: "lite", drifted: "false" };
@@ -87,5 +85,7 @@ test("bulk assign counts a site that drifted from the chosen category as one tha
   const one = await run([drifted]);
   expect(one.notes).toEqual([]);
   expect(one.sent).toEqual([["a.example.com"]]);
+  // The sites stay picked while one of them could not be written.
+  expect([one.picking, (await run([drifted], "warn")).picking]).toEqual([[false], []]);
   expect((await run([drifted, there])).details[0]![0]).toBe("1 of the 2 selected sites change; the rest are already there.");
 });

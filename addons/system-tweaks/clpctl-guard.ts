@@ -296,8 +296,8 @@ export const CLPCTL_GUARD_TWEAK = tweak<{ blockClpctlInjection: boolean }, Optio
   row: ({ clpctlGuard }, locked) => switchRow("set-clpctl-guard", {
     key: "blockClpctlInjection",
     title: "Restrict clpctl for site users",
-    description: "Stops site users from reaching other sites or root through clpctl. They can no longer import databases with it and need their own database user for that.",
+    tip: "They can no longer import databases with it.",
     checked: "error" in clpctlGuard ? true : clpctlGuard.enabled,
-    extra: statusLine(clpctlGuardLine(clpctlGuard)),
+    below: statusLine(clpctlGuardLine(clpctlGuard)),
   }, locked),
 });

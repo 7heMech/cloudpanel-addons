@@ -351,7 +351,7 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
     oom: { inPlace: true }, varnishMb: 512, memcachedMb: 64,
   };
   const html = dashboardView({ ...base, memory });
-  expect(html).toContain("MySQL and Redis are shown at the profile&#x27;s sizes, but both switches below are off.");
+  expect(html).toContain("MySQL and Redis count as if their switches were on, and PHP");
   expect(html).toContain(">Pending</span>");
   expect(html).toContain("CloudPanel's values come back at MySQL's next restart.");
   expect(html).toContain(`with Redis's own limit of ${plan.redisMb} MB`);
@@ -359,7 +359,6 @@ test("memory sizing can be off while its profile is saved and Redis has its own 
   expect(html).not.toMatch(/data-setting="memory-(?:mysql|redis)"[^>]* checked/);
 
   const enabled = dashboardView({ ...base, memory: { ...memory, settings: { ...memory.settings, redis: true } } });
-  expect(enabled).toContain("MySQL is shown at the profile&#x27;s size, but its switch below is off.");
   expect(enabled).toContain(`Using 1 MB of ${plan.redisMb} MB`);
   expect(enabled).not.toContain("with Redis's own limit");
 });
@@ -372,9 +371,37 @@ test("no Memory row describes itself as on while its switch is off", async () =>
     redis: { installed: true, maxmemoryMb: 0, policy: "noeviction", usedMb: 212, capped: false, problem: "" },
     oom: { inPlace: false }, varnishMb: 512, memcachedMb: 64,
   }, []);
-  for (const key of ["mysql", "redis", "oom"]) expect(card).toContain(`id="tweak-note-memory-${key}"><p>With this on, `);
-  expect(card).toContain("Using 212 MB, with no limit.");
-  expect(card).toContain('<p class="st-status">With this off, the kernel usually kills MySQL first, the largest process.</p>');
+  expect(card).toContain("Past its connection limit, sites get a Too many connections error.");
+  expect(card).toContain("Leave it off if a site keeps a job queue in Redis.");
+  expect(card).toContain("Using 212 MB, with no limit</div>");
+  expect(card).not.toContain("st-status");
+});
+
+test("what is wrong with a memory setting is in view, not behind its question mark or in a window", async () => {
+  const { memoryCard } = await import("../addons/resource-limits/app/memory-view");
+  type State = Exclude<Parameters<typeof memoryCard>[0], { error: string }>;
+  const good: State = {
+    settings: { ...DEFAULT_MEMORY, mysql: true, redis: true, oom: true }, plan: memoryPlan(3819, "balanced"),
+    mysql: { installed: true, inPlace: true, pending: false },
+    redis: { installed: true, maxmemoryMb: 381, policy: "allkeys-lru", usedMb: 212, capped: true, problem: "" },
+    oom: { inPlace: true }, varnishMb: 512, memcachedMb: 64,
+  };
+  const row = (change: Partial<State>, key: string) => memoryCard({ ...good, ...change }, [])
+    .split(`<li class="setting" id="tweak-memory-${key}">`)[1]!.split('<li class="')[0]!.replace(/<span role="tooltip"[\s\S]*?<\/span>/g, "");
+  for (const key of ["mysql", "redis", "oom"]) expect(row({}, key)).not.toContain("setting-below");
+  expect(row({}, "redis")).toContain("Using 212 MB of 381 MB");
+  expect(row({ mysql: { ...good.mysql, inPlace: false } }, "mysql")).toContain("Not applied</span>");
+  expect(row({ mysql: { ...good.mysql, pending: true } }, "mysql")).toMatch(/Pending<\/span>[\s\S]*restartMysql\(this\)/);
+  expect(row({ redis: { ...good.redis, problem: "no answer" } }, "redis")).toContain("no answer");
+  expect(row({ redis: { ...good.redis, capped: false, maxmemoryMb: null } }, "redis")).toContain("Redis is not running; the cap applies when it starts.");
+  expect(row({ redis: { ...good.redis, usedMb: null } }, "redis")).not.toContain("Using");
+  expect(row({ oom: { inPlace: false } }, "oom")).toContain("Not applied</span>");
+  const missing = { settings: { ...DEFAULT_MEMORY, mysql: false, redis: false }, mysql: { ...good.mysql, installed: false }, redis: { ...good.redis, installed: false } };
+  for (const key of ["mysql", "redis"]) {
+    expect(row(missing, key)).toContain("Not installed here");
+    expect(row(missing, key)).toContain(" disabled");
+  }
+  expect(memoryCard({ error: "<not> trusted" }, [])).toContain('role="alert">&lt;not&gt; trusted</div>');
 });
 
 test("Restart MySQL is offered only while MySQL's settings wait for a restart", () => {
@@ -524,15 +551,15 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
   const categorised = { ...site, categoryId: "lite", categoryName: "Lite" };
   expect(memoryCard(memory, [categorised])).not.toContain("switch below is off");
   expect(memoryCard(memory, [categorised])).toContain("PHP worst case <b>768 MB</b>");
-  expect(memoryCard(memory, [categorised])).toContain("Every PHP worker at its memory_limit fits in RAM.");
+  expect(memoryCard(memory, [categorised])).not.toContain("mb-verdict");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: -1 }])).toContain("1 site has an unlimited or unreadable memory_limit");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: null }])).toContain(">Unknown</span>");
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: 4096 }])).toContain("Lower Lite&#x27;s worker limit");
   const stock = { ...site, current: { ...STOCK_PROFILE } };
   const drifted = { ...stock, domain: "blog.example.com", categoryId: "lite", categoryName: "Lite", drifted: true };
-  expect(memoryCard(memory, [stock])).toContain("63 GB of it is 1 site on CloudPanel&#x27;s 250 workers: give it a category in <a href=\"#sites\">PHP sites</a>.");
+  expect(memoryCard(memory, [stock])).toContain("1 site can take 63 GB: give it a category in <a href=\"#sites\">PHP sites</a>.");
   expect(memoryCard(memory, [drifted])).toContain("put it back in its category in <a href=\"#sites\">PHP sites</a>.");
-  expect(memoryCard(memory, [stock, drifted])).toContain("2 sites on CloudPanel&#x27;s 250 workers: give them a category, or put them back in theirs, in <a href=\"#sites\">PHP sites</a>.");
+  expect(memoryCard(memory, [stock, drifted])).toContain(": check their categories in <a href=\"#sites\">PHP sites</a>.");
   // A pool edited by hand is not on CloudPanel's workers, so it must not hide the category to lower.
   const edited = { ...drifted, current: { ...STOCK_PROFILE, maxChildren: 6 } };
   const standard = { ...site, categoryId: "standard", categoryName: "Standard", memoryLimitMb: 4096 };

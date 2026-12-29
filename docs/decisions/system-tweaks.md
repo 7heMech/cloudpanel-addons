@@ -12,13 +12,16 @@ logins, Account emails, Remote backups, and SSH login. Because every mutation re
 full page state, the client serializes changes one at a time and disables
 controls until the repaint completes.
 
-A row is its name, its switch and one short description, which keeps what stops
-working for sites or people when the switch is on. It has a status only when the
-server disagrees with the switch, something needs doing, or a fact decides
-whether anything does, and the status is one plain sentence that says what to do
-or that nothing is needed. Everything else, such as the certificate's
-fingerprint, where MySQL listens, pool names or the server's own error text, is
-in a closed expander under the row, `fold` in `app/rows.ts`.
+A row is one line, `settingLineHtml`: its name and its switch, with what stops
+working for sites or people behind the "?", also that SSH guessing protection
+can block the person at the page, which ends after an hour. What makes a setting
+wrong for some servers stays under the name: visitors' IPs behind another proxy
+need the switch off. A row has a status under it only when the server disagrees
+with the switch, something needs doing, or a fact decides whether anything does,
+and the status is one plain sentence that says what to do or that nothing is
+needed. Details such as the certificate's fingerprint, where MySQL listens or
+which PHP versions are covered open in a popup from the state beside the switch,
+and the server's own error text is in a closed Reason under the status.
 
 A switch with no status under it is in effect as it stands, so every status
 reads the server and not only the setting. A protection that is not fully in
@@ -564,6 +567,11 @@ email for seven days, and changing it again does not push the first one out. For
 an administrator that includes the emails about other administrators, since those
 tell the owner of a taken account what is done with it.
 
+Nobody chooses for themselves whether they get them: whoever has their account
+could then switch them off first. Their address shows in Security Keys' card on
+Account → Security. The emails' words are fixed for the same reason, and because
+HTML that every mail program shows well is hard to write.
+
 Switching one off needs [step-up](security.md#step-up) and root's lock refuses
 it. First the changes not told yet go out, then a last email to every
 administrator. Another sender needs step-up too and is announced through the old
@@ -592,6 +600,27 @@ Names, addresses and browsers in an email are other people's text: each becomes
 one line without control or direction characters, is escaped in HTML and encoded
 in headers, and a recipient must be one plain address. No email has a link, a
 password or a code.
+
+### The email
+
+The logo stands at the top, then what happened, whose account and on which panel,
+when, the facts, and what to do if it should not have happened, all on one left
+edge. There are two text sizes and no box, button or label. The facts are a
+standing bar, a piece for each: blue is what changed, grey is as before, and
+hollow is what is off or gone. The words say it too, so colour is never the only
+sign. Administrators are named up to three and counted beyond, and a change whose
+switch is off is left out, not called unchanged. A plain text part says the same.
+
+`account-message.ts` keeps to what mail programs share: tables, inline styles for
+a light ground, and one style block for dark mode and wider screens. An unseen
+mark in names and addresses keeps programs from turning them into links.
+
+The logo is a PNG inside the message, since programs block pictures from
+elsewhere and show no SVG. CloudPanel's has a white plate, unseen on white, as
+Gmail can darken an email but not its pictures. A logo of the owner's from Theme
+& Branding takes its place if it is a PNG of at most 100 KB for both grounds;
+otherwise the panel's name stands there, never CloudPanel's logo. The example
+email at first setup follows this, except that it does not know the size.
 
 ## Database exposure
 

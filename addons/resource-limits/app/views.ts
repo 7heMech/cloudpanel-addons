@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, fleetFilterHtml, filterWord, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, pickBoxHtml, plural, SITE_TABLE_JS, tableHeadHtml, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -22,7 +22,8 @@ import STYLE from "./views.css" with { type: "text" };
 interface Field {
   key: keyof PoolProfile;
   label: string;
-  hint?: string;
+  /** Behind the "?" beside the label. */
+  tip?: string;
   /** The process manager modes php-fpm reads this directive under. */
   modes: readonly string[];
 }
@@ -37,26 +38,22 @@ const ALL_MODES = PM_MODES;
 const FIELDS: Field[] = [
   {
     key: "maxChildren",
-    label: "Max children",
-    hint: "The most PHP workers a site in this category may run at once. Each one holds its own memory.",
+    label: "Max PHP workers",
     modes: ALL_MODES,
   },
   {
     key: "startServers",
     label: "Start servers",
-    hint: "Workers started with the pool.",
     modes: ["dynamic"],
   },
   {
     key: "minSpareServers",
     label: "Min spare servers",
-    hint: "Idle workers kept ready for the next request.",
     modes: ["dynamic"],
   },
   {
     key: "maxSpareServers",
     label: "Max spare servers",
-    hint: "Idle workers kept before the extra ones are stopped.",
     modes: ["dynamic"],
   },
   {
@@ -67,27 +64,26 @@ const FIELDS: Field[] = [
   {
     key: "maxRequests",
     label: "Max requests per worker",
-    hint: "Requests a worker serves before it restarts. 0 never restarts it, so a leaking extension keeps its memory.",
+    tip: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "requestTerminateTimeout",
     label: "Request timeout (seconds)",
-    hint: "Seconds one request may run before its worker is killed. 0 turns the limit off.",
+    tip: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "rlimitFiles",
     label: "Open file limit",
-    hint: "Files and sockets one worker may hold open.",
     modes: ALL_MODES,
   },
 ];
 
 const PM_LABELS: Record<string, string> = {
-  ondemand: "On demand",
-  dynamic: "Dynamic",
-  static: "Static",
+  ondemand: "On demand, stops idle workers",
+  dynamic: "Dynamic, keeps some ready",
+  static: "Static, keeps all running",
 };
 
 function pmLabel(mode: string): string {
@@ -119,14 +115,13 @@ const NO_CATEGORY = "None (CloudPanel's limits)";
 function profileField(field: Field, profile: PoolProfile): string {
   const hidden = field.modes.includes(profile.pm) ? "" : " hidden";
   return `<div class="form-field" data-modes="${esc(field.modes.join(" "))}"${hidden}>
-      <label for="category-${esc(field.key)}">${esc(field.label)}</label>
-      <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}">
-      ${field.hint ? `<div class="hint">${esc(field.hint)}</div>` : ""}
+      ${labelTipHtml(`category-${field.key}`, esc(field.label), field.tip)}
+      <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}"${field.tip ? ` aria-describedby="category-${field.key}-tip"` : ""}>
     </div>`;
 }
 
 /**
- * The category dialog: name, process manager and max children, which are what
+ * The category dialog: name, process manager and most workers, which are what
  * a category is chosen by, and the rest behind More limits.
  */
 function categoryForm(profile: PoolProfile): string {
@@ -143,7 +138,6 @@ function categoryForm(profile: PoolProfile): string {
       <div class="form-field">
         <label for="category-pm">Process manager</label>
         <select id="category-pm" data-field="pm" onchange="paintProfileModes()">${modeOptions}</select>
-        <div class="hint">On demand starts a worker per request and stops it when idle. Dynamic keeps a pool warm. Static keeps every worker running.</div>
       </div>
       ${profileField(FIELDS.find((field) => field.key === "maxChildren")!, profile)}
     </div>
@@ -151,9 +145,8 @@ function categoryForm(profile: PoolProfile): string {
       <div class="form-grid">
         ${more}
         <div class="form-field form-field-full">
-          <label for="category-description">Description</label>
+          <label for="category-description">Description (optional)</label>
           <input id="category-description" type="text" maxlength="240" autocomplete="off">
-          <div class="hint">Optional.</div>
         </div>
       </div>
     </details>
@@ -161,8 +154,8 @@ function categoryForm(profile: PoolProfile): string {
 }
 
 export const CLIENT_JS = `
-${FLEET_ROW_SELECTION_JS}
-${TWEAK_ROW_JS}
+${SITE_TABLE_JS}
+${SETTING_LINES_JS}
 ${MEMORY_JS}
 ${CLIENT_JS_BODY}`;
 
@@ -202,12 +195,13 @@ function categoryRow(category: PoolCategory, sites: number): string {
 function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
   const category = categories.find((candidate) => candidate.id === site.categoryId);
   const show = [site.drifted ? "drifted" : "", filterWord("php", `PHP ${site.phpVersion}`), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
-  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(workerSummary(site.current))}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-    <td class="site-cell">${esc(site.domain)}<span class="hint">PHP ${esc(site.phpVersion)}</span></td>
-    <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
-    <td class="limit-cell wide-cell" data-label="Now running">${esc(workerSummary(site.current))}${
-      site.drifted ? `<div class="hint"><span class="tone-warn">${category ? `Not ${esc(category.name)}'s limits` : "Not its category's limits"}</span></div>` : ""}</td>
+  const domain = esc(site.domain);
+  const running = workerSummary(site.current);
+  return `<tr data-domain="${domain}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(running)}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}">
+    <td class="site-cell">${pickBoxHtml(site.domain)}<span class="line-name">${domain}</span></td>
+    <td class="line-extra">PHP ${esc(site.phpVersion)}</td>
+    <td><select id="category-${domain}" aria-label="Category for ${domain}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
+    <td>${site.drifted ? `<span class="badge tone-warn">Not ${category ? esc(category.name) : "its category"}'s limits</span>: ${esc(running.charAt(0).toLowerCase() + running.slice(1))}` : esc(running)}</td>
   </tr>`;
 }
 
@@ -241,25 +235,21 @@ export function dashboardView(state: ResourceLimitsState): string {
       action: `<button class="btn" type="button" onclick="repairDrifted()">Put ${drifted === 1 ? "it" : "them"} back now</button>`,
     })
     : ""}
-  <div class="card card-table">
+  <div class="card lines php-sites">
   ${total
-    ? `<div class="card-header toolbar">
-        <h2>PHP sites</h2>
-        ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end actions bulk-assign when-picked">
-          <select id="bulk-category" data-keep aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
-          <button class="btn" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign selected</button>
-        </div>
-      </div>
-      ${fleetFilterHtml({ count: total, filters: [
-        { value: "drifted", label: "Drifted" },
-        ...valueFilters("PHP", "php", state.sites.map((site) => `PHP ${site.phpVersion}`)),
-        ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
-      ], summary: `${total} PHP site${total === 1 ? "" : "s"}` })}
-      <div class="table-scroll"><table class="fleet-table php-sites-table"><thead><tr>
-        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
-        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>
-      </tr></thead><tbody>${siteRows}</tbody></table></div>
+    ? `${tableHeadHtml({
+        title: "PHP sites", count: total,
+        filter: fleetFilterHtml({ count: total, filters: [
+          { value: "drifted", label: "Drifted" },
+          ...valueFilters("PHP", "php", state.sites.map((site) => `PHP ${site.phpVersion}`)),
+          ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
+        ], summary: `${total} PHP site${total === 1 ? "" : "s"}` }),
+        actions: `<select id="bulk-category" aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
+          <button class="btn btn-primary" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign</button>`,
+      })}
+      <table class="line-table php-sites-table"><thead><tr>
+        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="php">Runs</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>
+      </tr></thead><tbody>${siteRows}</tbody></table>
       ${FLEET_FOOTER_HTML}`
     : '<div class="empty">No CloudPanel site runs PHP, so there is no PHP-FPM pool to tune.</div>'}
   </div>`;

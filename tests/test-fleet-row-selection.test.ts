@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { FLEET_ROW_SELECTION_JS, pickHeadHtml, ROW_PICKING_JS } from "../lib/app-ui";
+import { FLEET_ROW_SELECTION_JS, SITE_TABLE_JS, tableHeadHtml } from "../lib/app-ui";
+
+/** The selection alone; `picked()` is the count it hands to the script that draws it. */
+const SELECTION_JS = `let count = null; const picked = () => count; function paintPicking(chosen) { count = chosen; }\n${FLEET_ROW_SELECTION_JS}`;
 
 // A phone shows ten sites of a long list until Show all; Select all and the
 // bulk actions still reach every site the search leaves, not only those ten.
@@ -7,7 +10,7 @@ test("on a phone, Select all reaches the sites past the ten-site cut and search 
   const el = (over: Record<string, unknown> = {}) => ({ textContent: "", dataset: {}, disabled: false, checked: false, indeterminate: false, hidden: false, ...over });
   const more = { ...el(), querySelector: () => el() };
   const find = el({ value: "" }) as ReturnType<typeof el> & { value: string };
-  const byId: Record<string, unknown> = { "site-selection": el(), "select-all-btn": el(), "fleet-find": find, "fleet-more": more };
+  const byId: Record<string, unknown> = { "select-all-btn": el(), "fleet-find": find, "fleet-more": more };
   const rows = Array.from({ length: 14 }, (_, index) => {
     const box = el();
     const attributes = new Map<string, string>();
@@ -29,13 +32,13 @@ test("on a phone, Select all reaches the sites past the ten-site cut and search 
   };
   const window = { matchMedia: () => ({ matches: true, addEventListener: () => {} }) };
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { toggleAllSites, filterFleet, paintFleetSelection };`)(root, window, plural);
+  const client = new Function("CLP_ROOT", "window", "plural", `${SELECTION_JS}\nreturn { toggleAllSites, filterFleet, paintFleetSelection, picked };`)(root, window, plural);
 
   expect(rows.filter((row) => row.hidden).length).toBe(4);
   expect(more.hidden).toBe(false);
   client.toggleAllSites();
   expect(rows.every((row) => row.box.checked)).toBe(true);
-  expect((byId["site-selection"] as { textContent: string }).textContent).toBe("14 of 14 selected");
+  expect(client.picked()).toBe(14);
 
   find.value = "site1";
   client.filterFleet();
@@ -47,14 +50,14 @@ test("on a phone, Select all reaches the sites past the ten-site cut and search 
   rows[13]!.box.disabled = true;
   rows[13]!.box.checked = false;
   client.paintFleetSelection();
-  expect((byId["site-selection"] as { textContent: string }).textContent).toBe("4 of 4 selected");
+  expect([client.picked(), (byId["select-all-btn"] as { textContent: string }).textContent]).toEqual([4, "Deselect all"]);
   client.toggleAllSites();
   expect(rows.some((row) => row.box.checked)).toBe(false);
 });
 
 test("a page without the Show all button shows every site on a phone", () => {
   const el = () => ({ textContent: "", dataset: {}, disabled: false, checked: false, hidden: false });
-  const byId: Record<string, unknown> = { "site-selection": el(), "fleet-find": { ...el(), value: "" } };
+  const byId: Record<string, unknown> = { "fleet-find": { ...el(), value: "" } };
   const rows = Array.from({ length: 14 }, (_, index) => ({
     hidden: false,
     dataset: { domain: `site${index}.test` },
@@ -70,7 +73,7 @@ test("a page without the Show all button shows every site on a phone", () => {
   };
   const window = { matchMedia: () => ({ matches: true, addEventListener: () => {} }) };
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  new Function("CLP_ROOT", "window", "plural", FLEET_ROW_SELECTION_JS)(root, window, plural);
+  new Function("CLP_ROOT", "window", "plural", SELECTION_JS)(root, window, plural);
   expect(rows.some((row) => row.hidden)).toBe(false);
 });
 
@@ -91,7 +94,7 @@ test("a search keystroke leaves the rows in their order; anything else sorts the
     querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows : sel.includes("th[data-sort]") ? [head] : [],
   };
   const window = { matchMedia: () => ({ matches: false, addEventListener: () => {} }) };
-  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet, sortFleetBy };`)(root, window, String);
+  const client = new Function("CLP_ROOT", "window", "plural", `${SELECTION_JS}\nreturn { filterFleet, sortFleetBy };`)(root, window, String);
   client.sortFleetBy("domain");
   expect(moved).toBe(2);
   for (const value of ["s", "si", "site2"]) {
@@ -122,7 +125,7 @@ test("a repaint that removes #fleet-find while a search is active still sorts an
     querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows : sel.includes("th[data-sort]") ? [head] : [],
   };
   const window = { matchMedia: () => ({ matches: false, addEventListener: () => {} }) };
-  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet, sortFleetBy };`)(root, window, String);
+  const client = new Function("CLP_ROOT", "window", "plural", `${SELECTION_JS}\nreturn { filterFleet, sortFleetBy };`)(root, window, String);
   client.sortFleetBy("domain");
   expect(moved).toBe(2);
   find.value = "site2";
@@ -138,9 +141,9 @@ test("a repaint that removes #fleet-find while a search is active still sorts an
   expect(head.tabIndex).toBe(0);
 });
 
-test("only a row a click can tick is selectable and focusable, also while busy holds the checkboxes", () => {
+test("only a row a click can tick is selectable, also while busy holds the checkboxes", () => {
   const row = (box: { checked: boolean; disabled: boolean; dataset?: { clpHeld?: string } } | null) => {
-    const attributes: Record<string, string> = { "aria-selected": "false", tabindex: "0" };
+    const attributes: Record<string, string> = { "aria-selected": "false" };
     return {
       attributes, box, hidden: false, hasAttribute: () => false, querySelector: () => box,
       setAttribute: (name: string, value: string) => { attributes[name] = value; },
@@ -157,14 +160,13 @@ test("only a row a click can tick is selectable and focusable, also while busy h
     row(null),
   ];
   const root = { querySelectorAll: () => [], getElementById: () => null };
-  const paint = new Function("CLP_ROOT", `${FLEET_ROW_SELECTION_JS}\nreturn paintFleetSelection;`)(root);
+  const paint = new Function("CLP_ROOT", `${SELECTION_JS}\nreturn paintFleetSelection;`)(root);
   paint(rows);
   expect(rows.map((each) => each.attributes["aria-selected"])).toEqual(["false", "true", "false", "true", undefined, undefined, undefined]);
-  expect(rows.map((each) => each.attributes.tabindex)).toEqual(["0", "0", "0", "0", undefined, undefined, undefined]);
 
   rows[5]!.box!.disabled = false;
   paint(rows);
-  expect(rows[5]!.attributes).toEqual({ "aria-selected": "false", tabindex: "0" });
+  expect(rows[5]!.attributes).toEqual({ "aria-selected": "false" });
 });
 
 test("a search while a request is running does not switch the bulk buttons back on", () => {
@@ -173,8 +175,7 @@ test("a search while a request is running does not switch the bulk buttons back 
   const bulk = el({ disabled: true, dataset: { clpHeld: "0" } });
   const all = el({ disabled: true, dataset: { clpHeld: "0" } });
   const find = el({ value: "shop" });
-  const note = el();
-  const byId: Record<string, unknown> = { "site-selection": note, "select-all-btn": all, "fleet-find": find };
+  const byId: Record<string, unknown> = { "select-all-btn": all, "fleet-find": find };
   const row = {
     hidden: false, dataset: { domain: "shop.test" }, setAttribute() {}, removeAttribute() {}, toggleAttribute() {},
     hasAttribute: () => false, querySelector: () => box,
@@ -184,9 +185,9 @@ test("a search while a request is running does not switch the bulk buttons back 
     querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? [row] : sel === "[data-needs-selection]" ? [bulk] : [],
   };
   const window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
-  const client = new Function("CLP_ROOT", "window", "plural", `${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet };`)(root, window, String);
+  const client = new Function("CLP_ROOT", "window", "plural", `${SELECTION_JS}\nreturn { filterFleet, picked };`)(root, window, String);
   expect([bulk.disabled, all.disabled]).toEqual([true, true]);
-  expect(note.textContent).toBe("1 of 1 selected");
+  expect(client.picked()).toBe(1);
   (find as { value?: string }).value = "blog";
   client.filterFleet();
   // What they go back to when the request ends: nothing is ticked or listed any more.
@@ -221,10 +222,10 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
     querySelector: (selector: string) => selector.startsWith(".lines-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [],
   };
   const document = { addEventListener: listen, body: { style: { paddingBottom: "" } } };
-  const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `${ROW_PICKING_JS}\n${FLEET_ROW_SELECTION_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
+  const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `${SITE_TABLE_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
   const click = (row: unknown, control: unknown = null) => heard.click!({ target: { closest: (selector: string) => selector.startsWith(".line-table") ? row : control } });
 
-  expect([basket.hidden, card.size]).toEqual([true, 0]);
+  expect([basket.hidden, card.size, start.disabled]).toEqual([true, 0, false]);
   click(rows[0], {});
   expect(opened).toBe("");
   click(rows[0]);
@@ -241,5 +242,9 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
 
   heard.keydown!({ key: "Escape", composedPath: () => [{ matches: () => false }] });
   expect([basket.hidden, rows[1]!.box.checked, card.size, start.focused]).toEqual([true, false, 0, 1]);
-  expect(pickHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
+  // With no row to pick, Select would lead nowhere.
+  rows.forEach((row) => { row.box.disabled = true; });
+  client.paintFleetSelection();
+  expect(start.disabled).toBe(true);
+  expect(tableHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
 });

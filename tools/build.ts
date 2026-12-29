@@ -163,7 +163,7 @@ export async function buildBinary(options: BuildOptions = {}): Promise<BuildResu
   writeFileSync(packedName(outfile), Bun.gzipSync(await Bun.file(outfile).bytes(), { level: 12, library: "libdeflate" }));
 
   // The CloudPanel versions this release supports, published beside the binary
-  // so `clp-addons update` can warn about a release before downloading it.
+  // so `clp-addons update` can check it before replacing anything.
   writeFileSync(`dist/${CLOUDPANEL_RANGE_ASSET}`, `${JSON.stringify(CLOUDPANEL_RANGE)}\n`);
   return { outfile, artifact: CLI_ARTIFACT, arch };
 }

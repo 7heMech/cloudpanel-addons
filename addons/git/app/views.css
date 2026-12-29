@@ -60,11 +60,7 @@
 }
 /* On a phone: the site, its repository and branch, and the deployment. */
 @media (max-width: 940px) {
-  .git-fleet tbody tr { grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; }
-  .git-fleet td:is(.type-cell, .git-branch, .commit-cell) { display: none !important; }
-  .git-fleet td:is(.site-cell, .repo-cell, .deployment-cell) { grid-column: 1; }
-  .git-fleet td.deployment-cell { white-space: normal; }
-  .git-fleet td.action-cell { grid-area: 1 / 2 / 4 / 3; }
+  .git-fleet td.repo-cell { white-space: nowrap; }
   .git-card-branch { display: inline; }
 }
 @media (max-width: 760px) {

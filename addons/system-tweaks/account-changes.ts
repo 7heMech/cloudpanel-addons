@@ -35,18 +35,27 @@ export type KnownAccounts = Record<string, KnownAccount>;
 
 export interface Recipient { address: string; timezone: string; former?: true }
 
-/** An email to write: the same words to everyone it goes to. */
-export interface Notice {
-  /** Its name in the list on the page. */
-  title: string;
+/** new: changed just now. same: as before. gone: switched off or removed just now. none: was not there before either. */
+export type Fact = [state: "new" | "same" | "gone" | "none", words: string];
+
+/** What an email says; the same words to everyone it goes to. */
+export interface Words {
   /** The subject, around the panel's name: "Your password on <panel> was changed". */
   subject: [before: string, after: string];
   heading: string;
-  rows: [label: string, value: string][];
+  /** The line under the heading, around the panel's name: "anna on <panel>, changed by leo". */
+  about: [before: string, after: string];
+  facts: Fact[];
+  /** What to do when it should not have happened. */
+  help?: { ask: string; steps: string[]; aside?: string };
+  /** Why somebody gets it who would not expect to. */
+  note?: string;
+}
+
+export interface Notice extends Words {
+  /** Its name in the list on the page. */
+  title: string;
   at: number;
-  advice: string;
-  /** Why they get it, before the panel's name. */
-  why: string;
   to: Recipient[];
 }
 
@@ -66,14 +75,24 @@ const CHANGES: Record<Change, { of: "password" | "twoFactor"; what: string; happ
   "passkey-gone": { of: "twoFactor", what: "account", happened: "had a passkey removed", short: "Passkey removed" },
 };
 
-const OWNER_ADVICE = "If this was not you, tell your administrator now.";
-const ADMIN_OWNER_ADVICE = "If this was not you, set a new password, then check your 2FA, your passkeys and the users in the Admin Area. If you cannot sign in, root can set a password with clpctl user:reset:password.";
-const ADMIN_ADVICE = "If nobody you know did this, set new passwords for the administrators and check the users in the Admin Area.";
-const NEW_ADMIN_ADVICE = "If nobody you know did this, delete the account in CloudPanel under Admin Area, Users, and set new passwords for the other administrators.";
-export const WHY_ADMIN = "You get this because you are an administrator of";
-const WHY_OWNER = "You get this because you have an account on";
-const WHY_WAS_ADMIN = "You get this because you were an administrator of";
-const WHY_FORMER = "You get this because this was the address of an account until a few days ago on";
+export const ADMIN_HELP = { ask: "Not planned?", steps: ["Set new passwords for the administrators.", "Check the users in the Admin Area."] };
+const NEW_ADMIN_HELP = { ask: "Not planned?", steps: ["Delete the account in the Admin Area, under Users.", "Set new passwords for the other administrators."] };
+const FORMER_NOTE = "This account had this address until recently.";
+const MAX_NAMED = 3;
+
+function ownerHelp(admin: boolean, changes: readonly Change[]): Words["help"] {
+  if (!admin) return { ask: "Not you?", steps: ["Tell your administrator now."] };
+  return {
+    ask: "Not you?",
+    steps: [
+      "Set a new password.",
+      ...changes.includes("email") ? ["Change the email address back."] : [],
+      changes.includes("2fa-off") ? "Turn 2FA on again and check your passkeys." : "Check your 2FA and passkeys.",
+      "Check the users in the Admin Area.",
+    ],
+    aside: "No access? As root, run clpctl user:reset:password.",
+  };
+}
 
 const isAdmin = (account: PanelAccount) => account.active && account.role === "ROLE_ADMIN";
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
@@ -136,6 +155,24 @@ function changesOf(before: KnownAccount, now: PanelAccount, passkeys: Passkey[])
   ];
 }
 
+/** The account after `told`: what changed, and what did not. Left out are a change that is not told, as its switch is off, and passkeys that were not `read`. */
+function factsOf(told: readonly Change[], all: readonly Change[], before: KnownAccount, now: PanelAccount, passkeys: Passkey[], read: boolean): Fact[] {
+  const quiet = (...changes: Change[]) => changes.some((change) => all.includes(change) && !told.includes(change));
+  const names = (list: Passkey[]) => list.map((key) => key.name).join(", ");
+  const kept = passkeys.length - missing(before.passkeys, passkeys).length;
+  return [
+    ...told.includes("password") ? [["new", "New password"] as Fact] : quiet("password") ? [] : [["same", "Same password"] as Fact],
+    ...told.includes("email") ? [["new", `New address, ${now.email}`] as Fact] : [],
+    ...told.includes("2fa-on") ? [["new", "2FA on"] as Fact] : told.includes("2fa-new") ? [["new", "2FA set up again"] as Fact]
+      : told.includes("2fa-off") ? [["gone", "2FA off"] as Fact] : quiet("2fa-on", "2fa-new", "2fa-off") ? []
+        : [now.twoFactor === null ? ["none", "No 2FA"] as Fact : ["same", "2FA still on"] as Fact],
+    ...told.includes("passkey") ? [["new", `New passkey, ${names(missing(before.passkeys, passkeys))}`] as Fact] : [],
+    ...told.includes("passkey-gone") ? [["gone", `Passkey removed, ${names(missing(passkeys, before.passkeys))}`] as Fact] : [],
+    // Not "still works": Security Keys can be off, or refuse one.
+    ...kept && read && !quiet("passkey", "passkey-gone") ? [["same", `${kept} passkey${kept === 1 ? "" : "s"} as before`] as Fact] : [],
+  ];
+}
+
 export interface Look {
   accounts: PanelAccount[];
   events: PanelEvent[];
@@ -149,9 +186,12 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
   const { now } = look;
   const next: KnownAccounts = {};
   const keys = new Map<string, Passkey[]>();
+  const unread = new Set<string>();
   for (const account of look.accounts) {
     const id = String(account.id);
-    keys.set(id, look.passkeys(account) ?? known?.[id]?.passkeys ?? []);
+    const passkeys = look.passkeys(account);
+    if (!passkeys) unread.add(id);
+    keys.set(id, passkeys ?? known?.[id]?.passkeys ?? []);
     next[id] = remember(account, known?.[id], keys.get(id)!, now);
   }
   const notices: Notice[] = [];
@@ -162,9 +202,12 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
       return administrators(list, now, new Set([except]));
     };
     const at = (account: PanelAccount) => account.updatedAt > now - 3600_000 && account.updatedAt <= now ? account.updatedAt : now;
-    const by = (user: string, name: string): [string, string][] => {
-      const event = look.events.findLast((candidate) => candidate.name === name && candidate.about === user && candidate.by !== user);
-      return event ? [[name === "ADMIN_USER_ADD" ? "Added by" : "Changed by", `${event.by}, in the Admin Area`]] : [];
+    const by = (user: string, name: string): string =>
+      look.events.findLast((candidate) => candidate.name === name && candidate.about === user && candidate.by !== user)?.by ?? "";
+    const line = (done: string, who: string): Words["about"] => [who && `${done} by ${who} on`, ""];
+    const others = (what: string, except?: string): Fact => {
+      const names = look.accounts.filter((account) => isAdmin(account) && String(account.id) !== except).map(({ user }) => user);
+      return ["same", `${names.length} ${what}${names.length === 1 ? "" : "s"}${names.length && names.length <= MAX_NAMED ? `: ${names.join(", ")}` : ""}`];
     };
     for (const account of look.accounts) {
       const id = String(account.id);
@@ -173,53 +216,53 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
       if (isAdmin(account) && !before?.admin) {
         if (on.admins) notices.push({
           title: `New administrator: ${user}`, subject: ["New administrator on", ""], heading: `${user} is now an administrator`,
-          rows: [["Email address", account.email], ...by(user, before ? "ADMIN_USER_UPDATE" : "ADMIN_USER_ADD")],
-          at: at(account), advice: NEW_ADMIN_ADVICE, why: WHY_ADMIN, to: told(id),
+          about: before ? line("Changed", by(user, "ADMIN_USER_UPDATE")) : line("Added", by(user, "ADMIN_USER_ADD")), facts: [["new", account.email], others("other administrator", id)],
+          help: NEW_ADMIN_HELP, at: at(account), to: told(id),
         });
       }
       if (!before) continue;
       if (before.admin && !isAdmin(account)) {
-        notices.push(...removed(id, before, account.active ? "Has another role now" : "Switched off", at(account), by(user, "ADMIN_USER_UPDATE")));
+        notices.push(...removed(id, before, account.active ? "Has another role now" : "Switched off", at(account), line("Changed", by(user, "ADMIN_USER_UPDATE"))));
       }
       const changes = changesOf(before, account, keys.get(id)!);
-      const names = (list: Passkey[]) => list.map((key) => key.name).join(", ");
-      const words = (list: Change[], whose: string, who: string): Pick<Notice, "title" | "subject" | "heading" | "rows"> => {
-        const one = list.length === 1 ? CHANGES[list[0]!] : { what: "account", happened: "was changed", short: "Account changed" };
+      const words = (list: Change[], whose: string): Omit<Notice, "at" | "to"> => {
+        const one = list.length === 1 ? CHANGES[list[0]!] : null;
+        const several = `${list.length} changes to ${whose === "Your" ? "your" : whose} account`;
+        const who = by(user, "ADMIN_USER_UPDATE");
         return {
-          title: `${one.short}: ${user}`, subject: [`${whose} ${one.what} on`, one.happened], heading: `${whose} ${one.what} ${one.happened}`,
-          rows: [
-            ...who ? [["Account", who] as [string, string]] : [],
-            ...list.length > 1 ? [["Changed", list.map((change) => CHANGES[change].short).join(", ")] as [string, string]] : [],
-            ...list.includes("email") ? [["New address", account.email] as [string, string]] : [],
-            ...list.includes("passkey") ? [["Passkey", names(missing(before.passkeys, keys.get(id)!))] as [string, string]] : [],
-            ...list.includes("passkey-gone") ? [["Removed passkey", names(missing(keys.get(id)!, before.passkeys))] as [string, string]] : [],
-            ...by(user, "ADMIN_USER_UPDATE"),
-          ],
+          title: `${one ? one.short : `${list.length} changes`}: ${user}`,
+          subject: one ? [`${whose} ${one.what} on`, one.happened] : [`${several} on`, ""], heading: one ? `${whose} ${one.what} ${one.happened}` : several,
+          about: [`${user} on`, who && `, changed by ${who}`],
+          facts: factsOf(list, changes, before, account, keys.get(id)!, !unread.has(id)),
         };
       };
       const own = changes.filter((change) => on[CHANGES[change].of]);
       if (own.length) {
         const to = addressesOf(next[id]!, now);
-        const base = { ...words(own, "Your", user), at: at(account), advice: before.admin ? ADMIN_OWNER_ADVICE : OWNER_ADVICE };
-        notices.push({ ...base, why: WHY_OWNER, to: to.filter((each) => !each.former) });
+        const base = { ...words(own, "Your"), help: ownerHelp(before.admin, own), at: at(account) };
+        notices.push({ ...base, to: to.filter((each) => !each.former) });
         const former = to.filter((each) => each.former);
         // Told of the change itself even when the list of former addresses is full.
         if (own.includes("email") && before.email && !to.some((each) => same(each.address, before.email))) former.push({ address: before.email, timezone: account.timezone, former: true });
-        if (former.length) notices.push({ ...base, why: WHY_FORMER, to: former });
+        if (former.length) notices.push({ ...base, note: FORMER_NOTE, to: former });
       }
       if (changes.length && before.admin && on.admins) {
-        notices.push({ ...words(changes, `${user}'s`, ""), at: at(account), advice: ADMIN_ADVICE, why: WHY_ADMIN, to: told(id) });
+        notices.push({ ...words(changes, `${user}'s`), help: ADMIN_HELP, at: at(account), to: told(id) });
       }
     }
     for (const [id, before] of Object.entries(known)) {
-      if (!next[id] && before.admin) notices.push(...removed(id, before, "Deleted", now, by(before.user, "ADMIN_USER_DELETE")));
+      if (!next[id] && before.admin) notices.push(...removed(id, before, "Deleted", now, line("Deleted", by(before.user, "ADMIN_USER_DELETE"))));
     }
-    function removed(id: string, before: KnownAccount, how: string, when: number, who: [string, string][]): Notice[] {
+    function removed(id: string, before: KnownAccount, how: string, when: number, about: Words["about"]): Notice[] {
       if (!on.admins) return [];
-      const base = { title: `Administrator removed: ${before.user}`, rows: [["Account", how] as [string, string], ...who], at: when };
+      const base = { title: `Administrator removed: ${before.user}`, about, at: when };
+      const gone: Fact = ["gone", how];
       return [
-        { ...base, subject: ["Administrator removed on", ""], heading: `${before.user} is no longer an administrator`, advice: ADMIN_ADVICE, why: WHY_ADMIN, to: told(id) },
-        { ...base, subject: ["You are no longer an administrator of", ""], heading: "You are no longer an administrator", advice: "If you did not expect this, ask the other administrators now.", why: WHY_WAS_ADMIN, to: addressesOf(next[id] ?? before, now) },
+        { ...base, subject: ["Administrator removed on", ""], heading: `${before.user} is no longer an administrator`, facts: [gone, others("administrator")], help: ADMIN_HELP, to: told(id) },
+        {
+          ...base, subject: ["You are no longer an administrator of", ""], heading: "You are no longer an administrator", facts: [gone],
+          help: { ask: "Not expected?", steps: ["Ask the other administrators now."] }, to: addressesOf(next[id] ?? before, now),
+        },
       ];
     }
   }
@@ -242,11 +285,12 @@ function signIns(known: KnownAccounts | null, next: KnownAccounts, { events, now
     if (!on || !known?.[id] || !seen.length || !isNew) continue;
     notices.push({
       title: `New browser: ${account.user}`, subject: ["Sign-in from a new browser on", ""], heading: "Sign-in from a new browser",
-      rows: [
-        ["Account", account.user], ["Browser", browser], ...telling(event.address) ? [["Address", event.address] as [string, string]] : [],
-        ...account.twoFactor ? [["2FA", "Not entered yet when this was recorded"] as [string, string]] : [],
+      about: [`${account.user} on`, ""],
+      facts: [
+        ["new", telling(event.address) ? `${browser}, ${event.address}` : browser],
+        ...account.twoFactor ? [["none", "2FA code not entered yet"] as Fact] : [],
       ],
-      at: event.at || now, advice: "If this was not you, someone knows your password. Set a new one now.", why: WHY_OWNER, to: addressesOf(account, now),
+      help: { ask: "Not you?", steps: ["Someone knows your password. Set a new one now."] }, at: event.at || now, to: addressesOf(account, now),
     });
   }
   return notices;

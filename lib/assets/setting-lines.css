@@ -1,0 +1,66 @@
+/* One line per setting, in a card of `line-list.css`. */
+.lines > .lines-body.is-bare { border-top: 0; }
+.lines-body > li + li { border-top: 1px solid var(--row-border); }
+.setting ~ .line { --what: minmax(0, max-content); }
+.lines-fact { font-size: 14px; }
+.lines-fact, .lines-note { color: var(--muted); }
+.lines-note { margin: -4px 0 0; padding: 0 24px 16px; font-size: 14px; line-height: 24px; text-wrap: pretty; }
+.setting { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 24px; min-height: 47px; padding: 0 24px; color: var(--muted); font-size: 14px; line-height: 20px; }
+.setting-main { min-width: 0; padding: 11px 0; }
+.setting-main > h3 { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
+.setting-main > h3:last-child { margin: 1px 0 -1px; }
+.setting-main > p { margin: 1px 0 0; text-wrap: pretty; }
+.setting-side, .setting-controls { display: flex; align-items: center; gap: 16px; }
+.setting-below { grid-column: 1 / -1; padding-bottom: 14px; }
+.setting .switch { width: 44px; height: 24px; }
+.setting .switch span::after { width: 18px; height: 18px; }
+.setting .switch input:checked + span::after { transform: translateX(20px); }
+.setting .badge { white-space: normal; }
+.setting-side > .btn { margin: 8px 0; padding-block: 7px; }
+/* Belongs to the setting above it. */
+.setting.is-sub { padding-left: 48px; }
+.lines-body > .setting.is-sub { border-top-color: transparent; }
+.setting.is-sub::before { content: ""; position: absolute; inset: -1px 0 auto 48px; border-top: 1px solid var(--row-border); }
+:is(.setting.is-sub, .setting.is-plain) h3 { font-weight: 400; }
+/* Words that open a window. */
+.setting-more { position: relative; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; cursor: pointer; }
+.setting-more.tone-warn { color: var(--warn); }
+.setting-more::after { content: ""; position: absolute; inset: -12px -8px; }
+.setting-more:hover { text-decoration-color: currentColor; }
+.lines dialog > :last-child { margin-bottom: 0; }
+/* What is wrong, and what to do about it. */
+.setting-below:not(:has(> :not([hidden]))) { display: none; }
+.setting-below > * { margin: 0 !important; }
+.setting-below > * + * { margin-top: 10px !important; }
+.st-status { color: var(--muted); font-size: 14px; }
+.st-status .badge { margin-right: 6px; }
+.st-working .badge { animation: st-pulse 1.2s ease-in-out infinite; }
+@keyframes st-pulse { 50% { opacity: .45; } }
+.setting > .st-working { grid-column: 1 / -1; order: 3; margin: 0; padding-bottom: 14px; }
+.lines > .st-working { margin: -4px 0 0; padding: 0 24px 16px; }
+.lines :is(.task-notice, .alert) { padding: 10px 12px; }
+.lines .task-notice a { color: inherit; text-decoration: underline; }
+.lines .task-notice > strong { font-size: 14px; }
+.lines > :is(.task-notice, .alert) { margin: 0 24px 20px; }
+.st-fold > summary { cursor: pointer; }
+.st-fold > .hint { margin: 6px 0 0; font-size: 13px; }
+/* A line that opens a window because something is wrong. */
+.line[data-tone] .line-open { color: var(--warn); white-space: normal; }
+@media (min-width: 941px) { .line[data-tone] { grid-template-columns: minmax(0, 1fr) auto auto auto 14px; } }
+@media (max-width: 940px) {
+  .setting { gap: 0 16px; min-height: 52px; padding-inline: 16px; }
+  .setting.is-sub { padding-left: 32px; }
+  .setting-main { padding: 8px 0; }
+  .setting-main:has(> p) { padding-block: 11px; }
+  .setting-main > h3 { line-height: 22px; }
+  .setting.is-sub::before { left: 32px; }
+  .lines-note, .lines > .st-working { padding-inline: 16px; }
+  .lines > :is(.task-notice, .alert) { margin-inline: 16px; }
+  .lines-actions:has(> .lines-fact.is-long) { margin: -14px 0 0; padding-bottom: 14px; }
+  /* The control stays beside the name, the state goes below the words. */
+  .setting-side { display: contents; }
+  .setting-state { grid-column: 1 / -1; order: 1; margin-top: -4px; padding-bottom: 11px; }
+  .setting-below { order: 2; }
+  /* As wide as the row, where the title is not. */
+  .setting:has(> .setting-side) .tip [role="tooltip"] { width: calc(100% + 60px); }
+}

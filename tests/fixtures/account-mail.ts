@@ -1,5 +1,5 @@
 import type { AccountMailState } from "../../addons/system-tweaks/account-mail";
 
 export const NO_ACCOUNT_MAIL: AccountMailState = {
-  password: true, twoFactor: true, admins: true, signIns: false, from: "", profileId: null, profiles: [], running: false, leftover: false, problem: "", mail: [],
+  password: true, twoFactor: true, admins: true, signIns: false, from: "", profileId: null, profiles: [], testTo: {}, running: false, leftover: false, problem: "", mail: [],
 };

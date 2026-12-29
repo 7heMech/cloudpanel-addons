@@ -208,8 +208,8 @@ export const VHOST_GUARD_TWEAK = tweak<{ blockVhostInjection: boolean }, Options
   row: ({ vhostGuard }, locked) => switchRow("set-vhost-guard", {
     key: "blockVhostInjection",
     title: "Block Nginx config injection",
-    description: "Refuses site settings that would change Nginx or reach another site. Only administrators can change a site's Vhost and PageSpeed settings.",
+    tip: "Only administrators can change a site's Vhost and PageSpeed settings.",
     checked: vhostGuard.enabled,
-    extra: `${statusLine(vhostGuardLine(vhostGuard))}${storedValuesWarning(vhostGuard.stored)}${homeLogsWarning(vhostGuard.homeLogs)}${ownLogrotateWarning(vhostGuard.ownLogrotate)}`,
+    below: `${statusLine(vhostGuardLine(vhostGuard))}${storedValuesWarning(vhostGuard.stored)}${homeLogsWarning(vhostGuard.homeLogs)}${ownLogrotateWarning(vhostGuard.ownLogrotate)}`,
   }, locked),
 });
