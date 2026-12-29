@@ -1477,7 +1477,8 @@ async function relackedSummary(paths: GatePaths, options: GateOptions): Promise<
     const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
     if ("api" in reached) {
       const lacking = await gateLacking(state, reached);
-      await withGateLock(paths, async () => {
+      // Nothing to write, and no reason to wait for a change that holds the lock.
+      if (jsonHash(lacking ?? null) !== jsonHash(state.lacking ?? null)) await withGateLock(paths, async () => {
         const current = readGate(paths);
         if (current.lacking && current.connectionId === state.connectionId) writeGate(paths, { ...current, lacking });
       });
