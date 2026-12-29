@@ -16,12 +16,12 @@ A row is one line, `settingLineHtml`: its name and its switch, with what stops
 working for sites or people behind the "?", also that SSH guessing protection
 can block the person at the page, which ends after an hour. What makes a setting
 wrong for some servers stays under the name: visitors' IPs behind another proxy
-need the switch off. A row has a status under it only when the server disagrees with the
-switch, something needs doing, or a fact decides whether anything does, and the
-status is one plain sentence that says what to do or that nothing is needed.
-Details such as the certificate's fingerprint, where MySQL listens or which PHP
-versions are covered open in a popup from the state beside the switch, and the
-server's own error text is in a closed Reason under the status.
+need the switch off. A row has a status under it only when the server disagrees
+with the switch, something needs doing, or a fact decides whether anything does,
+and the status is one plain sentence that says what to do or that nothing is
+needed. Details such as the certificate's fingerprint, where MySQL listens or
+which PHP versions are covered open in a popup from the state beside the switch,
+and the server's own error text is in a closed Reason under the status.
 
 A switch with no status under it is in effect as it stands, so every status
 reads the server and not only the setting. A protection that is not fully in
@@ -603,13 +603,13 @@ password or a code.
 
 ### The email
 
-The logo and the time stand at the top, then what happened, whose account and on
-which panel, the facts, and what to do if it should not have happened. There are
-two text sizes and no box, button or label. The facts are a standing bar, a piece
-for each: blue is what changed, grey is as before, and hollow is what is off or
-gone. The words say it too, so colour is never the only sign. Administrators are
-named up to three and counted beyond, and a change whose switch is off is left
-out, not called unchanged. A plain text part says the same.
+The logo stands at the top, then what happened, whose account and on which panel,
+when, the facts, and what to do if it should not have happened, all on one left
+edge. There are two text sizes and no box, button or label. The facts are a
+standing bar, a piece for each: blue is what changed, grey is as before, and
+hollow is what is off or gone. The words say it too, so colour is never the only
+sign. Administrators are named up to three and counted beyond, and a change whose
+switch is off is left out, not called unchanged. A plain text part says the same.
 
 `account-message.ts` keeps to what mail programs share: tables, inline styles for
 a light ground, and one style block for dark mode and wider screens. An unseen

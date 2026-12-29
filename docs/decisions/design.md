@@ -38,8 +38,13 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 
 - Rows and tiles have no visible checkboxes. A click picks one, shown by a
   slight background without a border, and one button acts on everything picked.
-  In a table that can be long, Select all and Clear stand beside the count once
-  one is picked. The checkbox stays for the keyboard and screen readers.
+  The checkbox stays for the keyboard and screen readers.
+- In a table whose rows open, picking starts with Select in the head. The count,
+  Select all, Cancel and what acts on the picked rows then take the head's place,
+  or the bottom of the screen on a phone.
+- A table of sites is one line per site under small grey headings: the name bold,
+  the rest grey, and colour only for what needs a look. Its search takes the
+  title's place and is as wide as the column of sites.
 - Buttons that act on picked rows, and their count, show only while a row is
   picked. On a computer they keep their room, so nothing moves.
 - A row has one button at most, for the main thing done there. Its other actions

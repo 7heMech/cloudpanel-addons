@@ -1,7 +1,7 @@
 /* Shared Cloudflare connection card, connect dialog, token permissions, and plan/log layout. */
 .card-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 32px; border-top: 1px solid var(--row-border); }
 .card-footer .hint { margin: 0; }
-.dns-clamp, .redir-clamp, .fw-edge-clamp { display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.redir-clamp, .fw-edge-clamp { display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 /* In a connect popup: the button that leads to the provider, and the field for what comes back, beside its button. */
 :is(.dialog-link, .dialog-field) > .btn { min-height: 44px; }

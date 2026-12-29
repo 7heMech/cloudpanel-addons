@@ -220,6 +220,7 @@ test("the logo travels inside the email, and the owner's takes CloudPanel's plac
   expect(html).not.toMatch(/https?:|<a /);
   // The panel's name and addresses carry a mark that keeps mail programs from linking them.
   expect(html).toContain("anna on panel&zwnj;.example&zwnj;.com, changed by leo");
+  expect(html).toMatch(/changed by leo<\/td><\/tr>\n<tr><td class="muted"[^>]*>25 Dec 2026, 14:32 CET<\/td>/);
   expect(text).toBe("x\nanna on panel.example.com, changed by leo\n25 Dec 2026, 14:32 CET\n\n* New password\n* 2FA off\n\nThese emails never have links.\n");
   expect(Math.max(...message.split("\n").map((each) => each.length))).toBeLessThan(200);
 

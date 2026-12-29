@@ -37,7 +37,7 @@
 .st-example-mail { display: flex; flex-direction: column; padding: 20px; border: 1px solid var(--row-border); border-radius: 6px; background: var(--panel); font-size: 14px; line-height: 1.5; }
 .st-example-mail span { color: var(--muted); }
 .st-example-mail strong { font-size: 19px; }
-.st-example-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; margin-bottom: 24px; }
+.st-example-top { margin-bottom: 24px; }
 .st-example-top .clp-addon-logo { width: auto; height: 27px; max-width: 150px; object-fit: contain; }
 .st-example-mail ul { display: grid; gap: 4px; margin: 16px 0 20px; padding: 0; list-style: none; }
 .st-example-mail li { padding: 3px 0 3px 13px; border-left: 6px solid #c3c9d0; color: var(--muted); }
