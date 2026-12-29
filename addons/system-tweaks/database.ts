@@ -19,7 +19,7 @@ import { writeFileAtomic, writeOrRemove } from "../../lib/atomic-write";
 import { waitHealthy } from "./wait-healthy";
 import { COMMAND_MS, DATABASE_GATEWAY_TIMEOUT_MS, DATABASE_SERVICE_MS } from "./limits";
 import { applyThenSave, tweak } from "./tweak";
-import { badge, fold, listing, lockableRow, settingRow, statusLine, unknown, type Status } from "./app/rows";
+import { badge, listing, lockableRow, settingLine, statusLine, unknown, type Row, type Status } from "./app/rows";
 import { commandHtml, RUN_REPAIR, taskNotice } from "../../lib/notices";
 import { esc } from "../../lib/app-http";
 import {
@@ -685,15 +685,17 @@ function databaseStatusHtml(state: DatabaseStatus & { loopback: boolean }): stri
     return statusLine(`${badge("Not applied", "warn")} <span>This takes effect at MySQL's next restart, which disconnects sites briefly: ${commandHtml(restart)}</span>`) + statusLine(databaseExposure(state, false));
   }
   if (files) return `${statusLine(files)}${statusLine(databaseExposure(state, false))}`;
-  return statusLine(databaseExposure(state, !state.loopback) || "The firewall already keeps other machines out, so nothing needs doing.");
+  return statusLine(databaseExposure(state, !state.loopback));
 }
 
-function databaseDetails(state: DatabaseStatus): string {
-  if (!state.exposed.length) return "";
+function databaseDetails(state: DatabaseStatus & { loopback: boolean }): Row["details"] {
+  if (!state.exposed.length) return undefined;
   const { firewall } = state;
-  return fold("mysql-listens", "Where MySQL listens", `<p class="hint">On ${listing(state.exposed)}, which other machines can reach unless a firewall stops them. ${
+  const title = "Where MySQL listens";
+  const label = !state.loopback && firewall.state === "on" && !firewall.openTo.length ? "Already behind the firewall" : title;
+  return { label, title, html: `<p>On ${listing(state.exposed)}, which other machines can reach unless a firewall stops them. ${
     firewall.state === "on" ? firewall.openTo.length ? `This server's firewall allows ${listing(firewall.openTo)}.` : "This server's firewall drops them."
-      : firewall.state === "off" ? "This server's firewall does not; one outside it, such as your provider's, still may." : ""}</p>`);
+      : firewall.state === "off" ? "This server's firewall does not; one outside it, such as your provider's, still may." : ""}</p>` };
 }
 
 function defaultPasswordNote(state: DatabaseStatus): string {
@@ -709,10 +711,12 @@ function defaultPasswordNote(state: DatabaseStatus): string {
 }
 
 function databaseRow(state: DatabaseState, locked: boolean): string {
-  const description = "Apps on other machines can no longer connect to MySQL without an SSH tunnel. Switching this restarts MySQL, which disconnects sites briefly.";
+  const row = {
+    key: "databaseLoopback", title: "MySQL on this server only",
+    tip: "Apps on other machines then need an SSH tunnel. Switching disconnects sites from MySQL briefly.",
+  };
   if ("error" in state) {
-    return settingRow({ key: "databaseLoopback", title: "MySQL on this server only", description, control: "",
-      extra: `<div class="alert st-alert" role="alert">${esc(state.error)}</div>` });
+    return settingLine({ ...row, control: "", below: `<div class="alert" role="alert">${esc(state.error)}</div>` });
   }
   const remote = state.remoteClients.length
     ? taskNotice({
@@ -721,13 +725,12 @@ function databaseRow(state: DatabaseState, locked: boolean): string {
     })
     : "";
   return lockableRow("set-database-loopback", {
-    key: "databaseLoopback",
-    title: "MySQL on this server only",
-    description,
+    ...row,
     checked: state.loopback,
     disabled: !state.running && !state.loopback,
     onchange: "setDatabaseLoopback(this)",
-    extra: `${databaseStatusHtml(state)}${databaseDetails(state)}${remote}${defaultPasswordNote(state)}`,
+    details: databaseDetails(state),
+    below: `${databaseStatusHtml(state)}${remote}${defaultPasswordNote(state)}`,
   }, locked);
 }
 

@@ -1,79 +1,32 @@
-@import "../../../lib/assets/tweak-rows.css";
 @import "../../../lib/assets/line-list.css";
-.st-install { margin-top: 12px; }
-.card > .st-status { color: var(--muted); font-size: 14px; }
-.st-kv { display: grid; grid-template-columns: minmax(110px, 180px) minmax(0, 1fr); gap: 10px 25px; align-items: baseline;
-  margin: 0; padding-top: 18px; border-top: 1px solid var(--row-border); font-size: 14px; }
+@import "../../../lib/assets/setting-lines.css";
+.st-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; margin: 0; font-size: 14px; }
 .st-kv dt { color: var(--muted); }
 .st-kv dd { margin: 0; overflow-wrap: anywhere; }
-.st-table th, .st-table td { padding: 12px 16px; vertical-align: top; }
+.st-table th, .st-table td { padding: 10px 12px; vertical-align: top; }
+.st-table :is(th, td):first-child { padding-left: 0; }
+.st-table :is(th, td):last-child { padding-right: 0; }
+.st-table th { background: none; }
 .st-table .hint { font-size: 13px; }
+.table-scroll + .hint { margin: 14px 0 0; font-size: 13px; }
 .st-detail { display: block; margin-top: 2px; }
 .st-name { font-weight: 600; }
 .st-state { text-align: right; white-space: nowrap; }
-.st-run-details { margin-top: 8px; }
-.st-run-details summary { cursor: pointer; color: var(--muted); }
-.st-run-details pre { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
-@media (max-width: 760px) {
-  .st-kv { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-  .st-kv dt:not(:first-child) { margin-top: 12px; }
-  .st-table th, .st-table td { padding: 10px 12px; }
-}
-
-.st-options { margin-top: 14px; }
-.st-option { padding: 10px 0; border-top: 1px solid var(--row-border); }
-.st-option:last-child { padding-bottom: 0; }
-.st-option-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.st-option-row > div { min-width: 0; }
-.st-option-row label:not(.switch) { margin: 0; color: var(--text); font-weight: 500; }
-.st-option-row .hint { margin: 2px 0 0; font-size: 13px; }
-.st-option-row .switch { flex: 0 0 auto; margin: 0; }
-.st-option-row select { flex: 0 1 200px; width: auto; min-width: 0; }
-.st-reboot-time { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 12px; }
-.st-reboot-time select { flex: 0 1 280px; min-width: 0; }
-.st-reboot-time input { flex: 0 1 170px; min-width: 0; }
-.st-reboot-time + .hint { margin-top: 6px; font-size: 13px; }
-.st-backup-options { display: grid; grid-template-columns: auto minmax(60px, 100px); align-items: center; justify-content: start; gap: 8px 14px; margin-top: 12px; }
-.st-backup-options label { margin: 0; }
-.st-backup-options select { min-width: 0; }
-.st-fold { margin-top: 14px; }
-.st-fold > summary { cursor: pointer; color: var(--muted); font-size: 14px; }
-.st-fold > summary .badge { margin-right: 6px; }
-.st-fold[open] > summary { margin-bottom: 10px; }
-.st-fold > .hint { margin: 0 0 10px; font-size: 13px; }
-.card > .task-notice + .tweak-list { margin-top: 20px; }
-.card > .tweak-list:last-child > .tweak-row:last-child { padding-bottom: 0; }
-.card > .tweak-list + .st-fold { margin-top: 0; }
-.card > .st-fold { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--row-border); }
-#panel-php-status:empty { display: none; }
-@media (max-width: 760px) {
-  .st-option-row:has(select) { flex-wrap: wrap; }
-  .st-option-row select { flex: 1 1 100%; }
-}
-
-.st-option > .st-working { margin-top: 8px !important; font-size: 13px; }
-.st-suggest { margin-top: 10px !important; }
+.st-line-name { color: var(--text); font-size: 15px; font-weight: 600; }
+.st-locked { display: inline-flex; align-items: center; gap: 7px; }
+.st-reboot-time { display: flex; align-items: center; gap: 0 12px; }
+.lines input[type="time"], .lines input[type="time"]:hover { width: auto; min-height: 0; height: 32px; padding: 0 2px; border: 0; background: none; color: var(--text); font-size: 14px; box-shadow: none; }
+.lines input[type="time"]::-webkit-calendar-picker-indicator { display: none; }
 #clp-content select:disabled { opacity: .6; cursor: progress; }
-.st-locked { flex-shrink: 0; }
-.st-lock-note { margin: 0 0 22px; padding-bottom: 18px; border-bottom: 1px solid var(--row-border); font-size: 14px; }
-.st-fold .st-kv { grid-template-columns: max-content minmax(0, 1fr); gap: 6px 20px; padding-top: 0; border-top: 0; font-size: 13px; }
-.st-fold > .hint:last-child { margin-bottom: 0; }
-.st-fold > .copy-block { margin: 0; }
-@media (max-width: 760px) {
-  .st-fold .st-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-  .st-fold .st-kv dt:not(:first-child) { margin-top: 8px; }
-}
-/* One setting on one line of a list. */
-.st-line { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 47px; padding: 4px 24px; font-size: 15px; font-weight: 600; line-height: 22px; }
-.st-line .switch { width: 44px; height: 24px; }
-.st-line .switch span::after { width: 18px; height: 18px; }
-.st-line .switch input:checked + span::after { transform: translateX(20px); }
 .st-line-note { padding: 12px 24px; font-size: 14px; }
-.st-line-note > .st-status { margin: 0 !important; color: var(--muted); }
-.lines-body > li + li { border-top: 1px solid var(--row-border); }
-#account-emails .line { --what: minmax(0, max-content); }
+.st-line-note > .st-status { margin: 0 !important; }
+.st-line-note > .st-fold { margin-top: 10px; color: var(--muted); }
 .st-sent { grid-template-columns: 32% 22% minmax(0, 1fr) auto; }
 .st-sent > :first-child { color: var(--text); font-size: 15px; }
+@media (max-width: 760px) {
+  .st-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .st-kv dt:not(:first-child) { margin-top: 8px; }
+}
 .dialog-actions > .st-status { flex: 0 0 100%; margin: 0 !important; color: var(--muted); }
 .st-mail-first { padding: 0; }
 .st-mail-setup { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 36px; padding: 24px; border-top: 1px solid var(--row-border); }
@@ -99,7 +52,7 @@ html.dark .st-example-mail li.st-example-new { border-color: #4b9bf0; }
   .st-example-mail strong { font-size: 17px; }
 }
 @media (max-width: 940px) {
-  .st-line, .st-line-note { padding-inline: 16px; }
-  .st-line { min-height: 52px; padding-block: 8px; }
+  .st-line-note { padding-inline: 16px; }
+  .st-reboot-time { flex-wrap: wrap; }
   .st-sent { grid-template-columns: minmax(0, 1fr) auto; }
 }

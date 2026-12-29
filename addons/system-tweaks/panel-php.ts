@@ -22,9 +22,9 @@ import { present, trustedText } from "../../lib/trusted-file";
 import { waitHealthy } from "./wait-healthy";
 import { newerPhp } from "./php-version";
 import { tweak } from "./tweak";
-import { frozen, reasonFold, settingRow } from "./app/rows";
+import { badge, frozen, settingLine, statusLine } from "./app/rows";
 import { esc } from "../../lib/app-http";
-import { commandsHtml, taskNotice } from "../../lib/notices";
+import { commandsHtml } from "../../lib/notices";
 import { sinceText } from "../../lib/app-ui";
 
 const STATE_VERSION = 1;
@@ -591,10 +591,7 @@ export function panelPhpLine(status: PanelPhpStatus): string {
   if (!status.running) lines.push("The PHP the panel runs on could not be read.");
   if (status.stale && !status.failure) lines.push("The file that sets this choice does not match it. Run clp-addons repair as root.");
   const chosen = status.choices.find((choice) => choice.version === selected);
-  if (chosen?.available && !onEolPhp(status)) lines.push(`PHP ${chosen.version} has an update waiting; run apt upgrade.`);
-  if (status.failure && status.failure.php === status.wanted) {
-    lines.push(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}.`);
-  }
+  if (chosen?.available && !onEolPhp(status)) lines.push("An update is waiting: run apt upgrade as root.");
   return lines.join(" ");
 }
 
@@ -612,14 +609,13 @@ function phpChoices(status: PanelPhpStatus, locked: boolean): { choices: PanelPh
 }
 
 export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked = false): string {
-  const description = "The PHP that CloudPanel, phpMyAdmin and File Manager run on. A change that stops the panel is undone.";
+  const row = { key: "panelPhp", title: "Panel PHP", tip: "What CloudPanel, phpMyAdmin and File Manager run on." };
   if ("error" in status) {
-    return settingRow({ key: "panelPhp", title: "Panel PHP", description, control: "",
-      extra: `<div class="alert st-alert" role="alert">${esc(status.error)}</div>` });
+    return settingLine({ ...row, control: "", below: `<div class="alert" role="alert">${esc(status.error)}</div>` });
   }
   if (status.stock === null) {
-    return settingRow({ key: "panelPhp", title: "Panel PHP", description, control: "",
-      extra: `<p class="st-status hint">CloudPanel's PHP-FPM unit is not one this addon recognises, so the panel keeps the PHP CloudPanel chose.</p>` });
+    return settingLine({ ...row, control: "",
+      note: `CloudPanel's PHP-FPM unit is not one this addon recognises, so the panel keeps the PHP CloudPanel chose.` });
   }
   const { choices, movable } = phpChoices(status, locked);
   const select = `
@@ -629,15 +625,12 @@ export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked =
       ? `<option value="${esc(status.wanted)}" selected disabled>PHP ${esc(status.wanted)} (unavailable)</option>` : ""}</select>`;
   const newer = status.choices.some((choice) => choice.version !== status.stock);
   const eol = onEolPhp(status)
-    ? taskNotice({
-      title: "PHP 8.1 no longer gets security fixes",
-      text: newer ? "Choose a newer version above." : "Install a newer PHP-FPM to choose it here.",
-    })
+    ? `<p class="st-status">${badge("PHP 8.1 no longer gets security fixes.", "warn")} <span>${newer ? "Choose a newer version." : "Install a newer PHP-FPM to choose it here."}</span></p>`
     : "";
-  return settingRow({
-    key: "panelPhp", title: "Panel PHP", description, control: select,
-    extra: `<p class="st-status hint" id="panel-php-status">${commandsHtml(panelPhpLine(status))}</p>${
-      status.failure && status.failure.php === status.wanted ? reasonFold(status.failure.error) : ""}${eol}`,
+  return settingLine({
+    ...row, control: select, note: commandsHtml(panelPhpLine(status)),
+    below: `${status.failure && status.failure.php === status.wanted
+      ? statusLine({ text: badge(`PHP ${status.failure.php} failed ${sinceText(status.failure.at)}.`, "warn"), why: status.failure.error }) : ""}${eol}`,
   });
 }
 

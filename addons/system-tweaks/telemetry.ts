@@ -184,8 +184,7 @@ export const TELEMETRY_TWEAK = tweak<{ blockTelemetry: boolean }, { telemetry?: 
   row: ({ telemetry }, locked) => switchRow("set-telemetry", {
     key: "blockTelemetry",
     title: "Block CloudPanel telemetry",
-    description: "Stops the daily report to CloudPanel with the server's ID and hardware, every site's domain and every panel user's name and email.",
     checked: telemetry.enabled,
-    extra: statusLine(telemetryLine(telemetry)),
+    below: statusLine(telemetryLine(telemetry)),
   }, locked),
 });

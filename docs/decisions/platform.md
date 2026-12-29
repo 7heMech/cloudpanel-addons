@@ -473,7 +473,7 @@ update notice takes a row of its own below 1440px, or 1600px with the root
 terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
-switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
+switches, setting rows, `badgeHtml` with five consistent state tones of
 `ok`, `info`, `warn`, `bad`, and `plain`, one `<dialog>` shell with a
 confirmation that supports a typed word, and one top-layer popover
 notice holder. The notice holder stacks up to three deduplicated messages,
@@ -571,8 +571,13 @@ Key layout patterns:
   text and touched at 44px.
 - **Lists whose rows open.** `lineListHtml` and `lineHtml` with `line-list.css`
   draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
-  head says what new sites get, and deleting is in the window a row opens. System
-  Tweaks' account emails use them too, with each switch on a line of its own.
+  head says what new sites get, and deleting is in the window a row opens.
+- **One line per setting.** `settingLineHtml` with `setting-lines.css` draws every
+  setting of System Tweaks, in a `settingListHtml` or `lineListHtml` card: `tip` is
+  behind the "?", `note` is always in view, `details` makes the state a link to a
+  popup, and `below` holds what is wrong. The row's id is `tweak-` and its key, which
+  links from Setup and Firewall use, and `working()` adds its line to that row. Panel
+  Tweaks and Resource Limits still use `settingRowHtml` with `tweak-rows.css`.
 - **Tables whose rows open.** `.line-table` with `line-table.css` draws the sites
   of DNS and Git Deploy. A row is opened by script, as Safari does not let a link
   in a table cover its whole row; `.line-open` in it is the link or button the

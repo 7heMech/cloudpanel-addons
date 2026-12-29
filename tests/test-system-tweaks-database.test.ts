@@ -714,8 +714,8 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
   } satisfies SystemTweaksState;
   const open = dashboardView(state);
   expect(open).toContain("This server's firewall lets anyone reach MySQL. Switch this on unless an app on another machine needs it.");
-  expect(open).toContain("<summary>Where MySQL listens</summary>");
-  expect(dashboardView({ ...state, database: { ...database, firewall: { state: "on", openTo: [] } } })).toContain("The firewall already keeps other machines out, so nothing needs doing.");
+  expect(open).toContain('Where MySQL listens</button>');
+  expect(dashboardView({ ...state, database: { ...database, firewall: { state: "on", openTo: [] } } })).toContain("Already behind the firewall</button>");
   const some = dashboardView({ ...state, database: { ...database, firewall: { state: "on", openTo: ["203.0.113.0/24"] } } });
   expect(some).toContain("The firewall lets some addresses reach MySQL. Switch this on if none of them needs it.");
   expect(some).toContain("This server's firewall allows 203.0.113.0/24.");
@@ -739,9 +739,9 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
     .toContain("MySQL already accepts connections only from this server, so nothing needs doing.");
   for (const [loopback, says] of [[true, "clp-addons cannot save this setting for MySQL here."], [false, "clp-addons cannot remove its MySQL setting by itself."]] as const) {
     const html = dashboardView({ ...state, database: { ...database, exposed: [], loopback, leftover: true, refused: "/etc/x is not ours.", remoteClients: [] } });
-    expect(html.split('id="tweak-databaseLoopback"')[1]!.split('class="tweak-row"')[0]).toContain(says);
+    expect(html.split('id="tweak-databaseLoopback"')[1]!.split('<li class="')[0]).toContain(says);
     expect(html).toContain("/etc/x is not ours.");
-    expect(html.split('id="tweak-databaseLoopback"')[1]!.split('class="tweak-row"')[0]).not.toContain("clp-addons repair");
+    expect(html.split('id="tweak-databaseLoopback"')[1]!.split('<li class="')[0]).not.toContain("clp-addons repair");
   }
   const socketPending = dashboardView({ ...state, database: { ...database, loopback: true, fileInPlace: true, socketUnit: "mariadb.socket", defaultPassword: [] } });
   expect(socketPending).toContain("mariadb.socket");
