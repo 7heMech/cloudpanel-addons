@@ -247,7 +247,7 @@ export function dashboardView(state: ResourceLimitsState): string {
       action: `<button class="btn" type="button" onclick="repairDrifted()">Put ${drifted === 1 ? "it" : "them"} back now</button>`,
     })
     : ""}
-  ${total ? storageCard(state.storage) : ""}
+  ${total || state.storage.stage !== "off" ? storageCard(state.storage) : ""}
   <div class="card card-table">
   ${total
     ? `<div class="card-header toolbar">

@@ -33,6 +33,8 @@ before an update have none until you set one.
   under [Account emails](system-tweaks.md#account-emails).
 - At 100% it can save no new files. Its databases go on working.
 - At 110% its databases take no new rows. They can still be read and emptied.
+  Where somebody gave a database user more rights than CloudPanel does, the page
+  says that the site is not blocked, and why.
 
 Once a site has room again, everything works again within a minute or two. Raise the
 limit, or delete files or rows. CloudPanel's own backups in a site's home and

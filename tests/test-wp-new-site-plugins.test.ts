@@ -20,7 +20,7 @@ import {
 } from "../addons/wp-tools/new-site-plugins";
 import { emptyMainwpState } from "../addons/wp-tools/mainwp";
 import type { DefaultPlugin } from "../addons/wp-tools/new-site-defaults";
-import { inspectPluginZip } from "../addons/wp-tools/plugin-zip";
+import { inspectPluginZip, unpackedBytes } from "../addons/wp-tools/plugin-zip";
 import type { WpCommand } from "../addons/wp-tools/wp-cli";
 import { webVerb } from "../lib/gateway-protocol";
 
@@ -501,6 +501,9 @@ test("a plugin that does not fit into the site's storage is not unpacked, and th
   const refused = (await runJob(job.id, { siteRoom: () => 100 })).result as NewSiteResult;
   expect(refused.plugins).toMatchObject([{ status: "failed", error: expect.stringContaining("the site's storage is full") }]);
   expect(commands.some((command) => command.stdinBytes)).toBe(false);
+  // What counts is what it unpacks to, which a small zip does not show.
+  const small = zip([{ name: "a/a.php", data: "x".repeat(8 * 1024 * 1024) }]);
+  expect(unpackedBytes(small)).toBe(8 * 1024 * 1024);
 });
 
 test("a site that existed before the plugins were chosen is left alone", async () => {

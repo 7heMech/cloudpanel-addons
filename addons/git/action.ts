@@ -1090,11 +1090,27 @@ function setStep(dir: string, value: string): void {
   setJobStep("git", dir, value);
 }
 
-/** What the fetched commit's files take beyond those of the one in place, in whole blocks. */
+/** What checking out the fetched commit adds to the files as they are now, in whole blocks. */
 function checkoutGrowth(paths: GitActionPaths, user: string, target: string): number {
-  const size = (commit: string) => runAsSiteUser(paths, user, "git", ["-C", target, "ls-tree", "-r", "-l", commit]).stdout
-    .split("\n").reduce((sum, line) => sum + Math.ceil((Number(/^\S+ blob \S+ +(\d+)\t/.exec(line)?.[1]) || 0) / 4096) * 4096, 0);
-  return size("FETCH_HEAD") - size("HEAD");
+  const files = (commit: string) => new Map(runAsSiteUser(paths, user, "git", ["-C", target, "ls-tree", "-r", "-l", "-z", commit]).stdout.split("\0").flatMap((line) => {
+    const [, id, size, path] = /^\S+ blob (\S+) +(\d+)\t([^]+)$/.exec(line) ?? [];
+    return path ? [[path, { id, bytes: Math.ceil(Number(size) / 4096) * 4096 }] as const] : [];
+  }));
+  const here = (path: string) => {
+    try {
+      const file = lstatSync(join(target, path));
+      return file.isFile() ? file.blocks * 512 : 0;
+    } catch { return 0; }
+  };
+  const [before, after] = [files("HEAD"), files("FETCH_HEAD")];
+  let growth = 0;
+  for (const [path, { id, bytes }] of after) {
+    const more = bytes - here(path);
+    // Git writes a file it did not change only where it is missing or cut short.
+    growth += before.get(path)?.id === id ? Math.max(0, more) : more;
+  }
+  for (const path of before.keys()) if (!after.has(path)) growth -= here(path);
+  return growth;
 }
 
 /**

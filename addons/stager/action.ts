@@ -1284,13 +1284,16 @@ function importInstaticBundle(
   domain: string,
   targetLabel: string,
   stepLabel: string,
+  /** The site's user, where the instance keeps its files in the site's home. */
+  user = "",
 ): { tables: string; rows: string; media: string } {
   setStep(ctx, stepLabel);
   const output = join(ctx.dir, ".api-out");
   const importCode = instaticPost(ctx, port, domain, join(ctx.dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
   if (!/^2/.test(importCode)) {
     const kept = ctx.contentBackup ? `; ${ctx.contentBackup} is its content from just before` : "";
-    failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}${kept}`);
+    const refused = `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}`;
+    failJob(ctx, `${user ? failureOf(refused, user) : refused}${kept}`);
   }
   const counts = {
     tables: jsonField(output, "tablesAffected") || "?",
@@ -2315,7 +2318,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (!login.ok) failJob(ctx, login.reason);
       const stepUp = instaticStepUp(ctx, ctx.port, ctx.target, join(dir, "cookies-dst"), instaticPassword, "");
       if (!stepUp.ok) failJob(ctx, stepUp.reason);
-      const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`);
+      const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`, ctx.stgUser);
       ctx.notes.push(
         `Publish ${ctx.target} once in its own admin before using it. Until then /_instatic/assets/* answers 404.`,
         `Compare its pages with ${ctx.source}'s. The import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s), but an account without the content.manage capability exports only its own rows, with no error.`,
@@ -2826,8 +2829,11 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   setStep(ctx, "checking the disk space");
   // Two bundles are kept with the job, and the live site takes one of them in.
   const staged = instaticUse(paths, ctx.srcUser, ctx.source);
-  const imported = instaticMeta(paths, ctx.target, "storage") === "site-home" ? htdocsOf(ctx.dstUser) : paths.instaticDataDir;
-  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: imported, bytes: staged }]);
+  const siteHome = instaticMeta(paths, ctx.target, "storage") === "site-home";
+  requireDiskSpace(ctx, [
+    { path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) },
+    siteHome ? { path: htdocsOf(ctx.dstUser), bytes: staged, user: ctx.dstUser } : { path: paths.instaticDataDir, bytes: staged },
+  ]);
 
   setStep(ctx, `signing in to ${ctx.source}`);
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);
@@ -2851,7 +2857,7 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   downloadInstaticBundle(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), backup, "; nothing was changed");
   ctx.contentBackup = backup;
 
-  const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`);
+  const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`, siteHome ? ctx.dstUser : "");
   ctx.notes.push(
     `Publish ${ctx.target} once in its own admin before trusting it. The import brings no runtime assets.`,
     `The import replaced ${ctx.target}'s content with ${tables} table(s), ${rows} row(s) and ${media} media file(s). Anything written there since the staging copy was taken is only in the content export kept with this job.`,

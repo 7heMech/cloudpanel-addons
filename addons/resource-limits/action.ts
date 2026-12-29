@@ -1284,5 +1284,5 @@ export async function runStorageCheckCommand(argv: string[]): Promise<void> {
 /** What the boot unit runs, before anything writes as a site's user. */
 export async function runStorageBootCommand(argv: string[]): Promise<void> {
   if (argv.length) fatal("storage-boot takes no arguments");
-  await bootStorage();
+  try { await bootStorage(); } catch (error) { fatal(`storage limits: ${errorMessage(error)}`); }
 }

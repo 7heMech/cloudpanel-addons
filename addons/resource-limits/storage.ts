@@ -4,10 +4,12 @@
  * databases grow, and takes from a site's database users what adds data once it
  * is well over. See docs/decisions/resource-limits.md#storage-limits.
  */
-import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, rmSync, statSync } from "node:fs";
+import { dirname } from "node:path";
 import { failAction } from "../../lib/action";
 import type { ActionNeeded } from "../../lib/addon-definition";
-import { writeFileAtomic } from "../../lib/atomic-write";
+import { syncPath, writeFileAtomic } from "../../lib/atomic-write";
 import { requireSuccess, runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { withFileLock } from "../../lib/file-lock";
@@ -25,10 +27,10 @@ import { daemonReload } from "../../lib/systemd";
 import { OWNER_ONLY, readTrustedJsonFile, regularText } from "../../lib/trusted-file";
 import { countFiles, plannedChange, storageDisk, switchOff, switchOn, walkTree, type DiskChange, type StorageDisk, type StorageDiskOptions } from "./storage-disk";
 import {
-  asWeLeftIt, openDatabaseServer, sameUser, toGive, toTake, usableName, type DatabaseServer, type TakenRights,
+  asWeLeftIt, DatabaseError, emptied, openDatabaseServer, sameUser, toGive, toTake, usableRow, type DatabaseServer, type GrantRow, type TakenRights,
 } from "./storage-mysql";
 import {
-  FULL, hardLimit, levelOf, limitsOf, roomIn, shareOf, telling, usedText, withheld, worthAsking, type Right, type StorageLevel, type Told,
+  FULL, hardLimit, levelOf, limitsOf, roomIn, shareOf, telling, usedText, withheld, worthAsking, type Right, type StorageLevel, type StorageLimit, type Told,
 } from "./storage-rules";
 
 const SERVICE = "clp-addons-storage.service";
@@ -62,7 +64,7 @@ WantedBy=timers.target
 Description=CloudPanel Addons storage limits at boot
 DefaultDependencies=no
 RequiresMountsFor=/home /var/lib/clp-addons /usr/local/bin
-After=systemd-remount-fs.service
+After=systemd-remount-fs.service run-lock.mount
 Before=local-fs.target
 
 [Service]
@@ -85,10 +87,13 @@ const LASTING_MS = 5 * MINUTE;
 /** How long an answer about free space stands for a site whose files change all the time. */
 const ASK_AGAIN_MS = 10 * MINUTE;
 const MAIL_AGAIN_MS = 10 * MINUTE;
-/** While MySQL does not answer. */
+/** After MySQL did not answer, or quotas could not be switched on. */
 const TRY_AGAIN_MS = 5 * MINUTE;
+/** After a count that failed, as each walks the whole disk. */
+const COUNT_AGAIN_MS = 30 * MINUTE;
 /** Idle this long, a connection is one a program keeps, not a request between two queries. */
 const KEPT_OPEN_S = 30;
+/** Checks after which a connection that never was idle is closed too. */
 const END_TRIES = 10;
 
 const DEFAULT_STORAGE_PATHS = {
@@ -113,6 +118,7 @@ export interface StorageOptions {
   walk?: typeof walkTree;
   server?: () => Promise<DatabaseServer>;
   dataDir?: string;
+  wait?: (ms: number) => Promise<void>;
   /** Test-only; production hands these to systemd. */
   startJob?: typeof startJobUnit;
   queueMail?: () => void;
@@ -128,6 +134,8 @@ interface SiteRecord {
   /** Null while they cannot be told. */
   files: number | null;
   databases: number | null;
+  /** All of the databases' files, when they were last read. */
+  raw?: number;
   limit: number;
   level: StorageLevel;
   blocked: boolean;
@@ -135,8 +143,14 @@ interface SiteRecord {
   free: number;
   asked: number;
   askedStamp: string;
+  /** What its databases took then. */
+  exact?: number;
+  /** Set while `databases` may be too much, as MySQL has not said how much of it is free, or no longer true, as it could not be read. */
+  unsure?: true;
   /** The database users and what they go without, once that is done. */
   held?: string;
+  /** Who can still add data to its databases, although they should take none. */
+  open?: { at: number; why: string };
   told?: Told;
   problem?: string;
 }
@@ -151,13 +165,19 @@ interface State {
   sites: Record<string, SiteRecord>;
   /** By uid: who has a limit from us, and what there was before. */
   limits: Record<string, { name: string; hard: number; was: { hard: number; soft: number } }>;
-  problems: Partial<Record<"disk" | "mysql" | "sites", Problem>>;
-  /** Connections from before a change, which keep the rights they were opened with. */
-  older?: { ids: number[]; users: string[]; tries: number };
+  problems: Partial<Record<"disk" | "count" | "mysql" | "sites" | "refused" | "open", Problem>>;
+  /** What the rights file has, for when that one is lost. */
+  taken?: TakenRights[];
+  /** Connections from before a change, which keep the rights they were opened with. `changed` are users whose connections nobody has looked at yet. */
+  older?: { ids: number[]; users: string[]; tries: number; changed?: string[] };
+  /** By site: what MySQL refused there, which stops no other site. */
+  refused?: Record<string, { at: number; why: string }>;
   /** Why the last try to switch it on failed. */
   failure?: string;
   mailTried?: number;
   mysqlTried?: number;
+  diskTried?: number;
+  countFailed?: number;
   /** Set while the addon is off, to go on when it is enabled again. */
   resume?: true;
 }
@@ -165,7 +185,7 @@ interface State {
 export interface OverSite { domain: string; used: number; limit: number; /** Both, as the page says them. */ text: string }
 const overSite = (domain: string, used: number, limit: number): OverSite => ({ domain, used, limit, text: usedText(used, limit) });
 export interface CountJobView extends JobCommonFields, JobSiteProgress { id: string }
-export interface StorageSiteView { files: number | null; databases: number | null; limit: number; level: StorageLevel; blocked: boolean; problem?: string }
+export interface StorageSiteView { files: number | null; databases: number | null; limit: number; level: StorageLevel; blocked: boolean; /** Why its databases still take new data. */ open?: string; problem?: string }
 export interface StorageView {
   stage: Stage;
   /** Why this server cannot have them; only while they are off. */
@@ -184,7 +204,7 @@ function context(options: StorageOptions = {}) {
   const run = options.run ?? ((command: string, args: string[], timeoutMs = 60_000) => runCommand(command, args, timeoutMs));
   return {
     options, paths: { ...DEFAULT_STORAGE_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(),
-    kernel: options.disk?.kernel ?? quotaKernel, server: options.server ?? (() => openDatabaseServer(run)),
+    kernel: options.disk?.kernel ?? quotaKernel, server: options.server ?? (() => openDatabaseServer(run)), wait: options.wait ?? Bun.sleep,
   };
 }
 type Context = ReturnType<typeof context>;
@@ -207,23 +227,39 @@ function readState(ctx: Context): State {
   return state;
 }
 
-const save = (file: string, value: unknown) => writeFileAtomic(file, `${JSON.stringify(value)}\n`, { mode: 0o600, createParent: true });
+const save = (file: string, value: unknown) => writeFileAtomic(file, `${JSON.stringify(value)}\n`, { mode: 0o600, createParent: true, sync: true });
 const writeState = (ctx: Context, state: State) => save(ctx.paths.stateFile, state);
 
-function readRights(ctx: Context): TakenRights[] {
-  const saved = trusted(ctx, ctx.paths.rightsFile);
-  if (!saved) return [];
-  if (saved.version !== 1 || !Array.isArray(saved.taken)) throw new Error(`${ctx.paths.rightsFile} is malformed`);
-  return saved.taken as TakenRights[];
+/** What was taken, from the state's copy where the file is lost or damaged: that is `healed`. */
+function savedRights(ctx: Context, state: State): { taken: TakenRights[]; healed: boolean } {
+  const copy = state.taken ?? [];
+  try {
+    const saved = trusted(ctx, ctx.paths.rightsFile);
+    if (!saved) return { taken: copy, healed: copy.length > 0 };
+    if (saved.version !== 1 || !Array.isArray(saved.taken)) throw new Error(`${ctx.paths.rightsFile} is malformed`);
+    return { taken: saved.taken as TakenRights[], healed: false };
+  } catch (error) {
+    log.warn(`storage limits: ${errorMessage(error)}, so the copy in its state counts`);
+    return { taken: copy, healed: true };
+  }
+}
+
+function readRights(ctx: Context, state: State): TakenRights[] {
+  const { taken, healed } = savedRights(ctx, state);
+  if (healed) writeRights(ctx, taken);
+  return taken;
 }
 
 function writeRights(ctx: Context, taken: TakenRights[]): void {
-  if (taken.length) save(ctx.paths.rightsFile, { version: 1, taken });
-  else rmSync(ctx.paths.rightsFile, { force: true });
+  if (taken.length) return save(ctx.paths.rightsFile, { version: 1, taken });
+  if (!existsSync(ctx.paths.rightsFile)) return;
+  rmSync(ctx.paths.rightsFile, { force: true });
+  syncPath(dirname(ctx.paths.rightsFile));
 }
 
+const BUSY = "storage limits are being checked";
 const underLock = <T>(ctx: Context, seconds: number, body: () => Promise<T>) =>
-  withFileLock(ctx.paths.lockFile, seconds, "storage limits are being checked", body);
+  withFileLock(ctx.paths.lockFile, seconds, BUSY, body);
 
 function note(ctx: Context, state: State, key: keyof State["problems"], why: string): void {
   if (!why) { delete state.problems[key]; return; }
@@ -241,51 +277,79 @@ interface Measured {
   /** All of its databases' files, and which of them can have room inside; null when they could not be read. */
   raw: number | null;
   stamp: string;
-  big: Map<string, Record<string, number>>;
+  big: Map<string, Map<string, number>>;
+  /** The rights its database users go without now. */
+  without: string[];
+  /** Changes with the names of all databases in the panel. */
+  names: string;
 }
 
 const sitesOf = (ctx: Context) => withPanelDb(ctx.paths.panelDb, (db) => readSitesOnDisk(db, readUnixAccounts(ctx.paths.passwd)));
-const heldTo = (record: SiteRecord) => record.files === null || record.databases === null ? null : limitsOf(record.limit, { files: record.files, databases: record.databases });
+/** What a site's storage counts towards, as the page has it; null where that is not known. */
+const countsTo = ({ limit, files, databases }: SiteRecord): StorageLimit[] | null =>
+  !limit ? [] : files === null || databases === null ? null : limitsOf(limit, { files, databases });
 
-function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: StorageLimits, blocked: Set<string>): Measured[] {
+/** What a site's files are held to; null where that cannot be told, so what holds stays. */
+function heldTo({ record: { limit, files, databases, unsure, exact }, raw, big }: Measured): StorageLimit[] | null {
+  if (!limit) return [];
+  if (files === null || databases === null || raw === null) return null;
+  if (!unsure) return limitsOf(limit, { files, databases });
+  // No file is refused for what may be free space in a database.
+  const roomy = [...big.values()].flatMap((tables) => [...tables.values()]).reduce((sum, bytes) => sum + bytes, 0);
+  return limitsOf(limit, { files, databases: Math.min(databases, exact ?? raw - roomy) });
+}
+
+function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: StorageLimits, taken: TakenRights[]): Measured[] {
   const dataDir = ctx.options.dataDir ?? mysqlDataDir(ctx.run);
   const dev = disk ? statSync(disk.target, { throwIfNoEntry: false })?.dev : undefined;
   const before = state.sites;
   const unread: string[] = [];
-  const all = sitesOf(ctx).map((site): Measured => {
-    const { free = 0, asked = 0, askedStamp = "", held, told, databases: last = null } = before[site.domain] ?? {};
-    let problem = site.problem;
+  const sites = sitesOf(ctx);
+  const names = createHash("sha256").update(sites.flatMap(({ databases }) => databases.map(({ name }) => name)).join()).digest("hex").slice(0, 16);
+  const all = sites.map((site): Measured => {
+    const { free = 0, asked = 0, askedStamp = "", exact, held, open, told, databases: last = null, raw: lastRaw = 0 } = before[site.domain] ?? {};
+    const elsewhere = dev !== undefined && site.users.some((user) => (statSync(user.home, { throwIfNoEntry: false })?.dev ?? dev) !== dev);
+    // Its files cannot be told from others or are not here, so it has no limit rather than one that is never settled.
+    const uncountable = site.problem || (elsewhere ? "its files are not on the disk that holds /home" : "");
+    let problem = uncountable;
     let files: number | null = null;
     const used = new Map<number, number>();
-    if (!problem && site.users.some((user) => { const home = statSync(user.home, { throwIfNoEntry: false }); return home && dev !== undefined && home.dev !== dev; })) {
-      problem = "its files are not on the disk that holds /home";
-    } else if (!problem && disk && state.counted) {
-      for (const { uid } of site.users) used.set(uid, ctx.kernel.get(disk.device, uid)?.used ?? 0);
-      files = [...used.values()].reduce((sum, each) => sum + each, 0);
+    if (!uncountable && disk && state.counted) {
+      for (const { uid } of site.users) {
+        const quota = ctx.kernel.get(disk.device, uid);
+        if (quota) used.set(uid, quota.used);
+      }
+      // A part of its users is not the site.
+      if (used.size < site.users.length) problem = "the kernel did not say how much its files take";
+      else files = [...used.values()].reduce((sum, each) => sum + each, 0);
     }
     let raw: number | null = 0;
     const stamps: string[] = [];
     const big: Measured["big"] = new Map();
     let databases: number | null = null;
+    let rebuilding = false;
     try {
       for (const database of site.databases) {
         const found = databaseFiles(dataDir, database.name);
+        rebuilding ||= found.rebuilding;
         raw += found.bytes;
         stamps.push(found.stamp);
-        if (Object.keys(found.big).length) big.set(database.name, found.big);
+        if (found.big.size) big.set(database.name, found.big);
       }
       databases = Math.max(0, raw - free);
+      if (rebuilding && raw < lastRaw) [raw, databases] = [null, last];
     } catch (error) {
       unread.push(`${site.domain}: ${errorMessage(error)}`);
       raw = null;
       databases = last;
       problem ||= "the size of its databases could not be read";
     }
+    const without = [...new Set(taken.filter(({ domain }) => domain === site.domain).flatMap((each) => each.taken))];
     const record: SiteRecord = {
-      files, databases, limit: limits.get(site.domain) ?? 0, level: "ok", blocked: blocked.has(site.domain), free, asked, askedStamp,
-      ...held ? { held } : {}, ...told ? { told } : {}, ...problem ? { problem } : {},
+      files, databases, raw: raw ?? lastRaw, limit: uncountable ? 0 : limits.get(site.domain) ?? 0, level: "ok", blocked: without.length > 0, free, asked, askedStamp,
+      ...exact === undefined ? {} : { exact }, ...held ? { held } : {}, ...open ? { open } : {}, ...told ? { told } : {}, ...problem ? { problem } : {},
     };
-    return { site, record, used, raw, stamp: stamps.join(" "), big };
+    return { site, record, used, raw, stamp: stamps.join(" "), big, without, names };
   });
   note(ctx, state, "sites", unread.length ? `The size of a database could not be read. ${unread[0]}` : "");
   // A list without a site is a panel being restored, never every site deleted.
@@ -297,14 +361,14 @@ function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: S
 
 function settleLevels(all: Measured[]): void {
   for (const { record } of all) {
-    const held = heldTo(record);
-    if (held) record.level = levelOf(shareOf(held));
+    const counts = countsTo(record);
+    if (counts) record.level = levelOf(shareOf(counts));
   }
 }
 
 const overOf = (all: Measured[]): OverSite[] => all.flatMap(({ site, record }) => {
-  const held = heldTo(record);
-  return held && shareOf(held) >= FULL ? [overSite(site.domain, record.files! + record.databases!, record.limit)] : [];
+  const counts = countsTo(record);
+  return counts && shareOf(counts) >= FULL ? [overSite(site.domain, record.files! + record.databases!, record.limit)] : [];
 });
 
 // --- The kernel's limits ---------------------------------------------------
@@ -312,8 +376,9 @@ const overOf = (all: Measured[]): OverSite[] => all.flatMap(({ site, record }) =
 function setLimits(ctx: Context, state: State, disk: StorageDisk, all: Measured[]): void {
   const wanted = new Map<string, { name: string; hard: number }>();
   const unknown = new Set<string>();
-  for (const { site, record, used } of all) {
-    const held = heldTo(record);
+  for (const each of all) {
+    const { site, used } = each;
+    const held = heldTo(each);
     const room = held && roomIn(held);
     for (const user of site.users) {
       if (!held) unknown.add(String(user.uid));
@@ -342,139 +407,240 @@ function setLimits(ctx: Context, state: State, disk: StorageDisk, all: Measured[
 
 /** Nobody is held, while the count is made or for good. */
 function lift(ctx: Context, state: State, device: string): void {
-  for (const [uid, { was }] of Object.entries(state.limits)) ctx.kernel.setHard(device, Number(uid), was);
-  state.limits = {};
+  for (const [uid, { was }] of Object.entries(state.limits)) {
+    ctx.kernel.setHard(device, Number(uid), was);
+    delete state.limits[uid];
+  }
 }
 
 // --- Database users --------------------------------------------------------
 
-const heldKey = (site: SiteOnDisk, rights: Right[]) => JSON.stringify([rights, site.databases.map(({ name, users }) => [name, users])]);
+/** Another database in the panel can be one a user's pattern matches too, so with it every blocked site is looked at again. */
+const heldKey = ({ site, names }: Measured, rights: Right[]) => JSON.stringify([rights, site.databases.map(({ name, users }) => [name, users]), names]);
 
 /** What a site's database users are to go without; null where that cannot be told, so nothing changes. */
-function wantedOf({ record }: Measured): Right[] | null {
-  const held = heldTo(record);
-  return held && withheld(shareOf(held), record.blocked);
+function wantedOf({ record, raw, stamp, without }: Measured): Right[] | null {
+  if (!record.limit) return [];
+  if (record.files === null || raw === null) return null;
+  const files = record.files;
+  const wanted = (databases: number) => withheld(shareOf(limitsOf(record.limit, { files, databases })), without);
+  // The files take at least what is in use, so under with all of them is under.
+  if (!wanted(raw).length) return [];
+  return record.askedStamp === stamp ? wanted(record.databases!) : null;
 }
 
-/** Whether MySQL has to say how much of a site's files is in use before anything is decided. */
+/** Settles what a site's databases take, as far as that goes without MySQL. Returns whether MySQL has to say how much of their files is free. */
 function toAsk(ctx: Context, each: Measured): boolean {
-  const { record, raw, stamp } = each;
-  if (record.files === null || raw === null) return false;
-  if (!record.blocked && !worthAsking(shareOf(limitsOf(record.limit, { files: record.files, databases: raw })))) {
-    Object.assign(record, { free: 0, asked: 0, askedStamp: "", databases: raw });
+  const { record, raw, stamp, without } = each;
+  const settle = (asked: number) => {
+    Object.assign(record, { free: 0, asked, askedStamp: asked ? stamp : "", databases: raw });
+    delete record.exact;
+    return false;
+  };
+  if (raw === null) {
+    record.unsure = true;
     return false;
   }
-  if (!each.big.size) {
-    Object.assign(record, { free: 0, asked: ctx.now, askedStamp: stamp, databases: raw });
-    return false;
-  }
-  if (!record.asked) return true;
-  if (stamp === record.askedStamp) return record.blocked && ctx.now - record.asked >= ASK_AGAIN_MS / 2;
-  const wanted = wantedOf(each);
-  const deciding = wanted !== null && (wanted.length > 0) !== record.blocked;
-  return deciding || record.blocked || record.level === "full" || ctx.now - record.asked >= ASK_AGAIN_MS;
+  if (!record.limit) return settle(0);
+  if (record.files === null) return false;
+  const share = (databases: number) => shareOf(limitsOf(record.limit, { files: record.files!, databases }));
+  if (!worthAsking(share(raw))) return settle(0);
+  if (!each.big.size) return settle(ctx.now);
+  const waited = ctx.now - record.asked;
+  const same = record.asked > 0 && stamp === record.askedStamp;
+  // A blocked site is asked about again even so: MySQL frees the room of deleted rows a while later.
+  const ask = same ? without.length > 0 && waited >= ASK_AGAIN_MS / 2
+    : !record.asked || without.length > 0 || share(record.databases!) >= FULL || waited >= ASK_AGAIN_MS;
+  if (ask && !same) record.unsure = true;
+  return ask;
 }
 
-async function holdDatabases(ctx: Context, state: State, all: Measured[]): Promise<void> {
-  const taken = readRights(ctx);
-  const ask = all.filter((each) => toAsk(ctx, each));
-  settleLevels(all);
-  const bySite = new Map(all.map((each) => [each.site.domain, each]));
-  const held = (each: Measured, wanted: Right[]) => each.record.held === heldKey(each.site, wanted);
-  const goes = (record: TakenRights) => { const each = bySite.get(record.domain); return !each || wantedOf(each)?.length === 0; };
-  const due = () => all.some((each) => { const wanted = wantedOf(each); return wanted?.length && each.site.databases.length && !held(each, wanted); });
-  if (!ask.length && !due() && !taken.some(goes) && !state.older) return note(ctx, state, "mysql", "");
+const some = (domains: string[]) => domains.length > 3 ? `${domains.slice(0, 3).join(", ")} and ${domains.length - 3} more` : [domains.slice(0, -1).join(", "), domains.at(-1)].filter(Boolean).join(" and ");
 
-  if (state.problems.mysql && ctx.now - (state.mysqlTried ?? 0) < TRY_AGAIN_MS) return;
-  state.mysqlTried = ctx.now;
-  try {
-    const server = await ctx.server();
-    for (const each of ask) {
-      let free = 0;
-      for (const [database, tables] of each.big) if (usableName(database)) free += await server.free(database, tables);
-      Object.assign(each.record, { free, asked: ctx.now, askedStamp: each.stamp, databases: Math.max(0, each.raw! - free) });
+async function holdDatabases(ctx: Context, state: State, all: Measured[], taken: TakenRights[], ask: Set<Measured>): Promise<void> {
+  const refused = state.refused ??= {};
+  const has = (domain: string) => taken.some((record) => record.domain === domain);
+  const sites = new Map(all.map((each) => [each.site.domain, each]));
+  const due = (each: Measured) => {
+    const wanted = wantedOf(each);
+    return ask.has(each) || taken.some((record) => isStray(record, each)) || (wanted?.length ? toTakeFrom(ctx, each, wanted) : wanted !== null && has(each.site.domain));
+  };
+  // First those that get something back.
+  const rank = (each: Measured) => wantedOf(each)?.length === 0 ? 0 : each.without.length ? 1 : 2;
+  const domains = [...new Set(taken.map(({ domain }) => domain).filter((domain) => !sites.has(domain))), ...all.filter(due).sort((a, b) => rank(a) - rank(b)).map(({ site }) => site.domain)];
+  for (const domain of Object.keys(refused)) if (!domains.includes(domain)) delete refused[domain];
+  if (domains.length || state.older) await askServer();
+  else note(ctx, state, "mysql", "");
+  for (const { site, record } of all) {
+    record.blocked = has(site.domain);
+    if (wantedOf(sites.get(site.domain)!)?.length === 0) { delete record.held; delete record.open; }
+    if (refused[site.domain]) record.problem ||= "MySQL gave no answer about its databases";
+  }
+  const names = Object.keys(refused);
+  note(ctx, state, "refused", names.length ? `The databases of ${some(names)} stay as they are. ${refused[names[0]!]!.why}` : "");
+  const open = all.filter(({ record }) => record.open);
+  note(ctx, state, "open", open.length ? `${some(open.map(({ site }) => site.domain))} ${open.length === 1 ? "is" : "are"} far over the limit, but new data can still be added: ${open[0]!.record.open!.why}.` : "");
+
+  async function askServer(): Promise<void> {
+    if (state.problems.mysql && ctx.now - (state.mysqlTried ?? 0) < TRY_AGAIN_MS) return;
+    const now = domains.filter((domain) => ctx.now - (refused[domain]?.at ?? 0) >= TRY_AGAIN_MS);
+    if (!now.length && !state.older) return;
+    state.mysqlTried = ctx.now;
+    const changed = new Set(state.older?.changed);
+    const older = () => ({ ids: [], users: [], tries: 0, ...state.older, changed: [...changed] });
+    // MySQL can take its time. Should this stop halfway, the connections of all it was about to change are looked at.
+    const users = now.flatMap((domain) => [...taken.filter((record) => record.domain === domain).map(({ user }) => user), ...sites.get(domain)?.site.databases.flatMap((database) => database.users.map(({ name }) => name)) ?? []]);
+    writeState(ctx, { ...state, older: { ...older(), changed: [...new Set([...changed, ...users])] } });
+    try {
+      const server = await ctx.server();
+      let slow = 0;
+      for (const domain of now) {
+        try {
+          await settleSite(ctx, server, taken, domain, sites.get(domain), ask, changed);
+          delete refused[domain];
+        } catch (error) {
+          if (isLost(error) || (error instanceof DatabaseError && error.kind === "slow" && ++slow > 1)) throw error;
+          refused[domain] = { at: ctx.now, why: errorMessage(error) };
+        }
+      }
+      await endOlder(state, server, changed);
+      note(ctx, state, "mysql", "");
+    } catch (error) {
+      if (changed.size) state.older = older();
+      note(ctx, state, "mysql", `Databases are only counted now, not blocked or unblocked. ${errorMessage(error)}`);
     }
-    settleLevels(all);
-    const changed = new Set<string>();
-    for (const each of all) {
-      const wanted = wantedOf(each);
-      if (!wanted?.length || held(each, wanted)) continue;
-      // Only on a size MySQL just told, never on one that includes free space or could not be read.
-      if (each.raw === null || each.record.askedStamp !== each.stamp) continue;
-      for (const user of await takeFrom(ctx, server, taken, each.site, wanted)) changed.add(user);
-      each.record.held = heldKey(each.site, wanted);
-    }
-    for (const user of await giveBack(ctx, server, taken, goes)) changed.add(user);
-    const blocked = new Set(taken.map((record) => record.domain));
-    for (const { site, record } of all) {
-      record.blocked = blocked.has(site.domain);
-      if (!record.blocked && !wantedOf(bySite.get(site.domain)!)?.length) delete record.held;
-    }
-    await endOlder(state, server, changed);
-    note(ctx, state, "mysql", "");
-  } catch (error) {
-    note(ctx, state, "mysql", `Databases are only counted now, not blocked or unblocked. ${errorMessage(error)}`);
   }
 }
 
-async function takeFrom(ctx: Context, server: DatabaseServer, taken: TakenRights[], site: SiteOnDisk, wanted: Right[]): Promise<string[]> {
-  const changed: string[] = [];
-  for (const database of site.databases) {
-    if (!usableName(database.name)) continue;
-    for (const row of await server.grants(database.name, database.users.map(({ name }) => name))) {
+const isLost = (error: unknown) => error instanceof DatabaseError && error.kind === "lost";
+/** Of a database the site no longer has. */
+const isStray = (record: TakenRights, { site }: Measured) => record.domain === site.domain && !site.databases.some(({ name }) => name === record.database);
+const toTakeFrom = (ctx: Context, each: Measured, wanted: Right[]) =>
+  each.site.databases.length > 0 && each.record.held !== heldKey(each, wanted) && ctx.now - (each.record.open?.at ?? 0) >= TRY_AGAIN_MS;
+
+/** Everything MySQL is needed for with one site, or with one that is gone. */
+async function settleSite(ctx: Context, server: DatabaseServer, taken: TakenRights[], domain: string, each: Measured | undefined, ask: Set<Measured>, changed: Set<string>): Promise<void> {
+  if (each && ask.has(each)) {
+    let free = 0;
+    for (const [database, tables] of each.big) free += await server.free(database, tables);
+    const databases = Math.max(0, each.raw! - free);
+    Object.assign(each.record, { free, asked: ctx.now, askedStamp: each.stamp, databases, exact: databases });
+    delete each.record.unsure;
+    settleLevels([each]);
+  }
+  const wanted = each ? wantedOf(each) : [];
+  const goes = taken.filter((record) => record.domain === domain && (wanted?.length === 0 || (each && isStray(record, each))));
+  await giveAll(ctx, server, taken, goes, changed);
+  if (each && wanted?.length && toTakeFrom(ctx, each, wanted)) await takeFrom(ctx, server, taken, each, wanted, changed);
+}
+
+async function takeFrom(ctx: Context, server: DatabaseServer, taken: TakenRights[], each: Measured, wanted: Right[], changed: Set<string>): Promise<void> {
+  const { site, record: known } = each;
+  const open = new Map<string, string>();
+  let took = false;
+  for (const { name: database, users } of site.databases) {
+    const names = users.map(({ name }) => name);
+    const rows = await server.grants(database, names);
+    for (const record of taken.filter((one) => one.domain === site.domain && one.database === database && !rows.some((row) => sameUser(row, one)))) {
+      const row = await emptyRow(server, record);
+      if (row) rows.push(row);
+    }
+    for (const row of rows) {
       const index = taken.findIndex((record) => sameUser(record, row));
-      const { record, revoke } = toTake(row, wanted, taken[index], { domain: site.domain, database: database.name });
-      if (index >= 0) taken.splice(index, 1);
-      if (record) taken.push(record);
-      writeRights(ctx, taken);
+      if (row.shared || !usableRow(row)) {
+        const has = taken[index]?.had ?? row.rights;
+        if (index >= 0) await giveBack(ctx, server, taken, taken[index]!, changed);
+        if (wanted.some((right) => has.includes(right))) open.set(row.user, row.shared ? "has rights that also reach another database" : "has a host name that cannot be used here");
+        continue;
+      }
+      const { grant, record, revoke } = toTake(row, wanted, taken[index], { domain: site.domain, database });
+      if (index >= 0 || revoke.length) changed.add(row.user);
+      if (grant.length) await server.grant(row, grant);
+      const before = JSON.stringify(taken);
+      if (index >= 0) taken.splice(index, 1, ...record ? [record] : []);
+      else if (record) taken.push(record);
+      if (JSON.stringify(taken) !== before) writeRights(ctx, taken);
       if (!revoke.length) continue;
       await server.revoke(row, revoke);
-      changed.push(row.user);
+      took = true;
     }
+    for (const { user, why } of await server.writers(database, names)) if (!open.has(user)) open.set(user, why);
   }
-  if (changed.length) log.warn(`storage limits: the databases of ${site.domain} take no new data, as it is far over its storage`);
-  return changed;
+  if (took) log.warn(`storage limits: the databases of ${site.domain} take no new data, as it is far over its storage`);
+  delete known.open;
+  delete known.held;
+  if (open.size) known.open = { at: ctx.now, why: [...open].slice(0, 3).map(([user, why]) => `${user} ${why}`).join("; ") };
+  else known.held = heldKey(each, wanted);
 }
 
-/** Gives back what `goes`, and forgets it only then. */
-async function giveBack(ctx: Context, server: DatabaseServer, taken: TakenRights[], goes: (record: TakenRights) => boolean): Promise<string[]> {
-  const changed: string[] = [];
-  for (const record of taken.filter(goes)) {
-    const row = (await server.grants(record.database, [record.user])).find((each) => sameUser(each, record));
-    const rights = toGive(row, record);
-    if (row && rights.length) {
-      await server.grant(row, rights);
-      changed.push(row.user);
-    } else if (row && !asWeLeftIt(row, record)) {
-      log.warn(`storage limits: the database user ${record.user} was changed while its site was full, so its rights stay as they are now`);
+/** The row of a user we took everything from, which MySQL has dropped. Undefined for one that is gone, or that somebody else took more from. */
+async function emptyRow(server: DatabaseServer, record: TakenRights): Promise<GrantRow | undefined> {
+  const { pattern, user, host } = record;
+  return emptied(record) && await server.exists(user, host) ? { pattern, user, host, rights: [] } : undefined;
+}
+
+/** Gives back what one user lost, and forgets it only then. */
+async function giveBack(ctx: Context, server: DatabaseServer, taken: TakenRights[], record: TakenRights, changed: Set<string>): Promise<void> {
+  const row = (await server.grants(record.database, [record.user])).find((each) => sameUser(each, record)) ?? await emptyRow(server, record);
+  const rights = toGive(row, record);
+  if (row) changed.add(row.user);
+  if (row && rights.length) await server.grant(row, rights);
+  else if (row && !asWeLeftIt(row, record)) log.warn(`storage limits: the database user ${record.user} was changed while its site was full, so its rights stay as they are now`);
+  taken.splice(taken.indexOf(record), 1);
+  writeRights(ctx, taken);
+}
+
+/** Tries each, so one that MySQL refuses keeps no other waiting, and then throws the first error. */
+async function giveAll(ctx: Context, server: DatabaseServer, taken: TakenRights[], goes: TakenRights[], changed: Set<string>): Promise<void> {
+  const wrong: unknown[] = [];
+  for (const record of goes) {
+    try { await giveBack(ctx, server, taken, record, changed); }
+    catch (error) {
+      if (isLost(error)) throw error;
+      wrong.push(error);
     }
-    taken.splice(taken.indexOf(record), 1);
-    writeRights(ctx, taken);
   }
-  return changed;
+  if (wrong.length) throw wrong[0];
 }
 
 /**
  * An open connection keeps the rights it was opened with, so one that a program
- * keeps is closed after a change, and opens anew. The rest get a minute to end.
+ * keeps is closed after a change, and opens anew. The rest get ten minutes to
+ * be idle once.
  */
 async function endOlder(state: State, server: DatabaseServer, changed: Set<string>): Promise<void> {
   const before = state.older;
-  delete state.older;
   if (!changed.size && !before) return;
   const users = [...new Set([...changed, ...before?.users ?? []])];
+  const tries = changed.size ? 0 : before!.tries + 1;
   const left: number[] = [];
   for (const { id, user, idle, seconds } of await server.connections(users)) {
     const waited = before?.ids.includes(id);
     if (!waited && !changed.has(user)) continue;
-    if (idle && (waited || seconds >= KEPT_OPEN_S)) await server.end(id);
+    if (tries >= END_TRIES || (idle && (waited || seconds >= KEPT_OPEN_S))) await server.end(id);
     else left.push(id);
   }
-  const tries = changed.size ? 0 : (before?.tries ?? 0) + 1;
-  if (left.length && tries < END_TRIES) state.older = { ids: left, users, tries };
+  if (left.length) state.older = { ids: left, users, tries };
+  else delete state.older;
+}
+
+/** The same with no check to come: those that are open now get five seconds. */
+async function endNow(ctx: Context, server: DatabaseServer, users: string[]): Promise<void> {
+  const ids = new Set((await server.connections(users)).map(({ id }) => id));
+  for (let left = 10; ids.size && left >= 0; left--) {
+    const open = (await server.connections(users)).filter(({ id }) => ids.has(id));
+    for (const { id, idle, seconds } of open) if (!left || (idle && seconds > 1)) await server.end(id);
+    if (!open.length || !left) return;
+    await ctx.wait(500);
+  }
 }
 
 // --- The check -------------------------------------------------------------
+
+/** What a site writes while quotas are off is not in the kernel's count, whatever becomes of them next. */
+function miss(state: State): void {
+  if (state.disk?.made === "file") state.counted = false;
+}
 
 /** The disk with quotas on, put back on where they are off; null where they cannot be. */
 function holdDisk(ctx: Context, state: State): StorageDisk | null {
@@ -483,10 +649,13 @@ function holdDisk(ctx: Context, state: State): StorageDisk | null {
   if (state.disk && state.disk.target !== disk.target) { note(ctx, state, "disk", "/home is on another disk now. Switch storage limits off and on again."); return null; }
   if (!state.disk) return null;
   if (disk.state !== "on") {
+    if (state.problems.disk && ctx.now - (state.diskTried ?? 0) < TRY_AGAIN_MS) return null;
+    state.diskTried = ctx.now;
+    // Saved first, so that no crash can leave an empty count that passes for a good one.
+    miss(state);
+    writeState(ctx, state);
     try {
-      switchOn(disk, state.disk, ctx.run, false, ctx.kernel);
-      // What was written while they were off is not in the kernel's count.
-      if (state.disk.made === "file") state.counted = false;
+      switchOn(disk, state.disk, ctx.run, false, ctx.options.disk);
       disk.state = "on";
     } catch (error) {
       note(ctx, state, "disk", `Quotas are off, so no files are held: ${errorMessage(error)}`);
@@ -497,18 +666,35 @@ function holdDisk(ctx: Context, state: State): StorageDisk | null {
   return disk;
 }
 
+/** Starts a count where one is missing; `disk` is null while quotas cannot be on, which a count would not change. */
+function recount(ctx: Context, state: State, disk: StorageDisk | null): void {
+  if (state.counted || state.stage === "off" || (state.disk && !disk) || ctx.now - (state.countFailed ?? 0) < COUNT_AGAIN_MS || liveJob(ctx)) return;
+  try { queueCount(ctx); }
+  catch (error) { countFailed(ctx, state, error); }
+}
+
+function countFailed(ctx: Context, state: State, error: unknown): void {
+  state.countFailed = ctx.now;
+  note(ctx, state, "count", `The files could not be counted, so no files are held: ${errorMessage(error)}`);
+}
+
 async function check(ctx: Context, state: State, limits: StorageLimits, databases: boolean): Promise<Measured[]> {
   const disk = holdDisk(ctx, state);
-  if (!state.counted && state.stage !== "off" && !liveJob(ctx)) queueCount(ctx);
-  const all = measure(ctx, state, disk, limits, new Set(readRights(ctx).map(({ domain }) => domain)));
+  // Limits from before belong to a count that no longer holds.
+  if (disk && !state.counted) lift(ctx, state, disk.device);
+  recount(ctx, state, disk);
+  const taken = state.taken = readRights(ctx, state);
+  const all = measure(ctx, state, disk, limits, taken);
+  const ask = new Set(all.filter((each) => toAsk(ctx, each)));
+  settleLevels(all);
   state.checkedAt = ctx.now;
   if (state.stage !== "on") { writeState(ctx, state); return all; }
-  if (disk && state.counted) setLimits(ctx, state, disk, all);
-  writeState(ctx, state);
+  const holdFiles = () => { if (disk && state.counted) setLimits(ctx, state, disk, all); };
+  holdFiles();
   if (databases) {
-    await holdDatabases(ctx, state, all);
-    if (disk && state.counted) setLimits(ctx, state, disk, all);
-  } else settleLevels(all);
+    await holdDatabases(ctx, state, all, taken, ask);
+    holdFiles();
+  }
   tellOf(ctx, state, all);
   writeState(ctx, state);
   return all;
@@ -568,9 +754,9 @@ function refuseUnknown(over: OverSite[], known: string[]): void {
 function tellOf(ctx: Context, state: State, all: Measured[]): void {
   let due = false;
   for (const { record } of all) {
-    const held = heldTo(record);
-    if (!held) continue;
-    const { tell, told } = telling(record.told, shareOf(held), ctx.now);
+    const counts = countsTo(record);
+    if (!counts || record.unsure) continue;
+    const { tell, told } = telling(record.told, shareOf(counts), ctx.now);
     due ||= tell;
     if (told) record.told = told;
     else delete record.told;
@@ -589,8 +775,8 @@ export interface NearSite extends OverSite { databases: number }
 export async function mailStorage(send: (sites: NearSite[]) => boolean, options?: StorageOptions): Promise<void> {
   const ctx = context(options);
   const due = (state: State) => state.stage !== "on" ? [] : Object.entries(state.sites).flatMap(([domain, record]): NearSite[] => {
-    const held = heldTo(record);
-    return held && telling(record.told, shareOf(held), ctx.now).tell ? [{ ...overSite(domain, record.files! + record.databases!, record.limit), databases: record.databases! }] : [];
+    const counts = countsTo(record);
+    return counts && !record.unsure && telling(record.told, shareOf(counts), ctx.now).tell ? [{ ...overSite(domain, record.files! + record.databases!, record.limit), databases: record.databases! }] : [];
   });
   const sites = due(readState(ctx));
   if (!sites.length || !send(sites)) return;
@@ -639,20 +825,27 @@ export async function runCount(id: string, limits: () => StorageLimits, options?
         state.counted = false;
         writeState(ctx, state);
         applyUnits(ctx, state);
-        switchOn(found, state.disk, ctx.run, first, ctx.kernel);
+        switchOn(found, state.disk, ctx.run, first, ctx.options.disk);
         found.state = "on";
         lift(ctx, state, found.device);
         writeState(ctx, state);
         return { ...found, count: state.disk.made === "file" };
       });
-      if (disk.count) await countFiles(disk, sitesOf(ctx), progress, ctx.kernel, ctx.options.walk);
+      if (disk.count) {
+        await countFiles(disk, sitesOf(ctx), progress, ctx.kernel, ctx.options.walk);
+        // The state may be on another disk, and must not have the count before this one does.
+        ctx.run("sync", ["-f", disk.target]);
+      }
+      ctx.now = (options?.now ?? Date.now)();
       await underLock(ctx, 60, async () => {
         const state = readState(ctx);
         if (state.stage === "off") failAction("storage limits were switched off");
         state.counted = true;
         delete state.failure;
+        delete state.countFailed;
+        note(ctx, state, "count", "");
         if (state.stage === "counting") {
-          const all = measure(ctx, state, disk, limits(), new Set());
+          const all = measure(ctx, state, disk, limits(), []);
           state.stage = overOf(all).length ? "review" : "on";
         }
         await check(ctx, state, limits(), false);
@@ -660,9 +853,13 @@ export async function runCount(id: string, limits: () => StorageLimits, options?
       kick(ctx);
       return {};
     } catch (error) {
+      ctx.now = (options?.now ?? Date.now)();
       await underLock(ctx, 60, async () => {
         const state = readState(ctx);
-        if (state.stage === "counting") await undo(ctx, state, { failure: errorMessage(error) });
+        if (state.stage === "counting") return undo(ctx, state, { failure: errorMessage(error) });
+        if (state.stage === "off") return;
+        countFailed(ctx, state, error);
+        writeState(ctx, state);
       });
       throw error;
     }
@@ -707,14 +904,22 @@ const ownJob = () => /--job (\S+)/.exec(process.argv.join(" "))?.[1];
 
 /** Takes everything back: rights first, since only they can fail, and then nothing was changed. */
 async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "resume"> = {}): Promise<void> {
-  const taken = readRights(ctx);
+  const taken = state.taken = readRights(ctx, state);
   if (taken.length) {
+    const changed = new Set(state.older?.changed);
+    const domains = taken.map(({ domain }) => domain);
+    let why: unknown;
     try {
       const server = await ctx.server();
-      const users = await giveBack(ctx, server, taken, () => true);
-      await endOlder({ ...state }, server, new Set(users));
-    } catch (error) {
-      failAction(`${taken.length === 1 ? "A database user has" : `${taken.length} database users have`} rights to get back first, so storage limits stay on. ${errorMessage(error)}`);
+      await giveAll(ctx, server, taken, [...taken], changed).catch((error) => { why = error; });
+      if (!taken.length) await endNow(ctx, server, [...changed, ...state.older?.users ?? []]).catch((error) => log.warn(`storage limits: a connection from before may keep its old rights until it ends: ${errorMessage(error)}`));
+    } catch (error) { why = error; }
+    if (taken.length) {
+      // Those that got theirs back are looked at anew, as the limits stay on.
+      for (const domain of domains) delete state.sites[domain]?.held;
+      if (changed.size) state.older = { ids: [], users: [], tries: 0, ...state.older, changed: [...changed] };
+      writeState(ctx, state);
+      failAction(`${taken.length === 1 ? "A database user has" : `${taken.length} database users have`} rights to get back first, so storage limits stay on. ${errorMessage(why)}`);
     }
   }
   stopCount(ctx);
@@ -762,7 +967,7 @@ export async function withdrawStorage(options?: StorageOptions): Promise<void> {
   const ctx = context(options);
   await underLock(ctx, 60, async () => {
     const state = readState(ctx);
-    if (state.stage !== "off" || readRights(ctx).length) await undo(ctx, state, state.stage !== "off" || state.resume ? { resume: true } : {});
+    if (state.stage !== "off" || savedRights(ctx, state).taken.length) await undo(ctx, state, state.stage !== "off" || state.resume ? { resume: true } : {});
   });
 }
 
@@ -770,7 +975,7 @@ export async function withdrawStorage(options?: StorageOptions): Promise<void> {
 export function storageKept(options?: StorageOptions): "used" | "resume" | null {
   const ctx = context(options);
   const state = readState(ctx);
-  return state.stage !== "off" || readRights(ctx).length ? "used" : state.resume ? "resume" : null;
+  return state.stage !== "off" || savedRights(ctx, state).taken.length ? "used" : state.resume ? "resume" : null;
 }
 
 /** After the addon is enabled again: counted anew, as nobody counted meanwhile. */
@@ -786,36 +991,48 @@ export async function resumeStorage(options?: StorageOptions): Promise<void> {
 export async function storageUpkeep(options?: StorageOptions): Promise<string | null> {
   const ctx = context(options);
   pruneJobs({ addon: "resource-limits", jobsDir: ctx.paths.jobsDir, retentionDays: JOB_DAYS, stuckMessage: "the count stopped without a result" });
-  return underLock(ctx, 5, async () => {
-    const state = readState(ctx);
-    if (state.stage === "off" && readRights(ctx).length) {
-      await undo(ctx, state, state.resume ? { resume: true } : {});
-      return "database rights given back";
-    }
-    if (state.mysqlTried) {
-      // Whoever repairs has put MySQL right, so the next check asks it at once.
-      delete state.mysqlTried;
-      writeState(ctx, state);
-    }
-    return applyUnits(ctx, state) ? "storage limits put right" : null;
-  });
+  try {
+    return await underLock(ctx, 2, async () => {
+      const state = readState(ctx);
+      const { taken, healed } = savedRights(ctx, state);
+      if (healed) writeRights(ctx, taken);
+      if (state.stage === "off" && taken.length) {
+        await undo(ctx, state, state.resume ? { resume: true } : {});
+        return "database rights given back";
+      }
+      if (state.stage !== "off") {
+        // Whoever repairs has put right what stood in the way, so the next check tries everything at once.
+        for (const key of ["mysqlTried", "diskTried", "refused"] as const) delete state[key];
+        for (const { open } of Object.values(state.sites)) if (open) open.at = 0;
+        writeState(ctx, state);
+      }
+      return applyUnits(ctx, state) ? "storage limits put right" : healed ? "the record of taken database rights put right" : null;
+    });
+  } catch (error) {
+    // The check that is running does the same, and the next repair the rest.
+    if (errorMessage(error) === BUSY) return null;
+    throw error;
+  }
 }
 
 /** At boot, before anything writes as a site's user: quotas go on where they were, with the count they had. */
 export async function bootStorage(options?: StorageOptions): Promise<void> {
   const ctx = context(options);
-  const state = readState(ctx);
-  if (state.stage === "off" || !state.disk) return;
-  const disk = storageDisk(ctx.run, ctx.options.disk, state.disk);
-  if ("why" in disk) throw new Error(disk.why);
-  if (disk.state === "on" || disk.target !== state.disk.target) return;
-  // Started by hand later on, it cannot know what was written before.
-  const late = ctx.run("systemctl", ["is-active", "--quiet", "local-fs.target"]).ok;
-  const holds = switchOn(disk, state.disk, ctx.run, false, ctx.kernel);
-  if (state.disk.made === "file" && state.counted && (late || !holds)) {
-    state.counted = false;
+  await underLock(ctx, 10, async () => {
+    const state = readState(ctx);
+    if (state.stage === "off" || !state.disk) return;
+    const disk = storageDisk(ctx.run, ctx.options.disk, state.disk);
+    if (!("why" in disk) && (disk.state === "on" || disk.target !== state.disk.target)) return;
+    // Started by hand later on, it cannot know what was written before.
+    const late = ctx.run("systemctl", ["is-active", "--quiet", "local-fs.target"]).ok;
+    const { counted } = state;
+    miss(state);
     writeState(ctx, state);
-  }
+    if ("why" in disk) throw new Error(disk.why);
+    if (!switchOn(disk, state.disk, ctx.run, false, ctx.options.disk) || late || !counted) return;
+    state.counted = true;
+    writeState(ctx, state);
+  });
 }
 
 // --- What the page and Setup show ------------------------------------------
@@ -835,8 +1052,8 @@ export function storageView(options?: StorageOptions): StorageView {
     stage, problems, job: id ? countJob(ctx, id) : null, recounting: stage === "on" && !state.counted,
     ...support && "why" in support ? { unsupported: support.why } : {}, ...state.failure ? { failure: state.failure } : {},
     over: stage === "review" ? Object.entries(state.sites).flatMap(([domain, { files, databases, limit, level }]) => level === "full" ? [overSite(domain, files! + databases!, limit)] : []) : [],
-    sites: Object.fromEntries(Object.entries(state.sites).map(([domain, { files, databases, limit, level, blocked, problem }]) =>
-      [domain, { files, databases, limit, level, blocked, ...problem ? { problem } : {} }])),
+    sites: Object.fromEntries(Object.entries(state.sites).map(([domain, { files, databases, limit, level, blocked, open, problem }]) =>
+      [domain, { files, databases, limit, level, blocked, ...open ? { open: open.why } : {}, ...problem ? { problem } : {} }])),
   };
 }
 

@@ -1,11 +1,19 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, chownSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 interface AtomicWriteOptions {
   mode: number;
   owner?: { uid: number; gid: number };
   createParent?: boolean;
+  /** Returns only once the disk has it, so a power cut brings back neither the old file nor an empty one. */
+  sync?: boolean;
+}
+
+/** Waits until the disk has a file, or a folder's names. */
+export function syncPath(path: string): void {
+  const file = openSync(path, "r");
+  try { fsyncSync(file); } finally { closeSync(file); }
 }
 
 /**
@@ -33,7 +41,9 @@ export function writeFileAtomic(
     // contents are never visible under the wrong mode.
     chmodSync(temporary, options.mode);
     if (options.owner) chownSync(temporary, options.owner.uid, options.owner.gid);
+    if (options.sync) syncPath(temporary);
     renameSync(temporary, path);
+    if (options.sync) syncPath(dirname(path));
   } catch (error) {
     rmSync(temporary, { force: true });
     throw error;

@@ -306,6 +306,17 @@ test("intent is saved before installing, and a failed download is retried on the
   expect((await reconcileWpVarnish(options(), { dueOnly: true })).installed).toBe(1);
 });
 
+test("a site without room for the plugin is not given half of it, and an installed one is still activated", async () => {
+  await act("varnish-settings", "--enabled=true");
+  const full = { ...options(), siteRoom: () => 100 };
+  const result = await executeWpToolsAction(["varnish-sync"], full) as VarnishSyncResult;
+  expect(result.failed).toEqual([expect.stringContaining("shop.example.com: the site's storage is full")]);
+  expect(commands.some((command) => command.argv.includes("install"))).toBe(false);
+  expect(readVarnishState(join(root, "varnish.json")).sites["shop.example.com"]).toMatchObject({ status: "error", seen: false });
+  statuses["shop.example.com"] = "inactive";
+  expect((await executeWpToolsAction(["varnish-install", "--domain=shop.example.com"], full) as VarnishSyncResult).installed).toBe(1);
+});
+
 test("the timer checks only sites automation can still act on", async () => {
   dbRun("UPDATE site SET varnish_cache = 1 WHERE domain_name = 'blog.example.com';");
   statuses["blog.example.com"] = "inactive";

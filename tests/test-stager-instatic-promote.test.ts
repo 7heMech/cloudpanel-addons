@@ -109,7 +109,8 @@ async function instance(onExport: Reply, onImport: Reply = (response) => respons
   return { port: String((server.address() as AddressInfo).port), imports, close: () => { server.closeAllConnections(); server.close(); } };
 }
 
-async function promote(staging: { port: string }, live: { port: string }) {
+/** `room`: what the live site, with its instance in its home, may still write; both instances then take 3 MB. */
+async function promote(staging: { port: string }, live: { port: string }, room?: number) {
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "clp-addons"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -125,7 +126,7 @@ async function promote(staging: { port: string }, live: { port: string }) {
     db.query("INSERT INTO site (domain_name, type, user, root_directory, application, reverse_proxy_url) VALUES (?, 'reverse-proxy', ?, '', '', ?)")
       .run(domain, domain.split(".")[0]!, `http://127.0.0.1:${port}`);
     mkdirSync(join(root, "instatic", domain), { recursive: true });
-    writeFileSync(join(root, "instatic", domain, "meta.json"), JSON.stringify({ domain, port, tag: "0.0.18" }));
+    writeFileSync(join(root, "instatic", domain, "meta.json"), JSON.stringify({ domain, port, tag: "0.0.18", ...room !== undefined && domain === TARGET ? { storage: "site-home" } : {} }));
   }
   db.close();
   const dir = join(root, "jobs", JOB);
@@ -148,6 +149,13 @@ async function promote(staging: { port: string }, live: { port: string }) {
     mock.module("./lib/panel-identity.ts", () => ({
       ...identity, readPanelIdentity: () => ({ primary: "panel.example.test", aliases: [] }),
     }));
+    const room = ${JSON.stringify(room ?? null)};
+    if (room !== null) {
+      const rooms = { ...await import("./lib/site-room.ts") }, disks = { ...await import("./lib/disk-space.ts") };
+      const siteRoom = (user) => user === "app" ? room : null;
+      mock.module("./lib/site-room.ts", () => ({ ...rooms, siteRoom, failureOf: (message, user) => rooms.failureOf(message, user, siteRoom) }));
+      mock.module("./lib/disk-space.ts", () => ({ ...disks, diskUse: (path) => path.includes("/instatic/") && !path.startsWith("/home") ? 3e6 : 0, diskShortage: (needs) => disks.diskShortage(needs, undefined, siteRoom) }));
+    }
     const { runStagerAction } = await import("./addons/stager/action.ts");
     process.exit(await runStagerAction(["run", "--job", "${JOB}"], { paths: ${JSON.stringify(paths)} }));
   `;
@@ -166,11 +174,11 @@ describe("promoting an Instatic site", () => {
   };
   const short = (bytes: Buffer): Reply => (response) => { response.end(bytes.subarray(0, -100)); };
 
-  async function run(onStaging: Reply, onLive: Reply, onImport?: Reply) {
+  async function run(onStaging: Reply, onLive: Reply, onImport?: Reply, room?: number) {
     const staging = await instance(onStaging);
     const live = await instance(onLive, onImport);
     try {
-      return { ...await promote(staging, live), imports: live.imports };
+      return { ...await promote(staging, live, room), imports: live.imports };
     } finally {
       staging.close();
       live.close();
@@ -218,5 +226,14 @@ describe("promoting an Instatic site", () => {
     expect(state).toBe("failed");
     expect(error).toBe(`${TARGET} refused the import (HTTP 500): disk full; ${backup} is its content from just before`);
     expect(readFileSync(backup).equals(liveZip)).toBe(true);
+  });
+
+  test("replaces nothing in a live site whose storage has no room for it, and says when that is why an import failed", async () => {
+    const refused = await run(whole(stagingZip), whole(liveZip), undefined, 5_000_000);
+    expect(refused).toMatchObject({ state: "failed", error: "not enough storage left for the site: it needs about 6 MB, and has 5 MB, so delete files it does not need or raise its limit in Resource Limits; nothing was changed", imports: [] });
+    rmSync(join(root, "bin"), { recursive: true });
+    rmSync(join(root, "panel.db"));
+    const full = await run(whole(stagingZip), whole(liveZip), (response) => { response.writeHead(500).end("could not write"); }, 0);
+    expect(full.error).toStartWith("the site's storage is full");
   });
 });

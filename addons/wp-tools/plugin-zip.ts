@@ -156,6 +156,9 @@ function readEntries(bytes: Uint8Array): Entry[] {
   return entries;
 }
 
+/** What the files of a zip take on disk once they are unpacked. */
+export const unpackedBytes = (bytes: Uint8Array): number => readEntries(bytes).reduce((sum, { size }) => sum + Math.ceil(size / 4096) * 4096, 0);
+
 /** WordPress's own `_cleanup_header_comment`, on the first 8 KiB as `get_file_data` reads them. */
 function header(text: string, field: string): string {
   const match = new RegExp(`^(?:[ \\t]*<\\?php)?[ \\t/*#@]*${field}:(.*)$`, "mi").exec(text.slice(0, HEADER_BYTES).replaceAll("\r", "\n"));

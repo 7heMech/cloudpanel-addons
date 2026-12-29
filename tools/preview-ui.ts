@@ -122,7 +122,7 @@ import { STEP_UP_TTL_MS } from "../manager/step-up";
 import { SCHEDULE_ERROR, validUpdateSchedule, type UpdateSchedule } from "../addons/system-tweaks/updates";
 import type { LockState } from "../lib/root-locks";
 import type { StorageView } from "../addons/resource-limits/storage";
-import { GB, usedText } from "../addons/resource-limits/storage-rules";
+import { GB, levelOf, usedText } from "../addons/resource-limits/storage-rules";
 import { MEMORY_PROFILES, memoryPlan, type MemoryProfile, type MemorySettings } from "../addons/resource-limits/memory";
 
 const versions: AvailableTags = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "registry" };
@@ -1241,10 +1241,10 @@ const storageSites: PoolSiteState[] = [["api.example.com", "nodejs"], ["docs.exa
   domain: domain!, siteUser: domain!.split(".")[0]!, type: type!, phpVersion: "", memoryLimitMb: null, poolFile: "", current: null, categoryId: "lite", categoryName: "Lite", drifted: false,
 }));
 
-const PREVIEW_STORAGE = ["counting", "review", "on", "near", "full", "blocked", "problem", "recount", "unsupported", "failed"] as const;
+const PREVIEW_STORAGE = ["counting", "review", "on", "near", "full", "blocked", "open", "problem", "recount", "unsupported", "failed"] as const;
 
-/** ?storage= draws the storage limits: counting, review, on, near, full, blocked, problem, recount, unsupported or failed. */
-function storagePreview(state: string, sites: PoolSiteState[]): StorageView {
+/** ?storage= draws the storage limits: counting, review, on, near, full, blocked, open, problem, recount, unsupported or failed. */
+function storagePreview(state: string, sites: PoolSiteState[], categories = PRESET_CATEGORIES): StorageView {
   const view: StorageView = { stage: "off", problems: [], job: null, recounting: false, over: [], sites: {} };
   if (!(PREVIEW_STORAGE as readonly string[]).includes(state)) return view;
   if (state === "unsupported") return { ...view, unsupported: "They need ext4, or XFS mounted with user quotas. /home is on btrfs." };
@@ -1252,19 +1252,22 @@ function storagePreview(state: string, sites: PoolSiteState[]): StorageView {
   const job = { id: "20261229T010203Z-a1b2c3", state: "running", step: "Counting 2 of 5: shop.example.com", error: "", createdAt: "", startedAt: "", finishedAt: "", completed: 1, total: 5, site: "shop.example.com" };
   if (state === "counting") return { ...view, stage: "counting", job };
   const uses: [files: number, databases: number][] = [[2.7, 0.4], [6.4, 0.9], [1.9, 0.3], [2.1, 0.2], [0.05, 0], [1.4, 0]];
-  const worst = ["on", "near", "full", "blocked", "review"].indexOf(state);
+  const open = state === "open";
+  const worst = ["on", "near", "full", "blocked", "review"].indexOf(open ? "blocked" : state);
   view.stage = state === "review" ? "review" : "on";
   view.sites = Object.fromEntries(sites.map((site, index) => {
-    const limit = PRESET_CATEGORIES.find((category) => category.id === site.categoryId)?.storage ?? 0;
+    const limit = categories.find((category) => category.id === site.categoryId)?.storage ?? 0;
     const [files, databases] = !limit || index > 1 || worst < 1 ? uses[index % uses.length]!
       : index === 1 ? [limit * 0.8, limit * 0.045] : [[0.27, 0.04], [0.9, 0.1], [0.95, 0.2], [1.1, 0.08]][Math.min(worst, 4) - 1]!.map((share) => share * limit) as [number, number];
     const share = limit ? (files + databases) / limit : 0;
-    return [site.domain, { files: files * GB, databases: databases * GB, limit: limit * GB, level: share >= 0.999 ? "full" : share >= 0.8 ? "near" : "ok", blocked: state === "blocked" && share > 1.1 }];
+    return [site.domain, { files: files * GB, databases: databases * GB, limit: limit * GB, level: share >= 0.999 ? "full" : share >= 0.8 ? "near" : "ok", blocked: worst === 3 && share > 1.1, ...open && share > 1.1 ? { open: "shop has rights to all databases" } : {} }];
   }));
+  if (open) view.problems = [`${sites[0]?.domain} is far over the limit, but new data can still be added: shop has rights to all databases.`];
   if (state === "problem") {
     view.problems = ["Databases are only counted now, not blocked or unblocked. MySQL did not answer: Connection refused"];
     const last = sites.at(-1);
     if (last) Object.assign(view.sites[last.domain]!, { files: null, problem: "its files are not on the disk that holds /home" });
+    if (sites[0]) view.sites[sites[0].domain]!.problem = "the size of its databases could not be read";
   }
   if (state === "recount") {
     Object.assign(view, { recounting: true, job });
@@ -2968,7 +2971,7 @@ function phpPreviewMutation(path: string, source: URL, body: Record<string, any>
     else if (path.endsWith("/mysql-restart") && !("error" in state.memory)) state.memory.mysql.pending = false;
     else if (path.endsWith("/default")) state.defaultCategoryId = body.categoryId;
     else if (path.endsWith("/storage")) {
-      const over = storagePreview("review", state.sites);
+      const over = storagePreview("review", state.sites, state.categories);
       state.storage = !body.on ? storagePreview("", []) : body.over ? { ...over, stage: "on", over: [] } : over;
     } else if (path.endsWith("/assign")) {
       const category = state.categories.find((category) => category.id === body.categoryId);
@@ -2985,6 +2988,12 @@ function phpPreviewMutation(path: string, source: URL, body: Record<string, any>
       const category = { id: body.id || "preview-category", name: body.name, description: body.description, profile: body.profile, storage: body.storage };
       state.categories = state.categories.filter((entry) => entry.id !== category.id).concat(category);
     } else return null;
+    for (const { domain, categoryId } of state.sites) {
+      const site = state.storage.sites[domain];
+      if (!site) continue;
+      site.limit = (state.categories.find((category) => category.id === categoryId)?.storage ?? 0) * GB;
+      site.level = levelOf(site.limit ? ((site.files ?? 0) + (site.databases ?? 0)) / site.limit : 0);
+    }
     phpChanges = state;
     return Response.json({ ok: true, data: { ...state, failures: [] }, html: resourceLimitsDashboardView(state) });
   }

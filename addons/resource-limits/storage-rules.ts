@@ -11,6 +11,8 @@ export const BLOCK = 1.1;
 const UNBLOCK = 1.05;
 /** UPDATE goes only here, as signing in and emptying a trash need it. */
 const HOLD = 1.2;
+/** Below this it comes back, before the rest does. */
+const RELEASE = 1.15;
 /** How long a site has to be below NEAR before another email can say it is not. */
 const CALM_MS = 24 * 3600_000;
 
@@ -44,10 +46,10 @@ export const worthAsking = (share: number) => share >= NEAR;
 const ADDS = ["INSERT", "CREATE", "ALTER", "INDEX"] as const;
 export type Right = (typeof ADDS)[number] | "UPDATE";
 
-/** The rights a site's database users go without, given whether they already do. */
-export function withheld(share: number, blocked: boolean): Right[] {
-  if (share < (blocked ? UNBLOCK : BLOCK)) return [];
-  return share >= HOLD ? [...ADDS, "UPDATE"] : [...ADDS];
+/** The rights a site's database users go without, given those they go without `now`. */
+export function withheld(share: number, now: readonly string[]): Right[] {
+  if (share < (now.length ? UNBLOCK : BLOCK)) return [];
+  return share >= (now.includes("UPDATE") ? RELEASE : HOLD) ? [...ADDS, "UPDATE"] : [...ADDS];
 }
 
 export interface Told { at: number; /** Since when it is below again. */ below?: number }

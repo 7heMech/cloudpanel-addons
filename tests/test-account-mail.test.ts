@@ -506,6 +506,22 @@ test("another addon's email goes to the active administrators as account emails 
   expect(text).toContain("shop.example.com is at 82% of its storage");
   expect(html).toContain("&lt;b&gt;used");
   expect(html).not.toMatch(/<a\b/);
+
+  // Its timer is off with every account email off, so an email Postfix did not take is the caller's to send again.
+  const off = b.settings;
+  b.db.exec("UPDATE user SET status = 1 WHERE id = 2");
+  b.world.sendmail = false;
+  expect(mailAdministrators(off, words, b.tweaks.accountMail)).toBe(false);
+  b.world.sendmail = true;
+  expect(mailAdministrators(off, words, b.tweaks.accountMail)).toBe(true);
+  expect(b.world.mail.map(({ to }) => to)).toEqual(["anna@example.com", "leo@example.com", "anna@example.com"]);
+  // One that somebody has is not sent to them twice.
+  b.world.refuses = "leo@example.com";
+  expect(mailAdministrators(off, words, b.tweaks.accountMail)).toBe(true);
+  expect(b.world.mail).toHaveLength(4);
+  // With the timer on, it is tried again there.
+  b.world.sendmail = false;
+  expect(mailAdministrators({ ...off, signIns: true }, words, b.tweaks.accountMail)).toBe(true);
 });
 
 test("disabling System Tweaks tells the administrators and takes the timer away; enabling starts from the accounts as they are then", () => {

@@ -21,8 +21,8 @@ const DQBLK_BYTES = 72;
 export const QUOTA_BLOCK = 1024;
 
 const ERRNO: Record<number, string> = {
-  1: "root may not do that here", 2: "the quota file is missing", 3: "this kernel has no support for the quota format", 13: "the quota file cannot be used",
-  15: "the disk is not a block device", 16: "quotas are already on", 22: "the quota file is damaged or not allowed", 28: "the disk is full", 38: "this kernel has no quotas",
+  1: "root may not do that here", 2: "the quota file is missing", 3: "this kernel has no support for the quota format", 5: "the quota file cannot be read",
+  13: "the quota file cannot be used", 15: "the disk is not a block device", 16: "quotas are already on", 22: "the quota file is damaged or not allowed", 28: "the disk is full", 38: "this kernel has no quotas", 117: "the quota file is damaged",
 };
 
 /** What one user has on a disk; `hard` is 0 without a limit. All in bytes. */
@@ -33,6 +33,7 @@ export interface QuotaKernel {
   state(device: string): "off" | "counting" | "on";
   on(device: string, file: string): void;
   off(device: string): void;
+  /** Null when the kernel does not say, as while quotas are off. */
   get(device: string, uid: number): UserQuota | null;
   /** Leaves the use as it is. */
   setHard(device: string, uid: number, limit: { hard: number; soft: number }): void;
@@ -54,8 +55,14 @@ function call(sub: number, device: string, id: number, data: Uint8Array | null):
   return read.i32(libc.__errno_location()!, 0) || -1;
 }
 
+export class QuotaError extends Error {
+  constructor(message: string, readonly errno: number) { super(message); }
+  /** The kernel read the quota file and it is no good, rather than the kernel being unable to use one. */
+  get damagedFile(): boolean { return [5, 22, 117].includes(this.errno); }
+}
+
 function must(error: number, what: string): void {
-  if (error) throw new Error(`${what}: ${ERRNO[error] ?? `error ${error}`}`);
+  if (error) throw new QuotaError(`${what}: ${ERRNO[error] ?? `error ${error}`}`, error);
 }
 
 function block(fill: (view: DataView) => void): Uint8Array {

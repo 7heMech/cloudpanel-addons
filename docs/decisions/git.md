@@ -18,8 +18,9 @@ therefore adopts it rather than refusing it: only paths the repository has are
 replaced.
 
 Where the site's [storage](resource-limits.md#our-own-addons) is limited, the new
-commit's files are measured against the old one's before the working tree is
-touched, so a site without room keeps the files it has.
+commit's files are measured against the ones that are there before the working
+tree is touched, so a site without room keeps the files it has. A file that Git
+LFS or another filter writes counts with the size Git stores.
 
 The post-deploy command runs last, in the deployed directory, and its failure
 fails the job with the files already in place. There is no rollback: the way

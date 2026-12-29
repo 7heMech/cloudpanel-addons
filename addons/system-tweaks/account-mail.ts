@@ -320,21 +320,29 @@ function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice
 
 /**
  * For another addon: tells the active administrators, by the way account emails
- * go. Returns false, and sends nothing, while no sender is set up.
+ * go. Returns false when none is on its way: while no sender is set up, or when
+ * Postfix did not take it and no timer runs that would try again.
  */
 export function mailAdministrators(settings: AccountMailSettings, words: Words & { title: string }, options?: AccountMailOptions): boolean {
   if (!settings.from) return false;
   const ctx = context(options);
   const to = readPanelAccounts(ctx.paths.panelDb, Number.MAX_SAFE_INTEGER).accounts
     .filter((account) => account.active && account.role === "ROLE_ADMIN").map(({ email, timezone }): Recipient => ({ address: email, timezone }));
-  underLock(ctx, () => {
+  return underLock(ctx, () => {
     const state = readState(ctx);
-    queue(ctx, state, settings.from, { ...words, at: ctx.now, to });
+    const mails = queue(ctx, state, settings.from, { ...words, at: ctx.now, to });
     writeState(ctx, state);
-    // Its timer runs only while an account email is on.
     handOver(ctx, state, settings.from);
+    const stuck = mails.filter((mail) => mail.message !== undefined);
+    // Its timer runs only while an account email is on.
+    if (active(settings) || !stuck.length) return true;
+    const some = mails.some((mail) => mail.state === "waiting" && mail.message === undefined);
+    // Whoever has it is not told twice, so the rest are given up; with nobody told, the caller tries again.
+    if (some) for (const mail of stuck) { mail.state = "failed"; delete mail.message; }
+    else state.mail = state.mail.filter((mail) => !stuck.includes(mail));
+    writeState(ctx, state);
+    return some;
   });
-  return true;
 }
 
 // --- The timer -------------------------------------------------------------

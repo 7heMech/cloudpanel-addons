@@ -58,18 +58,24 @@ export function readSitesOnDisk(db: Database, accounts: Map<string, UnixAccount>
       databases.set(row.site_id, [...databases.get(row.site_id) ?? [], { name: row.name, users: users.get(row.id) ?? [] }]);
     }
   }
-  const owners = new Map<number, number>();
-  for (const { uid } of accounts.values()) owners.set(uid, (owners.get(uid) ?? 0) + 1);
+  const times = (uids: (number | undefined)[]) => {
+    const counted = new Map<number | undefined, number>();
+    for (const uid of uids) counted.set(uid, (counted.get(uid) ?? 0) + 1);
+    return (uid: number) => counted.get(uid) ?? 0;
+  };
+  const accountsWith = times([...accounts.values()].map(({ uid }) => uid));
+  const usersOf = (site: { id: number; user: string }) => [...new Set([site.user, ...extra.get(site.id) ?? []])];
+  const sitesWith = times(sites.flatMap(usersOf).map((name) => accounts.get(name)?.uid));
   const siteUser = (name: string): SiteUser | null => {
     const account = accounts.get(name);
-    return account && account.uid >= FIRST_SITE_UID && owners.get(account.uid) === 1 && !siteAccountProblem({ user: name, ...account })
+    return account && account.uid >= FIRST_SITE_UID && accountsWith(account.uid) === 1 && sitesWith(account.uid) === 1 && !siteAccountProblem({ user: name, ...account })
       ? { name, uid: account.uid, home: account.home } : null;
   };
   return sites.map((site) => {
     const own = siteUser(site.user);
     return {
       id: site.id, domain: site.domain_name.toLowerCase(), type: site.type,
-      users: own ? [own, ...(extra.get(site.id) ?? []).flatMap((name) => siteUser(name) ?? [])] : [],
+      users: own ? usersOf(site).flatMap((name) => siteUser(name) ?? []) : [],
       databases: databases.get(site.id) ?? [],
       problem: own ? "" : `its Unix user ${site.user} is missing or not its own`,
     };
@@ -112,16 +118,22 @@ export interface DatabaseFiles {
   /** Changes when a file does. */
   stamp: string;
   /** Tables whose files are big enough to have room inside, with their size. */
-  big: Record<string, number>;
+  big: Map<string, number>;
+  /** A table is being written anew, and is missing from the sum at the moment the new one takes its place. */
+  rebuilding: boolean;
 }
 
 /** InnoDB gives free space back in pieces of 1 MB, so a smaller file has none to tell. */
 const BIG_FILE = 2 * 1024 * 1024;
+/** What ALTER and OPTIMIZE write beside a table and throw away; no table's own name has a bare # in front. */
+const REBUILD = /^#sql|#(?:tmp|rel)#/i;
+/** Untouched for this long, such a file is one a crash left behind. */
+const REBUILD_MS = 2 * 60_000;
 
-/** What a database's folder takes, without asking MySQL. Throws when it cannot be read; one that is not there takes nothing. */
+/** What a database's folder takes, without asking MySQL, leaving out a table being rebuilt. Throws when it cannot be read; one that is not there takes nothing. */
 export function databaseFiles(dataDir: string, database: string): DatabaseFiles {
   const folder = join(dataDir, mysqlFileName(database));
-  const found: DatabaseFiles = { bytes: 0, stamp: "", big: {} };
+  const found: DatabaseFiles = { bytes: 0, stamp: "", big: new Map(), rebuilding: false };
   let names: string[];
   try {
     names = readdirSync(folder);
@@ -130,16 +142,23 @@ export function databaseFiles(dataDir: string, database: string): DatabaseFiles 
     throw error;
   }
   let newest = 0;
+  let count = 0;
   for (const name of names) {
     const file = statSync(join(folder, name), { throwIfNoEntry: false });
+    if (!file) found.rebuilding = true;
     if (!file?.isFile()) continue;
+    if (REBUILD.test(name)) {
+      found.rebuilding ||= Date.now() - file.ctimeMs < REBUILD_MS;
+      continue;
+    }
+    count++;
     const bytes = file.blocks * 512;
     found.bytes += bytes;
     newest = Math.max(newest, file.mtimeMs);
     const table = bytes >= BIG_FILE ? tableOf(name) : null;
-    if (table) found.big[table] = (found.big[table] ?? 0) + bytes;
+    if (table) found.big.set(table, (found.big.get(table) ?? 0) + bytes);
   }
-  found.stamp = `${names.length}:${found.bytes}:${newest}`;
+  found.stamp = `${count}:${found.bytes}:${newest}`;
   return found;
 }
 

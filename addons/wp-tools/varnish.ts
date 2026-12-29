@@ -1,11 +1,14 @@
 import { errorMessage } from "../../lib/errors";
 import { existsSync, readFileSync } from "node:fs";
-import { runWp as wp, type WpCommand, type WpProgress } from "./wp-cli";
+import type { SiteRoom } from "../../lib/site-room";
+import { requirePluginRoom, runWp as wp, type WpCommand, type WpProgress } from "./wp-cli";
 export { commandOutput, type WpCommand } from "./wp-cli";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
 
 export const CLP_VARNISH_PLUGIN = "clp-varnish-cache";
+/** Its zip is 16 KB; this also leaves room for WordPress's own temporary copy. */
+const VARNISH_PLUGIN_BYTES = 1024 * 1024;
 export type VarnishPluginStatus = "active" | "inactive" | "missing" | "error";
 
 export interface VarnishSiteRecord {
@@ -39,6 +42,8 @@ export interface VarnishOptions {
   now?: () => Date;
   /** Called before each site a pass checks. */
   onProgress?: (progress: WpProgress) => void;
+  /** Test-only; production asks the kernel. */
+  siteRoom?: SiteRoom;
 }
 
 /** One pass: every eligible site, only the ones automation can still act on, some sites, or one domain. */
@@ -155,6 +160,7 @@ export async function syncVarnish(run: VarnishRun, options: VarnishOptions = {})
       // With automation off a check only records what each site has.
       const install = record.status === "missing" && ((state.enabled && !record.seen) || Boolean(run.domain));
       const activate = record.status === "inactive" && Boolean(run.domain);
+      if (install) requirePluginRoom(site, VARNISH_PLUGIN_BYTES, options);
       if (install || activate) {
         // Mark intent before execution. If interrupted after installing, the
         // next pass must not mistake a manual removal for a new site. A

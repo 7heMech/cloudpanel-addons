@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -10,11 +10,13 @@ import {
 import { storageCard, storageCell } from "../addons/resource-limits/app/storage-view";
 import { countFiles, storageDisk, type StorageDisk, type StorageDiskOptions, walkTree } from "../addons/resource-limits/storage-disk";
 import { nearSitesNotice } from "../addons/resource-limits/storage-mail";
-import { openDatabaseServer, type Connection, type DatabaseServer, type GrantRow } from "../addons/resource-limits/storage-mysql";
+import {
+  asWeLeftIt, DatabaseError, openDatabaseServer, toGive, toTake, type Connection, type DatabaseServer, type GrantRow, type TakenRights,
+} from "../addons/resource-limits/storage-mysql";
 import { GB, hardLimit, levelOf, limitsOf, roomIn, shareOf, telling, usedText, withheld, type Told } from "../addons/resource-limits/storage-rules";
-import type { DiskMount, QuotaKernel, UserQuota } from "../lib/quota";
-import { emptyQuotaFile } from "../lib/quota";
+import { emptyQuotaFile, QuotaError, type DiskMount, type QuotaKernel, type UserQuota } from "../lib/quota";
 import { NO_STORAGE } from "./fixtures/storage";
+import { acquireFileLock } from "../lib/file-lock";
 import { countedSites, databaseFiles, mysqlDataDir, mysqlFileName, readSitesOnDisk } from "../lib/site-storage";
 
 const MB = 1024 ** 2;
@@ -38,8 +40,9 @@ test("a site is held to its category's limit, files and databases together", () 
 test("yellow at 80%, full at 100%, and a gap between blocking and unblocking", () => {
   expect([0.79, 0.8, 0.999, 1].map(levelOf)).toEqual(["ok", "near", "near", "full"]);
   const adds = ["INSERT", "CREATE", "ALTER", "INDEX"] as const;
-  expect([1.09, 1.1, 1.19, 1.2].map((share) => withheld(share, false))).toEqual([[], [...adds], [...adds], [...adds, "UPDATE"]]);
-  expect([1.049, 1.05, 1.09].map((share) => withheld(share, true))).toEqual([[], [...adds], [...adds]]);
+  expect([1.09, 1.1, 1.19, 1.2].map((share) => withheld(share, []))).toEqual([[], [...adds], [...adds], [...adds, "UPDATE"]]);
+  expect([1.049, 1.05, 1.19, 1.2].map((share) => withheld(share, adds))).toEqual([[], [...adds], [...adds], [...adds, "UPDATE"]]);
+  expect([1.049, 1.149, 1.15].map((share) => withheld(share, [...adds, "UPDATE"]))).toEqual([[], [...adds], [...adds, "UPDATE"]]);
 });
 
 test("administrators are told once, and again only after a day below 80%", () => {
@@ -83,6 +86,9 @@ test("a site's storage is plain until it is near its limit", () => {
   expect(cell(2.7, 0.4)).toBe('3.1 of 10 GB<div class="hint">0.4 GB in databases</div>');
   expect(cell(8.5, 0, "near")).toBe('<span class="badge tone-warn">8.5 of 10 GB</span>');
   expect(cell(9.5, 2, "full", true)).toBe('<span class="badge tone-bad">11.5 of 10 GB, full</span><div class="hint">2 GB in databases, no new rows</div>');
+  const site = { files: 11 * GB, databases: GB, limit: 10 * GB, level: "full" as const, blocked: true };
+  expect(storageCell({ ...site, open: "shop has rights to all databases" }, false)).toEndWith('<div class="hint">1 GB in databases</div><div class="hint">Not blocked: shop has rights to all databases</div>');
+  expect(storageCell({ ...site, problem: "the size of its databases could not be read" }, false)).toContain('<div class="hint">The size of its databases could not be read</div>');
   expect([cell(null, 1), storageCell(undefined, true)]).toEqual(['Unknown<div class="hint">1 GB in databases</div>', 'Counting<div class="hint"></div>']);
 });
 
@@ -98,10 +104,15 @@ let grants: GrantRow[];
 let free: number;
 let asked: number;
 let mysqlDown: string;
-let failRevoke: boolean;
+/** Refuses what a user would lose or get back, by user. */
+let refuse: Record<string, DatabaseError>;
+let accounts: string[];
+let writers: { user: string; why: string }[];
+let kernelTakes: () => void;
 let connections: Connection[];
 let ended: number[];
 let mails: number;
+let opened: number;
 let walked: Record<string, number>;
 const limits = new Map<string, number>();
 const at = (...parts: string[]) => join(root, ...parts);
@@ -109,7 +120,7 @@ const UID = { shop: 5001, docs: 5002, extra: 5003 };
 
 const kernel: QuotaKernel = {
   state: () => quotaState,
-  on() { quotaState = "on"; },
+  on() { kernelTakes(); quotaState = "on"; },
   off() { quotaState = "off"; },
   get: (_device, uid) => quotaState === "off" ? null : quotas.get(uid) ?? { used: 0, files: 0, hard: 0, soft: 0 },
   setHard(device, uid, limit) { quotas.set(uid, { ...kernel.get(device, uid)!, ...limit }); },
@@ -118,19 +129,31 @@ const kernel: QuotaKernel = {
 const mount = (extra: Partial<DiskMount> = {}): DiskMount => ({ id: "0:0", source: "/dev/none", root: "/", target: root, type: "ext4", options: ["rw", "relatime"], ...extra });
 const disk = (extra: StorageDiskOptions = {}): StorageDiskOptions => ({ kernel, mounts: () => [mount()], home: at("home"), module: () => true, ...extra });
 
+const refused = (user: string) => { if (refuse[user]) throw refuse[user]; };
 const server: DatabaseServer = {
-  free: async () => { asked++; return free; },
-  grants: async (_database, users) => grants.filter(({ user }) => users.includes(user)).map((row) => ({ ...row, rights: [...row.rights] })),
+  free: async (database) => { asked++; refused(database); return free; },
+  grants: async (_database, users) => { users.forEach(refused); return grants.filter(({ user }) => users.includes(user)).map((row) => ({ ...row, rights: [...row.rights] })); },
+  exists: async (user) => accounts.includes(user),
+  writers: async () => writers,
   async revoke({ user }, rights) {
     const saved = JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken as { user: string; taken: string[] }[];
     expect(saved.find((record) => record.user === user)?.taken).toEqual(expect.arrayContaining(rights));
-    if (failRevoke) throw new Error("the connection was lost");
+    if (refuse[`revoke ${user}`]) throw refuse[`revoke ${user}`];
     for (const row of grants) if (row.user === user) row.rights = row.rights.filter((right) => !(rights as string[]).includes(right));
+    // MySQL drops a row with nothing left in it.
+    grants = grants.filter((row) => row.rights.length);
   },
-  async grant({ user }, rights) { for (const row of grants) if (row.user === user) row.rights = [...row.rights, ...rights].sort(); },
-  connections: async (users) => connections.filter(({ id, user }) => users.includes(user) && !ended.includes(id)),
+  async grant({ pattern, user, host }, rights) {
+    refused(`grant ${user}`);
+    const row = grants.find((each) => each.user === user);
+    if (row) row.rights = [...row.rights, ...rights].sort();
+    else grants.push({ pattern, user, host, rights: [...rights].sort() });
+  },
+  connections: async (users) => { refused("connections"); return connections.filter(({ id, user }) => users.includes(user) && !ended.includes(id)); },
   end: async (id) => { ended.push(id); },
 };
+const lost = (message = "MySQL did not answer") => new DatabaseError(message, "lost");
+const refusal = (message = "MySQL refused: ERROR 1205") => new DatabaseError(message, "refused");
 
 const options = (extra: Partial<StorageOptions> = {}): StorageOptions => ({
   paths: {
@@ -145,7 +168,8 @@ const options = (extra: Partial<StorageOptions> = {}): StorageOptions => ({
   disk: disk(),
   walk: async (tree) => new Map(Object.entries(walked).filter(([name]) => tree.name === name || (tree.name === "shop.example.com" && name === "extra")).map(([name, used]) =>
     [name === "extra" ? UID.extra : name === "docs.example.com" ? UID.docs : UID.shop, { used, files: 1 }])),
-  server: async () => { if (mysqlDown) throw new Error(mysqlDown); return server; },
+  server: async () => { opened++; if (mysqlDown) throw lost(mysqlDown); return server; },
+  wait: async () => {},
   dataDir: at("mysql"),
   startJob: () => OK,
   queueMail: () => { mails++; },
@@ -173,7 +197,8 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "clp-storage-"));
   for (const dir of ["state", "systemd", "home/shop", "home/docs", "home/extra", "mysql/shopdb"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
   now = Date.parse("2026-12-01T12:00:00Z");
-  [commands, quotas, quotaState, free, asked, mysqlDown, failRevoke, connections, ended, mails] = [[], new Map(), "off", 0, 0, "", false, [], [], 0];
+  [commands, quotas, quotaState, free, asked, mysqlDown, refuse, connections, ended, mails] = [[], new Map(), "off", 0, 0, "", {}, [], [], 0];
+  [accounts, writers, kernelTakes, opened] = [["shopuser", "reader"], [], () => {}, 0];
   walked = { "shop.example.com": 20 * MB, extra: 10 * MB, "docs.example.com": 5 * MB };
   grants = [{ pattern: "shopdb", user: "shopuser", host: "%", rights: [...RIGHTS] }, { pattern: "shopdb", user: "reader", host: "%", rights: ["SELECT"] }];
   limits.clear();
@@ -244,6 +269,9 @@ test("sites that would be over at once are named first, and nobody is held until
   await expect(setStorage(true, [], limits, options())).rejects.toThrow("over their storage at once: shop.example.com (0.1 GB of 100 MB)");
   await setStorage(true, ["shop.example.com"], limits, options());
   expect(storageView(options()).stage).toBe("on");
+  // Until MySQL has said how much of its files is in use, they hold no file back.
+  expect(hard(UID.shop)).toBe(90);
+  await minute();
   expect(hard(UID.shop)).toBe(80);
 });
 
@@ -313,11 +341,11 @@ test("MySQL is asked only about a site near its limit whose files changed", asyn
 test("a crash halfway is put right, and someone else's change is left alone", async () => {
   await switchedOn();
   uses(UID.shop, 92);
-  failRevoke = true;
+  refuse["revoke shopuser"] = lost("the connection was lost");
   await minute();
   expect(storageView(options()).problems[0]).toContain("Databases are only counted now, not blocked or unblocked. the connection was lost");
   expect(rightsOf("shopuser")).toEqual(RIGHTS);
-  failRevoke = false;
+  refuse = {};
   await minute(6);
   expect(rightsOf("shopuser")).toEqual(["DELETE", "DROP", "SELECT", "UPDATE"]);
 
@@ -338,6 +366,263 @@ test("a crash halfway is put right, and someone else's change is left alone", as
   expect([site().blocked, rightsOf("shopuser")]).toEqual([false, ["SELECT"]]);
 });
 
+/** A second site with a database here. */
+function docsDatabase(megabytes: number): void {
+  const db = new Database(at("panel.db"));
+  db.run(`INSERT INTO "database" VALUES (3, 2, 1, 'docsdb')`);
+  db.run("INSERT INTO database_user VALUES (3, 3, 'docsuser', 'a')");
+  db.close();
+  accounts.push("docsuser");
+  grants.push({ pattern: "docsdb", user: "docsuser", host: "%", rights: [...RIGHTS] });
+  limits.set("docs.example.com", 100 * MB);
+  mkdirSync(at("mysql/docsdb"));
+  writeFileSync(at("mysql/docsdb/pages.ibd"), Buffer.alloc(megabytes * MB, 1));
+}
+const TAKEN = ["DELETE", "DROP", "SELECT", "UPDATE"];
+const problems = () => storageView(options()).problems;
+
+test("what MySQL refuses about one site stops no other, is said with its name, and tried again after five minutes", async () => {
+  docsDatabase(10);
+  await switchedOn();
+  uses(UID.shop, 92);
+  uses(UID.docs, 102);
+  await minute();
+  expect([rightsOf("shopuser"), rightsOf("docsuser")]).toEqual([TAKEN, TAKEN]);
+  // The first by name cannot get its rights back, and the second does.
+  refuse["grant docsuser"] = refusal();
+  uses(UID.shop, 20);
+  uses(UID.docs, 20);
+  await minute();
+  expect([rightsOf("shopuser"), rightsOf("docsuser")]).toEqual([RIGHTS, TAKEN]);
+  expect(problems()).toEqual(["The databases of docs.example.com stay as they are. MySQL refused: ERROR 1205"]);
+  expect(site("docs.example.com")).toMatchObject({ blocked: true, problem: "MySQL gave no answer about its databases" });
+  opened = 0;
+  await minute();
+  expect(opened).toBe(0);
+  refuse = {};
+  await minute(5);
+  expect([rightsOf("docsuser"), problems()]).toEqual([RIGHTS, []]);
+  // Asked about its size, one that is refused is neither blocked nor in the way.
+  refuse.docsdb = refusal();
+  uses(UID.shop, 92);
+  uses(UID.docs, 102);
+  await minute();
+  expect([rightsOf("shopuser"), rightsOf("docsuser")]).toEqual([TAKEN, RIGHTS]);
+});
+
+test("a file is not refused for what may be free space in a database, while MySQL does not say", async () => {
+  await switchedOn();
+  mysqlDown = "MySQL did not answer";
+  table(95);
+  await minute();
+  // 100 less the 30 there are, not less the 95 MB of a table that can be empty inside.
+  expect([hard(UID.shop), site().databases, site().blocked, mails]).toEqual([90, 95, false, 0]);
+  mysqlDown = "";
+  free = 45 * MB;
+  await minute(5);
+  expect([hard(UID.shop), site().databases]).toEqual([40, 50]);
+  // It grew since, and MySQL is gone again: held to what it last said.
+  mysqlDown = "MySQL did not answer";
+  table(120);
+  await minute();
+  expect([hard(UID.shop), site().databases]).toEqual([40, 75]);
+});
+
+test("a database that cannot be read is neither blocked nor given back, and its limits stay", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const before = hard(UID.shop);
+  rmSync(at("mysql", "shopdb"), { recursive: true });
+  writeFileSync(at("mysql", "shopdb"), "not a folder");
+  uses(UID.shop, 5);
+  limits.set("shop.example.com", 200 * MB);
+  await minute();
+  expect([site().blocked, rightsOf("shopuser"), hard(UID.shop)]).toEqual([true, TAKEN, before]);
+  expect(site().problem).toBe("the size of its databases could not be read");
+  // Without a limit there is nothing to know.
+  limits.clear();
+  await minute();
+  expect([site().blocked, rightsOf("shopuser"), hard(UID.shop)]).toEqual([false, RIGHTS, 0]);
+});
+
+test("the moment a table written anew takes the old one's place frees nobody", async () => {
+  await switchedOn();
+  uses(UID.shop, 82);
+  table(20);
+  await minute();
+  const before = hard(UID.shop);
+  expect(site().blocked).toBe(true);
+  renameSync(at("mysql/shopdb/posts.ibd"), at("mysql/shopdb/#sql2-5a-9.ibd"));
+  await minute();
+  expect([site().databases, site().blocked, rightsOf("shopuser"), hard(UID.shop)]).toEqual([20, true, TAKEN, before]);
+  rmSync(at("mysql/shopdb/#sql2-5a-9.ibd"));
+  table(1);
+  await minute();
+  expect([site().databases, site().blocked, rightsOf("shopuser")]).toEqual([1, false, RIGHTS]);
+});
+
+test("a use the kernel does not tell is unknown and not nothing", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const before = hard(UID.shop);
+  await minute(1, { disk: disk({ kernel: { ...kernel, get: (device, uid) => uid === UID.shop ? null : kernel.get(device, uid) } }) });
+  expect(site()).toMatchObject({ files: null, blocked: true, problem: "the kernel did not say how much its files take" });
+  expect([rightsOf("shopuser"), hard(UID.shop)]).toEqual([TAKEN, before]);
+});
+
+test("a site whose limit is taken away gets its rights back, also while quotas are off", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  quotaState = "off";
+  kernelTakes = () => { throw new QuotaError("no", 3); };
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+  limits.clear();
+  await minute();
+  expect([rightsOf("shopuser"), site().blocked]).toEqual([RIGHTS, false]);
+});
+
+test("a blocked site whose files stop being countable is let go, as it has no limit then", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+  const db = new Database(at("panel.db"));
+  db.run("UPDATE site SET user = 'docs' WHERE id = 1");
+  db.close();
+  await minute();
+  expect([rightsOf("shopuser"), hard(UID.shop)]).toEqual([RIGHTS, 0]);
+  expect(site()).toMatchObject({ blocked: false, limit: 0, problem: "its Unix user docs is missing or not its own" });
+});
+
+test("a check that is killed halfway leaves word of the connections it was about to change", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  let kept: unknown;
+  await minute(1, { server: async () => { kept = savedState().older.changed; return server; } });
+  expect(kept).toEqual(["shopuser", "reader"]);
+  expect(savedState().older).toBeUndefined();
+});
+
+test("a user we took everything from gets it back, and one that was removed does not", async () => {
+  grants[1]!.rights = ["INSERT"];
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  expect(grants.map(({ user }) => user)).toEqual(["shopuser"]);
+  uses(UID.shop, 20);
+  await minute();
+  expect(rightsOf("reader")).toEqual(["INSERT"]);
+  uses(UID.shop, 92);
+  await minute();
+  accounts = ["shopuser"];
+  uses(UID.shop, 20);
+  await minute();
+  expect([grants.map(({ user }) => user), existsSync(at("state", "storage-rights.json"))]).toEqual([["shopuser"], false]);
+});
+
+test("the rights of a database the panel no longer has go back too", async () => {
+  await switchedOn();
+  uses(UID.shop, 100);
+  await minute();
+  const db = new Database(at("panel.db"));
+  db.run(`DELETE FROM "database" WHERE id = 1`);
+  db.close();
+  await minute();
+  expect([rightsOf("shopuser"), existsSync(at("state", "storage-rights.json"))]).toEqual([RIGHTS, false]);
+});
+
+test("a lost or damaged record of what was taken is made good from the state, and stops nothing", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const file = at("state", "storage-rights.json");
+  const good = readFileSync(file, "utf8");
+  for (const damage of [() => writeFileSync(file, "", { mode: 0o600 }), () => writeFileSync(file, good.slice(0, 40), { mode: 0o600 }), () => rmSync(file)]) {
+    damage();
+    await minute();
+    expect([readFileSync(file, "utf8"), site().blocked]).toEqual([good, true]);
+  }
+  writeFileSync(file, "", { mode: 0o600 });
+  expect(storageKept(options())).toBe("used");
+  expect(await storageUpkeep(options())).toBe("the record of taken database rights put right");
+  writeFileSync(file, "", { mode: 0o600 });
+  await withdrawStorage(options());
+  expect([rightsOf("shopuser"), existsSync(file)]).toEqual([RIGHTS, false]);
+});
+
+test("UPDATE comes back first, below 115%, and somebody's own choice is not widened", async () => {
+  await switchedOn();
+  uses(UID.shop, 98);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+  uses(UID.shop, 101);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(["DELETE", "DROP", "SELECT"]);
+  uses(UID.shop, 96);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(["DELETE", "DROP", "SELECT"]);
+  uses(UID.shop, 94);
+  await minute();
+  expect([rightsOf("shopuser"), site().blocked]).toEqual([TAKEN, true]);
+  // Given CREATE by hand: that and nothing more is what it has afterwards.
+  grants[0]!.rights = ["CREATE", ...TAKEN];
+  uses(UID.shop, 20);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(["CREATE", ...TAKEN]);
+});
+
+test("only the states our own statements leave count as ours", () => {
+  const row = (rights: string[]): GrantRow => ({ pattern: "shopdb", user: "shopuser", host: "%", rights: [...rights].sort() });
+  const adds = ["INSERT", "CREATE", "ALTER", "INDEX"] as const;
+  const record: TakenRights = { pattern: "shopdb", user: "shopuser", host: "%", domain: "shop.example.com", database: "shopdb", had: RIGHTS, taken: [...adds, "UPDATE"] };
+  const states = [RIGHTS, TAKEN, ["DELETE", "DROP", "SELECT"], ["CREATE", ...TAKEN], ["CREATE", "DELETE", "DROP", "SELECT"], ["DELETE", "DROP"], [], [...RIGHTS, "TRIGGER"]];
+  expect(states.map((rights) => asWeLeftIt(row(rights), record))).toEqual([true, true, true, false, false, false, false, false]);
+  expect(toGive(row(TAKEN), record)).toEqual([...adds]);
+  // Down from 120%: UPDATE is granted while the record still names it.
+  const site = { domain: "shop.example.com", database: "shopdb" };
+  expect(toTake(row(["DELETE", "DROP", "SELECT"]), [...adds], record, site)).toEqual({ grant: ["UPDATE"], record: { ...record, taken: [...adds] }, revoke: [] });
+  expect(toTake(row(["CREATE", "SELECT"]), [...adds], record, site)).toMatchObject({ grant: [], record: { had: ["CREATE", "SELECT"], taken: ["CREATE"] }, revoke: ["CREATE"] });
+});
+
+test("a site that can still be filled past 110% is said to be, on the page and in Setup, and looked at again", async () => {
+  await switchedOn();
+  writers = [{ user: "shopuser", why: "has rights to all databases" }, { user: "old", why: "is not one of its users in CloudPanel" }];
+  uses(UID.shop, 92);
+  await minute();
+  const said = "shopuser has rights to all databases; old is not one of its users in CloudPanel";
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+  expect([site().open, problems()]).toEqual([said, [`shop.example.com is far over the limit, but new data can still be added: ${said}.`]]);
+  expect(storageNeeds(options())).toEqual([]);
+  await minute(5);
+  expect(storageNeeds(options())).toMatchObject([{ title: "Storage limits are not held", reason: expect.stringContaining("shopuser has rights to all databases") }]);
+  writers = [];
+  await minute(5);
+  expect([site().open, problems(), storageNeeds(options())]).toEqual([undefined, [], []]);
+  opened = 0;
+  await minute();
+  expect(opened).toBe(0);
+});
+
+test("a right that reaches another database too is not taken, given back where it was, and named", async () => {
+  await switchedOn();
+  grants[0]!.host = "it's";
+  uses(UID.shop, 92);
+  await minute();
+  expect([rightsOf("shopuser"), site().open]).toEqual([RIGHTS, "shopuser has a host name that cannot be used here"]);
+  grants[0]!.host = "%";
+  await minute(5);
+  expect([rightsOf("shopuser"), site().open]).toEqual([TAKEN, undefined]);
+  // A database made since matches the same pattern.
+  grants[0]!.shared = true;
+  docsDatabase(10);
+  await minute();
+  expect([rightsOf("shopuser"), site().open, site().blocked]).toEqual([RIGHTS, "shopuser has rights that also reach another database", false]);
+});
+
 test("while MySQL does not answer nothing is blocked or lifted, and that is said", async () => {
   await switchedOn();
   uses(UID.shop, 100);
@@ -350,8 +635,8 @@ test("while MySQL does not answer nothing is blocked or lifted, and that is said
   expect(storageView(options()).problems).toEqual(["Databases are only counted now, not blocked or unblocked. MySQL did not answer"]);
   // A restart of MySQL is no reason to call anybody.
   expect(storageNeeds(options())).toEqual([]);
-  let opened = 0;
-  await minute(1, { server: async () => { opened++; throw new Error(mysqlDown); } });
+  opened = 0;
+  await minute();
   expect(opened).toBe(0);
   await minute(5);
   expect(storageNeeds(options())).toMatchObject([{ title: "Storage limits are not held" }]);
@@ -388,6 +673,24 @@ test("a connection from before is closed when it is idle, and one at work gets i
   expect(ended).toEqual([1, 2, 3]);
 });
 
+test("connections from before are not forgotten when MySQL goes away, nor when they are never idle", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  connections = [{ id: 1, user: "shopuser", idle: true, seconds: 40 }, { id: 2, user: "shopuser", idle: false, seconds: 0 }];
+  refuse.connections = lost();
+  await minute();
+  expect([rightsOf("shopuser"), ended]).toEqual([TAKEN, []]);
+  refuse = {};
+  await minute(5);
+  expect(ended).toEqual([1]);
+  // One of the two users changed, and the other could not be.
+  await minute(9);
+  for (let each = 0; each < 8; each++) await minute();
+  expect(ended).toEqual([1]);
+  await minute();
+  expect(ended).toEqual([1, 2]);
+});
+
 test("a site past 80% is mailed about once, by a unit of its own, and stays due until the mail is on its way", async () => {
   await switchedOn();
   uses(UID.shop, 62);
@@ -420,6 +723,43 @@ test("switched off, everything is as it was, rights first", async () => {
   expect(commands).toContain(`mount -o remount,usrjquota= ${root}`);
   expect(storageView(options())).toMatchObject({ stage: "off", sites: {} });
   expect(storageKept(options())).toBeNull();
+});
+
+test("switched off, connections with fewer rights are closed, and trouble with that keeps nothing on", async () => {
+  await switchedOn();
+  uses(UID.shop, 100);
+  await minute();
+  connections = [{ id: 1, user: "shopuser", idle: true, seconds: 5 }, { id: 2, user: "shopuser", idle: false, seconds: 0 }, { id: 3, user: "someone", idle: true, seconds: 900 }];
+  await setStorage(false, [], limits, options());
+  expect([ended, storageView(options()).stage]).toEqual([[1, 2], "off"]);
+
+  await switchedOn();
+  uses(UID.shop, 100);
+  await minute();
+  refuse.connections = refusal();
+  await setStorage(false, [], limits, options());
+  expect([rightsOf("shopuser"), storageView(options()).stage]).toEqual([RIGHTS, "off"]);
+});
+
+test("switched off, one user that cannot get its rights back keeps no other from them, and the limits go on", async () => {
+  docsDatabase(10);
+  await switchedOn();
+  uses(UID.shop, 92);
+  uses(UID.docs, 102);
+  await minute();
+  refuse["grant docsuser"] = refusal();
+  await expect(setStorage(false, [], limits, options())).rejects.toThrow("A database user has rights to get back first, so storage limits stay on. MySQL refused: ERROR 1205");
+  expect([rightsOf("shopuser"), rightsOf("docsuser")]).toEqual([RIGHTS, TAKEN]);
+  // Still on and still over, so the first is blocked again.
+  refuse = {};
+  await minute();
+  expect([rightsOf("shopuser"), rightsOf("docsuser")]).toEqual([TAKEN, TAKEN]);
+});
+
+test("repair leaves the limits to a check that is running", async () => {
+  await switchedOn();
+  const lock = await acquireFileLock(at("storage.lock"), 1, "");
+  try { expect(await storageUpkeep(options())).toBeNull(); } finally { lock.release(); }
 });
 
 test("a disk that had quotas already keeps them, and the limits somebody else set", async () => {
@@ -458,11 +798,73 @@ test("a boot puts quotas on again with the count they had; one that came late co
   await minute();
   expect(storageView(options())).toMatchObject({ stage: "on", recounting: true, job: { state: "queued" } });
   expect(site().files).toBeNull();
+  // Its limit belongs to the old count, so it is gone at once and not when the new one starts.
+  expect(hard(UID.shop)).toBe(0);
   const before = lastJob();
   await minute();
   expect(lastJob()).toBe(before);
   await count();
   expect([storageView(options()).recounting, hard(UID.shop)]).toEqual([false, 80]);
+});
+
+const mounts = () => commands.filter((command) => command.startsWith("mount")).length;
+const quotaFile = () => readFileSync(at("aquota.user"), "utf8");
+const savedState = () => JSON.parse(readFileSync(at("state", "storage.json"), "utf8"));
+
+test("a kernel that cannot use quotas costs no count: the file stays, the disk is left alone, and the next boot counts anew", async () => {
+  await switchedOn();
+  writeFileSync(at("aquota.user"), "good");
+  quotaState = "off";
+  const old = options({ disk: disk({ module: () => false }) });
+  const before = mounts();
+  await expect(bootStorage(old)).rejects.toThrow("This server's kernel has no quotas");
+  for (let each = 0; each < 12; each++) await minute(1, { disk: old.disk });
+  expect([mounts() - before, quotaFile(), savedState().counted]).toEqual([0, "good", false]);
+  expect(storageView(options()).problems).toEqual([expect.stringContaining("Quotas are off, so no files are held: This server's kernel has no quotas")]);
+  expect(readdirSync(at("state", "jobs"))).toHaveLength(1);
+  // What was written under the other kernel is not in the file.
+  await bootStorage(options());
+  expect([quotaState as string, quotaFile(), savedState().counted]).toEqual(["on", "good", false]);
+  await minute();
+  expect(storageView(options()).recounting).toBe(true);
+});
+
+test("quotas that cannot be switched on are tried every five minutes, with the file left alone unless it is the damaged one", async () => {
+  await switchedOn();
+  writeFileSync(at("aquota.user"), "good");
+  quotaState = "off";
+  let tried = 0;
+  kernelTakes = () => { tried++; throw new QuotaError("no", 3); };
+  const before = mounts();
+  for (let each = 0; each < 10; each++) await minute();
+  expect([tried, mounts() - before, quotaFile()]).toEqual([2, 2, "good"]);
+  // Repaired, it is tried at once.
+  await storageUpkeep(options());
+  await minute();
+  expect(tried).toBe(3);
+
+  const seen: [string, boolean][] = [];
+  kernelTakes = () => { seen.push([quotaFile().slice(0, 4), savedState().counted]); if (seen.length === 1) throw new QuotaError("damaged", 22); };
+  await minute(5);
+  expect([quotaState as string, storageView(options()).recounting]).toEqual(["on", true]);
+  // Saved as not counted before the empty file is there.
+  expect(seen).toEqual([["good", false], [Buffer.from(emptyQuotaFile()).toString("utf8").slice(0, 4), false]]);
+});
+
+test("a count that cannot start or fails is not forgotten, and tried again after half an hour", async () => {
+  await switchedOn();
+  quotaState = "off";
+  await minute(1, { startJob: () => NO });
+  expect(site().databases).toBe(10);
+  expect(storageView(options()).problems[0]).toContain("The files could not be counted, so no files are held");
+  await minute();
+  expect(storageView(options()).job).toBeNull();
+  await minute(30);
+  await runCount(lastJob(), () => limits, options({ walk: async () => { throw new Error("the disk had an error"); } }));
+  expect(storageView(options()).problems[0]).toContain("the disk had an error");
+  await minute(31);
+  await count();
+  expect([storageView(options()).problems, hard(UID.shop)]).toEqual([[], 80]);
 });
 
 test("a count that fails takes everything back and says why", async () => {
@@ -515,7 +917,7 @@ test("a site that writes while it is counted is counted again", async () => {
     return tree.name === "shop.example.com" ? new Map([[UID.shop, { used: names.length < 3 ? 50 * MB : 250 * MB, files: 3 }]])
       : tree.name === "docs.example.com" ? new Map([[UID.docs, { used: 5 * MB, files: 1 }]]) : new Map([[UID.shop, { used: MB, files: 1 }]]);
   });
-  expect(names).toEqual(["shop.example.com", "docs.example.com", "the rest of the disk", "shop.example.com"]);
+  expect(names).toEqual(["shop.example.com", "docs.example.com", "the rest of the disk", "shop.example.com", "the rest of the disk"]);
   expect([quotas.get(UID.shop), quotas.get(UID.docs)]).toMatchObject([{ used: 251 * MB, files: 4 }, { used: 5 * MB, files: 1 }]);
 });
 
@@ -525,10 +927,45 @@ test("a tree is added up by owner, with a file of two names counted once", async
   mkdirSync(at("home", "shop", "left*out"));
   writeFileSync(at("home", "shop", "left*out", "big"), Buffer.alloc(3 * MB, 1));
   const uid = process.getuid!();
-  const total = await walkTree({ name: "", roots: [at("home", "shop"), at("none")], skip: [at("home", "shop", "left*out")] }, new Set([uid]));
+  const total = await walkTree({ name: "", roots: [at("home", "shop"), at("none")], skip: [at("home", "shop", "left*out")] }, new Set([uid]), new Map());
   expect(total.get(uid)!.files).toBe(2);
   expect(total.get(uid)!.used).toBeGreaterThanOrEqual(MB);
   expect(total.get(uid)!.used).toBeLessThan(2 * MB);
+});
+
+test("files are counted once where extra users share or sit in the site's home, and where a file has a second name elsewhere", async () => {
+  quotaState = "on";
+  const me = process.getuid!();
+  mkdirSync(at("home", "shop", "htdocs"));
+  mkdirSync(at("backup"));
+  writeFileSync(at("home", "shop", "htdocs", "big"), Buffer.alloc(3 * MB, 1));
+  writeFileSync(at("home", "shop", "linked"), Buffer.alloc(2 * MB, 1));
+  linkSync(at("home", "shop", "linked"), at("backup", "linked"));
+  rmSync(at("mysql"), { recursive: true });
+  const found = storageDisk(() => NO, disk()) as StorageDisk;
+  const users = [{ uid: me, home: `${at("home", "shop")}/` }, { uid: UID.extra, home: at("home", "shop") }, { uid: 5004, home: at("home", "shop", "htdocs") }];
+  const counted = async (extra: number) => {
+    await countFiles(found, [{ domain: "docs.example.com", users: [{ uid: UID.docs, home: at("home", "docs") }] }, { domain: "shop.example.com", users: users.slice(0, extra + 1) }], () => {}, kernel);
+    return quotas.get(me)!;
+  };
+  const alone = await counted(0);
+  expect(whole(alone.used)).toBe(5);
+  expect(await counted(2)).toEqual(alone);
+});
+
+test("a tree that could only be read in part is no count", async () => {
+  const bin = at("bin");
+  mkdirSync(bin);
+  const path = process.env.PATH;
+  const find = (body: string) => { writeFileSync(join(bin, "find"), `#!/bin/sh\necho "5001 8 1 7 f"\n${body}`); chmodSync(join(bin, "find"), 0o755); };
+  const walked = () => walkTree({ name: "", roots: [at("home", "shop")], skip: [] }, new Set([5001]), new Map());
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    find(`echo "find: '/home/shop/gone': No such file or directory" >&2; exit 1`);
+    expect((await walked()).get(5001)).toEqual({ used: 4096, files: 1 });
+    find(`echo "find: '/home/shop/a': Input/output error" >&2; exit 1`);
+    await expect(walked()).rejects.toThrow("could not be counted: '/home/shop/a': Input/output error");
+  } finally { process.env.PATH = path; }
 });
 
 test("the quota file starts with what the kernel looks for", () => {
@@ -549,8 +986,13 @@ test("a site's users and databases come from the panel, and an account that is n
     { domain: "shop.example.com", users: [{ name: "shop", uid: 5001 }, { name: "extra", uid: 5003 }], databases: [{ name: "shopdb", users: [{ name: "shopuser" }, { name: "reader" }] }] },
   ]);
   expect(read([["shop", 0], ["docs", 33]]).map(({ problem }) => problem !== "")).toEqual([true, true]);
-  // Two sites on one uid cannot be told apart.
+  // Two sites on one uid cannot be told apart, whether they have two names for it or one.
   expect(read([["shop", 5001], ["docs", 5001]]).map(({ users }) => users)).toEqual([[], []]);
+  const db = new Database(at("panel.db"));
+  db.run("INSERT INTO site VALUES (3, 'php', 'blog.example.com', 'shop')");
+  db.close();
+  expect(read([["shop", 5001], ["extra", 5003], ["docs", 5002]]).map(({ domain, users, problem }) => [domain, users.length, problem !== ""]))
+    .toEqual([["blog.example.com", 0, true], ["docs.example.com", 1, false], ["shop.example.com", 0, true]]);
 });
 
 test("a database's files are found by MySQL's own spelling, wherever the server keeps them", () => {
@@ -559,8 +1001,13 @@ test("a database's files are found by MySQL's own spelling, wherever the server 
   for (const [name, size] of [["wp@002dposts.ibd", 3 * MB], ["log#p#p0.ibd", 2 * MB], ["log#p#p1.ibd", 2 * MB], ["small.ibd", MB]] as const) writeFileSync(at("mysql", "my@002dshop", name), Buffer.alloc(size, 1));
   const found = databaseFiles(at("mysql"), "my-shop");
   expect(found.bytes).toBeGreaterThanOrEqual(8 * MB);
-  expect(Object.keys(found.big).sort()).toEqual(["log", "wp-posts"]);
+  expect([...found.big.keys()].sort()).toEqual(["log", "wp-posts"]);
   expect(databaseFiles(at("mysql"), "none").bytes).toBe(0);
+  // ALTER and OPTIMIZE write the table again beside it. A table's name can be anything else.
+  for (const name of ["#sql-ib1068-3291.ibd", "#sql-alter-5a-9.ibd", "log#p#p0#tmp#.ibd", "log#P#p1#REL#.ibd"]) writeFileSync(at("mysql", "my@002dshop", name), Buffer.alloc(5 * MB, 1));
+  expect(databaseFiles(at("mysql"), "my-shop")).toEqual({ ...found, rebuilding: true });
+  writeFileSync(at("mysql", "my@002dshop", "constructor.ibd"), Buffer.alloc(2 * MB, 1));
+  expect(databaseFiles(at("mysql"), "my-shop").big.get("constructor")).toBeGreaterThanOrEqual(2 * MB);
   const says = (stdout: string) => mysqlDataDir(() => ({ ...OK, stdout }), at("no.pid"));
   expect([says("--port=3306\n--datadir=/home/mysql/\n"), says("")]).toEqual(["/home/mysql", "/var/lib/mysql"]);
 });
@@ -577,14 +1024,27 @@ test("the MySQL login reaches the client through a file without a name, and no a
     fake(`cat /dev/fd/3 > ${at("login")}; stat -Lc %a /dev/fd/3 > ${at("mode")}; { echo "$@"; env; } > ${at("seen")}; cat > ${at("sql")}
 printf 'Db\\tUser\\tHost\\tSelect_priv\\tInsert_priv\\tCreate_tmp_table_priv\\nshop\\\\\\\\_db\\tshopuser\\t%%\\tY\\tN\\tY\\n'`);
     expect(await (await open()).grants("shop_db", ["shopuser", "not a name'"])).toEqual([{ pattern: "shop\\_db", user: "shopuser", host: "%", rights: ["CREATE TMP TABLE", "SELECT"] }]);
-    expect(readFileSync(at("login"), "utf8")).toBe(`[client]\nhost="127.0.0.1"\nport=3306\nuser="root"\npassword="p"a\\\\s#s w'ord"\n`);
+    expect(readFileSync(at("login"), "utf8")).toBe(`[client]\nhost="127.0.0.1"\nport=3306\nuser="root"\npassword="p\\"a\\\\s#s w'ord"\n`);
     expect(readFileSync(at("mode"), "utf8").trim()).toBe("600");
     expect(readFileSync(at("seen"), "utf8")).not.toContain("s#s");
     expect(readFileSync(at("sql"), "utf8")).toContain("d.User IN ('shopuser')");
     fake(`echo "ERROR 1045 (28000): denied ${secret.replaceAll('"', '\\"').replaceAll("\\s", "\\\\s")}" >&2; exit 1`);
-    const error = await (await open()).connections(["shopuser"]).catch((thrown: Error) => thrown.message);
-    expect(error).toContain("MySQL did not answer: ERROR 1045 (28000): denied");
-    expect(error).not.toContain("s#s");
+    const error = await (await open()).connections(["shopuser"]).catch((thrown: DatabaseError) => thrown) as DatabaseError;
+    expect([error.kind, error.message]).toEqual(["lost", expect.stringContaining("MySQL did not answer: ERROR 1045 (28000): denied")]);
+    expect(error.message).not.toContain("s#s");
+    const kinds: string[] = [];
+    for (const code of ["2002 (HY000)", "1040 (HY000)", "1205 (HY000) at line 2", "1064 (42000) at line 1"]) {
+      fake(`echo "ERROR ${code}: words" >&2; exit 1`);
+      kinds.push(await (await open()).connections(["shopuser"]).then(() => "", (thrown: DatabaseError) => thrown.kind));
+    }
+    expect(kinds).toEqual(["lost", "lost", "refused", "refused"]);
+    fake(`cat > ${at("sql")}; echo "ERROR 1094 (HY000) at line 1: Unknown thread id: 7" >&2; exit 1`);
+    await (await open()).end(7);
+    fake(`echo "ERROR 1095 (HY000) at line 1: You are not owner of thread 7" >&2; exit 1`);
+    await expect((await open()).end(7)).rejects.toThrow("not owner");
+    fake(`cat > ${at("sql")}`);
+    await (await open()).revoke({ pattern: "shop_db", user: "shopuser", host: "%", rights: [] }, ["INSERT"]);
+    expect(readFileSync(at("sql"), "utf8")).toBe("SET SESSION lock_wait_timeout = 10;\nREVOKE INSERT ON `shop_db`.* FROM 'shopuser'@'%';\nFLUSH LOCAL ENGINE LOGS;");
   } finally {
     process.env.PATH = path;
   }

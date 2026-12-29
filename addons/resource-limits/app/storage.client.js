@@ -23,7 +23,8 @@ async function reviewStorage(button) {
 function followStorage() {
   followJobProgress(async function (job) {
     if (job.state === 'failed') notify('The files were not counted: ' + (job.error || job.step), 'error');
-    paintResources((await call('/api/view')).html);
+    try { paintResources((await call('/api/view')).html); }
+    catch (error) { notify('The count has ended, but the page could not be refreshed. Reload it.', 'error'); return; }
     const review = CLP_ROOT.getElementById('storage-review');
     if (review) reviewStorage(review);
     else if (job.state !== 'failed') announce('Storage limits are on.');

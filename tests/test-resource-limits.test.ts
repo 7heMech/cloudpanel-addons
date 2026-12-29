@@ -561,6 +561,9 @@ test("only root may change a pool, and only the declared verbs exist", async () 
 
 test("the category dialog shows name, process manager and max children, and the rest under More limits", () => {
   const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: [], defaultCategoryId: null, sites: [] });
+  expect(html).not.toContain("storage-limits");
+  // With the last site gone they can still be switched off.
+  expect(dashboardView({ memory: { error: "Unavailable" }, storage: { ...NO_STORAGE, stage: "on" }, categories: [], defaultCategoryId: null, sites: [] })).toContain("storage-limits");
   const dialog = html.slice(html.indexOf('<dialog id="category-dialog"'));
   const more = dialog.indexOf('<details class="disclosure" id="category-more">');
   expect(more).toBeGreaterThan(0);

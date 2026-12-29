@@ -43,8 +43,9 @@ export const storageAttention = (state: StorageView): "warn" | undefined =>
 export const usedStorage = (site: StorageSiteView | undefined): number => (site?.files ?? 0) + (site?.databases ?? 0);
 
 export function storageCell(site: StorageSiteView | undefined, counting: boolean): string {
-  const databases = site?.databases ? `${gigabytes(site.databases)} in databases${site.blocked ? ", no new rows" : ""}` : "";
+  const databases = site?.databases ? `${gigabytes(site.databases)} in databases${site.blocked && !site.open ? ", no new rows" : ""}` : "";
   if (!site || site.files === null || site.databases === null) return `${counting ? "Counting" : "Unknown"}<div class="hint">${esc(site?.problem ?? databases)}</div>`;
+  const hints = [databases, site.open ? `Not blocked: ${site.open}` : "", sentence(site.problem ?? "")].filter(Boolean);
   const text = `${usedText(usedStorage(site), site.limit)}${site.level === "full" ? ", full" : ""}`;
-  return `${site.level === "ok" ? esc(text) : word(text, site.level === "full" ? "bad" : "warn")}${databases ? `<div class="hint">${esc(databases)}</div>` : ""}`;
+  return `${site.level === "ok" ? esc(text) : word(text, site.level === "full" ? "bad" : "warn")}${hints.map((hint) => `<div class="hint">${esc(hint)}</div>`).join("")}`;
 }

@@ -20,7 +20,7 @@ import { readBoundedBytes, readBoundedText } from "../../lib/app-http";
 import { commandOutput, requirePluginRoom, runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
 import { TWO_FACTOR_PLUGIN, enableTwoFactor, type TwoFactorOutcome, type TwoFactorPlan } from "./two-factor";
 import {
-  DIRECTORY_SLUG_RE, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, PluginZipError, cleanLabel, inspectPluginZip, type PluginZip,
+  DIRECTORY_SLUG_RE, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, PluginZipError, cleanLabel, inspectPluginZip, unpackedBytes, type PluginZip,
 } from "./plugin-zip";
 
 /** More than a new site should start with, and a bound on what one job does. */
@@ -412,8 +412,8 @@ function asSite(run: NewSiteRun, site: WpSite, command: string[], stdin?: Uint8A
 }
 
 async function installZip(run: NewSiteRun, site: WpSite, plugin: NewSitePlugin, zip: Uint8Array, multisite: boolean, options: NewSiteOptions): Promise<void> {
-  // The zip and what it unpacks to.
-  requirePluginRoom(site, zip.byteLength * 5, options);
+  // Twice, as WordPress before 6.2 copies what it unpacked into place.
+  requirePluginRoom(site, zip.byteLength + 2 * unpackedBytes(zip), options);
   const execute = options.runWpCommand ?? commandOutput;
   const dir = (await execute(asSite(run, site, ["/bin/sh", "-c", STAGE_SCRIPT, "sh", plugin.slug], zip))).trim();
   if (!STAGED_DIR_RE.test(dir)) throw new Error("the plugin zip could not be handed to the site's user");

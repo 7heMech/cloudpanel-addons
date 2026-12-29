@@ -401,6 +401,11 @@ test("a site without room for the new commit keeps the files it has, and the job
     expect((await run("20260918T140002Z-eeeeee", 4_000_000)).code).toBe(0);
     expect(readFileSync(join(fx.siteDir, "index.php"), "utf8")).toContain("two");
 
+    // A file cut short since then has to be written again, though no commit changed it.
+    writeFileSync(join(fx.siteDir, "big.bin"), "");
+    expect((await run("20260918T140005Z-bbbbbb", 2_000_000)).error).toContain("it needs about 3 MB, and has 2 MB");
+    expect((await run("20260918T140006Z-cccccc", 4_000_000)).code).toBe(0);
+
     rmSync(fx.bare, { recursive: true });
     expect((await run("20260918T140003Z-ffffff", 0)).error).toStartWith("could not fetch main from the remote: the site's storage is full");
     expect((await run("20260918T140004Z-aaaaaa", 4_000_000)).error).toEndWith("check the URL, the branch and the deploy key");
