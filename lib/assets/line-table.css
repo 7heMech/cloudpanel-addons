@@ -1,0 +1,82 @@
+@import "./line-list.css";
+/* A table of sites in the same style: a line each, and Select in the head starts picking. */
+.lines-head [hidden] { display: none; }
+.lines-head h2 .hint { margin-left: 4px; font-size: 14px; font-weight: 400; }
+.lines-head .btn { padding: 6px 16px; white-space: nowrap; }
+.pick-count { color: var(--text); font-size: 14px; white-space: nowrap; }
+.lines-head > .fleet-filter { display: contents; }
+.lines-head > .fleet-filter ~ .lines-actions { margin-left: auto; }
+/* The search ends where the column of sites does, and what follows it lines up with the next one. */
+.lines-head .fleet-filter > input { flex: 0 1 calc(var(--site-column) * (100% + 48px) - 34px); min-width: 90px; max-width: none; height: 36px; min-height: 0; padding: 0 12px; font-size: 14px; }
+.lines-head .fleet-filter .hint { margin: 0; white-space: nowrap; }
+.lines-head .fleet-show { flex: none; }
+.lines-head .fleet-show > summary { min-height: 46px; padding: 0 20px 0 0; border: 0; background-color: transparent; background-position: right 0 center; background-size: 15px; font-size: 14px; }
+.lines-head .fleet-show.is-filtering > summary { color: var(--link); font-weight: 600; }
+
+.line-table th:first-child { width: calc(var(--site-column) * 100%); }
+.line-table { table-layout: fixed; color: var(--muted); font-size: 14px; line-height: 22px; }
+.line-table :is(th, td) { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.line-table :is(th, td):first-child { padding-left: 24px; }
+.line-table :is(th, td):last-child { padding-right: 24px; }
+.line-table th { height: 34px; border-top: 1px solid var(--row-border); background: none; color: var(--muted); font-size: 13px; font-weight: 400; text-transform: none; }
+.line-table td { height: 46px; }
+/* The touch area of a text button is larger than its text. */
+.line-table .action-cell { overflow: visible; }
+.line-table th[data-sort] { cursor: pointer; user-select: none; }
+.line-table th[data-sort]::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 0 3px 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0; }
+.line-table th[aria-sort="ascending"]::after { margin-bottom: 0; transform: rotate(-135deg); }
+.line-table th:is(:hover, :focus-visible, [aria-sort="ascending"], [aria-sort="descending"]) { color: var(--text); }
+.line-table th:is(:hover, :focus-visible, [aria-sort="ascending"], [aria-sort="descending"])::after { opacity: 1; }
+.line-table th:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+.line-table tr[hidden] { display: none !important; }
+.line-table .line-open { display: inline-block; max-width: 100%; vertical-align: top; text-decoration: none; }
+.line-table a.line-open, .line-table a.line-open:hover { color: var(--text); }
+.line-table .line-open::after { content: none; }
+.line-table .badge:is(.tone-ok, .state-done, .state-live) { color: var(--muted); }
+.line-table .mono { font-size: 13px; }
+.line-end { display: flex; align-items: center; justify-content: flex-end; gap: 18px; }
+.line-go { flex: none; }
+.line-table tr:has(.line-open), .is-picking .line-table tr:has(.site-checkbox:enabled) { cursor: pointer; }
+.is-picking .line-table tbody :is(a, button, select) { pointer-events: none; }
+.is-picking .line-end { visibility: hidden; }
+.is-picking .line-table tr:has(.site-checkbox:disabled) { opacity: .5; }
+.card:not(.is-picking) .site-checkbox { display: none; }
+@media (hover: hover) {
+  .line-table tbody tr:is(:has(.line-open), .is-picking *):hover { background: rgb(127 143 153 / 9%); }
+  .line-table tbody tr:has(.line-open):hover .line-go { color: var(--text); }
+}
+/* On the tint the usual grey is too faint. */
+.line-table tbody tr[aria-selected="true"], .line-table tbody tr[aria-selected="true"]:hover { --muted: color-mix(in srgb, var(--text) 45%, gray); color: var(--muted); background: rgb(38 125 221 / 14%); }
+.line-table tr:has(:is(.line-open, .site-checkbox):focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+@media (forced-colors: active) { .line-table tr[aria-selected="true"] { outline: 3px solid Highlight; outline-offset: -3px; } }
+.lines-foot { padding: 11px 24px; border-top: 1px solid var(--row-border); color: var(--muted); font-size: 13px; line-height: 18px; }
+
+@media (min-width: 941px) {
+  .is-picking > .lines-head { position: sticky; top: 0; z-index: 5; border-radius: 4px 4px 0 0; background: var(--panel); }
+  .lines-head:has(> .fleet-filter) { gap: 4px 20px; }
+  .lines-head > .lines-actions { flex: none; gap: 4px 18px; }
+  .is-picking #fleet-summary { display: none; }
+}
+@media (max-width: 940px) {
+  .line-table, .line-table tbody { display: block; }
+  .line-table thead { display: none; }
+  .line-table tbody tr { display: grid; align-items: center; padding: 12px 16px; border-top: 1px solid var(--row-border); }
+  .line-table td:is(*, :first-child, :last-child) { display: block; width: auto; height: auto; padding: 0; border: 0; }
+  .line-table .site-cell { overflow: visible; }
+  .line-table .line-open { white-space: normal; overflow-wrap: anywhere; }
+  .lines-head .fleet-filter > input { flex: 1 0 100%; height: 44px; margin-top: 12px; font-size: 16px; }
+  .lines-head .fleet-show { flex: 0 1 auto; }
+  .lines-foot { padding: 11px 16px; }
+  .pick-basket { position: fixed; right: 20px; bottom: calc(var(--pick-bottom, 0px) + 12px); left: 20px; z-index: 980; flex-wrap: wrap; gap: 4px 20px; padding: 6px 8px 8px 16px;
+    border: 1px solid var(--border); border-radius: 4px; background: var(--panel); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
+  .pick-count { margin-right: auto; line-height: 44px; }
+  .pick-basket .btn { min-height: 44px; }
+  /* Choices go on a line of their own, with the button they belong to. */
+  .pick-basket:has(select)::after { content: ""; order: 1; flex-basis: 100%; }
+  .pick-basket:has(select) > :is(select, .btn) { order: 2; }
+  .pick-basket:has(select) > .btn { margin-left: auto; }
+  @media (max-width: 480px) { .lines-head #fleet-summary { display: none; } }
+  @media (max-width: 360px) { .pick-basket > .btn { margin-left: auto; } }
+  /* At its end the page's last line is not under the basket. */
+  .is-picking { margin-bottom: 130px; }
+}

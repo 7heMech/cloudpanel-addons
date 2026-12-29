@@ -542,7 +542,7 @@ describe("the page", () => {
     expect(html).toContain("birch.example, cedar.example");
     expect(html).toContain("A *.{domain}");
     expect(html).toContain('<span class="badge tone-muted">To decide</span>');
-    expect(html).toContain('<span class="badge tone-muted">Not managed</span><span class="hint dns-clamp" title="Not in Cloudflare">');
+    expect(html).toContain('<span class="badge tone-muted" title="Not in Cloudflare">Not managed</span>');
     expect(html.match(/<input class="site-checkbox (?!visually-hidden)/g)).toBeNull();
     const decided = dashboardContent(await env.act("leave-unmanaged", { domains: ["birch.example", "cedar.example"] }));
     expect(decided).not.toContain("dns-group");

@@ -67,14 +67,12 @@ const table = (rows: string, attributes = "") => `<table role="presentation" wid
 const image = (name: string, { width, height }: MailImage, alt: string, kind: string, style: string) =>
   `<img class="${kind}" src="cid:${name}@account-mail" width="${width}" height="${height}" alt="${esc(alt)}" style="${style}; width: ${width}px; height: ${height}px; border: 0; vertical-align: middle">`;
 
-function masthead(logos: MailLogos | null, panel: string, when: string): string {
-  const [day, time = ""] = when.split(", ");
+function masthead(logos: MailLogos | null, panel: string): string {
   const inset = logos?.inset ?? 0;
   const logo = !logos ? `<b>${words(panel)}</b>` : `${image("logo", logos.light, logos.alt || panel, logos.dark ? "light" : "", "display: inline-block")}${
     // Word, which draws Outlook's emails, would show both.
     logos.dark ? `<!--[if !mso]><!-->${image("logo-dark", logos.dark, logos.alt || panel, "dark", "display: none")}<!--<![endif]-->` : ""}`;
-  return `<tr><td style="padding: 0 24px 0 ${24 - inset}px">${table(`<tr><td class="ink" valign="middle" style="${FONT}; color: ${COLOURS.ink[0]}">${logo}</td>
-<td class="muted" align="right" valign="middle" style="${FONT}; padding-left: 12px; color: ${COLOURS.muted[0]}">${esc(day!)}${time && `, <span style="white-space: nowrap">${esc(time)}</span>`}</td></tr>`)}</td></tr>`;
+  return `<tr><td class="ink" style="${FONT}; padding: 0 24px 0 ${24 - inset}px; color: ${COLOURS.ink[0]}">${logo}</td></tr>`;
 }
 
 /** One piece of the bar beside its words: blue for what changed, hollow for what is not there. */
@@ -93,7 +91,7 @@ function pageHtml(mail: { heading: string; about: string; facts: Fact[]; help: W
   const { heading, about, facts, help, foot } = mail;
   const body = [
     line(`<h1 style="margin: 0; font-size: 22px; line-height: 29px; font-weight: bold; letter-spacing: -0.3px">${words(heading)}</h1>`),
-    line(words(about), "muted", " padding-top: 4px"),
+    line(words(about), "muted", " padding-top: 4px"), line(esc(when), "muted"),
     gap(22), `<tr><td>${table(facts.map((fact, index) => factHtml(fact, index === 0)).join("\n"))}</td></tr>`,
     ...help ? [gap(32), line(`<b>${esc(help.ask)}</b>`, "ink", " padding-bottom: 4px"), ...help.steps.map((step) => line(words(step))), ...help.aside ? [line(words(help.aside), "muted")] : []] : [],
     gap(32), ...foot.map((each) => line(words(each), "muted")),
@@ -108,7 +106,7 @@ function pageHtml(mail: { heading: string; about: string; facts: Fact[]; help: W
 <div style="display: none; max-height: 0; overflow: hidden; mso-hide: all">${words(facts.map(([, text]) => text).join(", "))}</div>
 <table role="presentation" class="on-page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="background-color: #ffffff"><tr><td class="page" align="center" style="padding: 24px 0 36px">
 <!--[if mso]><table role="presentation" width="528"><tr><td><![endif]-->
-${table(`${masthead(logos, panel, when)}
+${table(`${masthead(logos, panel)}
 ${gap(36)}
 <tr><td style="padding: 0 24px">${table(body)}</td></tr>`, ` style="max-width: 528px; text-align: left"`)}
 <!--[if mso]></td></tr></table><![endif]-->
