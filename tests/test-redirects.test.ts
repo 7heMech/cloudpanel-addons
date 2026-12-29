@@ -2018,6 +2018,15 @@ describe("UI layout and setup actions", () => {
     expect(firstRunHtml).toContain("Set up Redirects");
     expect(firstRunHtml).not.toContain("section-shell");
 
+    // A connection another addon made is used, without the guide or a token of its own.
+    const other = setup();
+    await saveCloudflareConnection({ token: TOKEN }, {
+      paths: { stateDir: other.paths.cloudflareDir, lockFile: other.paths.cloudflareLockFile, rootUid: process.getuid!() }, fetch: other.cf.fetch,
+    });
+    const shared = dashboardContent(await other.act("list"));
+    expect(shared).not.toContain("Set up Redirects");
+    expect(shared).toContain("Edit token ↗");
+
     await env.act("save-redirect", { source: "a.example", target: "https://example.com", status: 301, keepPath: true, keepQuery: true, mode: "local" });
     const configured = await env.act("list");
     const askHtml = dashboardContent(configured);

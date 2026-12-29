@@ -12,7 +12,7 @@ import type { DnsState, SiteView } from "../action";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  accessDisclosureHtml, endedSentence,
+  accessDisclosureHtml, accessProblemsHtml,
   CLOUDFLARE_CONNECT_JS, CLOUDFLARE_PLAN_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
@@ -163,24 +163,6 @@ function siteRow(
 
 type Access = NonNullable<DnsState["connections"][number]["access"]>;
 
-const NOTE_MAX = 200;
-
-/** What is missing of what DNS requires, by name; nothing when the token holds all of it. */
-function accessProblems(access: Access): string {
-  const required = access.rows.filter((row) => !row.optional);
-  const missing = required.filter((row) => row.held === "no").map((row) => row.label);
-  const partial = required.filter((row) => row.held === "some").map((row) => `${row.label} (${row.detail})`);
-  // Without its own read, what Cloudflare refused it is all that is known.
-  const lines = access.reach === null
-    ? [missing.length && `Refused by Cloudflare: ${missing.join(", ")}`]
-    : [missing.length && `Missing: ${missing.join(", ")}`, partial.length && `Not on every zone: ${partial.join(", ")}`];
-  const note = access.reach === null ? [`<span class="tone-warn">${esc(sentence(access.note ?? ""))}</span>`] : [];
-  return [...note, ...lines.filter(Boolean).map((line) => `<span class="tone-bad">${esc(line as string)}</span>`)].join("<br>");
-}
-
-/** Cloudflare's own error text can be long. */
-const sentence = (text: string): string => endedSentence(text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text);
-
 function heldCell(row: Access["rows"][number]): string {
   if (row.held === "yes") return '<span class="tone-ok" role="img" aria-label="Held">✓</span>';
   if (row.held === "unknown") return '<span class="hint inline" role="img" aria-label="Not known">—</span>';
@@ -227,7 +209,7 @@ function connectionRow(connection: DnsState["connections"][number]): string {
     onRemove: "dnsRemoveConnection",
     check: "dnsPost('/api/check', {})",
     titleHtml,
-    renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblems(access), accessRow),
+    renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblemsHtml(access), accessRow),
   });
 }
 
@@ -254,7 +236,7 @@ function newZonesRow(state: DnsState): string {
 function connectionsCard(state: DnsState): string {
   const rows = state.connections.map(connectionRow).join("");
   return `<div class="card" id="dns-connection"><div class="card-header"><div><h2>DNS connections</h2>
-      <p class="hint">Cloudflare connections are shared with Firewall. A site uses the longest matching zone across connected providers.</p></div>
+      <p class="hint">Cloudflare connections are shared with Redirects and Firewall. A site uses the longest matching zone across connected providers.</p></div>
       <div class="actions dns-connection-actions">
         <button class="btn" type="button" onclick="dnsEditConnection('', 'cloudflare')">Add Cloudflare</button>
         <button class="btn" type="button" onclick="dnsEditConnection('', 'powerdns')">Add PowerDNS</button>
@@ -441,7 +423,7 @@ function setupCard(state: DnsState): string {
   const step = (done: boolean, title: string, hint: string, control: string): string =>
     `<li class="${done ? "done" : ""}"><div><strong>${title}</strong><span class="hint">${hint}</span></div><div class="dns-step-control">${control}</div></li>`;
   return `<div class="card dns-setup" id="dns-connection"><h2>Set up DNS</h2><ol class="dns-checklist">
-    ${step(false, "Connect a DNS provider", "Cloudflare is shared with Firewall. PowerDNS needs the Authoritative API v1.",
+    ${step(false, "Connect a DNS provider", "Cloudflare is shared with Redirects and Firewall. PowerDNS needs the Authoritative API v1.",
       '<div class="actions dns-setup-actions"><button class="btn btn-primary" type="button" onclick="dnsEditConnection(\'\', \'cloudflare\')">Connect Cloudflare</button><button class="btn" type="button" onclick="dnsEditConnection(\'\', \'powerdns\')">Connect PowerDNS</button></div>')}
     ${step(Boolean(fallback), "Choose the HTTP profile for new sites", "A new site gets its records seconds after CloudPanel creates it. Of the sites already here, DNS takes over only those whose records match a profile, and changes none.",
       `<select id="dns-setup-default" aria-label="HTTP profile for new sites" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select>`)}

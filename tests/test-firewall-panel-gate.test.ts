@@ -1137,10 +1137,29 @@ describe("keeping it and turning it off", () => {
     await repairPanelGate(b.options);
     const view = await panelGateView(b.options);
     expect(view.on).toBe(true);
-    expect(view.drift.join(" ")).toContain("lacks SSL and Certificates: Edit");
+    expect(view.drift.join(" ")).toContain("Agency's token lacks SSL and Certificates: Edit");
+    expect(panelGateCard(view)).toContain(`href="${view.editUrl}"`);
+    expect(view.editUrl).toStartWith("https://dash.cloudflare.com/profile/api-tokens/");
     expect(view.checkedAt).not.toBeNull();
     writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
     expect((await panelGateView(b.options)).drift).toContain("Port 8443 answers more than loopback; the next repair puts the rule back.");
+  });
+
+  test("a permission added at Cloudflare counts as soon as the page is read again, there and in Setup", async () => {
+    const b = box();
+    await turnOn(b);
+    const { policies } = b.cf.tokens.get(TOKEN)!;
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
+    await repairPanelGate(b.options);
+    expect(panelGateActionNeeded(b.options)).toEqual([expect.stringContaining("Agency's token lacks")]);
+    // Cloudflare not answering says nothing new.
+    expect((await panelGateView({ ...b.options, fetch: async () => { throw new TypeError("fetch failed"); } })).editUrl).not.toBeNull();
+    b.cf.tokens.get(TOKEN)!.policies = policies;
+    expect(await panelGateView(b.options)).toMatchObject({ on: true, drift: [], editUrl: null });
+    expect(panelGateActionNeeded(b.options)).toEqual([]);
+    const calls = b.cf.calls.length;
+    await panelGateView(b.options);
+    expect(b.cf.calls.length).toBe(calls);
   });
 
   test("a second policy on the Access app is reported", async () => {
@@ -1410,7 +1429,7 @@ describe("review fixes", () => {
     writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { renamed: other } }), { mode: 0o600 });
     writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "renamed", label: "Agency" }] }), { mode: 0o600 });
     await repairPanelGate(b.options);
-    expect(readGateState(b.options).drift).toEqual([expect.stringContaining("lacks Access: Organizations, Identity Providers, and Groups")]);
+    expect(readGateState(b.options)).toMatchObject({ drift: [], lacking: { text: expect.stringContaining("lacks Access: Organizations, Identity Providers, and Groups") } });
     const review = await setPanelGate("open", undefined, b.options);
     expect(await setPanelGate("open", "review" in review && review.review.digest, b.options)).toEqual({ notice: "Panel access is Open." });
     expect([b.cf.accessApps.size, b.cf.accessPolicies.size, b.cf.originCerts.size]).toEqual([0, 0, 0]);

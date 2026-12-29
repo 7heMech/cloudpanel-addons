@@ -280,16 +280,14 @@ function fwCloudflareData() {
 function fwEditCloudflare(id) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps, check: fwCheckCloudflare });
+  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps });
   if (filled) openDialog('fw-cf-connection-dialog');
 }
 
-// After the token was edited at Cloudflare, so what it lacked is read anew.
-async function fwCheckCloudflare() {
-  const sent = await busyPost('/addons/api/cloudflare/check', {});
-  if (sent.error) return notify('Could not check Cloudflare: ' + sent.error, 'error');
+/** After a token was edited at Cloudflare and read again: what Panel access needs of it is read anew too. */
+function fwTokenEdited() {
   forgetPanelGate();
-  replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));
+  return repaint();
 }
 
 async function fwSaveCloudflare(event) {
@@ -316,7 +314,7 @@ async function fwRemoveCloudflare(id) {
   const connection = (fwCloudflareData().connections || []).find(function (c) { return c.id === id; });
   const accepted = await confirmAction({
     title: 'Remove ' + (connection ? connection.label : 'Cloudflare connection') + '?',
-    text: 'DNS and Firewall stop using it. Its token stays valid until you delete it in Cloudflare.',
+    text: 'DNS, Redirects and Firewall stop using it. Its token stays valid until you delete it in Cloudflare.',
     confirmLabel: 'Remove', danger: true,
   });
   if (!accepted) return;

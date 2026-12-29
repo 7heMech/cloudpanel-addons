@@ -158,7 +158,7 @@ function connectionsCard(state: RedirectsState): string {
     : `<div class="redir-connect-empty"><p class="hint">Connect a Cloudflare API token to serve redirects at Cloudflare's edge with Single Redirect rules.</p>
         <button class="btn btn-primary" type="button" onclick="redirEditConnection('')">Connect Cloudflare</button></div>`;
   return `<div class="card" id="redir-connection"><div class="card-header"><div><h2>Cloudflare connections</h2>
-      <p class="hint">Shared with DNS and Firewall. Redirects needs DNS: Edit and Single Redirect: Edit on zones it redirects.</p></div>${headerButton}</div>${body}</div>`;
+      <p class="hint">Shared with DNS and Firewall.</p></div>${headerButton}</div>${body}</div>`;
 }
 
 export function dashboardContent(state: RedirectsState, now = Date.now()): string {

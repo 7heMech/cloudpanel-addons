@@ -322,7 +322,7 @@ function actionBandHtml(actions: ActionItem[]): string {
         <p class="setup-action-reason">${commandsHtml(item.reason)}</p>
       </div>
       ${item.href ? `<div class="setup-action-cta">
-        <a class="btn btn-primary" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
+        <a class="btn btn-primary" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external}${item.cloudflareToken ? ' referrerpolicy="no-referrer" data-setup-token' : ""} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>
       </div>` : ""}
     </li>`;
   }).join("");

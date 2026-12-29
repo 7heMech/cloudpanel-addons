@@ -473,7 +473,7 @@ function dnsShowReview(review, notice) {
     ? ' (covered by ' + quietWildcards[0] + ')' : '';
   CLP_ROOT.getElementById('dns-review-sites').innerHTML = busySites.map(function (plan) {
     const blockedNote = !plan.problems.length && plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '';
-    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
+    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, "dnsPost('/api/check', {})")) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
   }).join('') + (quiet ? '<p class="hint">' + plural(quiet, busySites.length ? 'other site' : 'site') + ' already ' + (quiet === 1 ? 'matches' : 'match') + escHtml(quietSuffix) + '.</p>' : '');
   const confirm = CLP_ROOT.getElementById('dns-review-confirm');
   confirm.textContent = review.confirmLabel;
@@ -517,7 +517,7 @@ function dnsShowSite(domain) {
       : (site.fit && site.fit.state === 'none' && site.fit.note ? '<p>' + escHtml(site.fit.note) + '.</p>' : '') + '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {
-    html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
+    html += planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, "dnsPost('/api/check', {})")) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
       zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
     if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
@@ -662,7 +662,6 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    check: function () { dnsPost('/api/check', {}); },
     serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
   });
   if (!filled) return;

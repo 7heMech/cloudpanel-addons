@@ -591,6 +591,11 @@ async function setupHandleClick(event) {
     setupGuideAgain(again);
     return;
   }
+  const token = event.target.closest && event.target.closest('[data-setup-token]');
+  if (token) {
+    cfAfterTokenEdit(function () { return setupRefresh(null, true).catch(function (error) { notify(error.message, 'error'); }); });
+    return;
+  }
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');
   if (refresh) {
     refresh.disabled = true;

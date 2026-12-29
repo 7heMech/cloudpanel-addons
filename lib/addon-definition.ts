@@ -133,6 +133,8 @@ export interface ActionNeeded {
   href?: string;
   /** The button's words when Fix would not say what it opens, such as a guide. */
   label?: string;
+  /** `href` edits a token at Cloudflare, so Setup has every token read again when the administrator comes back. */
+  cloudflareToken?: true;
 }
 
 /**

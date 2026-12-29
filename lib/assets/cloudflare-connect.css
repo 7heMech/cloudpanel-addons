@@ -4,7 +4,10 @@
 /* In a connect popup: the button that leads to the provider, and the field for what comes back, beside its button. */
 :is(.dialog-link, .dialog-field) > .btn { min-height: 44px; }
 .dialog-link > .btn { width: 100%; }
-.dialog-link > .cf-token-edit { margin-bottom: 16px; }
+.cf-new-token > summary { cursor: pointer; margin-bottom: 14px; color: var(--muted); }
+.cf-new-token > summary:hover { color: var(--text); }
+.cf-new-token.is-only > summary { display: none; }
+.cf-new-token:not([open]) + .dialog-field { margin-top: 0; }
 .dialog-field { display: flex; align-items: flex-end; gap: 10px; margin-top: 20px; }
 .dialog-field .form-field { flex: 1; }
 [id$="-connection-dialog"] { max-width: 560px; }
@@ -32,6 +35,9 @@ p.cf-line { margin: 0 0 7px; }
 .dns-setting-main .hint { display: block; margin-top: 2px; }
 .dns-setting-row > .actions { flex-shrink: 0; flex-wrap: nowrap; }
 .dns-setting-row > .actions .btn { white-space: nowrap; }
+.dns-connection-row > .actions { align-items: center; gap: 14px 20px; }
+.cf-row-more { display: inline-flex; gap: 20px; }
+.cf-edit-token { text-decoration: underline; white-space: nowrap; }
 
 .dns-access-details > summary { cursor: pointer; list-style: none; }
 .dns-access-details > summary::-webkit-details-marker { display: none; }

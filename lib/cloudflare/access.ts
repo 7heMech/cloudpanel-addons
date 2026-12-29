@@ -3,6 +3,7 @@
  * calling Cloudflare again.
  * https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/
  */
+import type { ActionNeeded } from "../addon-definition";
 import { DEFAULT_EDGE_DEFAULTS } from "./edge";
 import {
   listedPermissions, PERMISSIONS, type EdgePermissionNeeds, type PermissionDef, type PermissionName, type PermissionScopeOptions,
@@ -188,6 +189,11 @@ export function selfReadPermission(owner: TokenOwner["owner"]): string {
 export function tokenEditUrl({ owner, accountId, tokenId }: TokenOwner): string {
   if (owner === "account" && accountId) return `https://dash.cloudflare.com/${accountId}/api-tokens`;
   return `https://dash.cloudflare.com/profile/api-tokens${tokenId ? `/${tokenId}` : ""}`;
+}
+
+/** How Setup offers to fix what a token lacks: the token itself, or the page while no check has read which token it is. */
+export function tokenFix({ token }: StoredAccess, page: string): Pick<ActionNeeded, "href" | "label" | "cloudflareToken"> {
+  return token ? { href: tokenEditUrl(token), label: "Edit token ↗", cloudflareToken: true } : { href: page };
 }
 
 /** What a connection's token holds against what the caller uses, as the page shows it. */

@@ -364,8 +364,15 @@ permissions out in Cloudflare's form. What a narrower token lacks is still
 required only once something uses it, and is then named.
 
 A connection's row has **Edit token**, which opens the token at Cloudflare in
-another tab. `cfAfterTokenEdit` checks the connections again once the page is
-back in view, so what was added there counts without another click.
+another tab. Its other window, for the name and a replacement, keeps the guide
+to a new token folded, unless the saved one stopped working. The same link stands
+beside what a token lacks in the window of a site or redirect, on a zone in
+Firewall, in Panel access and in Setup's Action needed; it names only the
+missing permissions. Such an error carries `TOKEN_LACKS`, by which a page knows
+it. `cfAfterTokenEdit` waits for the page to be back in view, has every token
+read anew through the manager's `cloudflare-check`, which also drops what
+Cloudflare refused before the edit, and then runs the page's own check, so what
+was added counts without another click.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,

@@ -2007,6 +2007,18 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(row(sorted, "z.example")).toContain('aria-expanded="false" aria-label="Account and settings of z.example"');
     expect(row(zonesPage([{ ...zone("z.example", ""), error: "Cloudflare: refused" }]), "z.example")).not.toContain("fw-edge-more");
     expect(sorted).toContain('id="fw-edge-review-picked"');
+    // A zone the token has no permission for offers the token, once its connection is known.
+    const refused = (connections: Parameters<typeof dashboardView>[0]["cloudflare"]["connections"]) => dashboardView({
+      ...base, cloudflare: { connections, serverIps: [] },
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, log: [],
+        zones: [{ ...zone("z.example", ""), status: "error", error: "Cloudflare: the token lacks Zone Settings: Edit for this zone (refused)" }],
+      },
+    });
+    const agency = { id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: { reach: "All zones", note: null, editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc", rows: [] } };
+    expect(row(refused([agency]), "z.example")).toContain('href="https://dash.cloudflare.com/profile/api-tokens/abc"');
+    expect(row(refused([{ ...agency, access: null }]), "z.example")).not.toContain("Edit token");
     const one = zonesPage([zone("a.example", ""), { ...zone("b.example", ""), status: "needs_review" }]);
     expect(one).toContain("Check now");
     expect(one).not.toContain("fw-edge-zones-picks");

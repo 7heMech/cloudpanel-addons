@@ -2,6 +2,7 @@
 // mutation leaves behind.
 import { ADDONS, addedInThisMinor, addonHandler, addonNews, releaseChanges, releaseLine } from "../addons/catalog";
 import { CLI_VERSION, DEV_VERSION } from "../lib/version";
+import { CLOUDFLARE_TOKEN_EDIT_JS } from "../lib/cloudflare/connect-dialog";
 import { errorBlock, esc, escJs, htmlResponse } from "../lib/app-http";
 import { JOB_WATCH_JS, SETUP_PATH, jobStateLabel, plural, renderLayout } from "../lib/app-ui";
 import { mountPath } from "../lib/mount";
@@ -266,7 +267,7 @@ export function setupPage(
     ...options,
     tab: "setup",
     extraCss: SETUP_PAGE_CSS,
-    extraScript: SETUP_PAGE_JS,
+    extraScript: `${CLOUDFLARE_TOKEN_EDIT_JS}\n${SETUP_PAGE_JS}`,
   });
 }
 

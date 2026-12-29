@@ -708,7 +708,10 @@ that counts, as nothing is broken and the refusal that needs it says so. It is
 Failed or timed-out checks never raise Action needed items. Each names the
 addon that raised it, or Addons for the manager's own, and links the page and
 card that fixes it as Fix, or under its own `label` when the link is a guide or
-another account's page; one only a root shell fixes has no link. A step-up
+another account's page; one only a root shell fixes has no link. A Cloudflare
+token that lacks a permission links to the token itself, as Edit token;
+`cloudflareToken` has Setup read the tokens again when the administrator comes
+back. A step-up
 notice about the viewer's own account is shown in their own words.
 
 Every check re-runs from local state, so a done step can go back to `todo`

@@ -5,6 +5,7 @@
 import { esc } from "../app-http";
 import { dialogHeaderHtml, plural } from "../app-ui";
 import type { AccessView } from "./access";
+import { TOKEN_LACKS } from "./api";
 import type { CloudflareConnectionView } from "./store";
 import { TOKEN_TEMPLATE } from "./tokens";
 
@@ -29,11 +30,22 @@ const heldBadge = (row: AccessView["rows"][number]): string => {
 /** Cloudflare's own error text may end in its own punctuation. */
 export const endedSentence = (text: string): string => /[.!?…]$/.test(text) ? text : `${text}.`;
 
-export function cloudflareAccessProblems(access: AccessView): string {
-  if (access.note) return esc(endedSentence(access.note.trim()));
-  const missing = access.rows.filter((row) => !row.optional && (row.held === "no" || row.held === "some")).map((row) => row.label);
-  if (!missing.length) return "";
-  return `Lacks ${esc(missing.join(", "))}`;
+const NOTE_MAX = 200;
+
+/** Cloudflare's own error text can be long. */
+const sentence = (text: string): string => endedSentence(text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text);
+
+/** What is missing of what the page's addon requires, by name; nothing when the token holds all of it. */
+export function accessProblemsHtml(access: AccessView): string {
+  const required = access.rows.filter((row) => !row.optional);
+  const missing = required.filter((row) => row.held === "no").map((row) => row.label);
+  const partial = required.filter((row) => row.held === "some").map((row) => row.detail ? `${row.label} (${row.detail.replace(/^Not on/, "not on")})` : row.label);
+  // Without its own read, what Cloudflare refused it is all that is known.
+  const lines = access.reach === null
+    ? [missing.length && `Refused by Cloudflare: ${missing.join(", ")}`]
+    : [missing.length && `Missing: ${missing.join(", ")}`, partial.length && `Missing on some zones: ${partial.join(", ")}`];
+  const note = access.reach === null ? [`<span class="tone-warn">${esc(sentence((access.note ?? "").trim()))}</span>`] : [];
+  return [...note, ...lines.filter(Boolean).map((line) => `<span class="tone-bad">${esc(line as string)}</span>`)].join("<br>");
 }
 
 /**
@@ -58,7 +70,7 @@ export function accessDisclosureHtml(id: string, access: AccessView, status: str
 }
 
 export function cloudflareAccessDetailsHtml(id: string, access: AccessView, status: string, prefix = "cf"): string {
-  return accessDisclosureHtml(`${prefix}-access-${id}`, access, status, cloudflareAccessProblems(access), (row) =>
+  return accessDisclosureHtml(`${prefix}-access-${id}`, access, status, accessProblemsHtml(access), (row) =>
     `<div class="dns-access-row" role="row"><span class="dns-access-perm" role="cell">${esc(row.label)}</span><span class="dns-access-use hint" role="cell">${esc(row.usedFor)}</span><span class="dns-access-held" role="cell">${heldBadge(row)}</span></div>`);
 }
 
@@ -93,15 +105,16 @@ export function cloudflareConnectionRowHtml(
   const id = esc(connection.id);
   // Without a link to it, such as for a token that no longer works, replacing it is what is left to do.
   const editToken = connection.access ? tokenEditLinkHtml(connection.access.editUrl, options.check) : "";
+  const replace = (className: string, label: string) => `<button class="${className}" type="button" onclick="${options.onEdit}('${id}')">${label}</button>`;
   return `<div class="dns-setting-row dns-connection-row" data-connection="${id}">
     <div class="dns-setting-main">
       ${options.titleHtml ?? `<strong>${esc(connection.label)}</strong>`}${accounts ? `<span class="hint">${esc(accounts)}</span>` : ""}
       ${accessHtml}
     </div>
     <div class="actions">
-      ${editToken}
-      <button class="${editToken ? "text-btn" : "btn"}" type="button" onclick="${options.onEdit}('${id}')">Rename or replace</button>
-      <button class="text-btn is-danger" type="button" onclick="${options.onRemove}('${id}')">Remove</button>
+      ${editToken || replace("btn", "Replace token")}
+      <span class="cf-row-more">${editToken ? replace("text-btn", "Rename or replace") : ""}
+        <button class="text-btn is-danger" type="button" onclick="${options.onRemove}('${id}')">Remove</button></span>
     </div>
   </div>`;
 }
@@ -122,17 +135,16 @@ export function cloudflareConnectionAttention(
 export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions, "onSubmit"> & { ipsHidden?: boolean }): string {
   const p = esc(options.prefix);
   const external = 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
-  return `<div class="dialog-link" id="${p}-token-step">
-      <a class="btn cf-token-edit" id="${p}-token-edit" ${external} hidden autofocus>Edit this token in Cloudflare ↗</a>
+  return `<details class="cf-new-token" id="${p}-token-step" open><summary>Create a new token</summary><div class="dialog-link">
       <p class="cf-line hint">One token is enough for every addon. Keep All zones, so it covers the ones you add later.</p>
       <details class="cf-perms"><summary>Permissions to check</summary><p>${esc(TOKEN_TEMPLATE.permissions.join(", "))}</p></details>
       <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="cf-line hint">In Client IP Address Filtering, allow only this server:</p>
         <div class="dns-copy cf-ips"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
       <a class="btn" id="${p}-token-link" href="${esc(TOKEN_TEMPLATE.url)}" ${external} autofocus>Create token in Cloudflare ↗</a>
-    </div>
+    </div></details>
     <div class="dialog-field cf-field">
       <div class="form-field cf-name"><label for="${p}-connection-label">Name (optional)</label>
-        <input id="${p}-connection-label" name="label" maxlength="40" autocomplete="off" placeholder="The account names"></div>
+        <input id="${p}-connection-label" name="label" maxlength="40" autocomplete="off" placeholder="The account names" autofocus></div>
       <div class="form-field"><label for="${p}-connection-token">API token</label>
         <input id="${p}-connection-token" name="token" type="password" autocomplete="new-password" spellcheck="false"></div>
       <button class="btn btn-primary" type="submit" data-connect>Connect</button>
@@ -149,21 +161,30 @@ export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): s
   </form></dialog>`;
 }
 
-/** Shared client helpers embedded by pages that render `cloudflareConnectDialogHtml`. */
-export const CLOUDFLARE_CONNECT_JS = `
-// Cloudflare opens in another tab: check again once this one is back in view. Only the last link pressed counts.
+/** What `tokenEditLinkHtml` calls, for a page that has no connect dialog. */
+export const CLOUDFLARE_TOKEN_EDIT_JS = `
+// Cloudflare opens in another tab: once this one is back in view, every token is read anew, which also
+// drops what Cloudflare refused it before, and then the page checks. Only the last link pressed counts.
 var cfTokenEdited = null;
 function cfAfterTokenEdit(check) {
-  if (!cfTokenEdited) document.addEventListener('visibilitychange', function back() {
+  if (!cfTokenEdited) document.addEventListener('visibilitychange', async function back() {
     if (document.visibilityState !== 'visible') return;
     document.removeEventListener('visibilitychange', back);
     var run = cfTokenEdited;
     cfTokenEdited = null;
+    busy(true);
+    try { await sendJson('/addons/api/cloudflare/check'); }
+    catch (error) { return notify('Could not check Cloudflare: ' + error.message, 'error'); }
+    finally { busy(false); }
     run();
   });
   cfTokenEdited = check;
 }
-// connection, when editing one, is the page's own entry; check reads the connections again.
+`;
+
+/** Shared client helpers embedded by pages that render `cloudflareConnectDialogHtml`. */
+export const CLOUDFLARE_CONNECT_JS = `${CLOUDFLARE_TOKEN_EDIT_JS}
+// connection, when editing one, is the page's own entry.
 function cfFillConnectionDialog(prefix, opts) {
   var dialog = CLP_ROOT.getElementById(prefix + '-connection-dialog');
   var form = CLP_ROOT.getElementById(prefix + '-connection-form');
@@ -174,14 +195,11 @@ function cfFillConnectionDialog(prefix, opts) {
   form.elements.namedItem('label').value = connection && opts.fillLabel !== false ? connection.label : '';
   var token = form.elements.namedItem('token');
   token.required = !connection;
-  token.placeholder = connection ? 'Leave empty to keep the saved token' : 'Paste the token';
-  var edit = CLP_ROOT.getElementById(prefix + '-token-edit');
-  if (edit) {
-    var url = connection && connection.access ? connection.access.editUrl : '';
-    edit.hidden = !url;
-    if (url) edit.href = url;
-    edit.onclick = function () { dialog.close(); cfAfterTokenEdit(opts.check); };
-  }
+  token.placeholder = connection ? 'Leave empty to keep it' : 'Paste the token';
+  // The row has Edit token, so its guide stays folded, unless the saved token stopped working.
+  var step = CLP_ROOT.getElementById(prefix + '-token-step');
+  step.classList.toggle('is-only', !connection);
+  step.open = !connection || !connection.access;
   var ips = opts.serverIps || [];
   var ipNode = CLP_ROOT.getElementById(prefix + '-token-ips');
   var ipWrap = CLP_ROOT.getElementById(prefix + '-token-ips-hint');
@@ -210,8 +228,19 @@ function planChangesHtml(changes, prefix) {
   }).join('') + '</ul>';
 }
 
-function planProblemsHtml(problems) {
-  return problems.length ? '<div class="alert">' + problems.map(escHtml).join('<br>') + '</div>' : '';
+// tokenLink, when the page has one, stands after each problem that a permission added to the token solves.
+function planProblemsHtml(problems, tokenLink) {
+  return problems.length ? '<div class="alert">' + problems.map(function (problem) {
+    return escHtml(problem) + (tokenLink && problem.indexOf(${JSON.stringify(TOKEN_LACKS)}) !== -1 ? '. ' + tokenLink : '');
+  }).join('<br>') + '</div>' : '';
+}
+
+// Edit token for the connection a plan's zone is reached through; check is what the page runs on coming back.
+function planTokenLink(zone, connections, check) {
+  const connection = zone && (connections || []).find(function (candidate) { return candidate.id === zone.connectionId; });
+  if (!connection || !connection.access) return '';
+  return '<a class="cf-edit-token" href="' + escHtml(connection.access.editUrl) + '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" ' +
+    'onclick="this.closest(\\'dialog\\').close(); cfAfterTokenEdit(function () { ' + escHtml(check) + '; })">Edit token ↗</a>';
 }
 
 // One copy button per nameserver: a registrar usually has a field per nameserver.

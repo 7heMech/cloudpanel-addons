@@ -53,7 +53,9 @@ zones your token reaches are left alone:
   Super Bot Fight Mode and managed WAF rules; Cloudflare cannot skip the free
   Bot Fight Mode)
 
-Connect Cloudflare first, configure the defaults you want, and choose **Review
+Connect Cloudflare first, unless DNS or Redirects already did: the addons share
+connections, and one token serves them all (see [Set up](dns.md#set-up) in DNS).
+Then configure the defaults you want, and choose **Review
 and approve defaults**. Firewall previews every change across those zones and
 writes nothing until you confirm. Once approved, the zones of new sites get
 those defaults automatically without per-site review holds.
@@ -123,11 +125,12 @@ tunnel after the record was proxied, the row says so and offers **Apply**.
 - a custom domain for CloudPanel (**Admin → Settings**), with its record or an
   unobstructed wildcard covering it proxied through Cloudflare (the orange
   cloud), and the zone in SSL mode Full or Full (strict);
-- a Cloudflare connection saved on the **Cloudflare edge** tab or in **DNS**, whose
-  token reaches that zone and holds **SSL and Certificates: Edit**,
-  **Access: Apps and Policies: Edit**, and **Access: Organizations, Identity
-  Providers, and Groups: Edit**, besides **API Tokens: Read**. DNS does not need
-  to be enabled;
+- a Cloudflare connection saved on the **Cloudflare edge** tab, in **DNS** or in
+  **Redirects**, whose token reaches that zone. One made with **Create token in
+  Cloudflare** has every permission; a narrower one needs **SSL and Certificates:
+  Edit**, **Access: Apps and Policies: Edit**, and **Access: Organizations,
+  Identity Providers, and Groups: Edit**, besides **API Tokens: Read**. DNS does
+  not need to be enabled;
 - Cloudflare Zero Trust set up on the account (the free plan is enough).
 
 Panel users added, removed or deactivated are kept in the Access policy within

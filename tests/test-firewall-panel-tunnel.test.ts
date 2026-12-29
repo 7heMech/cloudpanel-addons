@@ -232,7 +232,7 @@ describe("setting it up", () => {
 
   test("it says what is missing, and warns of what the tunnel would change for the domain", async () => {
     const lacking = box(["DNS Write", "API Tokens Read"]);
-    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare.");
+    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. Agency's token lacks Cloudflare Tunnel: Edit.");
     const b = box();
     b.cf.settings.set(`${b.zone.id}:always_use_https`, "off");
     const first = await setPanelTunnel(true, undefined, b.options);

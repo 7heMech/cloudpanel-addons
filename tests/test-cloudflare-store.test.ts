@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { esc } from "../lib/app-http";
 import { connectionPermissions, readAccess, tokenEditUrl } from "../lib/cloudflare/access";
-import { CLOUDFLARE_CONNECT_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml } from "../lib/cloudflare/connect-dialog";
+import { TOKEN_LACKS } from "../lib/cloudflare/api";
+import {
+  CLOUDFLARE_CONNECT_JS, CLOUDFLARE_PLAN_JS, CLOUDFLARE_TOKEN_EDIT_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml,
+} from "../lib/cloudflare/connect-dialog";
 import {
   checkCloudflareConnections, cloudflareConnectionViews, cloudflareTokenHolds, firewallPermissionScopes, hasSharedCloudflareStore,
   legacyDnsCloudflarePending, listCloudflareSecrets, MAX_CLOUDFLARE_CONNECTIONS, migrateCloudflareFromDns,
@@ -132,7 +135,8 @@ test("a token's edit link opens the token itself, or its list where Cloudflare h
   expect(row).toContain(`cfAfterTokenEdit(function () { ${esc("check('all')")}; })`);
   // A token that stopped working has no link, so replacing it is the button.
   expect(cloudflareConnectionRowHtml({ ...view, active: false, access: null }, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "check()" }))
-    .toMatch(/<button class="btn" type="button" onclick="edit\('[^']+'\)">Rename or replace/);
+    .toMatch(/<button class="btn" type="button" onclick="edit\('[^']+'\)">Replace token/);
+  expect(row).toContain("Rename or replace");
 });
 
 test("cloudflareTokenHolds answers from the stored read without network calls", async () => {
@@ -214,50 +218,88 @@ test("Cloudflare Access's and the tunnel's permissions are required only of the 
   expect(scopes("cf-a")).toMatchObject({ requirePanelGate: false });
 });
 
-test("the Connect Cloudflare dialog links to a new token, and to the saved one when editing it, which is read again on coming back", () => {
+test("the Connect Cloudflare dialog leads to a new token, and folds that guide where the row's Edit token does", () => {
   const html = cloudflareConnectDialogHtml({ prefix: "x", onSubmit: "s(event)", copyFn: "c", clipboardIcon: "" });
   expect(html).not.toContain('type="checkbox"');
   expect(html.replaceAll("&amp;", "&")).toContain(`id="x-token-link" href="${TOKEN_TEMPLATE.url}"`);
 
-  const node = () => ({ hidden: false, textContent: "", href: "" });
-  const connect = node();
-  const edit = { ...node(), onclick: () => {} };
+  const connect = { textContent: "" };
+  const guide = { open: true, only: false, classList: { toggle: (_name: string, on: boolean) => { guide.only = on; } } };
   const fields: Record<string, object> = { id: {}, label: {}, token: {} };
-  let closed = 0;
   const nodes: Record<string, object> = {
-    "x-connection-dialog": { close: () => { closed++; } },
+    "x-connection-dialog": {},
     "x-connection-form": { reset() {}, elements: { namedItem: (name: string) => fields[name] }, querySelectorAll: () => [connect] },
-    "x-token-edit": edit, "x-connection-heading": node(),
+    "x-token-step": guide, "x-connection-heading": {},
   };
+  const fill = new Function("CLP_ROOT", `${CLOUDFLARE_CONNECT_JS}\nreturn cfFillConnectionDialog;`)(
+    { getElementById: (id: string) => nodes[id] ?? null },
+  ) as (prefix: string, opts: object) => unknown;
+  const shown = (connection?: object) => {
+    fill("x", { id: connection ? "cf-a" : "", connection });
+    return [guide.open, guide.only, connect.textContent];
+  };
+  expect(shown()).toEqual([true, true, "Connect"]);
+  expect(shown({ label: "Agency", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } })).toEqual([false, false, "Save"]);
+  // A token that stopped working has nothing to edit, so a new one is what is left.
+  expect(shown({ label: "Agency", access: null })).toEqual([true, false, "Save"]);
+});
+
+test("coming back from editing a token has every token read anew once, and then the page's own check", async () => {
   const listeners = new Set<() => void>();
   const document = {
     visibilityState: "visible",
     addEventListener: (_type: string, listener: () => void) => { listeners.add(listener); },
     removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
   };
-  const fill = new Function("CLP_ROOT", "document", `${CLOUDFLARE_CONNECT_JS}\nreturn cfFillConnectionDialog;`)(
-    { getElementById: (id: string) => nodes[id] ?? null }, document,
-  ) as (prefix: string, opts: object) => unknown;
-  const show = (state: string) => { document.visibilityState = state; for (const listener of [...listeners]) listener(); };
+  const calls: string[] = [];
+  let refuse = false;
+  const sendJson = async (path: string) => { calls.push(path); if (refuse) throw new Error("no answer"); };
+  const after = new Function("document", "sendJson", "notify", "busy", `${CLOUDFLARE_TOKEN_EDIT_JS}\nreturn cfAfterTokenEdit;`)(
+    document, sendJson, (message: string) => { calls.push(message); }, () => {},
+  ) as (check: () => void) => void;
+  const show = async (state: string) => {
+    document.visibilityState = state;
+    await Promise.all([...listeners].map((listener) => listener()));
+  };
+  after(() => { calls.push("first link"); });
+  after(() => { calls.push("last link"); });
+  await show("hidden");
+  expect(calls).toEqual([]);
+  await show("visible");
+  await show("visible");
+  expect(calls).toEqual(["/addons/api/cloudflare/check", "last link"]);
+  expect(listeners.size).toBe(0);
 
-  let checks = 0;
-  const check = () => { checks++; };
-  fill("x", { id: "", check });
-  expect([edit.hidden, connect.textContent]).toEqual([true, "Connect"]);
-  // A token that stopped working has no page to link to.
-  fill("x", { id: "cf-a", connection: { label: "Agency", access: null }, check });
-  expect([edit.hidden, connect.textContent]).toEqual([true, "Save"]);
-  fill("x", { id: "cf-a", connection: { label: "Agency", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } }, check });
-  expect([edit.hidden, edit.href]).toEqual([false, "https://dash.cloudflare.com/profile/api-tokens/abc"]);
+  refuse = true;
+  after(() => { calls.push("checked anyway"); });
+  await show("visible");
+  expect(calls.slice(2)).toEqual(["/addons/api/cloudflare/check", "Could not check Cloudflare: no answer"]);
+});
 
-  edit.onclick();
-  edit.onclick();
-  expect(closed).toBe(2);
-  show("hidden");
-  expect(checks).toBe(0);
-  show("visible");
-  show("visible");
-  expect([checks, listeners.size]).toEqual([1, 0]);
+test("that check drops what Cloudflare refused the token before", async () => {
+  const { paths, cf } = makeStore();
+  const saved = await saveCloudflareConnection({ token: USER_TOKEN }, { paths, fetch: cf.fetch });
+  await recordCloudflareReports([{ ...saved.report, refused: ["Zone: Edit"] }], 0, true, { [saved.id]: USER_TOKEN }, paths);
+  const zoneEdit = () => cloudflareConnectionViews(DEFAULT_EDGE_DEFAULTS, { requireZoneCreation: true }, paths).connections[0]!.access!.rows.find((row) => row.label === "Zone: Edit")!;
+  expect(zoneEdit()).toMatchObject({ held: "no", detail: "Refused by Cloudflare" });
+  cf.tokens.get(USER_TOKEN)!.policies = [policy(["DNS Write", "Zone Write", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" })];
+  await checkCloudflareConnections({ paths, fetch: cf.fetch });
+  expect(zoneEdit().held).toBe("yes");
+});
+
+test("a problem a permission solves offers to edit the token of the connection it came through", () => {
+  const { planProblemsHtml, planTokenLink } = new Function("escHtml", `${CLOUDFLARE_PLAN_JS}\nreturn { planProblemsHtml, planTokenLink };`)(esc) as {
+    planProblemsHtml: (problems: string[], link?: string) => string;
+    planTokenLink: (zone: object | null, connections: object[], check: string) => string;
+  };
+  const connections = [{ id: "cf-a", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } }, { id: "cf-b", access: null }];
+  const link = planTokenLink({ connectionId: "cf-a" }, connections, "check('all')");
+  expect(link).toContain('href="https://dash.cloudflare.com/profile/api-tokens/abc"');
+  expect(link).toContain(`cfAfterTokenEdit(function () { ${esc("check('all')")}; })`);
+  expect(planTokenLink({ connectionId: "cf-b" }, connections, "c()") + planTokenLink(null, connections, "c()")).toBe("");
+  const html = planProblemsHtml([`Cloudflare: ${TOKEN_LACKS}DNS: Edit for this zone (refused)`, "Something else"], link);
+  expect(html.split("Edit token ↗")).toHaveLength(2);
+  expect(html.indexOf("Edit token ↗")).toBeLessThan(html.indexOf("Something else"));
 });
 
 test("a token is missing only what a feature in use needs", () => {

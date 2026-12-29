@@ -770,7 +770,7 @@ describe("Action needed", () => {
     expect(permissionActions(state([]))).toEqual([]);
     const [action, ...rest] = permissionActions(state(["API Tokens: Read"]));
     expect(rest).toEqual([]);
-    expect(action).toMatchObject({ title: "Cloudflare token needs a permission", href: "/addons/dns/#dns-connection" });
+    expect(action).toMatchObject({ title: "Cloudflare token needs a permission", href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true });
     expect(action!.reason).toStartWith("Agency's token lacks API Tokens: Read");
     expect(permissionActions({ ...state(["API Tokens: Read"]), reports: [{ id: "cf-1", active: false, error: "x", token: unreadable, refused: ["API Tokens: Read"] }] })).toEqual([]);
   });
@@ -786,7 +786,7 @@ describe("Action needed", () => {
     }).map((action) => action.reason);
     expect(actions(base)).toEqual([]);
     expect(actions(base, { "example.com": {} })).toEqual([]);
-    const lacks = ["Agency's token lacks Zone: Edit, Account Settings: Read, which DNS needs; add them to the token in Cloudflare"];
+    const lacks = ["Agency's token lacks Zone: Edit, Account Settings: Read, which DNS needs"];
     expect(actions(base, { "example.com": { newZoneIn: "cf-1" } })).toEqual(lacks);
     expect(actions({ ...base, createIn: { connectionId: "cf-1", accountId: "a".repeat(32) } })).toEqual(lacks);
   });

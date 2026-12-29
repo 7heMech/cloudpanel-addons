@@ -69,8 +69,11 @@ export async function connectionFor(
   return { lacks: matching.length === 1 ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing : names.map((name) => PERMISSIONS[name].label), unanswered };
 }
 
+/** What a page says beside Edit token, or under a heading that says what it stops. */
+export const lacksText = (label: string, missing: string[]) => `${label}'s token lacks ${missing.join(", ")}.`;
+
 /** Which of `names` the token lacks for this zone, or why that cannot be told. */
-export async function missingPermissions(api: CloudflareApi, zone: CfZone, names: readonly PermissionName[]): Promise<{ missing: string[]; owner: TokenOwner | null }> {
+export async function missingPermissions(api: CloudflareApi, zone: CfZone, names: readonly PermissionName[]): Promise<{ missing: string[]; owner: TokenOwner }> {
   const verified = await api.verify();
   const owner = tokenOwner(verified);
   if (!verified.active || !verified.id) return { missing: ["an active token"], owner };
