@@ -1989,7 +1989,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
         zones: [zone("read.example", "2026-12-24T10:15:00.000Z"), zone("left.example", "2026-12-24T10:00:00.000Z")],
       },
     });
-    expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier · 245 more to read in the next checks · </);
+    expect(partlyRead).toMatch(/2 zones, checked [^<]*, 1 of them earlier, 245 more to read in the next checks&ensp;</);
     const zonesPage = (zones: EdgeZoneStatus[]) => dashboardView({
       ...base,
       cloudflareEdge: {
