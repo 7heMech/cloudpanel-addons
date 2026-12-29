@@ -330,14 +330,18 @@ export interface SettingRow {
   extra?: string;
 }
 
-export function settingRowHtml(row: SettingRow): string {
-  const note = `tweak-note-${row.key}`;
-  const control = row.control ?? `
+export function switchHtml(row: Omit<SettingRow, "description">): string {
+  return `
             <label class="switch" title="${esc(row.title)}">
               <input type="checkbox" data-setting="${esc(row.key)}" onchange="${row.onchange}"${row.checked ? " checked" : ""}
                 ${row.disabled ? "disabled " : ""}aria-label="${esc(row.title)}">
               <span></span>
             </label>`;
+}
+
+export function settingRowHtml(row: SettingRow): string {
+  const note = `tweak-note-${row.key}`;
+  const control = row.control ?? switchHtml(row);
   return `
       <div class="tweak-row" id="tweak-${esc(row.key)}">
         <div class="tweak-body">

@@ -150,14 +150,14 @@ describe("the root action", () => {
     db.close();
   }
 
-  async function run(argv: string[], input?: unknown): Promise<{ ok: boolean; data?: any; error?: string }> {
+  async function run(argv: string[], input?: unknown, accountEmails?: () => boolean): Promise<{ ok: boolean; data?: any; error?: string }> {
     let out = "";
     const write = stdio.out;
     const writeErr = stdio.err;
     stdio.out = ((chunk: string) => { out += chunk; }) as typeof stdio.out;
     stdio.err = () => {};
     try {
-      await runSecurityKeysAction(argv, { paths, input: input === undefined ? "{}" : JSON.stringify(input), now: () => now });
+      await runSecurityKeysAction(argv, { paths, input: input === undefined ? "{}" : JSON.stringify(input), now: () => now, ...accountEmails && { accountEmails } });
     } finally {
       stdio.out = write;
       stdio.err = writeErr;
@@ -390,6 +390,15 @@ describe("the root action", () => {
     expect((await run(["remove", "--panel-user=alice"], { id: b64(one.id) })).data.keys).toEqual([]);
     expect((await run(["revoke"], { user: "bob", id: b64(two.id) })).data.users).toEqual([]);
     expect(await signIn(two)).toMatchObject({ ok: false });
+  });
+
+  test("the account's own page names where its emails go, only while they are on", async () => {
+    const db = new Database(paths.panelDb);
+    db.exec("ALTER TABLE user ADD COLUMN email TEXT; UPDATE user SET email = user_name || '@example.com'");
+    db.close();
+    const emailsTo = async (on: boolean) => (await run(["keys", "--panel-user=alice"], undefined, () => on)).data.emailsTo;
+    expect(await emailsTo(true)).toBe("alice@example.com");
+    expect(await emailsTo(false)).toBeNull();
   });
 
   test("every role may use keys until an administrator turns one off", async () => {

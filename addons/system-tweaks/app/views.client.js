@@ -22,6 +22,7 @@ function change(control, path, body, progress, done, said) {
   if (control !== stRebootPending.control) flushRebootTime();
   return exclusive(async function () {
     clearNotice();
+    clearDialogError();
     hold(true);
     const finish = working(control, progress);
     try {
@@ -41,7 +42,9 @@ function change(control, path, body, progress, done, said) {
         CLP_ROOT.getElementById('reboot-time').hidden = mode.value !== 'time';
       }
       hold(false);
-      notify(error.message, 'error');
+      const dialog = control.closest('dialog[open]');
+      if (dialog) showDialogError(dialog, error.message);
+      else notify(error.message, 'error');
     }
   });
 }

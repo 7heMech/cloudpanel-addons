@@ -5,7 +5,7 @@ import type { KeyView, Settings, UserKeysView } from "../action";
 export type { KeyView, Settings, UserKeysView };
 
 type Fleet = { users: UserKeysView[]; settings: Settings };
-type OwnKeys = { keys: KeyView[]; canAdd: boolean; syncedPasskeys: boolean };
+type OwnKeys = { keys: KeyView[]; canAdd: boolean; syncedPasskeys: boolean; emailsTo: string | null };
 
 async function call<T>(verb: WebVerb<"security-keys">, input?: unknown, sessionId?: string): Promise<ActionResult<T>> {
   return callGatewayAction(

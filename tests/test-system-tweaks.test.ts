@@ -887,8 +887,8 @@ function systemTweaksClient() {
       return line;
     },
   };
-  const client = new Function("call", "busy", "notify", "announce", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document", "location", "confirmAction",
-    `${source}\nreturn { installUpdates, setUpdates, setUpdateSchedule, setPanelPhp, setSwitch, lockSettings };`)(
+  const client = new Function("call", "busy", "notify", "announce", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document", "location", "confirmAction", "clearDialogError", "showDialogError", "releaseToast",
+    `${source}\nreturn { installUpdates, setUpdates, setUpdateSchedule, setPanelPhp, setSwitch, lockSettings, setAccountMailSender };`)(
     (path: string, options: { body: string }) => new Promise((answer, fail) => {
       events.push(`POST ${path} ${options.body}`);
       replies.push({ path, body: options.body, answer, fail });
@@ -904,7 +904,10 @@ function systemTweaksClient() {
     // The page is repainted from each reply; reloading it would lose the notice.
     { reload: () => events.push("reload") },
     async () => true,
-  ) as Record<"installUpdates" | "setUpdates" | "setUpdateSchedule" | "setPanelPhp" | "lockSettings", (control: unknown) => Promise<void>> & { setSwitch: (control: unknown, name: string) => Promise<void> };
+    () => {},
+    (_dialog: unknown, message: string) => events.push(`in the popup: ${message}`),
+    () => events.push("toast gone"),
+  ) as Record<"installUpdates" | "setUpdates" | "setUpdateSchedule" | "setPanelPhp" | "lockSettings" | "setAccountMailSender", (control: unknown) => Promise<void>> & { setSwitch: (control: unknown, name: string) => Promise<void> };
   return { client, control, events, replies, lines };
 }
 
@@ -930,6 +933,36 @@ test("every on/off switch on the page posts to a route that runs its verb", asyn
   expect(replies[0]).toMatchObject({ path: "/api/motd", body: '{"enabled":true}' });
   replies[0]!.answer({ ok: true, html: "" });
   await pending;
+});
+
+test("a refused test email says so in the popup it was sent from, which waits and fails there", async () => {
+  const { client, events, replies } = systemTweaksClient();
+  const closing: (() => void)[] = [];
+  let open = true;
+  const dialog = { addEventListener: (_type: string, run: () => void) => closing.push(run), removeEventListener: (_type: string, run: () => void) => closing.splice(closing.indexOf(run), 1) };
+  const button = { dataset: {}, type: "submit", closest: (selector: string) => (
+    selector.includes(".dialog-actions") ? { after: (line: { textContent: string }) => events.push(`below the button: ${line.textContent}`) }
+      : selector === "dialog" || (selector === "dialog[open]" && open) ? dialog : null) };
+  const form = { querySelector: () => button, elements: { from: { value: "security@example.com" }, profileId: { value: "" } } };
+  const pending = client.setAccountMailSender({ preventDefault() {}, target: form });
+  await Bun.sleep(650);
+  replies[0]!.fail(new Error("The test was refused"));
+  await pending;
+  expect(events).toEqual([
+    "busy", "below the button: Sending the test, which can take half a minute…",
+    'POST /api/account-mail-sender {"from":"security@example.com","profileId":null}', "idle", "in the popup: The test was refused",
+  ]);
+  expect(closing).toEqual([]);
+
+  // Closed while it works, the page says what it waits for, and then what went wrong.
+  events.length = 0;
+  const second = client.setAccountMailSender({ preventDefault() {}, target: form });
+  await Bun.sleep(0);
+  open = false;
+  closing.forEach((run) => run());
+  replies[1]!.fail(new Error("The test was refused"));
+  await second;
+  expect(events.slice(3)).toEqual(["warn: Sending the test, which can take half a minute… Other settings wait until it finishes.", "toast gone", "idle", "error: The test was refused"]);
 });
 
 // The header button is in no row, so its working line once had nowhere to go:

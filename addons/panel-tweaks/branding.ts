@@ -7,7 +7,7 @@
  * kept apart from the other switches: when v3 ships, this file goes.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { ActionFailure, failAction } from "../../lib/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
@@ -205,11 +205,15 @@ const MIN_APP_ICON_PX = 192;
 
 /** The file, or null: a save may delete it at any moment. */
 function trustedAsset(paths: BrandingPaths, name: string): Buffer | null {
-  const path = join(paths.brandingDir, name);
+  let fd: number | undefined;
   try {
-    return isTrustedFile(lstatSync(path), paths.rootUid) ? readFileSync(path) : null;
+    fd = openSync(join(paths.brandingDir, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const info = fstatSync(fd);
+    return isTrustedFile(info, paths.rootUid) && info.size <= MAX_ASSET_BYTES ? readFileSync(fd) : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
   }
 }
 
@@ -240,6 +244,13 @@ export function appIcons(paths: BrandingPaths, logos: Branding["logos"]): PanelA
     if (side >= MIN_APP_ICON_PX) return [...icons, { src: name, sizes: `${side}x${side}`, type: CONTENT_TYPES.png! }];
   }
   return icons;
+}
+
+/** The owner's header logo for a light and for a dark ground, each null when its file is gone; null when CloudPanel's own shows. */
+export function headerLogos(paths: BrandingPaths, logos: Branding["logos"]): [Buffer | null, Buffer | null] | null {
+  const light = logos.headerLight || logos.headerDark || logos.markLight || logos.markDark;
+  const dark = logos.headerDark || logos.headerLight || logos.markDark || logos.markLight;
+  return light && dark ? [trustedAsset(paths, light), trustedAsset(paths, dark)] : null;
 }
 
 export function brandingAsset(paths: BrandingPaths, name: string): { type: string; data: string } {

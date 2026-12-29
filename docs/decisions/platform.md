@@ -571,7 +571,8 @@ Key layout patterns:
   text and touched at 44px.
 - **Lists whose rows open.** `lineListHtml` and `lineHtml` with `line-list.css`
   draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
-  head says what new sites get, and deleting is in the window a row opens.
+  head says what new sites get, and deleting is in the window a row opens. System
+  Tweaks' account emails use them too, with each switch on a line of its own.
 - **Tables whose rows open.** `.line-table` with `line-table.css` draws the sites
   of DNS and Git Deploy. A row is opened by script, as Safari does not let a link
   in a table cover its whole row; `.line-open` in it is the link or button the
