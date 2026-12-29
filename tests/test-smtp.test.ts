@@ -854,7 +854,7 @@ test("the test takes the place of the site's window", () => {
     "smtp-test-form": { elements: { namedItem: () => field } }, "smtp-test-heading": {}, "smtp-test-result": {},
   };
   const root = { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
-  new Function("window", "document", "CLP_ROOT", `${SMTP_CLIENT}\nsmtpOpenTest("a.test");`)(PAGE, { addEventListener() {} }, root);
+  new Function("window", "document", "CLP_ROOT", `const CLP_MOUNT = CLP_ROOT;\n${SMTP_CLIENT}\nsmtpOpenTest("a.test");`)(PAGE, { addEventListener() {} }, root);
   expect([field.value, ...steps]).toEqual(["a.test", "site closed", "test open"]);
 });
 
