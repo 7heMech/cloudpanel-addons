@@ -19,7 +19,8 @@ import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } fro
 import { panelUserUid } from "../../lib/sso-auth";
 import { daemonReload } from "../../lib/systemd";
 import { isTrustedFile, OWNER_ONLY, regularText } from "../../lib/trusted-file";
-import { savedUpdate, UPDATE_ANSWER_FILE } from "../../lib/update-check";
+import { readSavedAnswer, UPDATE_ANSWER_FILE } from "../../lib/update-check";
+import { CLI_VERSION } from "../../lib/version";
 import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
@@ -157,7 +158,7 @@ const later = (now: number, tries: number) => now + Math.min(HOUR, MINUTE * 2 **
 function context(options: AccountMailOptions = {}) {
   const run = options.run ?? ((command: string, args: string[], input?: string) => runCommand(command, args, COMMAND_MS, undefined, input));
   return {
-    paths: { ...DEFAULT_ACCOUNT_MAIL_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(), smtp: options.smtp, version: options.version,
+    paths: { ...DEFAULT_ACCOUNT_MAIL_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(), smtp: options.smtp, version: (options.version ?? CLI_VERSION).replace(/^v/, ""),
     panel: options.panel ?? panelCustomDomain([ROOT_UID, panelUserUid() ?? ROOT_UID]) ?? hostname(),
   };
 }
@@ -266,19 +267,17 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
   return notices;
 }
 
-/** The email about a new release, once there is somebody to tell; without `tell` it only counts as told. */
-function lookForRelease(ctx: Context, state: State, tell: boolean): Notice[] {
-  const update = savedUpdate(ctx.version, ctx.paths.updateAnswer, ctx.paths.rootUid);
-  if (!update) return [];
-  const { current } = update;
+/** The email about a new release, once there is somebody to tell. The first look only remembers, as does one without `wanted`. */
+function lookForRelease(ctx: Context, state: State, wanted: boolean): Notice[] {
+  const tell = wanted && state.releases !== undefined;
   let known = state.releases ?? [];
-  if (!known.some(({ version }) => version === current)) known = withRelease(known, { version: current, urgent: false });
+  if (!known.some(({ version }) => version === ctx.version)) known = withRelease(known, { version: ctx.version, urgent: false });
   state.releases = known;
-  const release = untoldRelease(update, known);
+  const release = untoldRelease(readSavedAnswer(ctx.paths.updateAnswer, ctx.paths.rootUid), ctx.version, known);
   const to = administrators(state.known ?? {}, ctx.now).filter(({ former }) => !former);
   if (!release || (tell && !to.length)) return [];
   state.releases = withRelease(known, release);
-  return tell ? [releaseNotice(release, current, to, ctx.now)] : [];
+  return tell ? [releaseNotice(release, ctx.version, to, ctx.now)] : [];
 }
 
 function check(ctx: Context, state: State, settings: AccountMailSettings): void {

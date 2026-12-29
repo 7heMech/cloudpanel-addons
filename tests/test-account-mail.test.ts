@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserName, compareAccounts, type AccountMailSwitches, type KnownAccounts, type Notice } from "../addons/system-tweaks/account-changes";
-import { releaseNotice, untoldRelease, withRelease } from "../addons/system-tweaks/release-mail";
+import { releaseNotice, untoldRelease as untold, withRelease, type Release } from "../addons/system-tweaks/release-mail";
 import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, tellsOwners, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
 import { accountMessage, plain } from "../addons/system-tweaks/account-message";
 import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
@@ -290,7 +290,7 @@ function box(options: { set?: Partial<AccountMailSettings> | null } = {}) {
     dir, db, world, tweaks, units, settings, settingsFile, stateFile: join(dir, "account-mail.json"),
     look: (seconds = 60) => { world.clock += seconds * 1000; checkAccounts(settings, tweaks.accountMail); },
     /** What the daily check saved. */
-    out: (latest: string, urgent = false) => writeFileSync(join(dir, "update-check.json"), JSON.stringify({ version: "2.6.0", latest, update: true, urgent }), { mode: 0o644 }),
+    out: (latest: string, urgent = false, version = "2.6.0") => writeFileSync(join(dir, "update-check.json"), JSON.stringify({ version, latest, update: true, urgent }), { mode: 0o644 }),
     saved: () => JSON.parse(readFileSync(settingsFile, "utf8")).accountMail as AccountMailSettings,
     subjects: () => world.mail.map(({ to, message }) => `${to}: ${message.match(/^Subject: (.*)$/m)![1]}`),
   };
@@ -448,7 +448,7 @@ test("an email on its last try holds a change back too", async () => {
 });
 
 test("another sender is announced with every email switched off too", async () => {
-  const b = box({ set: { password: false, twoFactor: false, admins: false } });
+  const b = box({ set: { password: false, twoFactor: false, admins: false, updates: false } });
   await act(b, "set-account-mail-sender", { ...sender, from: "other@example.com" });
   expect(b.subjects().filter((line) => line.includes("are being changed")).sort()).toEqual([
     "anna@example.com: Account emails are being changed on panel.example.com", "leo@example.com: Account emails are being changed on panel.example.com",
@@ -517,9 +517,13 @@ test("disabling System Tweaks tells the administrators and takes the timer away;
 });
 
 test("a finished release newer than every one told or installed is told, and an urgent one whatever its number", () => {
-  const out = (latest: string, urgent = false) => ({ current: "2.6.0", latest, hasUpdate: true, urgent });
+  const out = (latest: string, urgent = false) => ({ version: "2.6.0", latest, update: true, urgent });
+  const untoldRelease = (saved: ReturnType<typeof out>, known: Release[]) => untold(saved, "2.6.0", known);
   const known = [{ version: "2.7.0", urgent: false }, { version: "2.6.0", urgent: false }];
-  expect(untoldRelease({ current: "2.6.0", latest: "2.6.0", hasUpdate: false }, [])).toBeNull();
+  expect(untoldRelease(out("2.6.0"), [])).toBeNull();
+  expect(untoldRelease({ ...out("2.7.0"), update: false }, [])).toBeNull();
+  // Urgent for 2.6.0, but 2.6.1 may have the fix.
+  expect(untold(out("2.7.0", true), "2.6.1", [])).toBeNull();
   expect(untoldRelease(out("2.7.0"), [])).toEqual({ version: "2.7.0", urgent: false });
   expect(untoldRelease(out("2.7.0"), known)).toBeNull();
   expect(untoldRelease(out("2.6.1"), known)).toBeNull();
@@ -548,12 +552,22 @@ test("an administrator who has the address another one had is told of a release"
   expect(b.world.mail.map(({ to }) => to).sort()).toEqual(["anna@example.com", "leo@new.example"]);
 });
 
-test("a server that goes back to an older version is not told of the one it had", () => {
+test("the first look only remembers the release that is out", () => {
   const b = box();
   b.out("2.7.0");
+  b.look();
+  b.look();
+  expect(b.subjects()).toEqual([]);
+});
+
+test("a server that goes back to an older version is not told of the one it had", () => {
+  const b = box();
   b.tweaks.accountMail!.version = "2.7.0";
+  b.out("2.7.0", false, "2.7.0");
   b.look();
   b.tweaks.accountMail!.version = "2.6.0";
+  b.look();
+  b.out("2.7.0");
   b.look();
   expect(b.subjects()).toEqual([]);
 });

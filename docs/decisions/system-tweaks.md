@@ -48,8 +48,8 @@ protections.
 
 **Lock settings** runs the single `lock-settings` verb under the settings lock.
 It enables every Hardening and Failed logins switch, including opt-in MySQL
-loopback and the SSH jail, and the account emails that start on once they are
-set up, then sets [root's lock](security.md#root-locks) on
+loopback and the SSH jail, and the account emails but those about sign-ins and
+new versions once they are set up, then sets [root's lock](security.md#root-locks) on
 System Tweaks. It aborts before mutating if the lock file is untrusted or if
 fail2ban is missing or masked. MySQL runs last and only after every other
 switch succeeds so its restart is never wasted on a refused lock. Partial
@@ -593,7 +593,8 @@ release newer than all that were told or installed, and once of an urgent one
 whatever its number, as a fix can follow a release that was held back again.
 Pre-releases are left out, also on a server that follows them. What was out
 before the emails or this switch were on is not told, as the header shows it,
-unless it is marked urgent later. The email cannot say what is new, since only the new version knows that.
+unless it is marked urgent later. The email cannot say what is new, since only the
+new version knows that.
 
 The switch keeps the rules of the others: off needs step-up and a last email,
 because without it an intruder could keep a security fix from being noticed.

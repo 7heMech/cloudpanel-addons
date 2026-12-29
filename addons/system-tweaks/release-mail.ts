@@ -1,6 +1,6 @@
 // Which release of the addons administrators are told of, once, and in which words.
 import { isPrerelease } from "../../lib/semver";
-import { isNewerVersion, type CliUpdateInfo } from "../../lib/update-check";
+import { isNewerVersion, type SavedAnswer } from "../../lib/update-check";
 import type { Fact, Notice, Recipient } from "./account-changes";
 
 export interface Release { version: string; urgent: boolean }
@@ -8,11 +8,12 @@ export interface Release { version: string; urgent: boolean }
 /**
  * The finished release to tell of, given those that were told or installed. An
  * urgent one is told whatever its number, as it can follow a release that was
- * held back again.
+ * held back again. An answer another version got counts for nothing: what was
+ * urgent for that one may be fixed in this one.
  */
-export function untoldRelease(update: CliUpdateInfo, known: readonly Release[]): Release | null {
-  if (!update.hasUpdate || isPrerelease(update.latest)) return null;
-  const release = { version: update.latest, urgent: update.urgent === true };
+export function untoldRelease({ version, latest, update, urgent }: Pick<SavedAnswer, "version" | "latest" | "update" | "urgent">, installed: string, known: readonly Release[]): Release | null {
+  if (version !== installed || !update || !latest || isPrerelease(latest) || !isNewerVersion(latest, installed)) return null;
+  const release = { version: latest, urgent };
   const news = release.urgent
     ? !known.some((each) => each.version === release.version && each.urgent)
     : known.every((each) => isNewerVersion(release.version, each.version));
