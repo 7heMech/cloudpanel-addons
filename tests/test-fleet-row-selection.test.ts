@@ -360,28 +360,48 @@ test("a list is still searched in a browser that refuses to change the address",
   expect(page.shown()).toEqual(["blog.test"]);
 });
 
-test("a row's page leads back to the list it was opened from, and only that page", () => {
-  const heard: ((event: unknown) => void)[] = [];
-  const root = {
-    addEventListener: (type: string, handler: (event: unknown) => void) => { if (type === "click") heard.push(handler); },
-    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
-  };
+test("a row's page leads back to the list it was opened from, once, and only from there", () => {
   const kept = new Map<string, string>();
-  const sessionStorage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } };
-  const location = { pathname: "/addons/maintenance/", search: "?find=shop&show=live", hash: "#sites" };
-  new Function("CLP_ROOT", "CLP_MOUNT", "document", "sessionStorage", "location", SITE_TABLE_JS)(root, root, { addEventListener() {} }, sessionStorage, location);
-  const click = (link: object) => heard[0]!({ target: { closest: () => link } });
-  const back = (site: string, pathname = "/addons/maintenance/") => {
+  const sessionStorage = {
+    getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); },
+  };
+  /** Runs the script on a page, as one step of the browser's history. */
+  const open = (link: unknown, step: { state: unknown }, mounted = false) => {
+    const heard: ((event: unknown) => void)[] = [];
+    const root = {
+      addEventListener: (type: string, handler: (event: unknown) => void) => { if (type === "click") heard.push(handler); },
+      getElementById: () => null, querySelector: (selector: string) => selector === "a[data-list-back]" ? link : null, querySelectorAll: () => [],
+    };
+    const location = { pathname: "/addons/maintenance/", search: "?find=shop&show=live", hash: "#sites" };
+    const history = { get state() { return step.state; }, replaceState: (state: unknown) => { step.state = state; } };
+    new Function("CLP_ROOT", "document", "window", "sessionStorage", "location", "history", `${mounted ? "const CLP_MOUNT = CLP_ROOT;\n" : ""}${SITE_TABLE_JS}`)(
+      root, { addEventListener() {} }, { addEventListener() {} }, sessionStorage, location, history);
+    return (keys = {}) => heard[0]!({ target: { closest: () => ({ textContent: "shop.test" }) }, ...keys });
+  };
+  const back = (step: { state: unknown }, site = "shop.test", pathname = "/addons/maintenance/") => {
     const link = { dataset: { listBack: site }, pathname, href: pathname };
-    click(link);
+    open(link, step);
     return link.href;
   };
+  const list = "/addons/maintenance/?find=shop&show=live#sites";
+  const click = open(null, { state: null });
 
-  expect(back("shop.test")).toBe("/addons/maintenance/");
-  click({ dataset: {}, textContent: "shop.test" });
-  expect(back("shop.test")).toBe("/addons/maintenance/?find=shop&show=live#sites");
-  expect(back("blog.test")).toBe("/addons/maintenance/");
-  expect(back("shop.test", "/addons/stager/new")).toBe("/addons/stager/new");
+  expect(back({ state: null })).toBe("/addons/maintenance/");
+  click();
+  const step = { state: null };
+  expect(back(step)).toBe(list);
+  // A reload has it still, another visit does not.
+  expect(back(step)).toBe(list);
+  expect(back({ state: null })).toBe("/addons/maintenance/");
+
+  click();
+  expect(back({ state: null }, "blog.test")).toBe("/addons/maintenance/");
+  click();
+  expect(back({ state: null }, "shop.test", "/addons/stager/new")).toBe("/addons/stager/new");
+  // Another tab leaves the list open in this one, and a page of CloudPanel's has no list of ours.
+  click({ ctrlKey: true });
+  open(null, { state: null }, true)();
+  expect(kept.size).toBe(0);
 });
 
 test("the rows of a list whose address has a search are held back until the page's script runs", () => {

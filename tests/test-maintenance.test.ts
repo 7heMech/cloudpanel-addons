@@ -983,7 +983,7 @@ function templatePage(options: { editing?: boolean; mounted?: boolean } = {}) {
     "template-editor": stubElement({ value: "<p>saved</p>" }),
     "template-ace": stubElement({ hidden: true }),
     "edit-template": stubElement({ checked: options.editing ?? false }),
-    "template-preview": stubElement({ hidden: true, contentWindow: { location: { replace() {} } } }),
+    "template-preview": stubElement({ hidden: true, cloneNode: () => ({}), replaceWith() {} }),
   };
   const scripts: StubElement[] = [];
   const copied: unknown[] = [];

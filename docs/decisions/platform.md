@@ -933,9 +933,10 @@ and other parameters and the hash stay as they are. Until the script has filtere
 such a list, `is-finding` on `<html>` keeps its rows undrawn. A page mounted in
 CloudPanel's own neither reads nor writes the address, which is the panel's. A new
 query parameter or preview switch must not take one of the three names. A row that
-opens a page leaves the list's address in `sessionStorage`, and the link back on
-that page, marked `data-list-back` with the site, goes there; reached another way,
-it opens the whole list.
+opens a page hands it the list's address through `sessionStorage`. The page takes it
+once and keeps it in `history.state`, and its link back, marked `data-list-back`
+with the site, goes there. Reached another way, or in another tab, the link opens
+the whole list. The addon pages send no referrer, so that cannot tell.
 
 `SITE_TABLE_JS` is the script of a `.line-table`: opening, picking, sorting and
 searching. Select in the head, offered from two sites, makes a click on a row pick
