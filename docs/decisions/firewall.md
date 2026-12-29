@@ -578,12 +578,28 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
   unwinds in reverse. If the DNS cannot be put back, the unwinding stops and keeps
   the tunnel, as the domain may still point at it. The time budget starts before
   the locks, and a change without enough of it left is refused before it starts.
-- **The unit** runs as a dynamic user without capabilities. The token is root-only
-  in `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
-  never the command line, which takes `cloudflared` 2025.4.0. An installed
-  `cloudflared` is used as it is and stays after removal, and `--config /dev/null`
-  keeps an operator's own config out. `TUNNEL_GRACE_PERIOD` is 5 seconds, as its
-  default of 30 outlasts the guard on stopping it.
+- **The unit** runs as a dynamic user without capabilities, with system calls
+  limited to `@system-service`. The token is root-only in
+  `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
+  never the command line. A config of its own keeps an operator's out.
+  `TUNNEL_GRACE_PERIOD` is 5 seconds, as its default of 30 outlasts the guard on
+  stopping it. `ProcSubset=pid` would hide `/proc/sys`, and `IPAddressDeny` would
+  need a list of private ranges and cut off a private resolver.
+- **`cloudflared`** is used as installed and stays after removal. Set-up takes
+  2026.10.2 or later, which Cloudflare asks for since a certificate authority was
+  compromised. A tunnel that runs with an older one is kept, and the card and Setup
+  say so.
+- **UDP, then TCP.** `cloudflared` starts with QUIC (UDP 7844) and goes to HTTP/2
+  (TCP 7844) where that is dropped. By its defaults that takes nine failed dials,
+  over two minutes, and the unit's 60-second start limit comes first. With
+  `max-edge-addr-retries` at 1 it takes two, 10 to 26 seconds, on every start and
+  without anything to remember. That is a hidden flag: a later `cloudflared` without
+  it would not start with it on the command line, but only warns of it in the
+  config, which `SetCredential` holds. `TUNNEL_RETRIES=2` also counts a handshake
+  that times out, and keeps the wait between attempts under a minute after an
+  outage. The start limit stays, as a process that fell back never tries QUIC
+  again: each new start tries both. QUIC comes first because `cloudflared` does not
+  notice an HTTP/2 connection that dies behind something answering TCP for it.
 - **At a locked level** for the same domain it can be set up too: 8443 already
   admits this server at that domain, and under Only through its domain the card
   then offers to apply the new way in. While Panel access is locked to another
@@ -594,11 +610,31 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
   so Cloudflare does not reject the delete with 1022 while old QUIC sessions
   expire, and is refused at a locked level. It holds Panel access's locks, so no
   level locks to a tunnel that is going.
-- **Repair** rewrites and restarts the unit without calling Cloudflare, an
-  unfinished one's too while the unit is there. Setup shows
-  a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.
+- **Repair** keeps the unit current, running and connected without calling
+  Cloudflare's API, an unfinished one's too while the unit is there. It holds the
+  operation lock, as set-up and removal do. The tunnel may be the only way in, so
+  it restarts a running one only when that is sure to help:
+  - connected, and TCP 7844 opens: for a changed unit, or a `cloudflared` upgraded
+    under it (`/proc/<pid>/exe` is a deleted file), since the package restarts
+    nothing. A new unit that fails where the one before worked is taken back, and
+    `refused` in the state keeps it from being tried again.
+  - not connected at two looks 10 seconds apart, though TCP 7844 opens: UDP has
+    stopped, and a process that ever connected over QUIC stays with it. The unit then
+    says `TUNNEL_TRANSPORT_PROTOCOL=http2`, as UDP that failed once may do so again.
+    That has no way back to UDP, so a unit that is not connecting loses the line.
+
+  While TCP 7844 does not open the internet connection is taken to be down and
+  nothing is restarted; nor is a unit still connecting, which systemd starts again
+  each minute. systemd calls the unit active only once it has connected, so no
+  restart repeats without a connection in between. Whatever cannot be read leaves the
+  tunnel alone. `/ready` says whether it is connected, on the port `ss` shows for its
+  process: `cloudflared` picks a free one, where a fixed one could be held by any
+  local user and keep it from starting.
+- **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no
+  longer has.
 - **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
-  it may be the only way in.
+  it may be the only way in. No repair follows, but each start still tries UDP and
+  TCP.
 
 ## Hetzner Cloud Firewall
 
@@ -754,6 +790,13 @@ it opens anything, while holding both provider locks: a pass cut off between a
 request to close 8443 and its end could close it after it was opened again, and
 one cut off while signing in at netcup could lose the new sign-in. A watcher that finds the pass running leaves the list to the
 next repair.
+
+netcup drops the replies to a tunnel's UDP, and a firewall that changes can end a
+connection anywhere. So after each change at a provider, or one that failed,
+`queueTunnelCheck` queues `tunnel-check`: 20 seconds later, when QUIC has noticed,
+it does what repair does for the [tunnel](#cloudflare-tunnel). Letting replies from
+Cloudflare's tunnel addresses in would be a rule in policies that servers of other
+releases share and rewrite, and would not help with the operator's own.
 
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review
