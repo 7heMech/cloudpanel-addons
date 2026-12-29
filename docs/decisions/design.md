@@ -11,7 +11,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A note about a field goes behind a "?" beside its label, not under the field.
   What a choice does can be in the choice's own words.
 - What is wrong, and what to do about it, is always in view, never only behind a
-  "?". So is what can hurt the person who flips the switch.
+  "?". So is what can hurt whoever flips the switch, unless it passes by itself,
+  such as a block that ends after an hour.
 - No line repeats what the title, a field or a button already says, and a page
   has no description under its title.
 - A result the page already shows gets no toast; `announce` reads it out. It gets

@@ -8,6 +8,7 @@
 .setting { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 24px; min-height: 47px; padding: 0 24px; color: var(--muted); font-size: 14px; line-height: 20px; }
 .setting-main { min-width: 0; padding: 11px 0; }
 .setting-main > h3 { margin: 0; color: var(--text); font-size: 15px; font-weight: 600; line-height: 24px; overflow-wrap: anywhere; }
+.setting-main > h3:last-child { margin: 1px 0 -1px; }
 .setting-main > p { margin: 1px 0 0; text-wrap: pretty; }
 .setting-side, .setting-controls { display: flex; align-items: center; gap: 16px; }
 .setting-below { grid-column: 1 / -1; padding-bottom: 14px; }

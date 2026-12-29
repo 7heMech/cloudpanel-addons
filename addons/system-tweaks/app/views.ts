@@ -334,7 +334,7 @@ function loginJailsCard(jails: LoginJails, locked: boolean): string {
     }, locked)}${lockableRow("set-login-jails", {
       key: "ssh",
       title: "Block SSH login guessing",
-      note: "It can block you too, if your SSH client offers several wrong keys.",
+      tip: "It can block you too, if your SSH client offers several wrong keys.",
       checked: jails.ssh,
       onchange: "setLoginJails(this)",
       below: statusLine(jailLine(jails, "sshd", jails.ssh)),
