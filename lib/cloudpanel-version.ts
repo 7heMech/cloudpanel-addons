@@ -20,7 +20,7 @@ export const CLOUDPANEL_RANGE_ASSET = "cloudpanel.json";
 export interface CloudPanelRange {
   min: string;
   max: string;
-  previous?: PreviousRelease[];
+  previous: PreviousRelease[];
 }
 
 /** The last stable clp-addons release, without its `v`, that runs on a CloudPanel from `min` up to the next entry's. */
@@ -76,7 +76,7 @@ export function parseRange(text: string): CloudPanelRange | null {
 export function panelRefusal(release: string, range: CloudPanelRange, panel: string | null, current: string | null): string | null {
   if (release === current || panel === null || rangeFit(panel, range) !== "below") return null;
   const installed = upstreamVersion(panel);
-  const fits = (range.previous ?? []).filter((entry) => compareUpstream(entry.min, installed) <= 0)
+  const fits = range.previous.filter((entry) => compareUpstream(entry.min, installed) <= 0)
     .sort((a, b) => compareSemver(b.release, a.release))[0]?.release;
   const why = `clp-addons ${release} needs CloudPanel ${range.min} or newer, and this server runs ${installed}. Update CloudPanel with clp-update, then try again`;
   if (!fits || (current !== null && compareSemver(fits, current) <= 0)) return why;

@@ -236,8 +236,9 @@ runs on it and that release's own `min`. Putting the installed release back is n
 refused.
 
 - `update` reads the range of the release it is about to install.
-- Releases up to 2.5.0 only warn, so the new binary they hand over to checks its
-  own `min` before it changes anything, and they roll back.
+- Releases 1.4.0 to 2.5.0 do not refuse, so the new binary they hand over to checks
+  its own `min` before it changes anything, and they roll back. Earlier ones cannot
+  roll back, so nothing stops an update from them.
 - `install`, which `install.sh` runs, checks before the binary puts itself in
   place, so the script needs no check of its own.
 
@@ -276,7 +277,9 @@ has Setup off). It recommends no addon.
 An older release cannot read all that a newer one saved, so `install` refuses to
 replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
-which checks what can go back and keeps the replaced binary for a rollback.
+which checks what can go back and keeps the replaced binary for a rollback. Without
+`--version` the script does not compare, so while the latest release is 2.5.0 or
+older it replaces a newer pre-release.
 
 `install` takes the installed release from the artifact manifest, not from the
 binary's `--version`: the 2.5.0 `install.sh`, which an operator may have saved, puts

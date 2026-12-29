@@ -112,7 +112,8 @@ test("the latest release comes from GitHub, is checked and handed every addon in
   const base = `${GITHUB}/latest/download`;
   expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64.gz`]);
   expect(result.events.slice(2)).toHaveLength(1);
-  expect(result.events[2]).toStartWith("clp:install instatic stager --local=");
+  // Beside its target, not in /tmp, which can be mounted noexec.
+  expect(result.events[2]).toMatch(/^clp:install instatic stager --local=.+\/clp-addons\.\w{6}$/);
 });
 
 test.each(["down", "busy"] as const)("clp.7he.dev serves the latest release when GitHub is %s", (github) => {

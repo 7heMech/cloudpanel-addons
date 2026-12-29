@@ -216,7 +216,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   const updatedFrom = flags["no-self-update"] === true && typeof flags["updated-from"] === "string"
     ? flags["updated-from"].replace(/^v/, "")
     : current;
-  // Releases up to 2.5.0 only warn, so the installed copy refuses and they roll back.
+  // Releases 1.4.0 to 2.5.0 do not refuse, so the installed copy does and they roll back.
   const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version, updatedFrom);
   if (tooOld) fatal(tooOld);
   const step = options.onStep ?? log.step;

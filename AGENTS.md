@@ -22,7 +22,9 @@
   - `min`: raise it only when the release no longer works or is no longer safe on
     the older CloudPanel, such as after dropping a protection the newer one has
     built in. Servers below `min` cannot install or update to the release, so add
-    the last stable release for them, with its own `min`, to `previous`.
+    the last stable release for them, with its own `min`, to `previous`. Say in
+    the release notes that a server on an addons release before 1.4.0 must update
+    CloudPanel first, since nothing stops its update.
   - `previous`: after a later fix release for an older CloudPanel, point its entry
     at that release.
 - Keep `clp-addons help` terser than any doc: one line per operator command,

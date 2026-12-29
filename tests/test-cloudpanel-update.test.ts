@@ -369,7 +369,7 @@ test("a refusal names the newest earlier release that fits, unless it is already
 });
 
 test("a release that needs a newer CloudPanel than 2.5.4 names the last stable release for the older one", () => {
-  const { min, previous = [] } = CLOUDPANEL_RANGE;
+  const { min, previous } = CLOUDPANEL_RANGE;
   expect(parseRange(JSON.stringify(CLOUDPANEL_RANGE))).toEqual(CLOUDPANEL_RANGE);
   for (const entry of previous) {
     expect(entry.release).toMatch(/^\d+\.\d+\.\d+$/);
@@ -382,7 +382,7 @@ test("versions compare without their Debian revision, and only an installed pack
   expect(upstreamVersion(OLD)).toBe("2.5.4");
   expect(upstreamVersion("1:2.5.10-1")).toBe("2.5.10");
   expect(compareUpstream("2.5.10-1", "2.5.4")).toBeGreaterThan(0);
-  const range = { min: "2.5.4", max: "2.5.4" };
+  const range = { min: "2.5.4", max: "2.5.4", previous: [] };
   expect(rangeFit(OLD, range)).toBe("within");
   expect(rangeFit("2.5.3-1+clp-bookworm", range)).toBe("below");
   expect(rangeFit(NEW, range)).toBe("above");
