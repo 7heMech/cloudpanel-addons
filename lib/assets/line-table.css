@@ -44,8 +44,8 @@
 :is(.lines-head, .line-table) .switch input:checked + span::after { transform: translateX(16px); }
 /* Why a state is what it is, behind a "?" that keeps the row one line. */
 .line-table td:has(.tip) { overflow: visible; }
-/* Opens to the left, as a state is near the right edge. */
-@media (min-width: 941px) { .line-table .tip [role="tooltip"] { right: -16px; } }
+/* Opens to the left, as a state and what stands in the head are near the right edge. */
+@media (min-width: 941px) { :is(.lines-actions, .line-table) .tip [role="tooltip"] { right: -16px; } }
 .line-table .tip [role="tooltip"] { overflow-wrap: anywhere; }
 .lines > :is(.notice, .alert) { margin: 0 24px 16px; }
 .line-table a.line-open, .line-table a.line-open:hover { color: var(--text); }
@@ -88,7 +88,8 @@
   .line-table td:is(.line-extra, :empty) { display: none; }
   /* A picker is taller than its text, which stands as far from the lines around it as they do from each other. */
   .line-table td:has(> select) { margin: -12px 0; }
-  .line-table .site-cell { overflow: visible; }
+  /* Above the picker below it, which would take presses on the lower half of the name. */
+  .line-table .site-cell { position: relative; z-index: 1; overflow: visible; }
   .line-table :is(.line-open, .line-name) { white-space: normal; overflow-wrap: anywhere; }
   .lines-actions { min-height: 46px; }
   .lines-head:has(> .fleet-filter:last-child):not(:has(.fleet-show)) { padding-bottom: 12px; }

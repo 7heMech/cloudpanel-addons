@@ -349,6 +349,7 @@ async function smtpTestSite(form) {
 // --- test -------------------------------------------------------------------
 
 function smtpOpenTest(domain) {
+  CLP_ROOT.getElementById('smtp-site-dialog')?.close();
   const form = CLP_ROOT.getElementById('smtp-test-form');
   form.elements.namedItem('domain').value = domain;
   CLP_ROOT.getElementById('smtp-test-heading').textContent = 'Send a test from ' + domain;

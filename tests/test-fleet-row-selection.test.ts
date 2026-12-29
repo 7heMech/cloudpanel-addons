@@ -225,7 +225,7 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
   const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `${SITE_TABLE_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
   const click = (row: unknown, control: unknown = null) => heard.click!({ target: { closest: (selector: string) => selector.startsWith(".line-table") ? row : control } });
 
-  expect([basket.hidden, card.size]).toEqual([true, 0]);
+  expect([basket.hidden, card.size, start.disabled]).toEqual([true, 0, false]);
   click(rows[0], {});
   expect(opened).toBe("");
   click(rows[0]);
@@ -242,5 +242,9 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
 
   heard.keydown!({ key: "Escape", composedPath: () => [{ matches: () => false }] });
   expect([basket.hidden, rows[1]!.box.checked, card.size, start.focused]).toEqual([true, false, 0, 1]);
+  // With no row to pick, Select would lead nowhere.
+  rows.forEach((row) => { row.box.disabled = true; });
+  client.paintFleetSelection();
+  expect(start.disabled).toBe(true);
   expect(tableHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
 });

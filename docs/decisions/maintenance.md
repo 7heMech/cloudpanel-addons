@@ -53,8 +53,8 @@ which every site without a page of its own serves; its summary reads
 
 A site Nginx runs no check for (see Request handling) is called out rather than
 drawn as in maintenance: its badge reads "Not covered" whenever its setting or
-the override would put it in maintenance, the note under its name says why, the
-site page carries a warning, and `clp-addons maintenance <domain> on` warns.
+the override would put it in maintenance, the "?" after it says why, the site
+page carries a warning, and `clp-addons maintenance <domain> on` warns.
 
 A domain query opens the focused page for that site, drawn in the shell's site
 mode, so CloudPanel's site information and site tabs stay above it. The status

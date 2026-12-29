@@ -846,6 +846,18 @@ test("a test from a site's window is sent with what was just typed there", async
   expect(await run("New", false)).toEqual([saved]);
 });
 
+test("the test takes the place of the site's window", () => {
+  const steps: string[] = [];
+  const field = { value: "" };
+  const elements: Record<string, unknown> = {
+    "smtp-site-dialog": { close: () => steps.push("site closed") }, "smtp-test-dialog": { showModal: () => steps.push("test open") },
+    "smtp-test-form": { elements: { namedItem: () => field } }, "smtp-test-heading": {}, "smtp-test-result": {},
+  };
+  const root = { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
+  new Function("window", "document", "CLP_ROOT", `${SMTP_CLIENT}\nsmtpOpenTest("a.test");`)(PAGE, { addEventListener() {} }, root);
+  expect([field.value, ...steps]).toEqual(["a.test", "site closed", "test open"]);
+});
+
 test("the test dialog leads with what the SMTP server did, then its reason", () => {
   const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
   const client = new Function("window", "document", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(PAGE, { addEventListener() {} }, root) as {

@@ -1,6 +1,6 @@
 import { esc, escJs } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_NONE_HTML, fleetFilterHtml, filterWord, pickBoxHtml, plural, SITE_TABLE_JS, tableHeadHtml, valueFilters,
+  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_NONE_HTML, fleetFilterHtml, filterWord, pickBoxHtml, plural, SITE_TABLE_JS, tableHeadHtml, titleTipHtml, valueFilters,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { siteTypeLabel } from "../../../lib/site-context";
@@ -21,20 +21,27 @@ function serving(site: MaintenanceSiteView, globalEnabled: boolean): boolean {
   return !site.uncovered && ((site.enabled && !site.error) || globalEnabled);
 }
 
-function statusBadge(site: MaintenanceSiteView, globalEnabled = false): string {
-  const attrs = `data-status-domain="${esc(site.domain)}"`;
+/** A state with its reason behind a question mark. */
+function withReason(site: MaintenanceSiteView, label: string, reason: string): string {
+  return titleTipHtml(`status-${esc(site.domain)}`, label, `${esc(reason[0]!.toUpperCase() + reason.slice(1).replace(/\.$/, ""))}.`);
+}
+
+/** `why` says in a table what a notice says on the site's own page. */
+function statusBadge(site: MaintenanceSiteView, globalEnabled = false, why = (label: string, _reason: string) => label): string {
+  const badge = (state: string, label: string) => `<span class="badge state-${state}" data-status-domain="${esc(site.domain)}">${label}</span>`;
   // A setting Nginx does not act on is not what visitors get, so it is not
   // drawn as if it were.
   if (site.uncovered && (site.enabled || globalEnabled)) {
-    return `<span class="badge state-uncovered" ${attrs} title="${esc(site.uncovered)}">Not covered</span>`;
+    return badge("uncovered", why("Not covered", site.uncovered));
   }
   // A site whose saved setting could not be read is still behind the global
   // override, which Nginx serves from one file for every site. Unavailable is
   // what is unknown about the site, not what its visitors are getting.
-  if (site.error && !globalEnabled) return `<span class="badge state-unavailable" ${attrs} title="${esc(site.error)}">Unavailable</span>`;
-  if (site.enabled && !site.error) return `<span class="badge state-maintenance" ${attrs}>In maintenance</span>`;
-  if (globalEnabled) return `<span class="badge state-maintenance" ${attrs}${site.error ? ` title="${esc(site.error)}"` : ""}>In maintenance (global)</span>`;
-  return `<span class="badge state-live" ${attrs}>Live</span>`;
+  if (site.error && !globalEnabled) return badge("unavailable", why("Unavailable", site.error));
+  if (site.enabled && !site.error) return badge("maintenance", "In maintenance");
+  const all = "In maintenance (global)";
+  if (globalEnabled) return badge("maintenance", site.error ? why(all, `Its own setting is unknown: ${site.error}`) : all);
+  return badge("live", "Live");
 }
 
 export interface MaintenanceSiteViewOptions {
@@ -165,15 +172,15 @@ function siteRow(site: MaintenanceSiteView, globalEnabled: boolean): string {
   const notes = [site.customTemplate ? "Custom page" : "", site.bypasses.length ? plural(site.bypasses.length, "bypass", "bypasses") : ""]
     .filter(Boolean).join(", ");
   // Before anything is turned on for it, the status says Live, which Nginx does not change.
-  const uncovered = site.uncovered && !site.enabled && !globalEnabled
-    ? `, <span title="${esc(site.uncovered)}">not covered</span>` : "";
+  const why = (label: string, reason: string) => withReason(site, label, reason);
+  const uncovered = site.uncovered && !site.enabled && !globalEnabled ? `, ${why("not covered", site.uncovered)}` : "";
   const show = [serving(site, globalEnabled) ? "maintenance" : "live", site.uncovered ? "uncovered" : "", filterWord("type", siteTypeLabel(site.type))].filter(Boolean).join(" ");
   const domain = esc(site.domain);
   const rank = serving(site, globalEnabled) ? ATTENTION_RANK.bad : site.uncovered ? ATTENTION_RANK.warn : ATTENTION_RANK.ok;
   return `<tr data-domain="${domain}" data-show="${show}" data-sort-status="${rank}"${site.uncovered ? ` data-uncovered="${esc(site.uncovered)}"` : ""}>
     <td class="site-cell">${pickBoxHtml(site.domain, Boolean(site.error))}<a class="line-open" href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a></td>
     <td class="line-extra">${esc(siteTypeLabel(site.type))}</td>
-    <td>${statusBadge(site, globalEnabled)}${uncovered}</td>
+    <td>${statusBadge(site, globalEnabled, why)}${uncovered}</td>
     <td class="line-extra">${esc(notes)}</td>
     <td class="action-cell"><div class="line-end"><label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${domain}" aria-label="Maintenance mode for ${domain}" ${site.enabled ? "checked" : ""} ${site.error ? "disabled" : ""} onchange="toggleMaintenance('${escJs(site.domain)}', this.checked)"><span></span></label>${CHEVRON}</div></td>
   </tr>`;

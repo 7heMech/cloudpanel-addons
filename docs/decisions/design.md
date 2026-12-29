@@ -41,7 +41,7 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - Rows and tiles have no visible checkboxes. A click picks one, shown by a
   slight background without a border, and one button acts on everything picked.
   The checkbox stays for the keyboard and screen readers.
-- In a table whose rows open, picking starts with Select in the head. The count,
+- In a table of sites, picking starts with Select in the head. The count,
   Select all, Cancel and what acts on the picked rows then take the head's place,
   or the bottom of the screen on a phone.
 - A table of sites is one line per site under small grey headings: the name bold,

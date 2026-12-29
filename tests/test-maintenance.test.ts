@@ -496,7 +496,7 @@ test("a site's line says what visitors get, its page and its bypasses", () => {
     site({ domain: "live.example.com" }),
     site({ domain: "unknown.example.com", error: "status unavailable" }),
   ]));
-  expect(rendered).toContain(">Unavailable</span>");
+  expect(rendered).toContain('<span class="tip">Unavailable<button');
   expect(rendered).not.toContain('class="card stats"');
   expect(rendered).toContain('<td class="line-extra">Custom page, 1 bypass</td>');
   // An unreadable site cannot be selected or switched.
@@ -511,23 +511,26 @@ test("the global override covers a site whose own setting could not be read", ()
   // Nginx serves the override from one file for every site, so an unreadable
   // saved setting changes what the page knows, not what visitors are getting.
   const globalOn = fleetView(fleetOf(sites, true));
-  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="unknown.example.com" title="status unavailable">In maintenance (global)</span>');
+  expect(globalOn).toContain('<span class="badge state-maintenance" data-status-domain="unknown.example.com">In maintenance <span class="tip">(global)<button');
+  expect(globalOn).toContain('id="status-unknown.example.com-tip">Its own setting is unknown: status unavailable.</span>');
   expect(globalOn).toContain("Global maintenance is on: every site serves the maintenance page.");
 
   const globalOff = fleetView(fleetOf(sites, false));
-  expect(globalOff).toContain('<span class="badge state-unavailable" data-status-domain="unknown.example.com" title="status unavailable">Unavailable</span>');
+  expect(globalOff).toContain('<span class="badge state-unavailable" data-status-domain="unknown.example.com"><span class="tip">Unavailable<button');
+  expect(globalOff).toContain('id="status-unknown.example.com-tip">Status unavailable.</span>');
   expect(globalOff).not.toContain("Global maintenance is on");
 });
 
 test("a site Nginx does not cover is never drawn as in maintenance", () => {
   const uncovered = site({ domain: "new.example.com", enabled: true, uncovered: "Nginx has no vhost for it yet" });
   const rendered = fleetView(fleetOf([site({ enabled: true }), uncovered], true));
-  expect(rendered).toContain('<span class="badge state-uncovered" data-status-domain="new.example.com" title="Nginx has no vhost for it yet">Not covered</span>');
+  expect(rendered).toContain('<span class="badge state-uncovered" data-status-domain="new.example.com">Not <span class="tip">covered<button');
+  expect(rendered).toContain('id="status-new.example.com-tip">Nginx has no vhost for it yet.</span>');
   expect(rendered).toContain("except the 1 site Nginx does not cover");
   // Off and outside the override, it is live, and the note still says why a switch would do nothing.
   const off = fleetView(fleetOf([{ ...uncovered, enabled: false }]));
   expect(off).toContain(">Live</span>");
-  expect(off).toContain('>Live</span>, <span title="Nginx has no vhost for it yet">not covered</span></td>');
+  expect(off).toContain('>Live</span>, not <span class="tip">covered<button');
 
   const page = siteView(uncovered, { domain: uncovered.domain, custom: false, html: "" }, "", true);
   expect(page).toContain(">Not covered</span>");
