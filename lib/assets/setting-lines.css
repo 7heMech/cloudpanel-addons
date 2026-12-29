@@ -18,10 +18,15 @@
 .setting .badge { white-space: normal; }
 .setting-side > .btn { margin: 8px 0; padding-block: 7px; }
 /* Belongs to the setting above it. */
-.setting.is-sub { padding-left: 48px; }
-.lines-body > .setting.is-sub { border-top-color: transparent; }
-.setting.is-sub::before { content: ""; position: absolute; inset: -1px 0 auto 48px; border-top: 1px solid var(--row-border); }
+.setting.is-sub { --tree: color-mix(in srgb, var(--muted) 45%, var(--panel)); min-height: 38px; padding-left: 48px; }
+.lines-body > .setting.is-sub { border-top: 0; }
+.setting.is-sub > .setting-main { padding-block: 7px; }
+.lines .setting.is-sub select { height: 38px; }
+.setting.is-sub:not(:has(+ .is-sub)) { padding-bottom: 5px; }
 :is(.setting.is-sub, .setting.is-plain) h3 { font-weight: 400; }
+/* The line from the setting above to each one that belongs to it. Without a top or left it starts at the name, however tall the row is. */
+.setting.is-sub h3::before { content: ""; position: absolute; width: 11px; height: 26px; margin: -15px 0 0 -18px; border: solid var(--tree); border-width: 0 0 1px 1px; border-bottom-left-radius: 5px; }
+.setting.is-sub:has(+ .is-sub)::after { content: ""; position: absolute; inset: 0 auto 0 30px; border-left: 1px solid var(--tree); }
 /* Words that open a window. */
 .setting-more { position: relative; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 3px; cursor: pointer; }
 .setting-more.tone-warn { color: var(--warn); }
@@ -51,11 +56,13 @@
 @media (min-width: 941px) { .line[data-tone] { grid-template-columns: minmax(0, 1fr) auto auto auto 14px; } }
 @media (max-width: 940px) {
   .setting { gap: 0 16px; min-height: 52px; padding-inline: 16px; }
-  .setting.is-sub { padding-left: 32px; }
+  .setting.is-sub { min-height: 44px; padding-left: 32px; }
+  .lines .setting.is-sub select { height: 44px; }
   .setting-main { padding: 8px 0; }
   .setting-main:has(> p) { padding-block: 11px; }
   .setting-main > h3 { line-height: 22px; }
-  .setting.is-sub::before { left: 32px; }
+  .setting.is-sub h3::before { width: 8px; margin: -16px 0 0 -12px; }
+  .setting.is-sub:has(+ .is-sub)::after { left: 20px; }
   .lines-note, .lines > .st-working { padding-inline: 16px; }
   .lines > :is(.task-notice, .alert) { margin-inline: 16px; }
   .lines-actions:has(> .lines-fact.is-long) { margin: -14px 0 0; padding-bottom: 14px; }
