@@ -17,6 +17,10 @@ to learn that. The first deployment into a directory that already holds files
 therefore adopts it rather than refusing it: only paths the repository has are
 replaced.
 
+Where the site's [storage](resource-limits.md#our-own-addons) is limited, the new
+commit's files are measured against the old one's before the working tree is
+touched, so a site without room keeps the files it has.
+
 The post-deploy command runs last, in the deployed directory, and its failure
 fails the job with the files already in place. There is no rollback: the way
 back is the previous commit, deployed the same way.

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserName, compareAccounts, type AccountMailSwitches, type KnownAccounts, type Notice } from "../addons/system-tweaks/account-changes";
-import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, tellsOwners, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
+import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, mailAdministrators, tellsOwners, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
 import { accountMessage, plain } from "../addons/system-tweaks/account-message";
 import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
 import { mailLogos, type MailLogos } from "../addons/system-tweaks/mail-logo";
@@ -489,6 +489,23 @@ test("an owner is told once there is a sender and one of their two emails is on"
   expect(tellsOwners(on)).toBe(true);
   expect(tellsOwners({ ...on, password: false })).toBe(false);
   expect(tellsOwners({ ...on, from: "" })).toBe(false);
+});
+
+test("another addon's email goes to the active administrators as account emails do, and nowhere without a sender", () => {
+  const b = box({ set: { password: false, twoFactor: false, admins: false } });
+  b.db.exec("UPDATE user SET status = 0 WHERE id = 2");
+  const words = {
+    title: "Storage nearly full", subject: ["Storage is running out on", ""] as [string, string], heading: "shop.example.com is at 82% of its storage", about: ["", ""] as [string, string],
+    facts: [["new", "8.2 of 10 GB <b>used</b>"]] as [["new", string]], help: { ask: "What happens next?", steps: ["Delete files."] },
+  };
+  expect(mailAdministrators({ ...b.settings, from: "" }, words, b.tweaks.accountMail)).toBe(false);
+  expect(b.world.mail).toEqual([]);
+  expect(mailAdministrators(b.settings, words, b.tweaks.accountMail)).toBe(true);
+  expect(b.subjects()).toEqual(["anna@example.com: Storage is running out on panel.example.com"]);
+  const { text, html } = decoded(b.world.mail[0]!.message);
+  expect(text).toContain("shop.example.com is at 82% of its storage");
+  expect(html).toContain("&lt;b&gt;used");
+  expect(html).not.toMatch(/<a\b/);
 });
 
 test("disabling System Tweaks tells the administrators and takes the timer away; enabling starts from the accounts as they are then", () => {

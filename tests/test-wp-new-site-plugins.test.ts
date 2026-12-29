@@ -495,6 +495,14 @@ test("one plugin failing does not stop the rest, and the result says which and w
   expect(result.plugins[0]!.error).toContain("could not unpack");
 });
 
+test("a plugin that does not fit into the site's storage is not unpacked, and the job says why", async () => {
+  const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1"]);
+  addSite("new.example.com", "newsite");
+  const refused = (await runJob(job.id, { siteRoom: () => 100 })).result as NewSiteResult;
+  expect(refused.plugins).toMatchObject([{ status: "failed", error: expect.stringContaining("the site's storage is full") }]);
+  expect(commands.some((command) => command.stdinBytes)).toBe(false);
+});
+
 test("a site that existed before the plugins were chosen is left alone", async () => {
   const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1"]);
   addSite("new.example.com", "newsite", "2025-06-01 10:00:00");

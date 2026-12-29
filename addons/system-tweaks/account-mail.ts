@@ -23,7 +23,7 @@ import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
 import {
-  ACCOUNT_MAIL_SWITCHES, ADMIN_HELP, administrators, compareAccounts, type AccountMailSwitches, type Fact, type KnownAccounts, type Notice, type Recipient,
+  ACCOUNT_MAIL_SWITCHES, ADMIN_HELP, administrators, compareAccounts, type AccountMailSwitches, type Fact, type KnownAccounts, type Notice, type Recipient, type Words,
 } from "./account-changes";
 import { accountMessage, plain } from "./account-message";
 import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
@@ -316,6 +316,25 @@ function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice
     if (Date.now() >= until) break;
     awaitMailVerdict(ctx.run, mail.id, mail.at, until - Date.now());
   }
+}
+
+/**
+ * For another addon: tells the active administrators, by the way account emails
+ * go. Returns false, and sends nothing, while no sender is set up.
+ */
+export function mailAdministrators(settings: AccountMailSettings, words: Words & { title: string }, options?: AccountMailOptions): boolean {
+  if (!settings.from) return false;
+  const ctx = context(options);
+  const to = readPanelAccounts(ctx.paths.panelDb, Number.MAX_SAFE_INTEGER).accounts
+    .filter((account) => account.active && account.role === "ROLE_ADMIN").map(({ email, timezone }): Recipient => ({ address: email, timezone }));
+  underLock(ctx, () => {
+    const state = readState(ctx);
+    queue(ctx, state, settings.from, { ...words, at: ctx.now, to });
+    writeState(ctx, state);
+    // Its timer runs only while an account email is on.
+    handOver(ctx, state, settings.from);
+  });
+  return true;
 }
 
 // --- The timer -------------------------------------------------------------

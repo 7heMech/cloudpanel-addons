@@ -378,6 +378,37 @@ test("a deployment into a subdirectory creates it and stays inside the site", as
   }
 });
 
+test("a site without room for the new commit keeps the files it has, and the job says why", async () => {
+  const fx = fixture();
+  try {
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: fx.bare, branch: "main", directory: "", postDeploy: "" }));
+    const run = async (id: string, room: number) => {
+      const dir = queueJob(fx, id);
+      const code = await runGitAction(["run", `--job=${id}`], { ...fx.options, emitReply: false, siteRoom: () => room });
+      return { code, error: existsSync(join(dir, "error")) ? field(dir, "error") : "" };
+    };
+    expect((await run("20260918T140000Z-cccccc", 5000)).code).toBe(0);
+    writeFileSync(join(fx.work, "big.bin"), "x".repeat(3_000_000));
+    writeFileSync(join(fx.work, "index.php"), "<?php echo 'two';\n");
+    git(fx.work, "add", ".");
+    git(fx.work, "commit", "-q", "-m", "second commit");
+    git(fx.work, "push", "-q", fx.bare, "main");
+    const refused = await run("20260918T140001Z-dddddd", 2_000_000);
+    expect(refused.error).toContain("not enough storage left for the site: it needs about 3 MB, and has 2 MB");
+    expect(refused.error).toEndWith("; the site's files were not changed");
+    expect(readFileSync(join(fx.siteDir, "index.php"), "utf8")).toContain("one");
+    expect(existsSync(join(fx.siteDir, "big.bin"))).toBe(false);
+    expect((await run("20260918T140002Z-eeeeee", 4_000_000)).code).toBe(0);
+    expect(readFileSync(join(fx.siteDir, "index.php"), "utf8")).toContain("two");
+
+    rmSync(fx.bare, { recursive: true });
+    expect((await run("20260918T140003Z-ffffff", 0)).error).toStartWith("could not fetch main from the remote: the site's storage is full");
+    expect((await run("20260918T140004Z-aaaaaa", 4_000_000)).error).toEndWith("check the URL, the branch and the deploy key");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 /** What Nginx could hand a visitor out of `.git`: the text of the file there, or null for a directory. */
 const servedGit = (dir: string): string | null => lstatSync(join(dir, ".git")).isDirectory() ? null : readFileSync(join(dir, ".git"), "utf8");
 const storeOf = (fx: Fixture, name = `${DOMAIN}.git`) => join(fx.root, "home", USER, ".clp-addons-git", name);

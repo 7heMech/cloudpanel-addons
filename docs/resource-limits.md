@@ -1,7 +1,7 @@
 # Resource Limits
 
-Open **Addons → Resource Limits** for PHP worker categories and the server's
-memory budget. Existing PHP Resources categories and saved System Tweaks memory
+Open **Addons → Resource Limits** for categories of PHP workers and storage, and
+the server's memory budget. Existing PHP Resources categories and saved System Tweaks memory
 choices move here automatically on upgrade.
 
 ## PHP workers
@@ -14,6 +14,33 @@ Existing sites stay where they are until you assign them.
 PHP's `memory_limit` and `upload_max_filesize` stay in CloudPanel, under PHP
 Settings in each site's Settings tab, which also shows the site's current worker
 category and limits.
+
+## Storage
+
+Each category has a **Storage (GB)** for a site's files and databases together; 0
+is no limit. Lite, Standard and Pro start at 5, 10 and 20. Categories you saved
+before an update have none until you set one.
+
+1. Give the categories their storage, and put sites in them. Sites without PHP
+   can join too.
+2. Switch on **Storage limits** under **Sites**. The files are counted first,
+   which can take a few minutes on a big disk. Sites that would be full at once
+   are named, and nothing is limited until you agree.
+
+**Sites** then shows what each site uses:
+
+- From 80% it is yellow, and the administrators get one email. It needs a sender
+  under [Account emails](system-tweaks.md#account-emails).
+- At 100% it can save no new files. Its databases go on working.
+- At 110% its databases take no new rows. They can still be read and emptied.
+
+Once a site has room again, everything works again within a minute or two. Raise the
+limit, or delete files or rows. CloudPanel's own backups in a site's home and
+the files of its SSH and FTP users count too.
+
+This works on ext4 without a reboot, and on XFS that is mounted with user quotas.
+Elsewhere the switch says why it is not possible. Switching it off takes
+everything back.
 
 ## Memory
 

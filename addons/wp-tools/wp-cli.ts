@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
+import { errorMessage } from "../../lib/errors";
 import type { JobSiteProgress } from "../../lib/job-store";
+import { failureOf, roomShortage, type SiteRoom } from "../../lib/site-room";
 
 export interface WpSite {
   domain: string; user: string; root: string; home: string; phpVersion: string;
@@ -10,6 +12,8 @@ export interface WpOptions {
   runWpCommand?: (command: WpCommand) => Promise<string>;
   /** Called before each site a pass visits. */
   onProgress?: (progress: WpProgress) => void;
+  /** Test-only; production asks the kernel. */
+  siteRoom?: SiteRoom;
 }
 
 export interface WpCommand {
@@ -82,7 +86,7 @@ export async function runWp(run: { runuser: string }, site: WpSite, args: string
   }
   const seconds = Math.min(60, Math.floor((deadline - Date.now()) / 1000));
   if (seconds < 1) throw new Error("the WordPress check reached its time limit; check again to continue");
-  return (options.runWpCommand ?? commandOutput)({
+  const command: WpCommand = {
     argv: [run.runuser, "-u", site.user, "--", "/usr/bin/timeout", "--signal=KILL", String(seconds),
       php, executable, `--path=${site.root}`, `--url=https://${site.domain}`, "--skip-plugins", "--skip-themes",
       "--skip-packages", "--no-color", ...args],
@@ -90,7 +94,18 @@ export async function runWp(run: { runuser: string }, site: WpSite, args: string
     env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: site.home, WP_CLI_CONFIG_PATH: "/dev/null" },
     timeoutMs: (seconds + 5) * 1000,
     ...(input === undefined ? {} : { stdin: JSON.stringify(input), sensitive: true }),
-  });
+  };
+  try {
+    return await (options.runWpCommand ?? commandOutput)(command);
+  } catch (error) {
+    throw new Error(failureOf(errorMessage(error), site.user, options.siteRoom));
+  }
+}
+
+/** Refuses where the site's storage has no room for a plugin of `bytes`, before WordPress unpacks half of it. */
+export function requirePluginRoom(site: WpSite, bytes: number, options: WpOptions): void {
+  const shortage = roomShortage(site.user, bytes, options.siteRoom);
+  if (shortage) throw new Error(shortage);
 }
 
 export function wpReply<T>(output: string, marker: string): T {

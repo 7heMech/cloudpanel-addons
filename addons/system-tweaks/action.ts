@@ -20,7 +20,7 @@ import {
 } from "./registry";
 import type { SystemTweaksVerb, TweakContext, VerbContext } from "./tweak";
 import type { ActionNeeded } from "../../lib/addon-definition";
-import { accountMailNeeds, checkAccounts, tellsOwners } from "./account-mail";
+import { accountMailNeeds, checkAccounts, mailAdministrators, tellsOwners } from "./account-mail";
 import { BACKUP_COMPRESSION_TWEAK } from "./backup-compression";
 import { MOTD_TWEAK } from "./motd";
 import { PHPMYADMIN_TWEAK } from "./phpmyadmin";
@@ -477,6 +477,11 @@ export function systemTweaksAccountMailNeeds(options: SystemTweaksOptions = {}):
 /** Whether account emails go to an account's owner, for the line on Account → Security. */
 export function accountEmailsOn(): boolean {
   try { return existsSync(addonConfigFile("system-tweaks")) && tellsOwners(readSettings(pathsFor({})).accountMail); } catch { return false; }
+}
+
+/** For another addon's email to the administrators; false while System Tweaks is off or has no sender for it. */
+export function tellAdministrators(words: Parameters<typeof mailAdministrators>[1]): boolean {
+  return existsSync(addonConfigFile("system-tweaks")) && mailAdministrators(readSettings(pathsFor({})).accountMail, words);
 }
 
 /** What the account emails' timer runs every minute; it does not wait on the settings lock. */

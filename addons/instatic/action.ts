@@ -19,7 +19,8 @@ import {
   reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { commandFailure, runCommand } from "../../lib/command";
-import { diskShortage, diskUse } from "../../lib/disk-space";
+import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
+import { failureOf } from "../../lib/site-room";
 import { normalizeIdentityHostname, validateDomain } from "../../lib/panel-identity";
 import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../../lib/site-user";
 import { isDirectory as isDir, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
@@ -827,6 +828,9 @@ function connectMail(name: string, domain: string, metaFile: string): void {
   }
 }
 
+/** An instance writes as its site's user, so a full storage keeps it from starting. */
+const unhealthy = (message: string, domain: string, paths: InstaticActionPaths) => failureOf(message, siteUserOf(domain, paths) ?? "");
+
 async function healthCheck(port: number, domain: string): Promise<boolean> {
   let code = "";
   for (let i = 0; i < HEALTH_TIMEOUT; i++) {
@@ -1082,9 +1086,9 @@ export function makeSnapshot(dir: string, out: string, sources?: SnapshotSources
 }
 
 /** Refuses when there is no room for a copy of an instance's data and uploads in each of `places`. */
-function requireRoomFor(storage: SnapshotSources, places: string[]): void {
+function requireRoomFor(storage: SnapshotSources, places: Omit<DiskNeed, "bytes">[]): void {
   const bytes = diskUse(storage.dataDir) + diskUse(storage.uploadsDir);
-  const shortage = diskShortage(places.map((path) => ({ path, bytes })));
+  const shortage = diskShortage(places.map((place) => ({ ...place, bytes })));
   if (shortage) failAction(`${shortage}; nothing was changed`);
 }
 
@@ -1299,7 +1303,7 @@ async function provisionInstance(
     }
 
     step(options.healthStep);
-    if (!(await healthCheck(port, domain))) failAction(`health check failed for ${domain}`);
+    if (!(await healthCheck(port, domain))) failAction(unhealthy(`health check failed for ${domain}`, domain, paths));
 
     const siteUserFinal = siteUserOf(domain, paths) ?? "";
     const metaFile = join(dir, "meta.json");
@@ -1398,7 +1402,8 @@ async function replaceInstance(
   if (containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
 
   // Moving older storage copies it once more, into the site user's home.
-  if (updating || storage.legacy) requireRoomFor(storage, storage.legacy ? [dir, dirname(dirname(dirname(destination.dataDir)))] : [dir]);
+  const home = { path: dirname(dirname(dirname(destination.dataDir))), user: siteUserOf(domain, paths) ?? undefined };
+  if (updating || storage.legacy) requireRoomFor(storage, storage.legacy ? [{ path: dir }, home] : [{ path: dir }]);
   if (updating) {
     step(`pulling ${REGISTRY_IMAGE}:${tag}`);
     const pull = runCommand("docker", ["pull", `${REGISTRY_IMAGE}:${tag}`]);
@@ -1451,7 +1456,7 @@ async function replaceInstance(
     step(`starting ${tag}`);
     runContainer(name, port, tag, domain, destination, paths);
     step("waiting for health check");
-    if (!(await healthCheck(port, domain))) failAction(`health check failed for ${domain} at ${tag}`);
+    if (!(await healthCheck(port, domain))) failAction(unhealthy(`health check failed for ${domain} at ${tag}`, domain, paths));
     const recorded = JSON.parse(readFileSync(meta, "utf8"));
     writeMetaFile(meta, JSON.stringify({ ...recorded, tag, storage: "site-home", siteUser: siteUserOf(domain, paths) }, null, 2) + "\n");
     connectMail(name, domain, meta);
@@ -1831,7 +1836,7 @@ function takeSnapshot(domain: string, paths: InstaticActionPaths, step: (text: s
   const storage = instanceStorage(domain, paths);
   checkStorage(storage);
   // The copy, and the archive made of it.
-  requireRoomFor(storage, [dir, dir]);
+  requireRoomFor(storage, [{ path: dir }, { path: dir }]);
   mkdirSync(join(dir, "snapshots"), { recursive: true });
   chmodSync(join(dir, "snapshots"), 0o700);
   const out = join(dir, "snapshots", `snapshot-${dateStamp()}.tar.gz`);
@@ -2092,7 +2097,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
       copyStorage(incoming, storage, false);
       candidate = true;
       runContainer(name, port, tag, domain, storage, paths);
-      if (!(await healthCheck(port, domain))) failAction("health check failed after restoring backup");
+      if (!(await healthCheck(port, domain))) failAction(unhealthy("health check failed after restoring backup", domain, paths));
       writeMetaFile(meta, JSON.stringify({
         domain, port, tag, container: name, siteUser: siteUserOf(domain, paths), storage: "site-home",
         // A home archive cannot confer authority to delete a CloudPanel site.

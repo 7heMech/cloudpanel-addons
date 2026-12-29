@@ -148,12 +148,15 @@ redirects:set-automatic            admin
 redirects:take-over                admin
 resource-limits:assign             admin
 resource-limits:delete-category    admin
+resource-limits:job                admin
 resource-limits:list               admin
 resource-limits:restart-mysql      admin
 resource-limits:save-category      admin
 resource-limits:set-default        admin
 resource-limits:set-memory         admin
+resource-limits:set-storage        admin
 resource-limits:site               admin
+resource-limits:watch-job          admin stream
 security-keys:keys                 own-account
 security-keys:login-options        pre-gate
 security-keys:register             own-account

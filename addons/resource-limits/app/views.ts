@@ -1,15 +1,17 @@
 import MEMORY_JS from "./memory.client.js" with { type: "text" };
+import STORAGE_JS from "./storage.client.js" with { type: "text" };
 import { memoryCard } from "./memory-view";
+import { storageAttention, storageCard, storageCell, storageShown, usedStorage } from "./storage-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, JOB_PROGRESS_JS, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
 import { mountPath } from "../../../lib/mount";
 import {
-  DEFAULT_CATEGORY_PROFILE, PM_MODES, type ResourceLimitsState, type PoolCategory, type PoolProfile,
+  DEFAULT_CATEGORY_PROFILE, DEFAULT_CATEGORY_STORAGE, PM_MODES, type ResourceLimitsState, type PhpSiteState, type PoolCategory, type PoolProfile,
   type PoolSiteState,
 } from "../action";
 
@@ -140,6 +142,10 @@ function categoryForm(profile: PoolProfile): string {
         <select id="category-pm" data-field="pm" onchange="paintProfileModes()">${modeOptions}</select>
       </div>
       ${profileField(FIELDS.find((field) => field.key === "maxChildren")!, profile)}
+      <div class="form-field">
+        ${labelTipHtml("category-storage", "Storage (GB)", "Files and databases together. 0 for no limit.")}
+        <input id="category-storage" data-field="storage" type="number" inputmode="numeric" step="1" min="0" value="${DEFAULT_CATEGORY_STORAGE}" aria-describedby="category-storage-tip">
+      </div>
     </div>
     <details class="disclosure" id="category-more"><summary><div><span class="summary-title">More limits</span></div></summary>
       <div class="form-grid">
@@ -156,13 +162,15 @@ function categoryForm(profile: PoolProfile): string {
 export const CLIENT_JS = `
 ${FLEET_ROW_SELECTION_JS}
 ${SETTING_LINES_JS}
+${JOB_PROGRESS_JS}
 ${MEMORY_JS}
+${STORAGE_JS}
 ${CLIENT_JS_BODY}`;
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
 
-function categoryOptions(categories: PoolCategory[], selected: string | null): string {
-  return [`<option value="">${esc(NO_CATEGORY)}</option>`]
+function categoryOptions(categories: PoolCategory[], selected: string | null, none = NO_CATEGORY): string {
+  return [`<option value="">${esc(none)}</option>`]
     .concat(categories.map((category) =>
       `<option value="${esc(category.id)}"${category.id === selected ? " selected" : ""}>${esc(category.name)}</option>`))
     .join("");
@@ -192,15 +200,20 @@ function categoryRow(category: PoolCategory, sites: number): string {
   });
 }
 
-function siteTableRow(site: PoolSiteState, categories: PoolCategory[]): string {
+const TYPES: Record<string, string> = { nodejs: "Node.js", python: "Python", static: "Static", "reverse-proxy": "Reverse proxy" };
+const runs = (site: PoolSiteState) => site.phpVersion ? `PHP ${site.phpVersion}` : TYPES[site.type] ?? site.type;
+
+function siteTableRow(site: PoolSiteState, { categories, storage }: ResourceLimitsState): string {
   const category = categories.find((candidate) => candidate.id === site.categoryId);
-  const show = [site.drifted ? "drifted" : "", filterWord("php", `PHP ${site.phpVersion}`), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
-  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(workerSummary(site.current))}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
+  const show = [site.drifted ? "drifted" : "", filterWord("php", runs(site)), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
+  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${site.current ? esc(workerSummary(site.current)) : ""}" data-sort-storage="${usedStorage(storage.sites[site.domain])}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
     <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-    <td class="site-cell">${esc(site.domain)}<span class="hint">PHP ${esc(site.phpVersion)}</span></td>
-    <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId)}</select></td>
-    <td class="limit-cell wide-cell" data-label="Now running">${esc(workerSummary(site.current))}${
-      site.drifted ? `<div class="hint"><span class="tone-warn">${category ? `Not ${esc(category.name)}'s limits` : "Not its category's limits"}</span></div>` : ""}</td>
+    <td class="site-cell">${esc(site.domain)}<span class="hint">${esc(runs(site))}</span></td>
+    <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId, "None")}</select></td>
+    <td class="limit-cell wide-cell" data-label="Now running">${site.current ? esc(workerSummary(site.current)) : "No PHP"}${
+      site.drifted ? `<div class="hint"><span class="tone-warn">${category ? `Not ${esc(category.name)}'s limits` : "Not its category's limits"}</span></div>` : ""}</td>${
+      storageShown(storage) ? `
+    <td class="limit-cell storage-cell wide-cell" data-label="Storage">${storageCell(storage.sites[site.domain], storage.recounting)}</td>` : ""}
   </tr>`;
 }
 
@@ -224,7 +237,7 @@ export function dashboardView(state: ResourceLimitsState): string {
   const drifted = state.sites.filter((site) => site.drifted).length;
 
   const categoryRows = state.categories.map((category) => categoryRow(category, counts.get(category.id) ?? 0)).join("");
-  const siteRows = state.sites.map((site) => siteTableRow(site, state.categories)).join("");
+  const siteRows = state.sites.map((site) => siteTableRow(site, state)).join("");
   const total = state.sites.length;
 
   const sitesPanel = `${drifted
@@ -234,10 +247,11 @@ export function dashboardView(state: ResourceLimitsState): string {
       action: `<button class="btn" type="button" onclick="repairDrifted()">Put ${drifted === 1 ? "it" : "them"} back now</button>`,
     })
     : ""}
+  ${total ? storageCard(state.storage) : ""}
   <div class="card card-table">
   ${total
     ? `<div class="card-header toolbar">
-        <h2>PHP sites</h2>
+        <h2>Sites</h2>
         ${FLEET_SELECTION_HTML}
         <div class="toolbar-end actions bulk-assign when-picked">
           <select id="bulk-category" data-keep aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
@@ -246,15 +260,15 @@ export function dashboardView(state: ResourceLimitsState): string {
       </div>
       ${fleetFilterHtml({ count: total, filters: [
         { value: "drifted", label: "Drifted" },
-        ...valueFilters("PHP", "php", state.sites.map((site) => `PHP ${site.phpVersion}`)),
+        ...valueFilters("Type", "php", state.sites.map(runs)),
         ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
-      ], summary: `${total} PHP site${total === 1 ? "" : "s"}` })}
+      ], summary: plural(total, "site") })}
       <div class="table-scroll"><table class="fleet-table php-sites-table"><thead><tr>
         <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
-        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>
+        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>${storageShown(state.storage) ? '<th scope="col" data-sort="storage">Storage</th>' : ""}
       </tr></thead><tbody>${siteRows}</tbody></table></div>
       ${FLEET_FOOTER_HTML}`
-    : '<div class="empty">No CloudPanel site runs PHP, so there is no PHP-FPM pool to tune.</div>'}
+    : '<div class="empty">No sites yet.</div>'}
   </div>`;
 
   const categoriesPanel = lineListHtml({
@@ -267,7 +281,7 @@ export function dashboardView(state: ResourceLimitsState): string {
 
   const tabs: SectionTab[] = [
     { id: "memory", label: "Memory", attention: memoryAttention(state.memory), content: memoryCard(state.memory, state.sites) },
-    { id: "sites", label: "PHP sites", count: total, attention: drifted ? "warn" : undefined, content: sitesPanel },
+    { id: "sites", label: "Sites", count: total, attention: drifted ? "warn" : storageAttention(state.storage), content: sitesPanel },
     { id: "categories", label: "Categories", count: state.categories.length, content: categoriesPanel },
   ];
 
@@ -275,7 +289,7 @@ export function dashboardView(state: ResourceLimitsState): string {
     <div><h1>Resource Limits</h1></div>
   </div>
   ${sectionShellHtml("resource-limits", "Resource Limits sections", tabs, "memory")}
-  <dialog id="category-dialog" class="dialog-wide" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify(DEFAULT_CATEGORY_PROFILE))}">
+  <dialog id="category-dialog" class="dialog-wide" aria-labelledby="category-dialog-title" data-default-profile="${esc(JSON.stringify({ ...DEFAULT_CATEGORY_PROFILE, storage: DEFAULT_CATEGORY_STORAGE }))}">
     ${dialogHeaderHtml("category-dialog-title", "New category")}
     <form novalidate onsubmit="event.preventDefault(); saveCategory()">
       ${categoryForm(DEFAULT_CATEGORY_PROFILE)}
@@ -290,7 +304,7 @@ export function dashboardView(state: ResourceLimitsState): string {
  * a category rather than about one site, so it happens on the addon page and
  * this only reports what the site ended up with.
  */
-export function siteCardHtml(site: PoolSiteState): string {
+export function siteCardHtml(site: PhpSiteState): string {
   const rows: [string, string][] = [
     ["Process Manager", pmLabel(site.current.pm)],
     ["Max Children", String(site.current.maxChildren)],

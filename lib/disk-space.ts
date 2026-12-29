@@ -1,9 +1,12 @@
 import { runCommand, type CommandResult } from "./command";
+import { roomShortage, type SiteRoom, siteRoom } from "./site-room";
 
 export interface DiskNeed {
   /** A directory that exists, on the disk the copy goes to. */
   path: string;
   bytes: number;
+  /** The site's user it is written as, whose storage can be limited. */
+  user?: string;
 }
 
 type Run = (command: string, args: string[]) => CommandResult;
@@ -26,7 +29,7 @@ function gigabytes(bytes: number): string {
 }
 
 /** Why there is no room for `needs`, or "". They are estimates, so it is not promised that they fit. */
-export function diskShortage(needs: DiskNeed[], run: Run = runCommand): string {
+export function diskShortage(needs: DiskNeed[], run: Run = runCommand, room: SiteRoom = siteRoom): string {
   const disks = new Map<string, { target: string; size: number; free: number; need: number }>();
   for (const { path, bytes } of needs) {
     if (!bytes) continue;
@@ -46,5 +49,5 @@ export function diskShortage(needs: DiskNeed[], run: Run = runCommand): string {
       return `not enough disk space: it needs about ${gigabytes(need)}, ${target} has ${gigabytes(free)} free, and ${gigabytes(keep)} of that has to stay free`;
     }
   }
-  return "";
+  return needs.map(({ bytes, user }) => user ? roomShortage(user, bytes, room) : "").find(Boolean) ?? "";
 }

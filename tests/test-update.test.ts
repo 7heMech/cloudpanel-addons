@@ -642,6 +642,13 @@ test("a downgrade below 2.1 waits until Resource Limits is disabled", async () =
   expect(downgradeRefusal("1.2.3", "1.3.0", ["resource-limits"])).toBeNull();
 });
 
+test("a downgrade to a release without storage limits waits until they are off", async () => {
+  const { downgradeRefusal } = await import("../cli/update");
+  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], true)).toContain("switch them off under Resource Limits first");
+  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], false)).toBeNull();
+  expect(downgradeRefusal("2.6.1", "2.6.0", ["resource-limits"], true)).toBeNull();
+});
+
 test("a downgrade below 2.2 waits until the addons whose settings it cannot read are disabled", async () => {
   const { downgradeRefusal } = await import("../cli/update");
   expect(downgradeRefusal("2.2.0", "2.1.3", ["dns", "stager", "firewall"])).toContain("run clp-addons disable dns firewall first");

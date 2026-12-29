@@ -1,8 +1,10 @@
-import { MEMORY_GATEWAY_TIMEOUT_MS, MYSQL_RESTART_GATEWAY_TIMEOUT_MS } from "../limits";
+import { MEMORY_GATEWAY_TIMEOUT_MS, MYSQL_RESTART_GATEWAY_TIMEOUT_MS, STORAGE_GATEWAY_TIMEOUT_MS } from "../limits";
 import type { MemorySettings } from "../memory";
-import { callGatewayAction, type ActionResult } from "../../../lib/gateway-client";
+import { callGatewayAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
+import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
+import type { CountJobView } from "../storage";
 import type { WebVerb } from "../../../lib/gateway-protocol";
-import type { ResourceLimitsResult, ResourceLimitsState, PoolSiteState } from "../action";
+import type { ResourceLimitsResult, ResourceLimitsState, PhpSiteState } from "../action";
 
 function call<T>(verb: WebVerb<"resource-limits">, args: string[] = [], input?: string): Promise<ActionResult<T>> {
   // Assigning a fleet writes one file per site and reloads each PHP version
@@ -22,8 +24,8 @@ export const resourceLimitsService = {
     return call<ResourceLimitsState>("list");
   },
 
-  site(domain: string): Promise<ActionResult<PoolSiteState>> {
-    return call<PoolSiteState>("site", [`--domain=${domain}`]);
+  site(domain: string): Promise<ActionResult<PhpSiteState>> {
+    return call<PhpSiteState>("site", [`--domain=${domain}`]);
   },
 
   saveCategory(body: unknown): Promise<ActionResult<ResourceLimitsResult>> {
@@ -34,8 +36,19 @@ export const resourceLimitsService = {
     return call<ResourceLimitsResult>("delete-category", [], JSON.stringify({ id }));
   },
 
-  assign(domains: unknown, categoryId: unknown): Promise<ActionResult<ResourceLimitsResult>> {
-    return call<ResourceLimitsResult>("assign", [], JSON.stringify({ domains, categoryId }));
+  assign({ domains, categoryId, over }: Record<string, unknown>): Promise<ActionResult<ResourceLimitsResult>> {
+    return call<ResourceLimitsResult>("assign", [], JSON.stringify({ domains, categoryId, over }));
+  },
+
+  /** Off waits for a check that is running and then for MySQL, which may have rights to give back. */
+  setStorage({ on, over }: Record<string, unknown>): Promise<ActionResult<ResourceLimitsState>> {
+    return callGatewayAction("resource-limits", "set-storage", [], JSON.stringify({ on, over }), { timeout: STORAGE_GATEWAY_TIMEOUT_MS });
+  },
+  getJob(id: string): Promise<ActionResult<{ job: CountJobView; log: string }>> {
+    return call("job", [`--job=${id}`]);
+  },
+  watchJob(id: string, handlers: Parameters<JobWatcher<CountJobView>>[1]): GatewayStream {
+    return watchGatewayJob<CountJobView>("resource-limits", id, handlers);
   },
 
   setDefault(categoryId: unknown): Promise<ActionResult<ResourceLimitsResult>> {

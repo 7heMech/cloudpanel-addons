@@ -31,6 +31,8 @@ import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonF
 import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
 import { at, existsNoFollow, removeNoFollow } from "../../lib/no-follow";
 import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
+import { failureOf } from "../../lib/site-room";
+import { databaseFiles, mysqlDataDir } from "../../lib/site-storage";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
@@ -70,7 +72,8 @@ export interface StagerActionPaths {
   actionBinary: string;
   tempDir: string;
   sqlite3: string;
-  mysqlDir: string;
+  /** Only for a test; the server says where it keeps its databases. */
+  mysqlDir?: string;
   mail?: Partial<CopyMailPaths>;
   accessFile?: string;
   emitReply?: boolean;
@@ -85,7 +88,6 @@ const DEFAULT_STAGER_ACTION_PATHS: StagerActionPaths = {
   panelIdentityFile: PANEL_IDENTITY_PATH,
   nginxVhostDir: DISTRO_NGINX_SITES_DIR,
   instaticDataDir: addonStateDir("instatic"),
-  mysqlDir: "/var/lib/mysql",
   actionBinary: CLI_BIN,
   tempDir: "/tmp",
   sqlite3: "sqlite3",
@@ -1644,10 +1646,9 @@ export async function runTarCopy(source: string, reader: string, destination: st
   }
 }
 
-/** What one of a site's databases takes on disk; MySQL spells other characters in its directory's name as @ and a number. */
-function databaseUse(paths: StagerActionPaths, name: string): number {
-  const folder = name.replace(/[^A-Za-z0-9_$]/g, (char) => `@${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  return name ? diskUse(join(paths.mysqlDir, folder)) : 0;
+/** What one of a site's databases takes on disk, or 0 when it cannot be measured. */
+function databaseUse(mysqlDir: string, name: string): number {
+  try { return name ? databaseFiles(mysqlDir, name).bytes : 0; } catch { return 0; }
 }
 
 /** What an Instatic site's database and uploads take, in its site user's home or where older versions kept them. */
@@ -2104,10 +2105,11 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       const bytes = instaticUse(paths, ctx.srcUser, ctx.source);
       requireDiskSpace(ctx, [{ path: dir, bytes }, { path: "/home", bytes }]);
     } else {
-      const database = databaseUse(paths, ctx.srcDb);
+      const mysqlDir = paths.mysqlDir ?? mysqlDataDir();
+      const database = databaseUse(mysqlDir, ctx.srcDb);
       const files = diskUse(join(htdocsOf(ctx.srcUser), ctx.source), [], (command, args) => asSiteUser(ctx.srcUser, command, args));
       // The dump is compressed, and is there until it has been imported.
-      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: paths.mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
+      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
     }
 
     if (ctx.srcType === "reverse-proxy") {
@@ -2296,7 +2298,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       setStep(ctx, "copying files");
       const sourceDir = `/home/${ctx.srcUser}/htdocs/${ctx.source}`;
       const copied = await runTarCopy(sourceDir, ctx.srcUser, destination, ctx.stgUser);
-      if (copied.code >= 2) failJob(ctx, `copying files failed (tar exit ${copied.code})`);
+      if (copied.code >= 2) failJob(ctx, failureOf(`copying files failed (tar exit ${copied.code})`, ctx.stgUser));
       if (copied.unread) ctx.notes.push(unreadNote(copied.unread, ctx.source));
     }
 
@@ -2692,8 +2694,8 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   });
   setStep(ctx, "checking the disk space");
   requireDiskSpace(ctx, [
-    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
-    { path: ctx.dir, bytes: databaseUse(paths, liveDb) / 2 },
+    { path: htdocsOf(ctx.dstUser), user: ctx.dstUser, bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
+    { path: ctx.dir, bytes: databaseUse(paths.mysqlDir ?? mysqlDataDir(), liveDb) / 2 },
   ]);
 
   // Taken before anything is touched, and taken even though this promote never
@@ -2716,9 +2718,9 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   ctx.stageRoot = join(htdocsOf(ctx.dstUser), `.clp-stager-promote-${ctx.id}`);
   jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
-  if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
+  if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, failureOf(`could not create ${ctx.stageRoot}; nothing was changed`, ctx.dstUser));
   const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, skipped);
-  if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
+  if (copy.code >= 2) failJob(ctx, failureOf(`copying the staging files failed (tar exit ${copy.code})`, ctx.dstUser));
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
   const roots = liveOwnedRoots(ctx, siteRow(ctx.paths, ctx.target)?.root ?? "");
   const copied = roots.flatMap((root) => PRESERVED_COPIED.map((name) => join(root, name)));
@@ -2762,7 +2764,7 @@ export function copyPreserved(ctx: PromoteContext, copied: PreservedPlace[]): vo
       continue;
     }
     if (!asSiteUser(ctx.dstUser, "cp", ["-P", "--preserve=mode,timestamps", "--", origin, join(ctx.stageRoot, to)]).ok) {
-      failJob(ctx, `could not copy ${ctx.target}'s own ${from}; nothing was changed`);
+      failJob(ctx, failureOf(`could not copy ${ctx.target}'s own ${from}; nothing was changed`, ctx.dstUser));
     }
     ctx.copiedPreserved.push(to);
     logLine(`kept the live site's own ${from}`);

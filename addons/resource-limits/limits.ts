@@ -15,3 +15,5 @@ export const MEMORY_GATEWAY_TIMEOUT_MS = MEMORY_DEADLINE_MS + 15_000 + 6 * 10_00
 export const MYSQL_RESTART_MS = 180_000;
 /** The restart, the 15 s settings lock wait, the unit checks either side of it, and the reply. */
 export const MYSQL_RESTART_GATEWAY_TIMEOUT_MS = MYSQL_RESTART_MS + 15_000 + 2 * COMMAND_MS + 30_000;
+/** Switching storage limits off: the wait for a check, MySQL's login and answers, and putting the disk back. */
+export const STORAGE_GATEWAY_TIMEOUT_MS = 180_000;

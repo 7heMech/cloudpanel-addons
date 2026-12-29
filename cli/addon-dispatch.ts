@@ -88,6 +88,18 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
     root: true,
     load: () => import("../addons/resource-limits/memory-settings").then((m) => m.runSyncMemoryCommand),
   },
+  "storage-check": {
+    addon: "resource-limits",
+    root: true,
+    enabledOnly: true,
+    load: () => import("../addons/resource-limits/action").then((m) => m.runStorageCheckCommand),
+  },
+  "storage-boot": {
+    addon: "resource-limits",
+    root: true,
+    enabledOnly: true,
+    load: () => import("../addons/resource-limits/action").then((m) => m.runStorageBootCommand),
+  },
   "smtp-submit": {
     addon: "smtp",
     load: () => import("../addons/smtp/submit").then((m) => m.runSmtpSubmit),

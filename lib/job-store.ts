@@ -398,7 +398,7 @@ export function jobViews<T>(jobsDir: string, view: (dir: string, id: string) => 
   return listJobIds(jobsDir).map((id) => view(jobDir(jobsDir, id), id));
 }
 
-function jobUnitName(addon: string, id: string): string {
+export function jobUnitName(addon: string, id: string): string {
   return `clp-addon-${addon}-job-${id}`;
 }
 

@@ -35,6 +35,7 @@ import { runCommand } from "../../lib/command";
 import { isActiveJobState } from "../../lib/job-id";
 import { validateDomain } from "../../lib/panel-identity";
 import { passwdUid } from "../../lib/unix-ids";
+import { failureOf, roomShortage, siteRoom, type SiteRoom } from "../../lib/site-room";
 import { present } from "../../lib/trusted-file";
 import { validateJob } from "../../lib/validate";
 import { GIT_VERBS } from "./verbs";
@@ -111,6 +112,8 @@ interface GitActionOptions {
    * accepts nothing a fixture can serve from a temporary directory.
    */
   remoteValidator?: (value: unknown) => string;
+  /** Test-only; production asks the kernel. */
+  siteRoom?: SiteRoom;
 }
 
 /**
@@ -1087,6 +1090,13 @@ function setStep(dir: string, value: string): void {
   setJobStep("git", dir, value);
 }
 
+/** What the fetched commit's files take beyond those of the one in place, in whole blocks. */
+function checkoutGrowth(paths: GitActionPaths, user: string, target: string): number {
+  const size = (commit: string) => runAsSiteUser(paths, user, "git", ["-C", target, "ls-tree", "-r", "-l", commit]).stdout
+    .split("\n").reduce((sum, line) => sum + Math.ceil((Number(/^\S+ blob \S+ +(\d+)\t/.exec(line)?.[1]) || 0) / 4096) * 4096, 0);
+  return size("FETCH_HEAD") - size("HEAD");
+}
+
 /**
  * The deployment itself: fetch the configured branch, move the working tree
  * onto it, then run the post-deploy command. Every step runs as the site user.
@@ -1143,13 +1153,15 @@ async function cmdRun(
     const target = deployPath(paths, site.user, domain, config.directory);
     const root = siteRoot(paths, site.user, domain);
     if (!isDirectory(root)) failJob(dir, `the site directory ${root} does not exist`);
+    const room = options.siteRoom ?? siteRoom;
+    const failWrite = (message: string) => failJob(dir, failureOf(message, site.user, room));
 
     logLine(`deploying ${config.remote} (${config.branch}) into ${target} as ${site.user}`);
 
     if (config.directory && !isDirectory(target)) {
       setStep(dir, "creating the target directory");
       if (!await streamAsSiteUser(paths, site.user, "mkdir", ["-p", target])) {
-        failJob(dir, `could not create ${target}`);
+        failWrite(`could not create ${target}`);
       }
     }
 
@@ -1157,12 +1169,12 @@ async function cmdRun(
       setStep(dir, "preparing the repository");
       const store = storePath(paths, site.user, domain, config.directory);
       if (!await streamAsSiteUser(paths, site.user, "env", storeRepositoryArgs(target, store))) {
-        failJob(dir, `the repository could not be kept outside ${target}, where visitors could read it`);
+        failWrite(`the repository could not be kept outside ${target}, where visitors could read it`);
       }
     } else if (!present(join(target, ".git"))) {
       setStep(dir, "preparing the repository");
       if (!await streamAsSiteUser(paths, site.user, "git", ["-C", target, "init", "-q"])) {
-        failJob(dir, `git init failed in ${target}`);
+        failWrite(`git init failed in ${target}`);
       }
     }
 
@@ -1174,17 +1186,26 @@ async function cmdRun(
     const hasOrigin = existingRemote.ok && existingRemote.stdout.split("\n").some((line) => line.trim() === "origin");
     const pointed = await streamAsSiteUser(paths, site.user, "git",
       ["-C", target, "remote", hasOrigin ? "set-url" : "add", "origin", config.remote]);
-    if (!pointed) failJob(dir, "could not set the repository's remote");
+    if (!pointed) failWrite("could not set the repository's remote");
 
     setStep(dir, `fetching ${config.branch}`);
     if (!await streamAsSiteUser(paths, site.user, "git",
       ["-C", target, "fetch", "--prune", "--no-tags", "origin", config.branch], { keyPath: useKey })) {
-      failJob(dir, `could not fetch ${config.branch} from the remote; check the URL, the branch and the deploy key`);
+      const failed = `could not fetch ${config.branch} from the remote`;
+      const why = failureOf(failed, site.user, room);
+      // Git leaves the part it got behind, which would keep a full site full.
+      if (room(site.user) !== null) runAsSiteUser(paths, site.user, "git", ["-C", target, "prune"]);
+      failJob(dir, why === failed ? `${failed}; check the URL, the branch and the deploy key` : why);
     }
 
     setStep(dir, "updating the working tree");
+    // A checkout that runs out of room leaves the site half old and half new.
+    if (room(site.user) !== null) {
+      const shortage = roomShortage(site.user, checkoutGrowth(paths, site.user, target), room);
+      if (shortage) failJob(dir, `${shortage}; the site's files were not changed`);
+    }
     if (!await streamAsSiteUser(paths, site.user, "git", ["-C", target, "reset", "--hard", "FETCH_HEAD"])) {
-      failJob(dir, "could not move the working tree onto the fetched commit");
+      failWrite("could not move the working tree onto the fetched commit");
     }
     if (!await streamAsSiteUser(paths, site.user, "git",
       ["-C", target, "submodule", "update", "--init", "--recursive"], { keyPath: useKey })) {
@@ -1205,7 +1226,7 @@ async function cmdRun(
       const postDeployScript = `cd -- ${shellQuote(target)} || exit; ${config.postDeploy}`;
       if (!await streamAsSiteUser(paths, site.user, "bash",
         ["-c", 'cd -- "$1" || exit; exec bash -lc "$2"', "bash", target, postDeployScript])) {
-        failJob(dir, "the post-deploy command failed; the files are deployed and the command did not finish");
+        failWrite("the post-deploy command failed; the files are deployed and the command did not finish");
       }
       postDeployRan = true;
     }

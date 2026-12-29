@@ -5,7 +5,7 @@ import { SETTING_LINES_JS } from "../lib/app-ui";
 
 function resourceMemoryClient() {
   // As the page has it: working() is shared, in SETTING_LINES_JS.
-  const source = SETTING_LINES_JS + ["memory.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
+  const source = SETTING_LINES_JS + ["memory.client.js", "storage.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
   const events: string[] = [];
   const replies: { path: string; body: string; answer: (body: unknown) => void }[] = [];
   const lines: { textContent: string; removed: boolean }[] = [];
@@ -23,7 +23,7 @@ function resourceMemoryClient() {
     },
   };
   const client = new Function("call", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "clpFlashTimer", "document",
-    `function paintFleetSelection() {}\n${source}\nreturn { setMemory };`)(
+    `function paintFleetSelection() {}\nfunction followJobProgress() {}\n${source}\nreturn { setMemory };`)(
     (path: string, options: { body: string }) => new Promise((answer) => {
       events.push(`POST ${path} ${options.body}`);
       replies.push({ path, body: options.body, answer });
@@ -69,7 +69,7 @@ test("bulk assign counts a site that drifted from the chosen category as one tha
     const picker = { value: "lite", selectedIndex: 0, options: [{ textContent: "Lite" }] };
     const stubs = `send = async (_path, body) => { sent.push(body.domains); return true; };`;
     await new Function("selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
-      `function paintFleetSelection() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
+      `function paintFleetSelection() {}\nfunction followStorage() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
       () => rows.map((dataset) => ({ dataset })), sent,
       (message: string) => notes.push(message),
       async (options: { details: string[] }) => { details.push(options.details); return true; },
@@ -86,4 +86,32 @@ test("bulk assign counts a site that drifted from the chosen category as one tha
   expect(one.notes).toEqual([]);
   expect(one.sent).toEqual([["a.example.com"]]);
   expect((await run([drifted, there])).details[0]![0]).toBe("1 of the 2 selected sites change; the rest are already there.");
+});
+
+test("a change that fills a site at once is sent again with its name once somebody agreed, and undone in the control when not", async () => {
+  const source = ["storage.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
+  const over = [{ domain: "shop.example.com", text: "6.2 of 5 GB" }];
+  const run = async (agreed: boolean) => {
+    const sent: unknown[] = [], said: string[] = [], asked: { title: string; details: string[] }[] = [];
+    const control = { type: "checkbox", checked: true, dataset: {} };
+    const done = await new Function("call", "confirmAction", "notify", "CLP_ROOT", "document",
+      `function paintFleetSelection() {}\nfunction followJobProgress() {}\nfunction clearNotice() {}\nfunction hold() {}\nfunction working() { return function () {}; }
+      function repaintView() {}\nfunction plural(count, noun) { return count + ' ' + noun + 's'; }\n${source.replace(/^followStorage\(\);$/m, "")}\nreturn send;`)(
+      async (_path: string, { body }: { body: string }) => {
+        const request = JSON.parse(body);
+        sent.push(request);
+        if (!request.over) throw Object.assign(new Error("over their storage at once"), { data: { over } });
+        return { data: {} };
+      },
+      async (options: { title: string; details: string[] }) => { asked.push(options); return agreed; },
+      (message: string) => said.push(message),
+      { getElementById: () => ({}), querySelector: () => null, querySelectorAll: () => [] },
+      { addEventListener() {} },
+    )("/api/assign", { domains: ["shop.example.com"] }, "Moved.", control, "");
+    return { done, sent, said, asked, checked: control.checked };
+  };
+  const yes = await run(true);
+  expect(yes).toMatchObject({ done: true, said: ["Moved."], sent: [{ domains: ["shop.example.com"] }, { domains: ["shop.example.com"], over: ["shop.example.com"] }] });
+  expect(yes.asked).toMatchObject([{ title: "shop.example.com would be full at once", details: ["shop.example.com: 6.2 of 5 GB"] }]);
+  expect(await run(false)).toMatchObject({ done: false, said: [], checked: false, sent: [{ domains: ["shop.example.com"] }] });
 });

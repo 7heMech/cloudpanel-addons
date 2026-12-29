@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -770,6 +770,7 @@ function options(extra: Partial<PanelTweaksActionOptions> = {}): PanelTweaksActi
       jobsLockFile: join(panelRoot(), "panel-tweaks-jobs.lock"),
       actionBinary: "/usr/local/bin/clp-addons",
       mysqlDir: join(panelRoot(), "mysql"),
+      storageFile: join(panelRoot(), "state", "storage.json"),
       passwd: join(panelRoot(), "passwd"),
       standInsFile: join(panelRoot(), "standins.json"),
       redirectsConfig: join(panelRoot(), "redirects.conf"),
@@ -1051,22 +1052,20 @@ test("a request that names no tweak, or names one with the wrong type, is refuse
 test("the sweep measures every site's home and its databases, and caches the answer", async () => {
   await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
   mkdirSync(join(panelRoot(), "mysql", "shopdb"), { recursive: true });
+  writeFileSync(join(panelRoot(), "mysql", "shopdb", "posts.ibd"), "x".repeat(4096));
+  const databaseBytes = statSync(join(panelRoot(), "mysql", "shopdb", "posts.ibd")).blocks * 512;
   const asked: string[][] = [];
   const progress: { completed: number; total: number; site: string }[] = [];
   const result = await act<ScanResult>(["scan"], {
     onProgress: (event) => progress.push(event),
     run: (command, args) => {
       asked.push([command, ...args]);
-      const path = args[args.length - 1] ?? "";
-      const bytes = path.includes("mysql") ? 2048 : 4096;
-      return { ok: true, stdout: `${bytes}\t${path}\n`, stderr: "", exitCode: 0 };
+      return { ok: true, stdout: `4096\t${args.at(-1)}\n`, stderr: "", exitCode: 0 };
     },
   });
   expect(result.measured).toBe(2);
   expect(result.skipped).toBe(0);
-  // The database directory is measured for the site that has one, and only for
-  // that site: three `du` calls across two sites.
-  expect(asked).toHaveLength(3);
+  expect(asked).toHaveLength(2);
   expect(progress.map(({ completed, total, site }) => ({ completed, total, site }))).toEqual([
     { completed: 0, total: 2, site: "docs.example.com" },
     { completed: 1, total: 2, site: "shop.example.com" },
@@ -1074,9 +1073,32 @@ test("the sweep measures every site's home and its databases, and caches the ans
 
   const state = await act<PanelTweaksState>(["state"]);
   const shop = state.sites.find((site) => site.domain === "shop.example.com")!;
-  expect(shop.disk).toEqual({ bytes: 4096, databaseBytes: 2048, measuredAt: result.measuredAt });
+  expect(shop.disk).toEqual({ bytes: 4096, databaseBytes, measuredAt: result.measuredAt });
   const docs = state.sites.find((site) => site.domain === "docs.example.com")!;
   expect(docs.disk?.databaseBytes).toBe(0);
+});
+
+test("while storage limits count the sites, their sizes are shown and those sites are not walked", async () => {
+  const at = Date.parse("2026-09-20T00:00:00Z");
+  const now = () => new Date(at + 60_000);
+  mkdirSync(join(panelRoot(), "state"), { mode: 0o700 });
+  const count = (checkedAt: number, files: number | null) => writeFileSync(join(panelRoot(), "state", "storage.json"),
+    JSON.stringify({ stage: "on", checkedAt, sites: { "shop.example.com": { files, databases: 300 } } }), { mode: 0o600 });
+  const asked: string[] = [];
+  const run = (_command: string, args: string[]) => { asked.push(args.at(-1)!); return { ok: true, stdout: "4096\t/x\n", stderr: "", exitCode: 0 }; };
+  const sizes = async () => Object.fromEntries((await act<PanelTweaksState>(["state"], { now })).sites.map(({ domain, disk }) => [domain, disk && [disk.bytes, disk.databaseBytes]]));
+  await act<SetTweaksResult>(["set-tweaks"], { input: JSON.stringify({ diskUsage: true }) });
+  count(at, 7000);
+  await act<ScanResult>(["scan"], { now, run });
+  expect(asked).toEqual([join(panelRoot(), "home", "docs")]);
+  expect(await sizes()).toEqual({ "docs.example.com": [4096, 0], "shop.example.com": [7000, 300] });
+  // A later check shows at once; one that stopped, or has no number, leaves the last size there was.
+  count(at + 50_000, 8000);
+  expect(await sizes()).toMatchObject({ "shop.example.com": [8000, 300] });
+  for (const [checkedAt, files] of [[at - 3_600_000, 9000], [at, null]] as const) {
+    count(checkedAt, files);
+    expect(await sizes()).toMatchObject({ "shop.example.com": [7000, 300] });
+  }
 });
 
 test("repair queues a sweep about every six hours, and never walks the disk itself", async () => {

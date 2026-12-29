@@ -1,6 +1,7 @@
 import { MEMORY_ERROR, memoryChange } from "../memory";
 import { createAddonApp, jsonResponse, validateDomain } from "../../../lib/app-http";
 import { unwrapAction } from "../../../lib/gateway-client";
+import { jobApiRoute } from "../../../lib/job-stream";
 import { resourceLimitsService } from "./service";
 import { dashboardView, layout, siteCardHtml } from "./views";
 
@@ -19,6 +20,8 @@ export const handle = createAddonApp({
     render: async () => dashboardView(unwrapAction(await resourceLimitsService.state(), "PHP pool settings are unavailable")),
   },
   get: {
+    // The page drawn anew once the count of files has ended.
+    "/api/view": async () => change(await resourceLimitsService.state()),
     // What CloudPanel's own site Settings tab shows: the limits one site ended up
     // with, as markup in the panel's classes. Read-only, so no CSRF cookie and no
     // mutation ever reaches this route.
@@ -63,11 +66,17 @@ export const handle = createAddonApp({
     },
     "/api/assign": {
       maxBodyBytes: MAX_LIMITS_BODY,
-      handle: async (_ctx, body) => change(await resourceLimitsService.assign(body.domains, body.categoryId)),
+      handle: async (_ctx, body) => change(await resourceLimitsService.assign(body)),
+    },
+    "/api/storage": {
+      maxBodyBytes: MAX_LIMITS_BODY,
+      handle: async (_ctx, body) => change(await resourceLimitsService.setStorage(body)),
     },
     "/api/default": {
       maxBodyBytes: MAX_LIMITS_BODY,
       handle: async (_ctx, body) => change(await resourceLimitsService.setDefault(body.categoryId)),
     },
   },
+  fallback: async ({ req, path, method }) => method === "GET" && path.startsWith("/api/jobs/")
+    ? jobApiRoute({ req, path, method, getJob: resourceLimitsService.getJob, watchJob: resourceLimitsService.watchJob }) : null,
 });

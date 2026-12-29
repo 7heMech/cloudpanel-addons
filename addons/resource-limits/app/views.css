@@ -1,11 +1,13 @@
 @import "../../../lib/assets/fleet-row-selection.css";
 @import "../../../lib/assets/line-list.css";
 @import "../../../lib/assets/setting-lines.css";
+@import "../../../lib/assets/job-progress.css";
 #rl-categories { --what: 26%; }
 .limit-cell { white-space:nowrap; }
 .limit-cell .hint { white-space:normal; }
 .php-sites-table .site-cell .hint { display:block; }
-.php-sites-table td[data-label="Category"] select { width:270px; max-width:100%; }
+.storage-cell .hint { max-width:210px; }
+.php-sites-table td[data-label="Category"] select { width:170px; max-width:100%; }
 #category-more { margin-top:20px; padding-top:20px; border-top:1px solid var(--border); }
 /* The card each row becomes carries its own selection control. */
 @media (max-width:940px) {

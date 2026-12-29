@@ -26,6 +26,7 @@ import {
   jobCommonFields, jobDir, jobIdArgument, jobSiteProgress, listJobIds, pruneJobs, queueAddonPass, queueJob, readJobLog,
   readJobResult, runSiteJob, watchJobRecord, type JobCommonFields, type JobSiteProgress, type startJobUnit,
 } from "../../lib/job-store";
+import { countedSites, databaseFiles, mysqlDataDir, STORAGE_STATE_FILE } from "../../lib/site-storage";
 import { standInDomains } from "../../lib/stand-ins";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
@@ -247,8 +248,10 @@ interface PanelTweaksActionPaths {
   jobsLockFile: string;
   /** What systemd runs for a measurement. */
   actionBinary: string;
-  /** Where MySQL keeps one directory per database, when the box has MySQL. */
-  mysqlDir: string;
+  /** Only for a test; the server says where it keeps its databases. */
+  mysqlDir?: string;
+  /** What Resource Limits counts every minute while storage limits are on. */
+  storageFile: string;
   passwd: string;
   /** Theme & Branding settings, and the images they name. */
   brandingFile: string;
@@ -283,7 +286,7 @@ export const DEFAULT_PANEL_TWEAKS_PATHS: PanelTweaksActionPaths = {
   jobsDir: `${addonStateDir("panel-tweaks")}/jobs`,
   jobsLockFile: `${LOCK_DIR}/panel-tweaks-jobs.lock`,
   actionBinary: CLI_BIN,
-  mysqlDir: "/var/lib/mysql",
+  storageFile: STORAGE_STATE_FILE,
   passwd: "/etc/passwd",
   brandingFile: `${addonStateDir("panel-tweaks")}/branding.json`,
   brandingDir: `${addonStateDir("panel-tweaks")}/branding`,
@@ -364,6 +367,17 @@ function readDiskCache(paths: PanelTweaksActionPaths): DiskCache {
     skipped: Number.isSafeInteger(stored.skipped) && Number(stored.skipped) >= 0 ? Number(stored.skipped) : 0,
     sites,
   };
+}
+
+/** The last sizes, with Resource Limits' own count over them while it has one, so both pages say the same. */
+function siteSizes(paths: PanelTweaksActionPaths, options: PanelTweaksActionOptions): DiskCache {
+  const cache = readDiskCache(paths);
+  const now = options.now?.() ?? new Date();
+  const counted = countedSites(paths.rootUid, now.getTime(), paths.storageFile);
+  if (!counted) return cache;
+  const measuredAt = new Date(counted.at).toISOString();
+  const sites = Object.fromEntries(Object.entries(counted.sites).map(([domain, { files, databases }]) => [domain, { bytes: files, databaseBytes: databases, measuredAt }]));
+  return { ...cache, measuredAt, sites: { ...cache.sites, ...sites } };
 }
 
 function writeDiskCache(paths: PanelTweaksActionPaths, cache: DiskCache): void {
@@ -554,10 +568,10 @@ function siteViews(rows: PanelSiteRow[], cache: DiskCache, standIns: Set<string>
  * box owner's and the same for everyone, but the rows are the reader's own. An
  * administrator's request carries no name and sees every site.
  */
-function stateOf(paths: PanelTweaksActionPaths, asUser = ""): PanelTweaksState {
+function stateOf(paths: PanelTweaksActionPaths, options: PanelTweaksActionOptions, asUser = ""): PanelTweaksState {
   const db = openPanelDatabase(paths.panelDb, true);
   try {
-    const cache = readDiskCache(paths);
+    const cache = siteSizes(paths, options);
     let rows = panelSites(db);
     if (asUser) {
       const visible = panelUserSites(db, asUser);
@@ -661,10 +675,17 @@ function scanDisk(
   const accounts = siteAccounts(paths.passwd);
   const measuredAt = nowIso(options);
   const sites: Record<string, DiskCacheEntry> = {};
+  const counted = countedSites(paths.rootUid, Date.parse(measuredAt), paths.storageFile)?.sites ?? {};
+  const mysqlDir = paths.mysqlDir ?? mysqlDataDir(run);
   let skipped = 0;
 
   for (const [index, row] of rows.entries()) {
     options.onProgress?.({ completed: index, total: rows.length, site: row.domain_name });
+    const known = counted[row.domain_name.toLowerCase()];
+    if (known) {
+      sites[row.domain_name] = { bytes: known.files, databaseBytes: known.databases, measuredAt };
+      continue;
+    }
     const account = accounts.get(row.user);
     if (!account || !ownedDirectory(account.home, account.uid)) {
       skipped++;
@@ -677,12 +698,7 @@ function scanDisk(
     }
     let databaseBytes = 0;
     for (const name of databases.get(row.domain_name) ?? []) {
-      // The database's own directory under the server's data directory. It is
-      // the size MySQL is using for that schema, and reading it needs no
-      // credentials -- which is the point, because the alternative is asking
-      // CloudPanel for the master password.
-      const directory = join(paths.mysqlDir, name);
-      if (!name.includes("/") && existsSync(directory)) databaseBytes += measure(directory, run) ?? 0;
+      try { databaseBytes += databaseFiles(mysqlDir, name).bytes; } catch { /* unreadable counts as nothing */ }
     }
     sites[row.domain_name] = { bytes, databaseBytes, measuredAt };
   }
@@ -894,7 +910,7 @@ export async function executePanelTweaksAction(
   }
   const { verb, asUser } = parseAction(argv);
 
-  if (verb === "state") return stateOf(paths, asUser);
+  if (verb === "state") return stateOf(paths, options, asUser);
   if (verb === "set-tweaks") return setTweaks(paths, options);
   if (verb === "branding") return readBranding(paths);
   if (verb === "set-branding") return setBranding(paths, options);

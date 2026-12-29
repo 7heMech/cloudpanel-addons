@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { enabledAddons, phpGuardOptedOut } from "../addons/catalog";
+import { storageKept } from "../addons/resource-limits/storage";
 import { migrateOldAddonNames, revertAddonRenames } from "./addons";
 import {
   artifactNames, currentArtifactsMatch, installArtifacts, keepPreviousArtifacts, replaceArtifacts,
@@ -170,18 +171,24 @@ const RESOURCE_LIMITS_SINCE = "2.1.0-rc.1";
 /** The release that split DNS into DNS, Firewall and Redirects, whose saved settings earlier ones cannot read. */
 const DNS_SPLIT_SINCE = "2.2.0-rc.3";
 const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
+/** The first version after the last one without storage limits, 2.5.0. */
+const STORAGE_LIMITS_SINCE = "2.5.1-rc.1";
 
 /**
  * Why going from `current` to `target` must wait, or null. A release before
  * Resource Limits knows neither its config nor the MySQL, Redis and OOM
  * drop-ins it leaves, so they would stay with nothing to change or remove them.
  * One before the DNS split likewise leaves Firewall's and Redirects' work in
- * place, and its DNS stops on a policy it cannot read.
+ * place, and its DNS stops on a policy it cannot read. One before storage limits
+ * would leave quotas on, and never give a database user its rights back.
  */
-export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
+export function downgradeRefusal(current: string, target: string, enabled: string[], storageLimits = false): string | null {
   const before = (release: string) => compareSemver(current, release) >= 0 && compareSemver(target, release) < 0;
   if (before(RESOURCE_LIMITS_SINCE) && enabled.includes("resource-limits")) {
     return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
+  }
+  if (before(STORAGE_LIMITS_SINCE) && storageLimits) {
+    return `clp-addons ${target} predates storage limits and would leave them on with nothing to check them; switch them off under Resource Limits first`;
   }
   const split = before(DNS_SPLIT_SINCE) ? DNS_SPLIT_ADDONS.filter((name) => enabled.includes(name)) : [];
   if (!split.length) return null;
@@ -232,7 +239,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   if (requested === "latest" && compareSemver(target, current) < 0) {
     return unchanged(`clp-addons ${current} is up to date; the newest published release is ${target}`);
   }
-  const refusal = handedOff ? null : downgradeRefusal(current, target, enabledAddons().map((spec) => spec.name));
+  const refusal = handedOff ? null : downgradeRefusal(current, target, enabledAddons().map((spec) => spec.name), storageKept() === "used");
   if (refusal) fatal(refusal);
   const upToDate = current === target;
   const artifactsCurrent = upToDate && (handedOff || currentArtifactsMatch(target));

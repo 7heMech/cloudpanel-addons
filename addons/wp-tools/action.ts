@@ -72,6 +72,7 @@ import {
 import { basicAuthBlocks, basicAuthRewritable, withBasicAuthBypass, type reloadNginx } from "./basic-auth";
 import { readWpCronState, saveWpCronState, syncWpCron, wpCronActive, type WpCronResult, type WpCronRun, type WpCronState } from "./wp-cron";
 import { queueAddonPass } from "../../lib/job-store";
+import { failureOf } from "../../lib/site-room";
 import { stdio } from "../../lib/stdio";
 
 type WpToolsVerb =
@@ -199,7 +200,7 @@ interface WpToolsActionPaths {
   pluginsLockFile: string;
 }
 
-export interface WpToolsActionOptions extends VarnishOptions, Pick<NewSiteOptions, "fetch" | "waits" | "sleep"> {
+export interface WpToolsActionOptions extends VarnishOptions, Pick<NewSiteOptions, "fetch" | "waits" | "sleep" | "siteRoom"> {
   paths?: Partial<WpToolsActionPaths>;
   emitReply?: boolean;
   processUid?: number;
@@ -823,7 +824,7 @@ function runAsSite(paths: WpToolsActionPaths, account: SiteAccount, command: str
   });
   if (!result.success) {
     const detail = result.stderr.toString().trim() || `exit ${result.exitCode}`;
-    throw new Error(`${command[0]} as ${account.name} failed: ${detail}`);
+    throw new Error(failureOf(`${command[0]} as ${account.name} failed: ${detail}`, account.name));
   }
 }
 
