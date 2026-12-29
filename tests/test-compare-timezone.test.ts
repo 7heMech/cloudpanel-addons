@@ -104,7 +104,8 @@ describe("runCommand UTF-8 BOM preservation", () => {
 
 test("a time reads as in its zone, and in UTC where the zone is unknown", () => {
   const at = Date.UTC(2026, 6, 5, 21, 7, 30);
-  expect(timeInZone(at, "Europe/Berlin")).toBe("5 July 2026, 23:07 (Europe/Berlin)");
-  expect(timeInZone(at, "America/New_York")).toBe("5 July 2026, 17:07 (America/New York)");
-  for (const zone of ["nowhere", "", "../../../etc/passwd", "Europe/Berlin\n"]) expect(timeInZone(at, zone)).toBe("5 July 2026, 21:07 (UTC)");
+  expect(timeInZone(at, "Europe/Berlin")).toBe("5 Jul 2026, 23:07 CEST");
+  expect(timeInZone(at, "America/New_York")).toBe("5 Jul 2026, 17:07 EDT");
+  expect(timeInZone(at, "America/Sao_Paulo")).toBe("5 Jul 2026, 18:07 UTC-03");
+  for (const zone of ["nowhere", "", "../../../etc/passwd", "Europe/Berlin\n"]) expect(timeInZone(at, zone)).toBe("5 Jul 2026, 21:07 UTC");
 });

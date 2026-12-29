@@ -473,7 +473,7 @@ update notice takes a row of its own below 1440px, or 1600px with the root
 terminal.
 
 Every addon and manager page shares the shell's palette, cards, tables,
-switches, `settingRowHtml`, `badgeHtml` with five consistent state tones of
+switches, setting rows, `badgeHtml` with five consistent state tones of
 `ok`, `info`, `warn`, `bad`, and `plain`, one `<dialog>` shell with a
 confirmation that supports a typed word, and one top-layer popover
 notice holder. The notice holder stacks up to three deduplicated messages,
@@ -575,6 +575,14 @@ Key layout patterns:
   `.fleet-table`, whose rows become labeled cards below 940px.
 - **Notices.** `.notice` and `.alert` are a tint without a border, on a page as in a
   popup; `.is-quiet` makes one grey, for news that is not a warning.
+- **One line per setting.** `settingLineHtml` with `setting-lines.css` draws every
+  setting of System Tweaks, Panel Tweaks and Resource Limits, in a
+  `settingListHtml` or `lineListHtml` card: `tip` is behind the "?", `note` is always
+  in view, `details` makes the state a link to a popup, `action` stands beside the
+  control, and `below` holds what is wrong. `labelTipHtml` puts a "?" beside a
+  field's label. The row's id is `tweak-` and its key, which links from Setup and
+  Firewall use. `working()` in `SETTING_LINES_JS` adds the line that says a change is
+  running to that row.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give

@@ -29,6 +29,9 @@ if (card) {
     card.querySelector(".clp-sk-removable").hidden = !data.keys.length;
     card.querySelector(".clp-sk-hardware").hidden = !usable || !data.canAdd || data.syncedPasskeys;
     form.hidden = !usable || !data.canAdd;
+    var emails = card.querySelector(".clp-sk-emails");
+    emails.hidden = !data.emailsTo;
+    emails.querySelector("a").textContent = data.emailsTo || "";
   };
 
   var render = function (data) {

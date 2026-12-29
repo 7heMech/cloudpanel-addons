@@ -33,7 +33,7 @@
 .line-table tr[hidden] { display: none !important; }
 /* `.line-name` is the name of a row with nothing to open. */
 .line-table :is(.line-open, .line-name) { display: inline-block; max-width: 100%; vertical-align: top; text-decoration: none; }
-.line-name { overflow: hidden; color: var(--text); font-size: 15px; font-weight: 600; text-overflow: ellipsis; }
+.line-name { overflow: hidden; margin: 1px 0 -1px; color: var(--text); font-size: 15px; font-weight: 600; text-overflow: ellipsis; }
 /* A coloured state needs a little more than a space after it. */
 .line-table .badge:not(.tone-ok, .state-done, .state-live) + span { margin-left: 1px; }
 /* A row's switch is as low as its line, and a finger finds it in the whole row's height. */

@@ -51,6 +51,8 @@ still fits it. It never changes System Tweaks' pinned fixes.
 Each release states which CloudPanel versions it supports; `clp-addons status`
 shows the range next to the installed version.
 
-- On a CloudPanel outside that range, installs and updates go ahead with a
-  warning; on an older one it suggests updating CloudPanel with `clp-update`.
-  The checks above keep the addons off any page that changed.
+- On an older CloudPanel, a new install or an update is refused and nothing
+  changes. Update CloudPanel with `clp-update` and try again, or use the older
+  CloudPanel Addons release the message names, if there is one.
+- On a newer one, installs and updates go ahead with a warning. The checks above
+  keep the addons off any page that changed.

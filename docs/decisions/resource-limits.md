@@ -63,7 +63,7 @@ category's. A category's description wraps rather than being cut, as it says
 when to pick it. A site has nothing to open: its category is picked in its row.
 
 The category editor is a popup showing the name, process manager
-and max children, which are what a category is chosen by; idle or spare
+and Max PHP workers, which are what a category is chosen by; idle or spare
 workers, recycling, request timeout, open files and the description sit under
 More limits. Cancel, Escape, or a click on its backdrop dismisses it without
 saving.
@@ -167,11 +167,10 @@ process, which is MySQL, and every site loses its database.
 
 Settings hold a profile (`balanced`, `database` or `cache`) and three switches,
 never a size. Choosing a profile does not enable a service's sizing switch.
-The budget always assumes both sizing switches are on, and a line under it names
-the services whose switch is off. A row does not repeat its switch: it shows
-what the service uses, and a badge only when something waits or is not applied.
-Its description starts with "With this on", so it stays true beside the status
-of a row that is off.
+The budget always assumes both sizing switches are on, which its "?" says. A row does not repeat its switch: it shows
+what the service uses, and a coloured word only when something waits or is not
+applied. Its texts stay true while the switch is off. That Redis's cap can cost a site
+its job queue stays in view; the rest is behind the "?" and in the guide.
 The Redis row shows use against the profile's cap only when its switch is
 enabled and the live values match the profile, so an operator's own matching
 limit does not look like an active addon cap. Out-of-memory protection is independent of sizing.
@@ -273,7 +272,7 @@ settings, so values an operator set with `CONFIG SET` stay.
 
 `allkeys-lru` suits a cache, which is what sites on CloudPanel use Redis for.
 A site that keeps a job queue or other data it cannot lose in Redis would lose
-keys at the cap, so the switch is off by default and its description says so.
+keys at the cap, so the switch is off by default and its row says so.
 A `redis.conf` with `requirepass` is left alone and the page says why; reading
 the password to pass it to `redis-cli` would put it on a command line.
 

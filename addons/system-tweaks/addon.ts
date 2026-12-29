@@ -26,6 +26,7 @@ export const SYSTEM_TWEAKS_ADDON = defineAddon({
   recommended: true,
   added: "2.0.0",
   changed: [
+    { in: "2.5.1", note: "Emails people when their account changes, and administrators when one is added." },
     { in: "2.5.0", note: "Choose how often automatic updates run." },
     { in: "2.1.0", note: "Settings is now Hardening, and root can lock every protection on." },
   ],

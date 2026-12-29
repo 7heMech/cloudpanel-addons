@@ -52,6 +52,7 @@ export const SECURITY_KEYS_TARGETS: AddonTarget[] = [
             <input type="text" class="form-control form-control-lg" maxlength="64" placeholder="Key name, e.g. YubiKey" aria-label="Key name">
             <button type="submit" class="btn btn-blue btn-lg">Add Security Key</button>
           </form>
+          <p class="clp-sk-emails" hidden>Emails about this account go to <a href="/settings"></a>.</p>
         </div>
       </div>
       <style>${ACCOUNT_STYLE}</style>

@@ -1,6 +1,6 @@
 
 async function setTweak(input) {
-  const key = input.dataset.tweak;
+  const key = input.dataset.setting;
   const wanted = input.checked;
   clearNotice();
   busy(true);
@@ -17,15 +17,14 @@ async function setTweak(input) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ [key]: wanted }),
     });
-    input.closest('.tweak-row').classList.toggle('is-enabled', wanted);
     const frame = document.getElementById('preview-frame');
     if (frame) frame.src = CLP_BASE + '/preview?refresh=' + Date.now();
     busy(false);
     // After busy(), which restores every control to what it was disabled as.
     syncDependents(key, wanted);
     if (key === 'diskUsage' && wanted) {
-      const button = input.closest('.tweak-row').querySelector('.tweak-scan .btn');
-      if (button) { await measureNow(button); return; }
+      await measureNow(measureControls().button);
+      return;
     }
     announce('Saved.');
   } catch (error) {
@@ -33,7 +32,6 @@ async function setTweak(input) {
     // copy of it, so putting the switch back would show the opposite of what
     // is stored.
     if (error.data) {
-      input.closest('.tweak-row').classList.toggle('is-enabled', wanted);
       busy(false);
       syncDependents(key, wanted);
     } else {
@@ -49,12 +47,9 @@ async function setTweak(input) {
 // A nested switch follows its parent: the action turns it off with the parent,
 // and it cannot be reached again until the parent is back on.
 function syncDependents(key, on) {
-  if (key === 'branding') document.getElementById('branding-card').hidden = !on;
-  for (const child of document.querySelectorAll('[data-tweak-parent="' + key + '"]')) {
+  for (const child of document.querySelectorAll('[data-parent="' + key + '"] .switch input')) {
     child.disabled = !on;
-    if (on || !child.checked) continue;
-    child.checked = false;
-    child.closest('.tweak-row').classList.remove('is-enabled');
+    if (!on) child.checked = false;
   }
 }
 
@@ -72,11 +67,11 @@ async function measureNow(button) {
 }
 
 function measureControls() {
-  const scan = document.querySelector('.tweak-scan');
-  return scan && {
-    summary: scan.querySelector('.tweak-scan-summary'),
-    progress: scan.querySelector('.job-progress'),
-    button: scan.querySelector('.btn'),
+  const line = document.getElementById('tweak-diskUsage');
+  return line && {
+    summary: line.querySelector('.pt-measured'),
+    progress: line.querySelector('.job-progress'),
+    button: line.querySelector('.text-btn'),
   };
 }
 
@@ -107,9 +102,8 @@ function measurementFinished(job) {
   }
   const result = job.result;
   const total = result.measured + result.skipped;
-  if (parts) parts.summary.textContent = result.measured + ' of ' + total +
-    ' site' + (total === 1 ? '' : 's') + ' measured, just now.';
-  const sitesTable = document.querySelector('[data-tweak="sitesTable"]');
+  if (parts) parts.summary.textContent = result.measured + ' of ' + total + ' measured, just now';
+  const sitesTable = document.getElementById('tweak-sitesTable-switch');
   const frame = document.getElementById('preview-frame');
   if (sitesTable && sitesTable.checked && frame) frame.src = CLP_BASE + '/preview?refresh=' + Date.now();
   const skipped = result.skipped ? ', ' + result.skipped + ' skipped' : '';
@@ -147,7 +141,7 @@ function scalePreview(frame) {
 }
 
 function fitPreviewWrap(frame) {
-  frame.parentElement.style.height = previewScale === 1 ? '' : Math.ceil(frame.offsetHeight * previewScale) + 2 + 'px';
+  frame.parentElement.style.height = previewScale === 1 ? '' : Math.ceil(frame.offsetHeight * previewScale) + 1 + 'px';
 }
 
 let previewObserver = null;
@@ -182,7 +176,7 @@ function fitPreview() {
 
 function setPreviewWidth(button) {
   const wrap = document.querySelector('.preview-frame');
-  for (const other of button.parentElement.children) other.classList.toggle('is-active', other === button);
+  for (const other of button.parentElement.children) other.setAttribute('aria-pressed', String(other === button));
   wrap.classList.toggle('is-phone', button.dataset.width !== '0');
   fitPreview();
 }

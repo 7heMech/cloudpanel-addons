@@ -32,7 +32,7 @@ import { isTrustedFile } from "../../lib/trusted-file";
 import { certificateIssuer, issuerLabel } from "../../lib/certificate-issuer";
 import { PANEL_USER_NAME_RE, panelUserSites } from "../../lib/panel-users";
 import type { PanelAppearance } from "../../lib/panel-logos";
-import { appIcons, applyBranding, brandingAsset, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
+import { appIcons, applyBranding, brandingAsset, headerLogos, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
 
 const TWEAKS_VERSION = 1;
 const DISK_VERSION = 1;
@@ -777,6 +777,12 @@ function appearance(paths: PanelTweaksActionPaths): PanelAppearance {
   const branding = branded ? readBranding(paths) : null;
   const logos = branding?.customLogo ? branding.logos : null;
   return { logos, app: panelApp, icons: panelApp && logos ? appIcons(paths, logos) : [] };
+}
+
+/** For the account emails: the owner's logos, or null where the panel shows CloudPanel's. */
+export function ownHeaderLogos(configFile = addonConfigFile("panel-tweaks"), paths = DEFAULT_PANEL_TWEAKS_PATHS): ReturnType<typeof headerLogos> {
+  const logos = existsSync(configFile) ? appearance(paths).logos : null;
+  return logos && headerLogos(paths, logos);
 }
 
 /** `branding-asset --name=<sha256>.<ext>`, answered before there is a session. */

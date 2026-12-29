@@ -77,7 +77,16 @@ export function titleTipHtml(id: string, title: string, tip = ""): string {
   if (!tip) return title;
   // Kept on the title's last word, so it never starts a line of its own.
   const cut = title.lastIndexOf(" ") + 1;
-  return `${title.slice(0, cut)}<span class="tip">${title.slice(cut)}<button type="button" aria-label="About ${title}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span></span>`;
+  return `${title.slice(0, cut)}<span class="tip">${title.slice(cut)}${tipHtml(id, title, tip)}</span>`;
+}
+
+const tipHtml = (id: string, name: string, tip: string) =>
+  `<button type="button" aria-label="About ${name}" aria-describedby="${id}-tip">?</button><span role="tooltip" id="${id}-tip">${tip}</span>`;
+
+/** A field's label with a "?" beside it. The field names `${id}-tip` in `aria-describedby`. */
+export function labelTipHtml(id: string, label: string, tip = ""): string {
+  const html = `<label for="${id}">${label}</label>`;
+  return tip ? `<div class="label-tip">${html}<span class="tip">${tipHtml(id, label, tip)}</span></div>` : html;
 }
 
 export function formFieldHtml(id: string, label: string, control: string, hint = "", full = false): string {
@@ -207,8 +216,76 @@ export function lineListHtml(options: { id?: string; title: string; actions: str
     ${options.rows ? `<ul class="lines-body">${options.rows}</ul>` : `<div class="empty">${options.empty}</div>`}</div>`;
 }
 
-export function lineHtml(line: { attrs?: string; name: string; title?: string; onclick: string; what: string; note: string; count: string }): string {
-  return `<li class="line"${line.attrs ?? ""}><button class="line-open" type="button" aria-haspopup="dialog" title="${esc(line.title || line.name)}" onclick="${line.onclick}">${esc(line.name)}</button><span class="line-what">${line.what}</span><span class="line-note">${line.note}</span><span class="line-count">${line.count}</span>${CHEVRON}</li>`;
+export function lineHtml(line: { attrs?: string; name: string; title?: string; onclick: string; what: string; note: string; count: string; popup?: string }): string {
+  return `<li class="line"${line.attrs ?? ""}><button class="line-open" type="button" aria-haspopup="dialog" title="${esc(line.title || line.name)}" onclick="${line.onclick}">${esc(line.name)}</button><span class="line-what">${line.what}</span><span class="line-note">${line.note}</span><span class="line-count">${line.count}</span>${CHEVRON}${line.popup ?? ""}</li>`;
+}
+
+/** A popup that is only read. `title` and `html` are HTML. */
+export function detailsDialogHtml(id: string, title: string, html: string): string {
+  return `<dialog id="${id}" aria-labelledby="${id}-title">${dialogHeaderHtml(`${id}-title`, title, "Close")}${html}</dialog>`;
+}
+
+/** Words underlined in a line, which open the popup `id`. */
+export function moreHtml(id: string, label: string, tone: BadgeTone = "plain"): string {
+  return `<button class="${tone === "plain" ? "" : `badge tone-${tone} `}setting-more" type="button" aria-haspopup="dialog" onclick="openDialog('${escJs(id)}')">${label}</button>`;
+}
+
+/** Every field but `title` is HTML. */
+export interface SettingLine {
+  /** What the switch saves, and with `tweak-` before it the row's id, unless `id` names another. */
+  key: string;
+  id?: string;
+  title: string;
+  /** Behind the "?": what turning it on changes. What is wrong never goes here. */
+  tip?: string;
+  /** One line that is always in view. */
+  note?: string;
+  /** At the right, before the control; below the words on a phone. */
+  state?: string;
+  /** A `.text-btn` that stays beside the control. */
+  action?: string;
+  /** The state as a link that opens this in a popup. */
+  details?: { label: string; title: string; html: string; tone?: BadgeTone };
+  checked?: boolean;
+  disabled?: boolean;
+  onchange?: string;
+  /** What sits where the switch would; "" for nothing. */
+  control?: string;
+  /** Belongs to the setting above it. */
+  sub?: boolean;
+  /** Its title is a value, such as an address, so it is not bold. */
+  plain?: boolean;
+  /** Under the line: what is wrong and what to do. */
+  below?: string;
+  /** More attributes for the line, such as ` data-parent="x"`. */
+  attrs?: string;
+}
+
+function switchHtml(line: SettingLine, id: string): string {
+  return `<label class="switch" title="${esc(line.title)}"><input id="${id}" type="checkbox" data-setting="${esc(line.key)}" onchange="${line.onchange}"${line.checked ? " checked" : ""}${
+    line.disabled ? " disabled" : ""} aria-label="${esc(line.title)}"><span></span></label>`;
+}
+
+/** One line per setting, with `setting-lines.css`, in a `settingListHtml` or `lineListHtml` card. */
+export function settingLineHtml(line: SettingLine): string {
+  const id = esc(line.id ?? `tweak-${line.key}`);
+  const { details } = line;
+  const state = `${line.state ?? ""}${details ? moreHtml(`${id}-details`, details.label, details.tone) : ""}`;
+  let control = line.control ?? switchHtml(line, `${id}-switch`);
+  if (line.action) control = `<div class="setting-controls">${line.action}${control}</div>`;
+  return `
+      <li class="setting${line.sub ? " is-sub" : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
+        <div class="setting-main"><h3>${titleTipHtml(id, esc(line.title), line.tip)}</h3>${line.note ? `<p>${line.note}</p>` : ""}</div>${state || control ? `
+        <div class="setting-side">${state ? `<div class="setting-state">${state}</div>` : ""}${control}</div>` : ""}${line.below ? `
+        <div class="setting-below">${line.below}</div>` : ""}${details ? detailsDialogHtml(`${id}-details`, details.title, details.html) : ""}
+      </li>`;
+}
+
+/** A card of setting lines. `bare` hides the title, for a card of one setting. */
+export function settingListHtml(card: { id?: string; title: string; bare?: boolean; actions?: string; note?: string; rows: string }): string {
+  return `<div class="card lines"${card.id ? ` id="${card.id}"` : ""}>${card.bare ? `<h2 class="visually-hidden">${card.title}</h2>`
+    : `<div class="lines-head"><h2>${card.title}</h2>${card.actions ? `<div class="lines-actions">${card.actions}</div>` : ""}</div>`}${card.note ?? ""}
+    <ul class="lines-body${card.bare ? " is-bare" : ""}">${card.rows}</ul></div>`;
 }
 
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
@@ -264,8 +341,9 @@ import { SELECT_WIDTH_JS } from "./select-width";
 // comment marker would not survive it.
 export const BASE_CLIENT_JS = `${SELECT_WIDTH_JS}\n${BASE_CLIENT_SOURCE}`;
 
-import TWEAK_ROW_JS from "./assets/tweak-rows.client.js" with { type: "text" };
-export { TWEAK_ROW_JS };
+import SETTING_LINES_JS from "./assets/setting-lines.client.js" with { type: "text" };
+/** `working()`, `hold()` and `switchText()`, for a page of setting lines whose changes take a while. */
+export { SETTING_LINES_JS };
 
 import JOB_WATCH_JS from "./assets/job-watch.client.js" with { type: "text" };
 export { JOB_WATCH_JS };
@@ -315,41 +393,6 @@ export type BadgeTone = "ok" | "warn" | "bad" | "info" | "plain";
 export function badgeHtml(text: string, tone: BadgeTone = "plain"): string {
   const state = tone === "plain" ? "" : ` tone-${tone}`;
   return `<span class="badge${state}">${esc(text)}</span>`;
-}
-
-export interface SettingRow {
-  key: string;
-  title: string;
-  /** One paragraph, or a line each. */
-  description: string | string[];
-  /** The switch's state; a row with `control` instead has none. */
-  checked?: boolean;
-  disabled?: boolean;
-  onchange?: string;
-  /** What sits where the switch would, such as a select. */
-  control?: string;
-  extra?: string;
-}
-
-export function settingRowHtml(row: SettingRow): string {
-  const note = `tweak-note-${row.key}`;
-  const control = row.control ?? `
-            <label class="switch" title="${esc(row.title)}">
-              <input type="checkbox" data-setting="${esc(row.key)}" onchange="${row.onchange}"${row.checked ? " checked" : ""}
-                ${row.disabled ? "disabled " : ""}aria-label="${esc(row.title)}">
-              <span></span>
-            </label>`;
-  return `
-      <div class="tweak-row" id="tweak-${esc(row.key)}">
-        <div class="tweak-body">
-          <div class="tweak-heading">
-            <h3>${esc(row.title)}<button class="tweak-more" type="button" aria-expanded="false"
-              aria-controls="${note}" aria-label="What ${esc(row.title.toLowerCase())} does"
-              onclick="toggleNote(this)"></button></h3>${control}
-          </div>
-          <div class="tweak-note" id="${note}">${[row.description].flat().map((line) => `<p>${esc(line)}</p>`).join("")}</div>${row.extra ?? ""}
-        </div>
-      </div>`;
 }
 
 export interface SectionTab {

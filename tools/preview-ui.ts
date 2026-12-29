@@ -1322,27 +1322,31 @@ function databasePreviewState(url: URL): Exclude<SystemTweaksState["database"], 
   };
 }
 
-/** `?memory=on`, `pending` or `off` (the default, with protection on); `?profile=` and `?ram=` in MB. */
+/** `?memory=on`, `pending`, `off` (the default, with protection on), `drift` (nothing in place), `missing` (neither service) or `error`; `?profile=` and `?ram=` in MB. */
 function memoryPreviewState(url: URL, settings?: MemorySettings): ResourceLimitsState["memory"] {
   const mode = url.searchParams.get("memory") ?? "off";
   const profile = (MEMORY_PROFILES as readonly string[]).includes(url.searchParams.get("profile") ?? "") ? url.searchParams.get("profile") as MemoryProfile : "balanced";
-  const chosen = settings ?? { profile, mysql: mode !== "off", redis: mode !== "off", oom: true };
+  if (mode === "error" && !settings) return { error: "the resource limits settings file is not a trusted regular file" };
+  const drift = mode === "drift" && !settings;
+  const installed = mode !== "missing";
+  const sized = mode !== "off" && installed;
+  const chosen = settings ?? { profile, mysql: sized, redis: sized, oom: true };
   const plan = memoryPlan(Number(url.searchParams.get("ram")) || 3819, chosen.profile);
   return {
     settings: chosen,
     plan,
-    mysql: { installed: true, inPlace: chosen.mysql, pending: chosen.mysql && mode === "pending" },
+    mysql: { installed, inPlace: chosen.mysql && !drift, pending: chosen.mysql && mode === "pending" },
     redis: {
-      installed: true, maxmemoryMb: chosen.redis ? plan.redisMb : 0, policy: chosen.redis ? "allkeys-lru" : "noeviction",
-      usedMb: 212, capped: chosen.redis, problem: "",
+      installed, maxmemoryMb: chosen.redis ? plan.redisMb : 0, policy: chosen.redis ? "allkeys-lru" : "noeviction",
+      usedMb: 212, capped: chosen.redis && !drift, problem: drift ? "Redis has a password in redis.conf, so Resource Limits leaves it alone." : "",
     },
-    oom: { inPlace: chosen.oom },
+    oom: { inPlace: chosen.oom && !drift },
     varnishMb: 512,
     memcachedMb: 64,
   };
 }
 
-/** ?mail=none is before the first test, =failed an email that was refused, =relayoff with SMTP Relay off. */
+/** ?mail=none is before the first test, =failed an email that was refused, =relayoff with SMTP Relay off, =unread accounts that cannot be read. */
 function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
   const mode = url.searchParams.get("mail");
   const now = Date.now();
@@ -1351,7 +1355,7 @@ function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
   return {
     password: true, twoFactor: true, admins: true, signIns: false, from: mode === "none" ? "" : "security@example.com",
     profileId: mode === "none" || mode === "relayoff" ? null : "postmark", profiles: mode === "relayoff" ? [] : [{ id: "postmark", name: "Postmark" }, { id: "agency", name: "Agency mailbox" }],
-    ...mode === "relayoff" && { relayOff: true as const }, running: mode !== "none", leftover: false, problem: "",
+    ...mode === "relayoff" && { relayOff: true as const }, testTo: { admin: "anna@example.com" }, running: mode !== "none", leftover: false, problem: mode === "unread" ? "no such table: user" : "",
     mail: mode === "none" ? [] : [
       ...failed ? [{ title: "Password changed: leo", to: "leo@example.net", at: hours(2), state: "failed" as const, detail: "host mx.example.net[203.0.113.25] said: 550 5.1.1 User unknown (in reply to RCPT TO command)" }] : [],
       { title: "New administrator: mike", to: "anna@example.com", at: hours(49), state: "sent", detail: "" },
@@ -1617,7 +1621,7 @@ function systemTweaksPreviewMutation(path: string, source: URL, body: Record<str
     Object.assign(state, systemTweaksPreview);
     if (state.accountMail.from) Object.assign(state.accountMail, { password: true, twoFactor: true, admins: true });
     systemTweaksPreview = state;
-    return Response.json({ ok: true, html: systemTweaksDashboardView(state, Date.now(), "locked") });
+    return Response.json({ ok: true, html: systemTweaksDashboardView(state, Date.now(), "locked", "admin") });
   } else if (path.endsWith("/upload-guard")) {
     state.uploadProgress.guard = body.enabled === true;
     for (const row of state.uploadProgress.fpms) {
@@ -1643,7 +1647,7 @@ function systemTweaksPreviewMutation(path: string, source: URL, body: Record<str
     }
   }
   systemTweaksPreview = state;
-  return Response.json({ ok: true, html: systemTweaksDashboardView(state, Date.now(), previewLock(source)) });
+  return Response.json({ ok: true, html: systemTweaksDashboardView(state, Date.now(), previewLock(source), "admin") });
 }
 
 /** The panel moved to 8.4 with an update waiting; `?off` is CloudPanel's own 8.1. */
@@ -3414,7 +3418,7 @@ const server = Bun.serve({
     if (path === "/addons/security-keys/api/keys") {
       const ref = refererUrl(req, url);
       const users = securityKeysPreviewUsers(ref);
-      return Response.json({ ok: true, data: { keys: users[0]?.keys ?? [], canAdd: !ref.searchParams.has("role-off"), syncedPasskeys: !ref.searchParams.has("hardware-only") } });
+      return Response.json({ ok: true, data: { keys: users[0]?.keys ?? [], canAdd: !ref.searchParams.has("role-off"), syncedPasskeys: !ref.searchParams.has("hardware-only"), emailsTo: ref.searchParams.has("no-emails") ? null : "anna@example.com" } });
     }
     if (path === "/addons/panel-tweaks/api/panel") {
       return Response.json({ ok: true, data: panelTweaksPreviewState(refererUrl(req, url)) });
@@ -3609,7 +3613,7 @@ const server = Bun.serve({
       }), { notice, admin: true });
     } else if (path === "/addons/system-tweaks/" || path === "/addons/system-tweaks") {
       systemTweaksPreview = null;
-      html = systemTweaksLayout("System Tweaks", systemTweaksDashboardView(systemTweaksPreviewState(url), Date.now(), previewLock(url)), { notice, admin: true });
+      html = systemTweaksLayout("System Tweaks", systemTweaksDashboardView(systemTweaksPreviewState(url), Date.now(), previewLock(url), "admin"), { notice, admin: true });
     } else if (path === "/addons/terminal/" || path === "/addons/terminal") {
       const rootGrant = url.searchParams.get("root");
       const root = rootGrant === null ? { granted: false, problem: null }
