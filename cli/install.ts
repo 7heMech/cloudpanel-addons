@@ -103,16 +103,13 @@ export function lockNewInstall(fresh: boolean, files?: LockFiles): boolean {
   }
 }
 
-/**
- * Refuses a CloudPanel below the minimum, except to put the installed release
- * back. Above it only warns: a page that changed is left alone anyway.
- */
+/** Refuses a CloudPanel too old for the release. Otherwise only warns: a page that changed is left alone anyway. */
 function checkPanelRange(release: string, current: string | null): void {
   const reading = readPanelVersion();
   const installed = reading.version;
   const fit = rangeFit(installed);
   if (fit === "within") return;
-  const refusal = current === release ? null : panelRefusal(release, CLOUDPANEL_RANGE, installed, current);
+  const refusal = panelRefusal(release, CLOUDPANEL_RANGE, installed, current);
   if (refusal) fatal(`nothing was installed: ${refusal}`);
   const range = describeRange(CLOUDPANEL_RANGE);
   if (fit === "unknown") return log.warn(`${unplacedPanelVersion(reading)}; this release supports CloudPanel ${range}`);

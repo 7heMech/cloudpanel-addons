@@ -73,20 +73,17 @@ async function finalizeUpdate(updatedFrom: string, verbose: boolean, beforeManag
   }
 }
 
-/**
- * Refuses a CloudPanel below the release's minimum, except to put the installed
- * release back. Anything else only warns: a page that changed is left alone anyway.
- */
+/** Refuses a CloudPanel too old for the release. Otherwise only warns: a page that changed is left alone anyway. */
 function checkPanelRange(current: string, target: string, text: string | null): void {
   if (text === null) return;
   const reading = readPanelVersion();
   const installed = reading.version;
   const range = parseRange(text);
   if (!range) return log.warn(`${CLOUDPANEL_RANGE_ASSET} in release v${target} is not a CloudPanel version range; updating without checking it`);
-  const fit = rangeFit(installed, range);
   const refusal = panelRefusal(target, range, installed, current);
-  if (refusal && current !== target) fatal(`${refusal}.\nNothing was changed: v${current} is still installed`);
-  if (refusal) log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; update CloudPanel with clp-update`);
+  if (refusal) fatal(`${refusal}.\nNothing was changed: v${current} is still installed`);
+  const fit = rangeFit(installed, range);
+  if (fit === "below") log.warn(`clp-addons ${target} supports CloudPanel ${describeRange(range)}; this server runs ${installed}; update CloudPanel with clp-update`);
   if (fit === "above") log.warn(`clp-addons ${target} was checked against CloudPanel ${describeRange(range)}; this server runs ${installed}, so a CloudPanel page that changed in a way the addons no longer fit stays paused until a release supports it`);
   if (fit === "unknown") log.warn(`${unplacedPanelVersion(reading)}; clp-addons ${target} supports CloudPanel ${describeRange(range)}`);
 }
@@ -216,12 +213,12 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   // back, on a rate limit or a network blip. Files that do not match still ask.
   const handedOff = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && VERSION_TAG_RE.test(requested)
     && currentArtifactsMatch(requested.replace(/^v/, ""));
+  const updatedFrom = flags["no-self-update"] === true && typeof flags["updated-from"] === "string"
+    ? flags["updated-from"].replace(/^v/, "")
+    : current;
   // Releases up to 2.5.0 only warn, so the installed copy refuses and they roll back.
-  const outgoing = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" ? flags["updated-from"].replace(/^v/, "") : current;
-  if (outgoing !== current) {
-    const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version, outgoing);
-    if (tooOld) fatal(tooOld);
-  }
+  const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version, updatedFrom);
+  if (tooOld) fatal(tooOld);
   const step = options.onStep ?? log.step;
   if (!handedOff && requested === "latest") step("Looking for the latest release");
   const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
@@ -293,11 +290,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   if (current !== target) {
     fatal(`update handoff expected ${target} but the running process is ${current}`);
   }
-  const updatedFrom = flags["no-self-update"] === true && typeof flags["updated-from"] === "string"
-    ? flags["updated-from"].replace(/^v/, "")
-    : current;
-  const versionChanged = updatedFrom !== target;
-  if (versionChanged) recordNewsSince(updatedFrom);
+  if (updatedFrom !== target) recordNewsSince(updatedFrom);
   await finalizeUpdate(updatedFrom, flags.verbose === true, options.beforeManagerRestart);
   const line = updatedLine(updatedFrom, target, Number(process.env[STARTED_ENV]) || 0);
   log.ok(line);

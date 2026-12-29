@@ -264,9 +264,9 @@ GitHub's `/releases/latest/download` or the `--version` tag, gzipped when
 `install --local=DIR` with the addons from `--addons`, if any. It makes no GitHub
 API call. The binary makes every other check, such as the addon names and
 CloudPanel's version, before it puts itself in place, so a refusal or a download
-that does not run leaves the server as it was. With no addons it installs the manager and its
-CloudPanel hooks with every addon off, the state disabling the last addon
-leaves, and the operator enables addons on the Addons page or in the
+that does not run leaves the server as it was. With no addons it installs the
+manager and its CloudPanel hooks with every addon off, the state disabling the
+last addon leaves, and the operator enables addons on the Addons page or in the
 `clp-addons` menu. It never asks, so it needs no terminal.
 
 It ends with the pages of the addons it was given, or, given none, with the
@@ -276,10 +276,12 @@ has Setup off). It recommends no addon.
 An older release cannot read all that a newer one saved, so `install` refuses to
 replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
-which checks what can go back and keeps the replaced binary for a rollback. A
-binary that is gone or does not run counts as not installed, whatever the artifact
-manifest it left behind says: `install` replaces it, and refuses a CloudPanel below
-the minimum as on a new server.
+which checks what can go back and keeps the replaced binary for a rollback.
+
+`install` takes the installed release from the artifact manifest, not from the
+binary's `--version`: the 2.5.0 `install.sh`, which an operator may have saved, puts
+the new binary in place before running it. The manifest outlives an uninstall, so
+when the binary is gone or does not run, the server counts as new.
 
 The script's body is one `{ }` block, so a `curl | bash` download cut short runs
 nothing.

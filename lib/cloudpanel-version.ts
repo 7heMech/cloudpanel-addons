@@ -64,18 +64,18 @@ export function parseRange(text: string): CloudPanelRange | null {
   const { min, max, previous } = value as { min?: unknown; max?: unknown; previous?: unknown };
   if (typeof min !== "string" || typeof max !== "string" || !UPSTREAM_RE.test(min) || !UPSTREAM_RE.test(max)) return null;
   if (compareUpstream(min, max) > 0) return null;
-  const older = (Array.isArray(previous) ? previous : []).filter((entry: Partial<PreviousRelease> | null): entry is PreviousRelease =>
-    typeof entry?.release === "string" && /^\d+\.\d+\.\d+$/.test(entry.release) && typeof entry.min === "string" && UPSTREAM_RE.test(entry.min));
-  return { min, max, ...(older.length ? { previous: older.map((entry) => ({ release: entry.release, min: entry.min })) } : {}) };
+  return { min, max, previous: (Array.isArray(previous) ? previous : []).filter((entry: Partial<PreviousRelease> | null): entry is PreviousRelease =>
+    typeof entry?.release === "string" && /^\d+\.\d+\.\d+$/.test(entry.release) && typeof entry.min === "string" && UPSTREAM_RE.test(entry.min)) };
 }
 
 /**
  * Why `release` cannot go on this CloudPanel, and what to do instead, or null.
- * `current` is the clp-addons version it would replace; null on a new server.
+ * `current` is the release it would replace, null on a new server. Putting that
+ * one back is always allowed.
  */
 export function panelRefusal(release: string, range: CloudPanelRange, panel: string | null, current: string | null): string | null {
-  if (rangeFit(panel, range) !== "below") return null;
-  const installed = upstreamVersion(panel!);
+  if (release === current || panel === null || rangeFit(panel, range) !== "below") return null;
+  const installed = upstreamVersion(panel);
   const fits = (range.previous ?? []).filter((entry) => compareUpstream(entry.min, installed) <= 0)
     .sort((a, b) => compareSemver(b.release, a.release))[0]?.release;
   const why = `clp-addons ${release} needs CloudPanel ${range.min} or newer, and this server runs ${installed}. Update CloudPanel with clp-update, then try again`;

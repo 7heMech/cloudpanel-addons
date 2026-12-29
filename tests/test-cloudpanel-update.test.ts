@@ -358,6 +358,7 @@ test("a refusal names the newest earlier release that fits, unless it is already
   const range = { min: "2.7.0", max: "2.7.1", previous: [{ release: "2.5.4", min: "2.5.4" }, { release: "2.6.10", min: "2.6.0" }, { release: "2.6.9", min: "2.6.0" }] };
   expect(panelRefusal("2.7.0", range, "2.7.0-1+clp-bookworm", null)).toBeNull();
   expect(panelRefusal("2.7.0", range, null, null)).toBeNull();
+  expect(panelRefusal("2.7.0", range, OLD, "2.7.0")).toBeNull();
   const why = (panel: string) => `clp-addons 2.7.0 needs CloudPanel 2.7.0 or newer, and this server runs ${panel}. Update CloudPanel with clp-update, then try again`;
   expect(panelRefusal("2.7.0", range, "2.6.1-1+clp-bookworm", null))
     .toBe(`${why("2.6.1")}, or install the last release for CloudPanel 2.6.1: curl -fsSL https://clp.7he.dev/install.sh | bash -s -- --version=v2.6.10`);
@@ -368,8 +369,8 @@ test("a refusal names the newest earlier release that fits, unless it is already
 });
 
 test("a release that needs a newer CloudPanel than 2.5.4 names the last stable release for the older one", () => {
-  const { min, max, previous = [] } = CLOUDPANEL_RANGE;
-  expect(parseRange(JSON.stringify(CLOUDPANEL_RANGE))).toEqual({ min, max, ...(previous.length ? { previous } : {}) });
+  const { min, previous = [] } = CLOUDPANEL_RANGE;
+  expect(parseRange(JSON.stringify(CLOUDPANEL_RANGE))).toEqual(CLOUDPANEL_RANGE);
   for (const entry of previous) {
     expect(entry.release).toMatch(/^\d+\.\d+\.\d+$/);
     expect(compareUpstream(entry.min, min)).toBeLessThan(0);
@@ -386,7 +387,7 @@ test("versions compare without their Debian revision, and only an installed pack
   expect(rangeFit("2.5.3-1+clp-bookworm", range)).toBe("below");
   expect(rangeFit(NEW, range)).toBe("above");
   expect(rangeFit(null, range)).toBe("unknown");
-  expect(parseRange('{"min":"2.5.4","max":"2.6"}')).toEqual({ min: "2.5.4", max: "2.6" });
+  expect(parseRange('{"min":"2.5.4","max":"2.6"}')).toEqual({ min: "2.5.4", max: "2.6", previous: [] });
   expect(parseRange('{"min":"2.6","max":"2.6","previous":[{"release":"2.5.4","min":"2.5.4"},{"release":"latest","min":"2.5.4"},{"release":"2.5.5-rc.1","min":"2.5.4"},null]}'))
     .toEqual({ min: "2.6", max: "2.6", previous: [{ release: "2.5.4", min: "2.5.4" }] });
   expect(parseRange('{"min":"2.6","max":"2.5"}')).toBeNull();

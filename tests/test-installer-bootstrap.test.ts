@@ -6,16 +6,23 @@ import { join } from "node:path";
 
 const ARTIFACTS = ["clp-addons-linux-x64", "clp-addons-linux-arm64"];
 
-function bootstrap(
-  version: string, checksum: "good" | "bad" | "unlisted" = "good", addons = "instatic stager", machine = "x86_64",
-  github: "up" | "down" | "missing" | "busy" = "up", fallback: "up" | "down" = "up",
-  /** What the binary already on the box answers to --version, or null for a new box. */
-  installed: string | null = null,
+interface Setup {
+  checksum?: "good" | "bad" | "unlisted";
+  addons?: string;
+  machine?: string;
+  github?: "up" | "down" | "missing" | "busy";
+  fallback?: "up" | "down";
+  /** What the binary already on the box runs for --version, or null for a new box. */
+  installed?: string | null;
   /** `plain` is a release from before the gzipped binary; `other` one whose gzipped file holds other bytes. */
-  packed: "same" | "plain" | "other" = "same",
+  packed?: "same" | "plain" | "other";
   /** Whether the downloaded binary refuses to install itself. */
-  refuses = false,
-): { status: number | null; events: string[]; output: string; replaced: boolean; kept: boolean; left: string[] } {
+  refuses?: boolean;
+}
+
+function bootstrap(version: string, {
+  checksum = "good", addons = "", machine = "x86_64", github = "up", fallback = "up", installed = null, packed = "same", refuses = false,
+}: Setup = {}): { status: number | null; events: string[]; output: string; replaced: boolean; kept: boolean; left: string[] } {
   const root = mkdtempSync(`${tmpdir()}/installer-bootstrap-test-`);
   try {
     const bin = join(root, "bin");
@@ -100,7 +107,7 @@ const FALLBACK = "https://clp.7he.dev/releases";
 const installs = (events: string[]) => events.filter((event) => event.startsWith("clp:"));
 
 test("the latest release comes from GitHub, is checked and handed every addon in one call", () => {
-  const result = bootstrap("latest");
+  const result = bootstrap("latest", { addons: "instatic stager" });
   expect(result.status, result.output).toBe(0);
   const base = `${GITHUB}/latest/download`;
   expect(result.events.slice(0, 2)).toEqual([`get:${base}/SHA256SUMS`, `get:${base}/clp-addons-linux-x64.gz`]);
@@ -109,14 +116,14 @@ test("the latest release comes from GitHub, is checked and handed every addon in
 });
 
 test.each(["down", "busy"] as const)("clp.7he.dev serves the latest release when GitHub is %s", (github) => {
-  const result = bootstrap("latest", "good", "instatic stager", "x86_64", github);
+  const result = bootstrap("latest", { github });
   expect(result.status, result.output).toBe(0);
   expect(result.events.slice(0, 4)).toEqual([
     `get:${GITHUB}/latest/download/SHA256SUMS`, `get:${FALLBACK}/latest`, `get:${FALLBACK}/v1.2.3/SHA256SUMS`, `get:${FALLBACK}/v1.2.3/clp-addons-linux-x64.gz`,
   ]);
   expect(installs(result.events)).toHaveLength(1);
 
-  const neither = bootstrap("latest", "good", "", "x86_64", "down", "down");
+  const neither = bootstrap("latest", { github: "down", fallback: "down" });
   expect(neither.status).not.toBe(0);
   expect(installs(neither.events)).toEqual([]);
   expect(neither.output).toContain("neither GitHub nor clp.7he.dev");
@@ -127,7 +134,7 @@ test("--version downloads that tag, from clp.7he.dev when GitHub cannot, and ref
   expect(pinned.status, pinned.output).toBe(0);
   expect(pinned.events[0]).toBe(`get:${GITHUB}/download/v1.2.3/SHA256SUMS`);
 
-  const fallback = bootstrap("v1.2.3", "good", "", "x86_64", "down");
+  const fallback = bootstrap("v1.2.3", { github: "down" });
   expect(fallback.status, fallback.output).toBe(0);
   expect(fallback.events.slice(0, 2)).toEqual([`get:${GITHUB}/download/v1.2.3/SHA256SUMS`, `get:${FALLBACK}/v1.2.3/SHA256SUMS`]);
 
@@ -138,14 +145,14 @@ test("--version downloads that tag, from clp.7he.dev when GitHub cannot, and ref
 });
 
 test("a 404 from GitHub is an answer and is not retried from clp.7he.dev", () => {
-  const result = bootstrap("v1.2.3", "good", "", "x86_64", "missing");
+  const result = bootstrap("v1.2.3", { github: "missing" });
   expect(result.status).not.toBe(0);
   expect(result.events).toEqual([`get:${GITHUB}/download/v1.2.3/SHA256SUMS`]);
   expect(installs(result.events)).toEqual([]);
 });
 
 test.each([["bad", ".gz"], ["unlisted", ""]] as const)("a binary whose checksum is %s is never run, from either source", (checksum, suffix) => {
-  const result = bootstrap("latest", checksum, "", "x86_64", "up", "up", "echo 1.2.2");
+  const result = bootstrap("latest", { checksum, installed: "echo 1.2.2" });
   expect(result.status).not.toBe(0);
   expect(installs(result.events)).toEqual([]);
   expect(result.kept).toBe(true);
@@ -154,12 +161,12 @@ test.each([["bad", ".gz"], ["unlisted", ""]] as const)("a binary whose checksum 
 });
 
 test("a release without a gzipped binary installs from the plain one, and a gzipped binary holding other bytes is never run", () => {
-  const plain = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", null, "plain");
+  const plain = bootstrap("v1.2.3", { packed: "plain" });
   expect(plain.status, plain.output).toBe(0);
   expect(plain.replaced).toBe(true);
   expect(plain.events.slice(0, 2)).toEqual([`get:${GITHUB}/download/v1.2.3/SHA256SUMS`, `get:${GITHUB}/download/v1.2.3/clp-addons-linux-x64`]);
 
-  const other = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", null, "other");
+  const other = bootstrap("v1.2.3", { packed: "other" });
   expect(other.status).not.toBe(0);
   expect(installs(other.events)).toEqual([]);
   expect(other.output).toContain("checksum mismatch for clp-addons-linux-x64");
@@ -168,7 +175,7 @@ test("a release without a gzipped binary installs from the plain one, and a gzip
 test.each([
   ["echo 1.2.2", false], ["echo v1.2.4", false], ["echo 2.2.0-rc.4", false], ["echo 1.2.3", true], ["exit 1", true], ["exit 0", true], [null, true],
 ] as const)("--version over a binary that runs `%s` installs: %p; another version is left to update", (installed, allowed) => {
-  const result = bootstrap("v1.2.3", "good", "", "x86_64", "up", "up", installed);
+  const result = bootstrap("v1.2.3", { installed });
   expect(result.status === 0, result.output).toBe(allowed);
   expect(result.replaced).toBe(allowed);
   expect(result.left).toEqual([]);
@@ -180,7 +187,7 @@ test.each([
 
 test("a binary that refuses to install leaves the server as it was", () => {
   for (const installed of [null, "echo 1.2.2"]) {
-    const result = bootstrap("latest", "good", "", "x86_64", "up", "up", installed, "same", true);
+    const result = bootstrap("latest", { installed, refuses: true });
     expect(result.status).toBe(1);
     expect(result.output).toContain("needs a newer CloudPanel");
     expect(result.kept).toBe(true);
@@ -189,20 +196,20 @@ test("a binary that refuses to install leaves the server as it was", () => {
 });
 
 test("with no addons named, only the binary and its services are installed", () => {
-  const result = bootstrap("latest", "good", "");
+  const result = bootstrap("latest");
   expect(result.status, result.output).toBe(0);
   expect(result.events[2]).toStartWith("clp:install --local=");
 });
 
 test("an aarch64 host downloads the arm64 binary", () => {
-  const result = bootstrap("latest", "good", "", "aarch64");
+  const result = bootstrap("latest", { machine: "aarch64" });
   expect(result.status, result.output).toBe(0);
   expect(result.events[1]).toBe(`get:${GITHUB}/latest/download/clp-addons-linux-arm64.gz`);
   expect(result.events[2]).toStartWith("clp:install --local=");
 });
 
 test("an architecture no release is built for stops before downloading", () => {
-  const result = bootstrap("latest", "good", "", "riscv64");
+  const result = bootstrap("latest", { machine: "riscv64" });
   expect(result.status).not.toBe(0);
   expect(result.events).toEqual([]);
   expect(result.output).toContain("unsupported architecture riscv64");
