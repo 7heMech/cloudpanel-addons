@@ -3,8 +3,9 @@
  * what has to change in its zone.
  *
  * A row owns the records it could conflict with at its name, and nothing else:
- * an address row owns that address type and any CNAME, a CNAME owns the whole
- * name, and a TXT row owns only TXT of its own kind (SPF, DKIM or DMARC), so a
+ * an address row owns that address type and any CNAME, a Mail profile's CNAME
+ * owns the whole name, an HTTP profile's only the addresses and CNAME there, and
+ * a TXT row owns only TXT of its own kind (SPF, DKIM or DMARC), so a
  * verification TXT beside an SPF record is never touched. A DMARC row only adds
  * a missing record, unless its profile replaces the DMARC a name has. Names no
  * row renders are never read for changes at all.
@@ -42,6 +43,8 @@ export interface Claim {
   type: string;
   /** For TXT: which values the row speaks for. */
   kind?: TxtKind;
+  /** A CNAME of the HTTP profile, which leaves the name's mail and verification records alone. */
+  web?: true;
 }
 
 export interface Rendered {
@@ -57,6 +60,8 @@ export interface Rendered {
   replacesDmarcAt: string[];
   /** Names with several DMARC rows of a saved profile, where DNS leaves DMARC as it is. */
   doubleDmarcAt: string[];
+  /** The provider holds nothing else at a CNAME's name. */
+  cnameStandsAlone?: boolean;
 }
 
 const DKIM_RE = /^v=DKIM1(?:;|\s|$)/i;
@@ -159,8 +164,9 @@ export function canonical(type: string, content: string): string {
   return content;
 }
 
-function rowClaims(type: string, name: string, content: string): Claim {
-  return type === "TXT" ? { name, type, kind: txtKind(content) } : { name, type };
+function rowClaims(type: string, name: string, content: string, web: boolean): Claim {
+  if (type === "TXT") return { name, type, kind: txtKind(content) };
+  return type === "CNAME" && web ? { name, type, web } : { name, type };
 }
 
 /**
@@ -170,6 +176,7 @@ function rowClaims(type: string, name: string, content: string): Claim {
 export function renderProfile(profile: ComposedProfile, vars: SiteVars, skipNames?: ReadonlySet<string>): Rendered {
   const rendered: Rendered = { zone: vars.zone, records: [], claims: [], waitingDkim: [], skippedNames: [], problems: [], replacesDmarcAt: [], doubleDmarcAt: [] };
   const mailFrom = profile.httpRows ?? 0;
+  const webRows = profile.role === "http" ? profile.httpRows ?? profile.records.length : 0;
   let httpRecords: number | null = null;
   let httpClaims = 0;
   const sub = subdomainPart(vars.domain, vars.zone);
@@ -208,7 +215,7 @@ export function renderProfile(profile: ComposedProfile, vars: SiteVars, skipName
       continue;
     }
     const value = canonical(row.type, content.trim());
-    rendered.claims.push(rowClaims(row.type, name, value));
+    rendered.claims.push(rowClaims(row.type, name, value, index < webRows));
     // An address row with no address to give still owns its name, so a stale address is removed.
     if ((row.type === "A" || row.type === "AAAA") && value === "") continue;
     const problem = contentProblem(row.type, value);
@@ -309,7 +316,7 @@ export function normalizeRenderedForProvider(
       }
     }
   }
-  return { ...rendered, records, problems };
+  return { ...rendered, records, problems, cnameStandsAlone: !provider.capabilities.cnameBesideOthers };
 }
 
 /**
@@ -336,6 +343,7 @@ export function recordsOwnedBy(
 export function claimedBy(record: Pick<DnsRecord, "name" | "type" | "content">, claims: Claim[]): boolean {
   return claims.some((claim) => {
     if (claim.name !== record.name) return false;
+    if (claim.web) return WEB_TYPES.has(record.type) || PROTECTED.has(record.type);
     if (claim.type === "CNAME" || record.type === "CNAME") return true;
     if (claim.type !== record.type) return false;
     if (claim.type !== "TXT") return true;
@@ -597,6 +605,12 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     const atName = publishedByName.get(name);
     if (!atName) continue;
     const claimsAtName = claimsByName.get(name)!;
+    if (rendered.cnameStandsAlone && claimsAtName.some((claim) => claim.web)) {
+      const beside = new Set(atName.filter((record) => !claimedBy(record, claimsAtName)).map((record) => record.type));
+      if (beside.size) {
+        diff.problems.push(`${name} has ${[...beside].sort().join(" and ")} records, which cannot share its name with the HTTP profile's CNAME; use A and AAAA rows there instead`);
+      }
+    }
     for (let j = 0; j < atName.length; j++) {
       const current = atName[j]!;
       const handedOff = current.type === "NS" && mayDelete(current);

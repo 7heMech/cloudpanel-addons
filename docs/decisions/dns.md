@@ -105,10 +105,16 @@ settings for review.
 
 Ownership comes from rendered names and record kinds, never record comments:
 
-- `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
-  whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
-  siblings such as verification records.
+- `A` and `AAAA` own their type plus any `CNAME` at that name; `MX`, `SRV`, and
+  `CAA` own their type; `TXT` owns only `TXT` of its own kind, SPF or DKIM, and
+  DMARC as below. Generic `TXT` values are ensured without touching siblings
+  such as verification records.
+- A Mail profile's `CNAME` owns the whole name. An HTTP profile's owns only `A`,
+  `AAAA` and `CNAME` there, so a web role never deletes a name's MX, SPF or
+  verification records. Cloudflare names only address, `CNAME` and `NS` records
+  as what a `CNAME` cannot stand beside; if it refuses one all the same, the
+  addresses it was to replace are put back. PowerDNS keeps a `CNAME` alone
+  (`cnameBesideOthers`), so there the site stops with a problem instead.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose

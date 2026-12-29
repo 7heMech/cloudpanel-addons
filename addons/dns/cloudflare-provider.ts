@@ -21,6 +21,7 @@ export const CLOUDFLARE_CAPABILITIES: ProviderCapabilities = {
   createZone: true,
   autoTtl: true,
   comments: true,
+  cnameBesideOthers: true,
 };
 
 export class CloudflareDnsProvider implements DnsProvider {

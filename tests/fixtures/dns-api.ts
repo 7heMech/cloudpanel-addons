@@ -73,6 +73,8 @@ export class FakeCloudflare {
   /** Tunnels, with the ingress each was given. `connected` is what the fixture's cloudflared sets; a connected tunnel cannot be deleted. */
   tunnels = new Map<string, { id: string; account: string; name: string; connected: boolean; config: unknown }>();
   /** Answer this request with a 500, once, to test what a failure leaves behind. */
+  /** Lets MX and TXT share a CNAME's name, as Cloudflare names only A, AAAA, CNAME and NS as what cannot. */
+  cnameBesideOthers = false;
   failOn: ((method: string, path: string) => boolean) | null = null;
   /** Carry this request out but answer 504, once, as a reply lost on the way back. */
   loseReplyOn: ((method: string, path: string) => boolean) | null = null;
@@ -137,8 +139,9 @@ export class FakeCloudflare {
     const name = String(body.name);
     if (name !== zone.name && !name.endsWith(`.${zone.name}`)) return this.error(400, 9005, "Content for record is invalid");
     const others = records.filter((record) => record.name === name && record.id !== id);
-    if (body.type === "CNAME" && others.length) return this.error(400, 81053, "An A, AAAA, or CNAME record with that host already exists.");
-    if (others.some((record) => record.type === "CNAME")) return this.error(400, 81054, "A CNAME record with that host already exists.");
+    const clashes = (type: unknown) => !this.cnameBesideOthers || ["A", "AAAA", "CNAME", "NS"].includes(String(type));
+    if (body.type === "CNAME" && others.some((record) => clashes(record.type))) return this.error(400, 81053, "An A, AAAA, or CNAME record with that host already exists.");
+    if (clashes(body.type) && others.some((record) => record.type === "CNAME")) return this.error(400, 81054, "A CNAME record with that host already exists.");
     if ("proxied" in body && !["A", "AAAA", "CNAME"].includes(String(body.type))) return this.error(400, 9004, "This record type cannot be proxied.");
     const record: Record<string, unknown> = { ...(id ? records.find((candidate) => candidate.id === id) : { comment: null }), ...body, id: id ?? hexId() };
     if (body.type === "SRV") {

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { CfRecord } from "../lib/cloudflare/api";
 import { composeProfiles, parseProfile, type Profile } from "../addons/dns/model";
 import { mailcowSeededProfile, PRESETS, seededPolicy } from "../addons/dns/presets";
-import { diffRecords, renderProfile, wildcardSource, type SiteVars } from "../addons/dns/records";
+import { diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, type SiteVars } from "../addons/dns/records";
 import { tokenTemplate } from "../lib/cloudflare/tokens";
 
 const vars = (domain: string, zone = "example.com", extra: Partial<SiteVars> = {}): SiteVars => ({
@@ -213,6 +213,43 @@ describe("the Cloudflare token template", () => {
     expect(keys).toContainEqual({ key: "zone_waf", type: "edit" });
     expect(template.permissions).toContain("Zone WAF: Edit");
     expect(keys).not.toContainEqual({ key: "firewall_services", type: "edit" });
+  });
+});
+
+describe("a CNAME row at a name that holds other records", () => {
+  const cname = [{ type: "CNAME" as const, name: "www.{domain}", content: "site.example.net" }];
+  const live = () => [
+    published("A", "www.example.com", "198.51.100.7"), published("MX", "www.example.com", "mx.example.net", { priority: 10 }),
+    published("TXT", "www.example.com", "v=spf1 include:mail.example.net ~all"), published("TXT", "www.example.com", "verify=1"),
+  ];
+  const ops = (diff: ReturnType<typeof diffRecords>) => diff.ops.map((op) => `${op.action} ${op.record.type} ${op.record.name}`);
+  const http = profile(cname, { role: "http", mailcow: false });
+
+  test("the HTTP profile's replaces addresses only, alone or beside a Mail profile", () => {
+    const mail = profile([{ type: "MX", name: "{domain}", content: "mx.example.org", priority: 5 }], { role: "mail", mailcow: false });
+    expect(ops(diffRecords(renderProfile(http, vars("example.com")), live()))).toEqual(["delete A www.example.com", "create CNAME www.example.com"]);
+    expect(ops(diffRecords(renderProfile(composeProfiles(http, mail)!, vars("example.com")), live())))
+      .toEqual(["delete A www.example.com", "create CNAME www.example.com", "create MX example.com"]);
+  });
+
+  test("a Mail profile's still owns the whole name", () => {
+    const mail = profile(cname, { role: "mail", mailcow: false });
+    expect(ops(diffRecords(renderProfile(mail, vars("example.com")), live())).filter((op) => op.startsWith("delete"))).toHaveLength(4);
+  });
+
+  test("where the provider keeps a CNAME alone, the site stops with a problem and deletes nothing it does not own", () => {
+    const alone = { capabilities: { proxy: false, createZone: false, autoTtl: true, comments: false, cnameBesideOthers: false }, defaultTtl: 300 };
+    const diff = diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live());
+    expect(diff.problems).toEqual(["www.example.com has MX and TXT records, which cannot share its name with the HTTP profile's CNAME; use A and AAAA rows there instead"]);
+    expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
+    // With only addresses there, it goes ahead.
+    expect(diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live().slice(0, 1)).problems).toEqual([]);
+  });
+
+  test("NS records there are still a problem, never replaced", () => {
+    const diff = diffRecords(renderProfile(http, vars("example.com")), [published("NS", "www.example.com", "ns1.example.net")]);
+    expect(diff.problems).toContain("www.example.com has NS records, which this addon does not replace");
+    expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
   });
 });
 
