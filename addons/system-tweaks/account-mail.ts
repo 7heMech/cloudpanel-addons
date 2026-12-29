@@ -30,7 +30,7 @@ import { accountMessage, plain } from "./account-message";
 import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
 import { mailLogos } from "./mail-logo";
 import { readPanelAccounts } from "./panel-accounts";
-import { releaseNotice, untoldRelease, type Release } from "./release-mail";
+import { releaseNotice, untoldRelease, withRelease, type Release } from "./release-mail";
 import { tweak, type TweakContext } from "./tweak";
 
 const SERVICE = "clp-addons-account-mail.service";
@@ -121,8 +121,8 @@ interface State {
   known: KnownAccounts | null;
   lastEvent: number;
   mail: StoredMail[];
-  /** The newest release there was at the last look. */
-  release?: Release;
+  /** Releases of the addons that were told, or installed here. */
+  releases?: Release[];
   unreadable?: { since: number; why: string };
 }
 
@@ -263,12 +263,22 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
   }, on);
   state.known = known;
   state.lastEvent = read.lastEvent;
+  return notices;
+}
+
+/** The email about a new release, once there is somebody to tell; without `tell` it only counts as told. */
+function lookForRelease(ctx: Context, state: State, tell: boolean): Notice[] {
   const update = savedUpdate(ctx.version, ctx.paths.updateAnswer, ctx.paths.rootUid);
-  const release = untoldRelease(update, state.release);
-  if (!update || !release) return notices;
-  state.release = release;
-  const to = administrators(known, ctx.now).filter(({ former }) => !former);
-  return on.updates ? [...notices, releaseNotice(release, update.current, to, ctx.now)] : notices;
+  if (!update) return [];
+  const { current } = update;
+  let known = state.releases ?? [];
+  if (!known.some(({ version }) => version === current)) known = withRelease(known, { version: current, urgent: false });
+  state.releases = known;
+  const release = untoldRelease(update, known);
+  const to = administrators(state.known ?? {}, ctx.now).filter(({ former }) => !former);
+  if (!release || (tell && !to.length)) return [];
+  state.releases = withRelease(known, release);
+  return tell ? [releaseNotice(release, current, to, ctx.now)] : [];
 }
 
 function check(ctx: Context, state: State, settings: AccountMailSettings): void {
@@ -279,7 +289,7 @@ function check(ctx: Context, state: State, settings: AccountMailSettings): void 
 }
 
 function notice(ctx: Context, state: State, settings: AccountMailSettings): void {
-  for (const each of look(ctx, state, settings)) queue(ctx, state, settings.from, each);
+  for (const each of [...look(ctx, state, settings), ...lookForRelease(ctx, state, settings.updates)]) queue(ctx, state, settings.from, each);
   writeState(ctx, state);
 }
 
@@ -297,6 +307,7 @@ function startAfresh(ctx: Context): void {
     try { mail = readState(ctx).mail; } catch { /* replaced below */ }
     const state = { ...emptyState(), mail };
     look(ctx, state, { password: false, twoFactor: false, admins: false, signIns: false, updates: false });
+    lookForRelease(ctx, state, false);
     writeState(ctx, state);
   });
 }

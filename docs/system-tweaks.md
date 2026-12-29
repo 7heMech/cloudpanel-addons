@@ -401,7 +401,7 @@ changes made in CloudPanel and with `clpctl`, within about a minute. A change
 undone again before then sends none.
 
 It also emails administrators when a new version of the addons is out: once per
-finished release, and once more if it turns out to be urgent.
+finished release, and once more if it is marked urgent later.
 
 1. Create a profile in [SMTP Relay](smtp-relay.md) if you have a mail service.
    Without one the emails leave straight from this server, and many land in spam.

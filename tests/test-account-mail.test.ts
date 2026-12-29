@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserName, compareAccounts, type AccountMailSwitches, type KnownAccounts, type Notice } from "../addons/system-tweaks/account-changes";
-import { releaseNotice, untoldRelease } from "../addons/system-tweaks/release-mail";
+import { releaseNotice, untoldRelease, withRelease } from "../addons/system-tweaks/release-mail";
 import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, tellsOwners, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
 import { accountMessage, plain } from "../addons/system-tweaks/account-message";
 import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
@@ -516,22 +516,61 @@ test("disabling System Tweaks tells the administrators and takes the timer away;
   expect(b.subjects().at(-1)).toBe("mia@example.com: Your password on panel.example.com was changed");
 });
 
-test("a finished release newer than the last one told is told, and once more when it turns urgent", () => {
-  const update = (latest: string, urgent = false) => ({ current: "2.6.0", latest, hasUpdate: true, urgent });
-  const told = { version: "2.7.0", urgent: false };
-  expect(untoldRelease(null, undefined)).toBeNull();
-  expect(untoldRelease({ current: "2.6.0", latest: "2.6.0", hasUpdate: false }, undefined)).toBeNull();
-  expect(untoldRelease(update("2.7.0"), undefined)).toEqual(told);
-  expect(untoldRelease(update("2.7.0"), told)).toBeNull();
-  expect(untoldRelease(update("2.6.1"), told)).toBeNull();
-  expect(untoldRelease(update("2.8.0-rc.1"), told)).toBeNull();
-  expect(untoldRelease(update("2.10.0"), told)).toEqual({ version: "2.10.0", urgent: false });
-  expect(untoldRelease(update("2.7.0", true), told)).toEqual({ version: "2.7.0", urgent: true });
-  expect(untoldRelease(update("2.7.0", true), { ...told, urgent: true })).toBeNull();
-  // Taken off the urgent list again is no news.
-  expect(untoldRelease(update("2.7.0"), { ...told, urgent: true })).toBeNull();
+test("a finished release newer than every one told or installed is told, and an urgent one whatever its number", () => {
+  const out = (latest: string, urgent = false) => ({ current: "2.6.0", latest, hasUpdate: true, urgent });
+  const known = [{ version: "2.7.0", urgent: false }, { version: "2.6.0", urgent: false }];
+  expect(untoldRelease({ current: "2.6.0", latest: "2.6.0", hasUpdate: false }, [])).toBeNull();
+  expect(untoldRelease(out("2.7.0"), [])).toEqual({ version: "2.7.0", urgent: false });
+  expect(untoldRelease(out("2.7.0"), known)).toBeNull();
+  expect(untoldRelease(out("2.6.1"), known)).toBeNull();
+  expect(untoldRelease(out("2.8.0-rc.1"), known)).toBeNull();
+  expect(untoldRelease(out("2.10.0"), known)).toEqual({ version: "2.10.0", urgent: false });
+  expect(untoldRelease(out("2.7.0", true), known)).toEqual({ version: "2.7.0", urgent: true });
+  // 2.7.0 was held back again, and 2.6.1 is the fix.
+  const fix = untoldRelease(out("2.6.1", true), known)!;
+  expect(fix).toEqual({ version: "2.6.1", urgent: true });
+  const after = withRelease(known, fix);
+  for (const answer of [out("2.6.1", true), out("2.6.1"), out("2.7.0")]) expect(untoldRelease(answer, after)).toBeNull();
+  expect(withRelease(known, { version: "2.7.0", urgent: true })).toEqual([{ version: "2.7.0", urgent: true }, { version: "2.6.0", urgent: false }]);
   const urgent = releaseNotice({ version: "2.7.0", urgent: true }, "2.6.0", [], NOW);
   expect([urgent.title, urgent.heading, urgent.facts[0]![1]]).toEqual(["Urgent update: 2.7.0", "Urgent update: CloudPanel Addons 2.7.0", "Has an urgent fix"]);
+});
+
+test("an administrator who has the address another one had is told of a release", () => {
+  const b = box();
+  b.db.exec("UPDATE user SET email = 'anna@example.com' WHERE id = 2");
+  b.look();
+  b.db.exec("UPDATE user SET email = 'leo@new.example' WHERE id = 2");
+  b.look();
+  b.world.mail.length = 0;
+  b.out("2.7.0");
+  b.look();
+  expect(b.world.mail.map(({ to }) => to).sort()).toEqual(["anna@example.com", "leo@new.example"]);
+});
+
+test("a server that goes back to an older version is not told of the one it had", () => {
+  const b = box();
+  b.out("2.7.0");
+  b.tweaks.accountMail!.version = "2.7.0";
+  b.look();
+  b.tweaks.accountMail!.version = "2.6.0";
+  b.look();
+  expect(b.subjects()).toEqual([]);
+});
+
+test("a release that is out when its switch goes on is not told, with CloudPanel's accounts unreadable too", async () => {
+  const b = box({ set: { password: false, twoFactor: false, admins: false, updates: false } });
+  b.out("2.7.0");
+  b.db.exec("ALTER TABLE user RENAME TO other");
+  await act(b, "set-account-mail", { updates: true });
+  const look = () => { b.world.clock += 60_000; checkAccounts(b.saved(), b.tweaks.accountMail); };
+  b.out("2.8.0");
+  look();
+  expect(b.subjects()).toEqual([]);
+  b.db.exec("ALTER TABLE other RENAME TO user");
+  look();
+  look();
+  expect(b.subjects().map((line) => line.split(" of ")[0]).sort()).toEqual(["anna@example.com: New version 2.8.0", "leo@example.com: New version 2.8.0"]);
 });
 
 test("a new release is told to administrators only, one email each, and not to an address somebody left", () => {

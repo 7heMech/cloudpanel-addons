@@ -125,8 +125,10 @@ export function administrators(known: KnownAccounts, now: number, except: Readon
   return unique(Object.entries(known).flatMap(([id, account]) => account.admin && !except.has(id) ? addressesOf(account, now) : []));
 }
 
+/** Where one had an address that another has now, it counts as the other's. */
 function unique(list: Recipient[]): Recipient[] {
-  return [...new Map(list.map((recipient) => [recipient.address.toLowerCase(), recipient])).values()];
+  const current = new Set(list.filter(({ former }) => !former).map(({ address }) => address.toLowerCase()));
+  return [...new Map(list.filter(({ address, former }) => !former || !current.has(address.toLowerCase())).map((recipient) => [recipient.address.toLowerCase(), recipient])).values()];
 }
 
 /** What the next look compares with. */
