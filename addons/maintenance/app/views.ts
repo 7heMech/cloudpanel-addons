@@ -21,9 +21,9 @@ function serving(site: MaintenanceSiteView, globalEnabled: boolean): boolean {
   return !site.uncovered && ((site.enabled && !site.error) || globalEnabled);
 }
 
-/** A state with its reason behind a question mark. */
-function withReason(site: MaintenanceSiteView, label: string, reason: string): string {
-  return titleTipHtml(`status-${esc(site.domain)}`, label, `${esc(reason[0]!.toUpperCase() + reason.slice(1).replace(/\.$/, ""))}.`);
+/** A state with its reason behind a question mark. A row can have one for its setting and one for its coverage. */
+function withReason(site: MaintenanceSiteView, label: string, reason: string, about = "status"): string {
+  return titleTipHtml(`${about}-${esc(site.domain)}`, label, `${esc(reason[0]!.toUpperCase() + reason.slice(1).replace(/\.$/, ""))}.`);
 }
 
 /** `why` says in a table what a notice says on the site's own page. */
@@ -172,15 +172,14 @@ function siteRow(site: MaintenanceSiteView, globalEnabled: boolean): string {
   const notes = [site.customTemplate ? "Custom page" : "", site.bypasses.length ? plural(site.bypasses.length, "bypass", "bypasses") : ""]
     .filter(Boolean).join(", ");
   // Before anything is turned on for it, the status says Live, which Nginx does not change.
-  const why = (label: string, reason: string) => withReason(site, label, reason);
-  const uncovered = site.uncovered && !site.enabled && !globalEnabled ? `, ${why("not covered", site.uncovered)}` : "";
+  const uncovered = site.uncovered && !site.enabled && !globalEnabled ? `, ${withReason(site, "not covered", site.uncovered, "coverage")}` : "";
   const show = [serving(site, globalEnabled) ? "maintenance" : "live", site.uncovered ? "uncovered" : "", filterWord("type", siteTypeLabel(site.type))].filter(Boolean).join(" ");
   const domain = esc(site.domain);
   const rank = serving(site, globalEnabled) ? ATTENTION_RANK.bad : site.uncovered ? ATTENTION_RANK.warn : ATTENTION_RANK.ok;
   return `<tr data-domain="${domain}" data-show="${show}" data-sort-status="${rank}"${site.uncovered ? ` data-uncovered="${esc(site.uncovered)}"` : ""}>
     <td class="site-cell">${pickBoxHtml(site.domain, Boolean(site.error))}<a class="line-open" href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a></td>
     <td class="line-extra">${esc(siteTypeLabel(site.type))}</td>
-    <td>${statusBadge(site, globalEnabled, why)}${uncovered}</td>
+    <td>${statusBadge(site, globalEnabled, (label, reason) => withReason(site, label, reason))}${uncovered}</td>
     <td class="line-extra">${esc(notes)}</td>
     <td class="action-cell"><div class="line-end"><label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${domain}" aria-label="Maintenance mode for ${domain}" ${site.enabled ? "checked" : ""} ${site.error ? "disabled" : ""} onchange="toggleMaintenance('${escJs(site.domain)}', this.checked)"><span></span></label>${CHEVRON}</div></td>
   </tr>`;

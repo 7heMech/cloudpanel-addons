@@ -44,7 +44,7 @@ function dayText(iso: string): string {
 function stateHtml(job: JobView, missing: boolean): string {
   if (job.state === "queued" || job.state === "running") return `${stateBadge(job)}${job.step ? `: ${esc(job.step)}` : ""}`;
   // A failed job may have no end, so what is known of it is when it started.
-  const at = job.finishedAt || job.createdAt;
+  const at = job.finishedAt || job.startedAt || job.createdAt;
   const day = `<span title="${job.finishedAt ? "Finished" : "Started"} ${esc(whenText(at))}">${esc(dayText(at))}</span>`;
   // The date is the job's, not the deletion's.
   if (missing) return `${badgeHtml("Deleted", "bad")}, ${job.kind === "promote" ? "promoted" : "cloned"} ${day}`;

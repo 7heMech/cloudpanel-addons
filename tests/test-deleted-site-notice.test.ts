@@ -90,10 +90,11 @@ describe("the stager's pages", () => {
   });
 
   test("date a job by its end, or by its start while it has none, and never as the day the site was deleted", () => {
-    const row = (over: Partial<typeof JOB>) => jobsView([{ ...JOB, createdAt: "2025-09-16T23:59:00Z", finishedAt: "2025-09-17T00:01:00Z", ...over }], 120, WITH_STAGING, SNAP_TIME);
+    const row = (over: Partial<typeof JOB>) => jobsView([{ ...JOB, createdAt: "2025-09-15T23:59:00Z", startedAt: "2025-09-16T00:01:00Z", finishedAt: "2025-09-17T00:01:00Z", ...over }], 120, WITH_STAGING, SNAP_TIME);
     expect(row({})).toInclude('>Done</span> <span title="Finished 2025-09-17 00:01 UTC">Sep 17, 2025</span>');
     expect(row({ kind: "promote" })).toInclude('>Promoted</span> <span title="Finished 2025-09-17 00:01 UTC">');
-    expect(row({ state: "failed", finishedAt: "" })).toInclude('>Failed</span> <span title="Started 2025-09-16 23:59 UTC">Sep 16, 2025</span>');
+    expect(row({ state: "failed", finishedAt: "" })).toInclude('>Failed</span> <span title="Started 2025-09-16 00:01 UTC">Sep 16, 2025</span>');
+    expect(row({ state: "failed", startedAt: "", finishedAt: "" })).toInclude('<span title="Started 2025-09-15 23:59 UTC">Sep 15, 2025</span>');
     expect(row({ panelSite: false })).toInclude('>Deleted</span>, cloned <span title="Finished 2025-09-17 00:01 UTC">');
   });
 

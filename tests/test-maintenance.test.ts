@@ -531,6 +531,9 @@ test("a site Nginx does not cover is never drawn as in maintenance", () => {
   const off = fleetView(fleetOf([{ ...uncovered, enabled: false }]));
   expect(off).toContain(">Live</span>");
   expect(off).toContain('>Live</span>, not <span class="tip">covered<button');
+  const unread = fleetView(fleetOf([{ ...uncovered, enabled: false, error: "status unavailable" }]));
+  expect(unread).toContain('id="status-new.example.com-tip">Status unavailable.</span>');
+  expect(unread).toContain('id="coverage-new.example.com-tip">Nginx has no vhost for it yet.</span>');
 
   const page = siteView(uncovered, { domain: uncovered.domain, custom: false, html: "" }, "", true);
   expect(page).toContain(">Not covered</span>");
