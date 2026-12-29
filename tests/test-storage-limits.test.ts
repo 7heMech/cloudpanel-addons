@@ -66,6 +66,8 @@ test("the email names the sites, and what happens next", () => {
     heading: "shop.example.com is at 82% of its storage", facts: [["new", "8.3 of 10 GB used"], ["same", "1 GB of it in databases"]],
   });
   expect(nearSitesNotice([site("shop.example.com", 11 * GB)]).heading).toBe("shop.example.com is full");
+  // Rows deleted here and there free nothing, so it does not ask for that.
+  expect(nearSitesNotice([site("shop.example.com", 9 * GB)]).help!.steps.at(-1)).toBe("Delete files, or give more storage under Resource Limits.");
   const many = nearSitesNotice(Array.from({ length: 14 }, (_, index) => site(`s${index}.example.com`, 9 * GB)));
   expect([many.heading, many.facts.length, many.facts.at(-1)]).toEqual(["14 sites are near or over their storage", 13, ["new", "2 more"]]);
 });
@@ -134,7 +136,7 @@ const server: DatabaseServer = {
   free: async (database) => { asked++; refused(database); return free; },
   grants: async (_database, users) => { users.forEach(refused); return grants.filter(({ user }) => users.includes(user)).map((row) => ({ ...row, rights: [...row.rights] })); },
   exists: async (user) => accounts.includes(user),
-  writers: async () => writers,
+  writers: async () => { refused("writers"); return writers; },
   async revoke({ user }, rights) {
     const saved = JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken as { user: string; taken: string[] }[];
     expect(saved.find((record) => record.user === user)?.taken).toEqual(expect.arrayContaining(rights));
@@ -317,7 +319,7 @@ test("at 110% the database users lose what adds data, and it all comes back once
   await minute(6);
   expect([site().databases, site().blocked]).toEqual([24, false]);
   expect(rightsOf("shopuser")).toEqual(RIGHTS);
-  expect(existsSync(at("state", "storage-rights.json"))).toBe(false);
+  expect(JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken).toEqual([]);
 });
 
 test("MySQL is asked only about a site near its limit whose files changed", async () => {
@@ -521,7 +523,7 @@ test("a user we took everything from gets it back, and one that was removed does
   accounts = ["shopuser"];
   uses(UID.shop, 20);
   await minute();
-  expect([grants.map(({ user }) => user), existsSync(at("state", "storage-rights.json"))]).toEqual([["shopuser"], false]);
+  expect([grants.map(({ user }) => user), JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken]).toEqual([["shopuser"], []]);
 });
 
 test("the rights of a database the panel no longer has go back too", async () => {
@@ -532,7 +534,7 @@ test("the rights of a database the panel no longer has go back too", async () =>
   db.run(`DELETE FROM "database" WHERE id = 1`);
   db.close();
   await minute();
-  expect([rightsOf("shopuser"), existsSync(at("state", "storage-rights.json"))]).toEqual([RIGHTS, false]);
+  expect([rightsOf("shopuser"), JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken]).toEqual([RIGHTS, []]);
 });
 
 test("a lost or damaged record of what was taken is made good from the state, and stops nothing", async () => {
@@ -573,6 +575,70 @@ test("UPDATE comes back first, below 115%, and somebody's own choice is not wide
   uses(UID.shop, 20);
   await minute();
   expect(rightsOf("shopuser")).toEqual(["CREATE", ...TAKEN]);
+});
+
+const rightsFile = () => at("state", "storage-rights.json");
+/** Runs `body` with a server that is killed at `step`: what is saved from then on never was. */
+async function killedAt(step: "writers" | "connections", body: (server: DatabaseServer) => Promise<unknown>): Promise<void> {
+  const files = [at("state", "storage.json"), rightsFile()];
+  let saved: (string | null)[] | undefined;
+  await body({ ...server, async [step](...given: never[]) {
+    saved ??= files.map((file) => existsSync(file) ? readFileSync(file, "utf8") : null);
+    return (server[step] as (...given: never[]) => Promise<never>)(...given);
+  } });
+  for (const [index, file] of files.entries()) saved![index] === null ? rmSync(file, { force: true }) : writeFileSync(file, saved![index]!, { mode: 0o600 });
+}
+
+test("UPDATE taken by a check that then failed or was killed comes back below 115% all the same", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  uses(UID.shop, 103);
+  refuse.writers = refusal();
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(["DELETE", "DROP", "SELECT"]);
+  refuse = {};
+  uses(UID.shop, 91);
+  await minute();
+  expect(problems()).toEqual([expect.stringContaining("The databases of shop.example.com stay as they are")]);
+  await minute(5);
+  expect([rightsOf("shopuser"), problems()]).toEqual([TAKEN, []]);
+
+  uses(UID.shop, 103);
+  await killedAt("writers", (server) => minute(1, { server: async () => server }));
+  expect(rightsOf("shopuser")).toEqual(["DELETE", "DROP", "SELECT"]);
+  uses(UID.shop, 91);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+});
+
+test("switching off that is killed once the rights are back leaves a site that is still full to be blocked again", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  await killedAt("connections", (server) => setStorage(false, [], limits, options({ server: async () => server })));
+  expect(rightsOf("shopuser")).toEqual(RIGHTS);
+  quotaState = "on";
+  uses(UID.shop, 92);
+  await minute();
+  expect([rightsOf("shopuser"), site().blocked]).toEqual([TAKEN, true]);
+});
+
+test("rights that came back in a check that was killed are not taken for missing", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  uses(UID.shop, 20);
+  await killedAt("connections", (server) => minute(1, { server: async () => server }));
+  expect([rightsOf("shopuser"), savedState().taken.length]).toEqual([RIGHTS, 1]);
+  // Between 105% and 110%, where only a site that is blocked stays so.
+  uses(UID.shop, 87);
+  await minute();
+  expect([rightsOf("shopuser"), site().blocked]).toEqual([RIGHTS, false]);
+  // The empty record says so while the limits are on, and goes with them.
+  expect(JSON.parse(readFileSync(rightsFile(), "utf8")).taken).toEqual([]);
+  await setStorage(false, [], limits, options());
+  expect(existsSync(rightsFile())).toBe(false);
 });
 
 test("only the states our own statements leave count as ours", () => {
@@ -689,6 +755,26 @@ test("connections from before are not forgotten when MySQL goes away, nor when t
   expect(ended).toEqual([1]);
   await minute();
   expect(ended).toEqual([1, 2]);
+});
+
+test("looking again at a site that cannot be blocked closes no connection, and keeps no other from being closed", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  writers = [{ user: "reader", why: "has rights to all databases" }];
+  connections = [{ id: 1, user: "shopuser", idle: false, seconds: 0 }];
+  await minute();
+  // Opened since, so with the rights of now.
+  connections.push({ id: 2, user: "shopuser", idle: true, seconds: 900 });
+  for (let each = 0; each < 9; each++) await minute();
+  expect(ended).toEqual([]);
+  // Another site's change does not make the first connection wait anew.
+  docsDatabase(10);
+  uses(UID.docs, 102);
+  connections.push({ id: 3, user: "docsuser", idle: false, seconds: 0 });
+  await minute();
+  expect(ended).toEqual([1]);
+  for (let each = 0; each < 10; each++) await minute();
+  expect(ended).toEqual([1, 3]);
 });
 
 test("a site past 80% is mailed about once, by a unit of its own, and stays due until the mail is on its way", async () => {

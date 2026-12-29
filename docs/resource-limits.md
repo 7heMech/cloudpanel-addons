@@ -36,9 +36,11 @@ before an update have none until you set one.
   Where somebody gave a database user more rights than CloudPanel does, the page
   says that the site is not blocked, and why.
 
-Once a site has room again, everything works again within a minute or two. Raise the
-limit, or delete files or rows. CloudPanel's own backups in a site's home and
-the files of its SSH and FTP users count too.
+Once a site has room again, everything works again within a minute or two,
+sometimes five. Raise the limit, or delete files or whole tables. Rows deleted
+here and there usually free nothing until an administrator runs
+`OPTIMIZE TABLE`, which a blocked site cannot do itself. CloudPanel's own backups
+in a site's home and the files of its SSH and FTP users count too.
 
 This works on ext4 without a reboot, and on XFS that is mounted with user quotas.
 Elsewhere the switch says why it is not possible. Switching it off takes

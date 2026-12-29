@@ -168,8 +168,8 @@ interface State {
   problems: Partial<Record<"disk" | "count" | "mysql" | "sites" | "refused" | "open", Problem>>;
   /** What the rights file has, for when that one is lost. */
   taken?: TakenRights[];
-  /** Connections from before a change, which keep the rights they were opened with. `changed` are users whose connections nobody has looked at yet. */
-  older?: { ids: number[]; users: string[]; tries: number; changed?: string[] };
+  /** Connections from before a change, which keep the rights they were opened with, with the checks each has waited. `changed` are users whose connections nobody has looked at yet. */
+  older?: { ids: Record<string, number>; users: string[]; changed?: string[] };
   /** By site: what MySQL refused there, which stops no other site. */
   refused?: Record<string, { at: number; why: string }>;
   /** Why the last try to switch it on failed. */
@@ -230,7 +230,7 @@ function readState(ctx: Context): State {
 const save = (file: string, value: unknown) => writeFileAtomic(file, `${JSON.stringify(value)}\n`, { mode: 0o600, createParent: true, sync: true });
 const writeState = (ctx: Context, state: State) => save(ctx.paths.stateFile, state);
 
-/** What was taken, from the state's copy where the file is lost or damaged: that is `healed`. */
+/** What was taken, from the state's copy where the file is lost or damaged: that is `healed`. With nothing taken the file is empty, so a missing one is a lost one. */
 function savedRights(ctx: Context, state: State): { taken: TakenRights[]; healed: boolean } {
   const copy = state.taken ?? [];
   try {
@@ -250,8 +250,10 @@ function readRights(ctx: Context, state: State): TakenRights[] {
   return taken;
 }
 
-function writeRights(ctx: Context, taken: TakenRights[]): void {
-  if (taken.length) return save(ctx.paths.rightsFile, { version: 1, taken });
+const writeRights = (ctx: Context, taken: TakenRights[]) => save(ctx.paths.rightsFile, { version: 1, taken });
+
+/** Only once the state is saved without its copy, which would count for a file that is missing. */
+function removeRights(ctx: Context): void {
   if (!existsSync(ctx.paths.rightsFile)) return;
   rmSync(ctx.paths.rightsFile, { force: true });
   syncPath(dirname(ctx.paths.rightsFile));
@@ -487,10 +489,7 @@ async function holdDatabases(ctx: Context, state: State, all: Measured[], taken:
     if (!now.length && !state.older) return;
     state.mysqlTried = ctx.now;
     const changed = new Set(state.older?.changed);
-    const older = () => ({ ids: [], users: [], tries: 0, ...state.older, changed: [...changed] });
-    // MySQL can take its time. Should this stop halfway, the connections of all it was about to change are looked at.
-    const users = now.flatMap((domain) => [...taken.filter((record) => record.domain === domain).map(({ user }) => user), ...sites.get(domain)?.site.databases.flatMap((database) => database.users.map(({ name }) => name)) ?? []]);
-    writeState(ctx, { ...state, older: { ...older(), changed: [...new Set([...changed, ...users])] } });
+    saveBefore(ctx, state, now, now.flatMap((domain) => [...taken.filter((record) => record.domain === domain).map(({ user }) => user), ...sites.get(domain)?.site.databases.flatMap(({ users }) => users.map(({ name }) => name)) ?? []]));
     try {
       const server = await ctx.server();
       let slow = 0;
@@ -506,10 +505,18 @@ async function holdDatabases(ctx: Context, state: State, all: Measured[], taken:
       await endOlder(state, server, changed);
       note(ctx, state, "mysql", "");
     } catch (error) {
-      if (changed.size) state.older = older();
+      if (changed.size) state.older = withChanged(state, changed);
       note(ctx, state, "mysql", `Databases are only counted now, not blocked or unblocked. ${errorMessage(error)}`);
     }
   }
+}
+
+const withChanged = ({ older }: State, users: Iterable<string>): State["older"] => ({ ids: {}, users: [], ...older, changed: [...new Set([...older?.changed ?? [], ...users])] });
+
+/** Before MySQL is asked, which can take its time. Should this stop halfway, these sites and the connections of `users` are looked at anew. */
+function saveBefore(ctx: Context, state: State, domains: string[], users: string[]): void {
+  const sites = Object.fromEntries(Object.entries(state.sites).map(([domain, record]) => [domain, domains.includes(domain) ? { ...record, held: undefined } : record]));
+  writeState(ctx, { ...state, sites, older: withChanged(state, users) });
 }
 
 const isLost = (error: unknown) => error instanceof DatabaseError && error.kind === "lost";
@@ -536,6 +543,8 @@ async function settleSite(ctx: Context, server: DatabaseServer, taken: TakenRigh
 
 async function takeFrom(ctx: Context, server: DatabaseServer, taken: TakenRights[], each: Measured, wanted: Right[], changed: Set<string>): Promise<void> {
   const { site, record: known } = each;
+  // Known again only at the end, as it may stop halfway with some of it done.
+  delete known.held;
   const open = new Map<string, string>();
   let took = false;
   for (const { name: database, users } of site.databases) {
@@ -554,7 +563,7 @@ async function takeFrom(ctx: Context, server: DatabaseServer, taken: TakenRights
         continue;
       }
       const { grant, record, revoke } = toTake(row, wanted, taken[index], { domain: site.domain, database });
-      if (index >= 0 || revoke.length) changed.add(row.user);
+      if (grant.length || revoke.length) changed.add(row.user);
       if (grant.length) await server.grant(row, grant);
       const before = JSON.stringify(taken);
       if (index >= 0) taken.splice(index, 1, ...record ? [record] : []);
@@ -568,7 +577,6 @@ async function takeFrom(ctx: Context, server: DatabaseServer, taken: TakenRights
   }
   if (took) log.warn(`storage limits: the databases of ${site.domain} take no new data, as it is far over its storage`);
   delete known.open;
-  delete known.held;
   if (open.size) known.open = { at: ctx.now, why: [...open].slice(0, 3).map(([user, why]) => `${user} ${why}`).join("; ") };
   else known.held = heldKey(each, wanted);
 }
@@ -583,9 +591,10 @@ async function emptyRow(server: DatabaseServer, record: TakenRights): Promise<Gr
 async function giveBack(ctx: Context, server: DatabaseServer, taken: TakenRights[], record: TakenRights, changed: Set<string>): Promise<void> {
   const row = (await server.grants(record.database, [record.user])).find((each) => sameUser(each, record)) ?? await emptyRow(server, record);
   const rights = toGive(row, record);
-  if (row) changed.add(row.user);
-  if (row && rights.length) await server.grant(row, rights);
-  else if (row && !asWeLeftIt(row, record)) log.warn(`storage limits: the database user ${record.user} was changed while its site was full, so its rights stay as they are now`);
+  if (row && rights.length) {
+    changed.add(row.user);
+    await server.grant(row, rights);
+  } else if (row && !asWeLeftIt(row, record)) log.warn(`storage limits: the database user ${record.user} was changed while its site was full, so its rights stay as they are now`);
   taken.splice(taken.indexOf(record), 1);
   writeRights(ctx, taken);
 }
@@ -612,15 +621,15 @@ async function endOlder(state: State, server: DatabaseServer, changed: Set<strin
   const before = state.older;
   if (!changed.size && !before) return;
   const users = [...new Set([...changed, ...before?.users ?? []])];
-  const tries = changed.size ? 0 : before!.tries + 1;
-  const left: number[] = [];
+  const ids: Record<string, number> = {};
   for (const { id, user, idle, seconds } of await server.connections(users)) {
-    const waited = before?.ids.includes(id);
-    if (!waited && !changed.has(user)) continue;
-    if (tries >= END_TRIES || (idle && (waited || seconds >= KEPT_OPEN_S))) await server.end(id);
-    else left.push(id);
+    const waited = before?.ids[id];
+    if (waited === undefined && !changed.has(user)) continue;
+    const tries = waited === undefined ? 0 : waited + 1;
+    if (tries >= END_TRIES || (idle && (tries || seconds >= KEPT_OPEN_S))) await server.end(id);
+    else ids[id] = tries;
   }
-  if (left.length) state.older = { ids: left, users, tries };
+  if (Object.keys(ids).length) state.older = { ids, users };
   else delete state.older;
 }
 
@@ -908,6 +917,7 @@ async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "
   if (taken.length || state.older) {
     const changed = new Set(state.older?.changed);
     const domains = taken.map(({ domain }) => domain);
+    saveBefore(ctx, state, domains, taken.map(({ user }) => user));
     let why: unknown;
     try {
       const server = await ctx.server();
@@ -918,7 +928,7 @@ async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "
     if (taken.length) {
       // Those that got theirs back are looked at anew, as the limits stay on.
       for (const domain of domains) delete state.sites[domain]?.held;
-      if (changed.size) state.older = { ids: [], users: [], tries: 0, ...state.older, changed: [...changed] };
+      if (changed.size) state.older = withChanged(state, changed);
       writeState(ctx, state);
       failAction(`${taken.length === 1 ? "A database user has" : `${taken.length} database users have`} rights to get back first, so storage limits stay on. ${errorMessage(why)}`);
     }
@@ -932,6 +942,7 @@ async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "
   const next = { ...emptyState(), ...leave };
   applyUnits(ctx, next);
   writeState(ctx, next);
+  removeRights(ctx);
 }
 
 /** The switch. `known` names the sites whoever switches it on has seen to be over. */
@@ -996,12 +1007,13 @@ export async function storageUpkeep(options?: StorageOptions): Promise<string | 
     return await underLock(ctx, 2, async () => {
       const state = readState(ctx);
       const { taken, healed } = savedRights(ctx, state);
-      if (healed) writeRights(ctx, taken);
       if (state.stage === "off" && taken.length) {
         await undo(ctx, state, state.resume ? { resume: true } : {});
         return "database rights given back";
       }
-      if (state.stage !== "off") {
+      if (state.stage === "off") removeRights(ctx);
+      else {
+        if (healed) writeRights(ctx, taken);
         // Whoever repairs has put right what stood in the way, so the next check tries everything at once.
         for (const key of ["mysqlTried", "diskTried", "refused"] as const) delete state[key];
         for (const { open } of Object.values(state.sites)) if (open) open.at = 0;

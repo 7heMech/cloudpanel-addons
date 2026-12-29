@@ -20,7 +20,7 @@ export function nearSitesNotice(sites: NearSite[]): Words & { title: string } {
     title: "Storage nearly full", subject: ["Storage is running out on", ""], heading, about: ["", ""], facts,
     help: {
       ask: "What happens next?",
-      steps: ["At 100% no new files can be saved. At 110% nothing can be added to the databases either.", "Delete files or rows, or give more storage under Resource Limits."],
+      steps: ["At 100% no new files can be saved. At 110% nothing can be added to the databases either.", "Delete files, or give more storage under Resource Limits."],
     },
   };
 }

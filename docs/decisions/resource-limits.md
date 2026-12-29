@@ -361,7 +361,9 @@ its databases. That took 35 to 120 ms on staging; 3,000 tables add under 20 ms.
 
 MySQL's files do not shrink when rows are deleted, so before anything is
 blocked, MySQL says how much inside them is free. Files that are under the limit
-with all their free space need no question. It is asked only about a
+with all their free space need no question. Only whole pieces of 1 MB count as
+free, which rows deleted here and there do not leave, and `OPTIMIZE TABLE` needs
+INSERT, so for a blocked site an administrator has to run it. It is asked only about a
 site at 80% or more whose files changed since the last answer, and by the names
 of its tables of 2 MB or more: 8 ms for twenty tables, where a query over 3,000
 takes up to 311 ms. `information_schema_stats_expiry` is 0 for that session, as
@@ -424,7 +426,11 @@ not needed, whose own services would act too.
 `clp-addons-storage-boot.service` does the remount again at each boot, before
 `local-fs.target` and so before anything writes as a site's user. Nothing waits
 for it to succeed: without it a server boots with quotas off. The file is
-journaled with the disk, so the counts hold across a reboot and a crash.
+journaled with the disk, so the counts hold across a reboot. After a crash they
+can be too high by files that were deleted but still open: ext4 frees those at
+the first mount, before it knows of our quota file. That is usually a few KB,
+and nothing at boot tells it reliably, as `fsck` may have done it first. After a
+large one, switching the limits off and on counts again.
 
 When quotas were off while sites could write, they are counted again, and the
 limits from before go at once. That the count is missing is saved before quotas
@@ -486,7 +492,8 @@ and the page says that databases are only counted.
 What is taken from a user is written to `storage-rights.json` before it is
 taken, with every right the user had, and the disk has it before MySQL is asked,
 so neither a crash nor a power cut in between can lose it. The state has a copy
-for when that file is lost or damaged. MySQL's own change is flushed too before
+for when that file is lost or damaged. With nothing taken the file stays, empty,
+until the limits are off, so that a missing one is always a lost one. MySQL's own change is flushed too before
 it counts as made, as CloudPanel lets MySQL write a commit up to a second later.
 
 A right is given back only while the user has a set our own statements can have
