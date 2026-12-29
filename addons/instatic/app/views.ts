@@ -5,7 +5,7 @@
 import { esc, escJs } from "../../../lib/app-http";
 import { compareAscii } from "../../../lib/compare";
 import {
-  ATTENTION_RANK, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  ATTENTION_RANK, CHEVRON, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, JOB_WATCH_JS, pickBoxHtml, SITE_TABLE_JS, tableHeadHtml, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
   plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
@@ -22,7 +22,7 @@ import STYLE from "./views.css" with { type: "text" };
 import CLIENT_JS from "./views.client.js" with { type: "text" };
 export { CLIENT_JS };
 
-export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: JOB_WATCH_JS + FLEET_ROW_SELECTION_JS + CLIENT_JS });
+export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${SITE_TABLE_JS}\n${CLIENT_JS}` });
 
 /** A running container is healthy, unlike a running job, which is busy. */
 function stateClass(state: string): string {
@@ -61,14 +61,7 @@ function rowText(text: string, domain: string): string {
   return RUNNING_STEPS.reduce((line, [from, to]) => line.replace(from, to), text.replace(` for ${domain}`, ""));
 }
 
-/** The badge, then on its line what the job is doing or why it failed, which opens its log and is red where the badge is not; only a long reason takes lines of its own. */
-function stateHtml(badge: string, says: { job: InstaticJobView; text: string; bad?: boolean }[]): string {
-  const [short, long] = [false, true].map((isLong) => says.filter(({ text }) => text.length > 48 === isLong).map(({ job, text, bad }) => {
-    const link = `<a class="state-log${bad ? " tone-bad" : ""}" href="${BASE}/jobs/${esc(job.id)}" title="Open the log">${esc(text || "Log")}</a>`;
-    return isLong ? `<div class="state-reason">${link}</div>` : ` ${link}`;
-  }).join(""));
-  return badge + short + long;
-}
+const logLink = (job: InstaticJobView, text: string): string => `<a class="state-log" href="${BASE}/jobs/${esc(job.id)}" title="Open the log">${esc(text)}</a>`;
 
 const STATE_LABELS: Record<string, string> = { running: "Running", exited: "Stopped", created: "Created", paused: "Paused" };
 
@@ -104,21 +97,21 @@ export function dashboardView(
   const newestVersions = newestJobs(jobs.filter((job) => job.kind !== "snapshot" && job.kind !== "delete"));
   const working = jobs.some(active);
 
-  const jobRows = creations.map((job) => `<tr>
-  ${canWrite ? '<td class="site-select"></td>' : ""}
-  <td class="site-cell wide-cell"><a href="${BASE}/jobs/${esc(job.id)}">${esc(job.domain)}</a></td>
-  <td data-label="Version"><span class="badge">${esc(job.tag)}</span></td>
-  <td data-label="State">${stateHtml(job.state === "failed"
-    ? `<span class="badge state-failed">Creation failed</span>`
-    : `<span class="badge state-running">${RUNNING_LABELS.create}</span>`,
-    [{ job, text: rowText(job.state === "failed" ? job.error ?? "" : job.step, job.domain) }])}</td>
-  <td class="action-cell"></td>
-</tr>`).join("\n");
+  const jobRows = creations.map((job) => {
+    const text = rowText(job.state === "failed" ? job.error ?? "" : job.step, job.domain);
+    return `<tr>
+  <td class="site-cell"><a class="line-open" href="${BASE}/jobs/${esc(job.id)}">${esc(job.domain)}</a></td>
+  <td>${esc(job.tag)}</td>
+  <td>${job.state === "failed" ? '<span class="badge state-failed">Creation failed</span>' : `<span class="badge state-running">${RUNNING_LABELS.create}</span>`}${text && `: ${esc(text)}`}</td>
+  <td class="action-cell"><div class="line-end">${CHEVRON}</div></td>
+</tr>`;
+  }).join("\n");
 
   const rows = instances
     .map((i) => {
       const missing = i.panelSite === false;
       const behind = behindOf(i);
+      const domain = esc(i.domain);
       const d = escJs(i.domain);
       const job = newest.get(i.domain);
       const running = job?.kind && job.kind !== "create" && active(job) ? job : null;
@@ -127,49 +120,46 @@ export function dashboardView(
       const version = newestVersions.get(i.domain);
       const failedUpdate = version?.kind === "update" && version.state === "failed" && version.tag !== i.tag ? version : null;
       const failed = [
-        ...failedArchive ? [{ job: failedArchive, what: failedArchive.kind === "delete" ? "Delete" : "Snapshot", text: "" }] : [],
-        ...failedUpdate ? [{ job: failedUpdate, what: "Update", text: ` to ${failedUpdate.tag}` }] : [],
+        ...failedArchive ? [{ job: failedArchive, what: failedArchive.kind === "delete" ? "Delete failed" : "Snapshot failed" }] : [],
+        ...failedUpdate ? [{ job: failedUpdate, what: `Update to ${failedUpdate.tag} failed` }] : [],
       ];
-      const failures = failed.map(({ job, what, text }) => ({ job, text: `${what}${text} failed`, bad: true }));
-      const update = !canWrite || running ? ""
-        : latest === null ? `<button class="btn" disabled title="Can't reach ghcr.io">Update</button>`
-        : behind ? `<button class="btn btn-update" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : "";
-      // While a job holds the site, root refuses anything that changes it.
-      const link = (cls: string, path: string, label: string) => `<a class="${cls}" href="https://${esc(i.domain)}${path}" target="_blank" rel="noreferrer noopener">${label}</a>`;
-      const button = (cls: string, call: string, label: string, title = "") => `<button class="${cls}" onclick="${call}"${title ? ` title="${title}"` : ""}>${label}</button>`;
-      const logs = (cls: string) => button(cls, `showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs");
-      const power = (cls: string) => i.state === "running" ? button(cls, `askStop('${d}')`, "Stop") : button(cls, `act('${d}','start')`, "Start");
-      const remove = (cls: string) => canDelete ? button(cls, `askDelete('${d}')`, "Delete") : "";
-      // The menu's entries and, on a phone, the row's text are the same actions; a phone has no room for all of them.
-      const actions = (cls: string, danger: string, phone: boolean) => (!canWrite || (running && !missing)
-        ? [...missing ? [] : [link(cls, "/admin", "Open admin"), link(cls, "", "Visit site")], logs(cls)]
-        : missing ? [logs(cls), running ? "" : remove(danger)]
-        : phone ? [power(cls), button(cls, `takeSnapshot('${d}')`, "Snapshot"),
-          i.mail === false ? button(cls, `act('${d}','recreate')`, "Recreate", "Rebuild the recorded version on the mail network") : "", logs(cls), remove(danger)]
-        : [link(cls, "/admin", "Open admin"), link(cls, "", "Visit site"), power(cls), button(cls, `act('${d}','restart')`, "Restart"),
-          button(cls, `takeSnapshot('${d}')`, "Snapshot", "Create a backup snapshot of the SQLite database and instance data"),
-          button(cls, `act('${d}','recreate')`, "Recreate", "Rebuild the recorded version, preserving data and enabling native backups for older instances"),
-          logs(cls), remove(danger)]).join("\n    ");
       const noMail = i.mail === false && i.state !== "absent" && !missing;
-      const mailLine = noMail ? `<div class="hint">Can't send mail until ${behind ? "updated or recreated" : "recreated"}</div>` : "";
-      const state = running
-        ? stateHtml(`<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span>`,
-          [{ job: running, text: rowText(running.step, i.domain) }])
-        : missing
-          ? stateHtml(`<span class="badge state-absent" title="The CloudPanel site was deleted; Delete archives and removes the instance">Deleted</span>`, failures)
-          : stateHtml(`<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>`, failures) + mailLine;
-      const tone = missing || failures.length ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
+      const mailNote = `can't send mail until ${behind ? "updated" : "recreated"}`;
+      const badge = running ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span>`
+        : missing ? '<span class="badge state-absent" title="Its CloudPanel site was deleted">Deleted</span>'
+        : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>`;
+      const step = running ? rowText(running.step, i.domain) : "";
+      const state = running ? `${badge}${step && `: ${esc(step)}`}`
+        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}`;
+
+      // What the row opens. While a job holds the site, root refuses anything that changes it.
+      const link = (path: string, label: string) => `<li><a href="https://${domain}${path}" target="_blank" rel="noreferrer noopener">${label}</a></li>`;
+      const button = (call: string, label: string, hint = "", cls = "") => `<li><button type="button"${cls && ` class="${cls}"`} onclick="${call}">${label}${hint && `<span class="hint">${hint}</span>`}</button></li>`;
+      const update = canWrite && behind && !running;
+      const actions = [
+        ...missing ? [] : [link("/admin", "Open admin"), link("", "Visit site")],
+        ...!canWrite || running || missing ? [] : [
+          ...update ? [button(`askUpdate('${d}','${escJs(i.tag)}')`, `Update to ${esc(latest)}`, "Takes a snapshot first")] : [],
+          i.state === "running" ? button(`askStop('${d}')`, "Stop", "Offline until you start it again") : button(`act('${d}','start')`, "Start"),
+          button(`act('${d}','restart')`, "Restart", "Offline for a few seconds"),
+          button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"),
+          button(`act('${d}','recreate')`, "Recreate", `Rebuilds ${esc(i.tag)} and keeps its data`),
+        ],
+        button(`showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs"),
+        ...canWrite && canDelete && !running ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
+      ].join("");
+      const window = `<p class="instatic-state">${badge}, version ${esc(i.tag)}</p>${
+        running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${
+        failed.map(({ job, what }) => `<div class="alert">${logLink(job, job.error ? `${what}: ${rowText(job.error, i.domain)}` : what)}</div>`).join("")}${
+        noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}<ul class="action-list">${actions}</ul>`;
+
+      const tone = missing || failed.length ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", noMail ? "no-mail" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
-      return `<tr data-domain="${esc(i.domain)}" data-find="${esc(i.domain)}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}"${canWrite ? ' tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)"' : ""}>
-  ${canWrite ? `<td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(i.domain)}"${missing || running ? " disabled" : ""}></td>` : ""}
-  <td class="site-cell">${esc(i.domain)}</td>
-  <td data-label="Version"><span class="badge">${esc(i.tag)}</span>${behind ? ` <span class="hint" aria-hidden="true">→</span> <span class="visually-hidden">update available: </span><span class="badge tone-warn">${esc(latest)}</span>` : ""}</td>
-  <td data-label="State">${state}</td>
-  <td class="action-cell wide-cell"><div class="instatic-row-actions">${update}<details id="instance-actions-${esc(i.domain)}" class="row-actions"><summary>${canWrite ? "Manage" : "View"}</summary><div class="actions">
-    ${actions("btn", "btn btn-danger", false)}
-  </div></details></div><div class="actions instatic-phone-actions">${update}
-    ${actions("text-btn", "text-btn is-danger", true)}
-  </div></td>
+      return `<tr data-domain="${domain}" data-find="${domain}" data-tag="${esc(i.tag)}"${behind ? " data-behind" : ""} data-show="${show}" data-sort-attention="${ATTENTION_RANK[tone]}" data-sort-version="${esc(i.tag)}">
+  <td class="site-cell">${canWrite ? pickBoxHtml(i.domain, missing || Boolean(running)) : ""}<button class="line-open" type="button" aria-haspopup="dialog" onclick="openInstatic(this)">${domain}</button></td>
+  <td>${esc(i.tag)}${behind ? ` <span aria-hidden="true">→</span> <span class="visually-hidden">update available: </span><span class="badge tone-warn">${esc(latest)}</span>` : ""}</td>
+  <td>${state}</td>
+  <td class="action-cell"><div class="line-end">${update ? `<button class="text-btn" type="button" aria-label="Update ${domain}" onclick="askUpdate('${d}','${escJs(i.tag)}')">Update</button>` : ""}${CHEVRON}</div><template>${window}</template></td>
 </tr>`;
     })
     .join("\n");
@@ -183,39 +173,41 @@ export function dashboardView(
         ? `<div class="notice">ghcr.io is unreachable right now; version information is from the
            last successful check and may be out of date.</div>`
         : "";
-  const updatesCount = outdated > 0 ? `<span class="toolbar-note">${plural(outdated, "update")} available</span>` : "";
+  const updatesCount = outdated > 0 ? `<span class="new-for">${plural(outdated, "update")} available</span>` : "";
 
   return `<div class="page-heading"><div><h1>Instatic CMS</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">New site</a></div>` : ""}</div>${versionNotice}
 
-<div class="card card-table" id="instatic-sites"${working ? " data-working" : ""}>
+<div class="card lines" id="instatic-sites"${working ? " data-working" : ""}>
   ${
     instances.length === 0 && creations.length === 0
       ? `<div class="empty">No Instatic sites yet.${canCreate ? ` <a href="${BASE}/new">Create one</a>.` : ""}</div>`
-      : `<div class="card-header toolbar">
-    <div class="sites-title"><h2>Sites</h2>${updatesCount}</div>
-    ${canWrite ? `${FLEET_SELECTION_HTML}
-    <div class="toolbar-end actions bulk-actions when-picked">
-      ${latest === null ? "" : `<button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('update', '${escJs(latest)}')" title="Update the selected sites to ${esc(latest)}">Update to ${esc(latest)}</button>`}
-      <button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('restart')">Restart</button>
-    </div>` : ""}
-  </div>
-  ${fleetFilterHtml({
-    count: instances.length,
-    filters: [
-      { value: "behind", label: "Update available" }, { value: "stopped", label: "Not running" },
-      ...instances.some((i) => i.mail === false && i.state !== "absent" && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
-      ...valueFilters("Version", "version", instances.map((i) => i.tag)),
-    ],
-    summary: `${instances.length} sites`,
+      : `${tableHeadHtml({
+    title: "Sites", count: instances.length + creations.length, idle: updatesCount,
+    filter: fleetFilterHtml({
+      count: instances.length,
+      filters: [
+        { value: "behind", label: "Update available" }, { value: "stopped", label: "Not running" },
+        ...instances.some((i) => i.mail === false && i.state !== "absent" && i.panelSite !== false) ? [{ value: "no-mail", label: "Can't send mail" }] : [],
+        ...valueFilters("Version", "version", instances.map((i) => i.tag)),
+      ],
+      summary: `${instances.length} sites`,
+    }),
+    actions: canWrite ? `<button class="btn" type="button" data-needs-selection disabled onclick="bulkInstatic('restart')">Restart</button>
+      ${latest === null ? "" : `<button class="btn btn-primary" type="button" data-needs-selection disabled onclick="bulkInstatic('update', '${escJs(latest)}')">Update to ${esc(latest)}</button>`}` : undefined,
   })}
-  <div class="table-scroll"><table class="fleet-table instatic-table">
-    <thead><tr>${canWrite ? '<th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>' : ""}<th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" class="action-cell">Actions</th></tr></thead>
+  <table class="line-table instatic-table">
+    <thead><tr><th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="version">Version</th><th scope="col" data-sort="attention">State</th><th scope="col" aria-label="Actions"></th></tr></thead>
     <tbody>${jobRows}${rows}</tbody>
-  </table></div>
+  </table>
   ${FLEET_FOOTER_HTML}`
   }
 </div>
 ${instances.length === 0 ? "" : MAIL_HINT}
+
+<dialog id="instatic-site-dialog" aria-labelledby="instatic-site-title">
+  ${dialogHeaderHtml("instatic-site-title", "", "Close")}
+  <div id="instatic-site-body"></div>
+</dialog>
 
 <dialog id="logs-dialog" class="dialog-wide" aria-labelledby="logs-title">
   ${dialogHeaderHtml("logs-title", "", "Close")}

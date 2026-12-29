@@ -305,7 +305,7 @@ test("UDP rules System Tweaks applies enable Firewall, without a new-site policy
   writeFileSync(join(root, "etc", "system-tweaks.conf"), "# clp-addons: system-tweaks\n");
   save(root, "cloudflare-ips/policy.json", { version: 1, autoEnableNewSites: true, knownSiteIds: [1], excludedDomains: [] });
   save(root, "system-tweaks/firewall.json", UDP);
-  expect(migrate(root).warnings).toEqual(["Firewall's Enable on new sites was switched off: it was saved while Cloudflare IP Access was disabled"]);
+  expect(migrate(root).warnings).toEqual(["Firewall's New sites switch was turned off: it was saved while Cloudflare IP Access was disabled"]);
   expect(existsSync(join(root, "etc", "firewall.conf"))).toBe(true);
   expect(JSON.parse(readFileSync(join(root, "state/firewall/policy.json"), "utf8"))).toMatchObject({ autoEnableNewSites: false, knownSiteIds: [1] });
   expect(JSON.parse(readFileSync(join(root, "state/firewall/protocols.json"), "utf8"))).toEqual(UDP);

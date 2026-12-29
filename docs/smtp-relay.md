@@ -16,9 +16,9 @@ plugin: their `mail()` goes through the relay as it is.
    never delivers it, and which Stager puts new staging copies in. Under **Profiles**,
    choose where new sites' mail goes. A site marked **Blocked** could send as a
    domain another site sends through a different profile; put both in one
-   profile or remove the domain with **Domains** on its row. A site marked
+   profile, or click the site and remove the domain. A site marked
    **Bypassed** has a PHP-FPM pool that sets its own `sendmail_path`; remove it.
-4. Press **Test** on a site's row and send to an inbox you control. It runs as
+4. Click a site, press **Send a test** and send to an inbox you control. It runs as
    the site's own user, through PHP's `mail()` for a PHP site and sendmail for
    any other, and shows what the SMTP server did with it within about eight
    seconds: delivered, deferred or refused with the server's reason, or still
@@ -41,13 +41,12 @@ domain contains a dot and is not another CloudPanel site. For example, `www.exam
 `example.com` unless `example.com` is a separate site, in which case it keeps
 `www.example.com`. `{from.local}` and
 `{from.domain}` keep the app's From only on the site's own domain or one of its
-extra sending domains (**Domains** on its row). Whenever the address changes, the
+extra sending domains (click the site to add them). Whenever the address changes, the
 original moves to `Reply-To`, unless the message already has one or the original
 is WordPress's own `wordpress@` address, which is no mailbox.
 
 The display name is kept. Where an app sets none, or WordPress's own
-"WordPress", the site's **From name** is used, typed under From on its row. Enter
-saves it and goes to the next site.
+"WordPress", the site's **From name** is used. Click the site to set it.
 
 ## Other apps
 

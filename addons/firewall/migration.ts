@@ -80,7 +80,7 @@ export function migrateFirewallProtocols(enable: () => void): (() => void) | nul
         keep,
         enable,
         process.getuid?.() ?? 0,
-        "Firewall's Enable on new sites was switched off: it was saved while Cloudflare IP Access was disabled",
+        "Firewall's New sites switch was turned off: it was saved while Cloudflare IP Access was disabled",
       );
     }
     if (existing) {
@@ -229,7 +229,7 @@ export function migrateVisitorIp(
         rollback.keep,
         enable,
         p.rootUid,
-        "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
+        "Firewall's New sites switch was turned off: it was saved while Firewall was disabled",
       );
     }
     // The state, then the source, go last: until then a migration cut short runs again in full.
@@ -471,7 +471,7 @@ export function migrateCloudflareEdgeFromDns(
         keep,
         enable,
         p.rootUid,
-        "Firewall's Enable on new sites was switched off: it was saved while Firewall was disabled",
+        "Firewall's New sites switch was turned off: it was saved while Firewall was disabled",
       );
     }
 

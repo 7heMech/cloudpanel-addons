@@ -134,29 +134,26 @@ keeps the policy; enabling applies it again.
 ## The page
 
 Until a profile has an SMTP server, a checklist shows the three steps to a
-relayed site; on a server with no sites and no default yet, the checklist is
-the whole page and holds the New sites choice, so Discard needs no relay. Otherwise `.section-shell` splits the
-page into Sites (the default tab) and Profiles, and `#smtp-profiles` opens
-Profiles. In Sites, from six sites, a search and filters for Not handled,
-Discarded, Blocked and site type sit above the list, and the headings sort.
-Each site's Mail choice reads as what happens to its mail: Relay through a
-profile, Don't handle, or Discard (never delivered). Profiles lists the profiles
-that have an SMTP server, with where new sites' mail goes in its head. A
-`dont-send` default is called out above the tabs, since new sites' mail would be
-discarded. How many extra sending domains a site has stands with its user and
-type. Domains on its row edits them: the field suggests the zones DNS and
-Cloudflare last read (`lib/dns-zones.ts`) and the sites of the same profile,
+relayed site; on a server with no sites and no default yet, the checklist is the
+whole page and holds the New sites choice, so Discard needs no relay. Otherwise
+`.section-shell` splits the page into Sites (the default tab) and Profiles, and
+`#smtp-profiles` opens Profiles. In Sites, from six sites, a search and filters
+for Not handled, Discarded, Blocked and site type sit above the list, and the
+headings sort. Each site's Mail choice reads as what happens to its mail: Relay
+through a profile, Don't handle, or Discard (never delivered). Profiles lists
+the profiles that have an SMTP server, with where new sites' mail goes in its
+head. A `dont-send` default is called out above the tabs, since new sites' mail
+would be discarded. A row opens the site's window, with its From name, the extra
+domains it sends as and Send a test. The domains field suggests the zones DNS
+and Cloudflare last read (`lib/dns-zones.ts`) and the sites of the same profile,
 without what any other site or the account emails send as, since saving those is
-refused. On a phone a row is two lines, Edit opens its controls, and assigning
-is a bar at the bottom while sites are picked. The From name is typed under From
-and saved without redrawing the table, so many can be set in a row; it is a
-request of its own and never touches the domains. Only PHP and reverse proxy
-(Instatic) sites have it, since any other app's From is sent as written. Why a
-site is Blocked or Bypassed stands in amber under its Mail choice, and sorting
-by Mail puts those first. From also shows the address, in words where the app
-decides it, and is empty for a site that is Not handled, Discarded, Blocked or
-Bypassed; the template itself shows under Profiles. Test is offered only for a
-site whose mail reaches a relay.
+refused. Only PHP and reverse proxy (Instatic) sites have a From name, since any
+other app's From is sent as written. A site that is Blocked or Bypassed says so
+in amber under From, with why in its window, and sorting by Mail puts those
+first. Otherwise From shows the name and the address, in words where the app
+decides it, and is empty for a site that is Not handled or Discarded; the
+template itself shows under Profiles. Send a test is offered only for a site
+whose mail reaches a relay.
 
 The test sends with a unique Message-ID, then reads the mail log
 (`journalctl SYSLOG_FACILITY=2`) for up to eight seconds: the queue ID that

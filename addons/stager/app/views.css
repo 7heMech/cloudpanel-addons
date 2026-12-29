@@ -1,4 +1,5 @@
 @import "../../../lib/assets/job.css";
+@import "../../../lib/assets/line-table.css";
 
 .notes { margin: 0; padding-left: 1.1rem; }
 .notes li { margin: 8px 0; font-size: 14px; color: var(--muted); }
@@ -14,9 +15,12 @@
 .job-step:empty { display: none; }
 .job-alert { margin: 12px 0 0; }
 .card-header .hint { margin: 6px 0 0; }
-.card-table > .fleet-filter:first-child { padding-top: 20px; }
 
-@media (max-width: 940px) {
-  .fleet-table.stager-jobs td:is(.state-cell, .started-cell) { flex: 0 1 auto; align-self: center; }
-  .fleet-table.stager-jobs td:is(.wide-cell, .state-cell, .started-cell)::before { display: inline; margin: 0 6px 0 0; }
-}
+.stager-list, .stager-sources { --site-column: .31; }
+.stager-list th:nth-child(2) { width: 26%; }
+.stager-list th:nth-child(3) { width: 10%; }
+.stager-jobs th:last-child { width: 136px; }
+.stager-clones, .stager-mail { --site-column: .4; }
+.stager-mail th:last-child { width: 200px; }
+.stager-sources th:nth-child(2) { width: 22%; }
+.stager-sources th:last-child { width: 48px; }

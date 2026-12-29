@@ -6,8 +6,8 @@ import type { SanitizedSite } from "../../../lib/snapshot-reader";
 import { esc } from "../../../lib/app-http";
 import { compareAscii } from "../../../lib/compare";
 import {
-  badgeHtml, createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
-  sectionShellHtml, whenText,
+  badgeHtml, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, JOB_WATCH_JS, fleetFilterHtml, filterWord, valueFilters, jobStateClass, jobStateLabel,
+  sectionShellHtml, SITE_TABLE_JS, tableHeadHtml, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { copyChip, jobLogBlock } from "../../../lib/notices";
@@ -24,12 +24,31 @@ const CLIENT_JS = `${EXPAND_TARGET_JS}\n${VIEWS_JS}`;
 export { CLIENT_JS };
 
 export const { layout, fragment } = createAddonChrome(
-  { base: BASE, css: STYLE, script: `${FLEET_ROW_SELECTION_JS}\n${JOB_WATCH_JS}${CLIENT_JS}` },
+  { base: BASE, css: STYLE, script: `${SITE_TABLE_JS}\n${JOB_WATCH_JS}${CLIENT_JS}` },
   "stager",
 );
 
 function stateBadge(job: JobView, id = ""): string {
   return `<span class="badge ${jobStateClass(job.state)}"${id ? ` id="${id}"` : ""}>${esc(jobStateLabel(job.state))}</span>`;
+}
+
+/** `Sep 10`, with its year once that is not this one. The binary has no Intl. */
+function dayText(iso: string): string {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) return "";
+  const [, day, month, year] = at.toUTCString().split(" ");
+  return `${month} ${Number(day)}${at.getUTCFullYear() === new Date().getUTCFullYear() ? "" : `, ${year}`}`;
+}
+
+/** How a job ended and when, or what it is doing now. */
+function stateHtml(job: JobView, missing: boolean): string {
+  if (job.state === "queued" || job.state === "running") return `${stateBadge(job)}${job.step ? `: ${esc(job.step)}` : ""}`;
+  // A failed job may have no end, so what is known of it is when it started.
+  const at = job.finishedAt || job.startedAt || job.createdAt;
+  const day = `<span title="${job.finishedAt ? "Finished" : "Started"} ${esc(whenText(at))}">${esc(dayText(at))}</span>`;
+  // The date is the job's, not the deletion's.
+  if (missing) return `${badgeHtml("Deleted", "bad")}, ${job.kind === "promote" ? "promoted" : "cloned"} ${day}`;
+  return `${job.kind === "promote" ? `<span class="badge ${jobStateClass(job.state)}">${job.state === "done" ? "Promoted" : `Promote ${esc(jobStateLabel(job.state).toLowerCase())}`}</span>` : stateBadge(job)} ${day}`;
 }
 
 export function isSiteMissing(
@@ -70,37 +89,28 @@ export function jobsView(
   const rows = jobs
     .map((j) => {
       const missing = isSiteMissing(j, snapshotAge, panelSites, snapshotTakenAt);
-      const active = j.state === "queued" || j.state === "running";
+      const target = esc(j.target);
       return `
         <tr>
-          <td class="site-cell">
-            <a href="${BASE}/jobs/${esc(j.id)}">${esc(j.target)}</a>
-            ${j.kind === "promote" ? '<div class="hint">promoted to live</div>' : ""}
-          </td>
-          <td class="wide-cell" data-label="From">${esc(j.source)}</td>
-          <td class="type-cell">${j.result ? esc(typeLabel(j.result.siteType)) : ""}</td>
-          <td class="state-cell" data-label="State">
-            ${missing ? badgeHtml("Deleted", "bad") : stateBadge(j)}
-            ${active && j.step ? `<div class="hint">${esc(j.step)}</div>` : ""}
-          </td>
-          <td class="step started-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
-          <td class="action-cell">${canPromote(j, missing) ? `<a class="btn" href="${promoteHref(j)}">Promote</a>` : ""}</td>
+          <td class="site-cell"><a class="line-open" href="${BASE}/jobs/${esc(j.id)}">${target}</a></td>
+          <td><span class="visually-hidden">from </span>${esc(j.source)}</td>
+          <td class="line-extra">${j.result ? esc(typeLabel(j.result.siteType)) : ""}</td>
+          <td>${stateHtml(j, missing)}</td>
+          <td class="action-cell"><div class="line-end">${canPromote(j, missing) ? `<a class="text-btn" href="${promoteHref(j)}" aria-label="Promote ${target}">Promote</a>` : ""}${CHEVRON}</div></td>
         </tr>`;
     })
     .join("");
 
   const heading = `
     <div class="page-heading"><div><h1>Stager</h1></div><div class="actions"><a class="btn btn-primary" href="${BASE}/new">New staging site</a></div></div>`;
-  const list = `
-    <div class="card card-table">
-      ${
-        jobs.length === 0
-          ? `<div class="empty">No staging sites yet.</div>`
-          : `<div class="table-scroll"><table class="fleet-table stager-jobs">
-        <thead><tr><th scope="col">Site</th><th scope="col">From</th><th scope="col">Type</th><th scope="col">State</th><th scope="col">Started</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
+  const list = jobs.length === 0
+    ? '<div class="card"><div class="empty">No staging sites yet.</div></div>'
+    : `
+    <div class="card lines stager-list">${tableHeadHtml({ title: "Staging sites", count: jobs.length })}
+      <table class="line-table stager-jobs">
+        <thead><tr><th scope="col">Site</th><th scope="col">From</th><th scope="col">Type</th><th scope="col">State</th><th scope="col" aria-label="Actions"></th></tr></thead>
         <tbody>${rows}</tbody>
-      </table></div>`
-      }
+      </table>
     </div>`;
   if (!mail) return `${heading}<div class="alert" role="alert">Which staging copies can send mail could not be read.</div>${list}`;
   if (!mail.length) return heading + list;
@@ -114,20 +124,19 @@ export function jobsView(
 export function mailCard(copies: CopyMailView[]): string {
   const rows = copies.map(({ domain, held, by }) => `
         <tr>
-          <td class="site-cell">${esc(domain)}</td>
-          <td data-label="Mail">${held ? badgeHtml("Held", "ok") : badgeHtml("Can send", "warn")}</td>
-          <td class="action-cell">${by === "smtp"
-            ? `<a class="btn" href="${mountPath("smtp")}/">Change in SMTP Relay</a>`
-            : `<button class="btn" type="button" id="stager-mail-${esc(domain)}" data-domain="${esc(domain)}" data-hold="${held ? "no" : "yes"}" onclick="setCopyMail(this)">${held ? "Let it send" : "Hold mail"}</button>`}</td>
+          <td class="site-cell"><span class="line-name">${esc(domain)}</span></td>
+          <td>${held ? badgeHtml("Held", "ok") : badgeHtml("Can send", "warn")}</td>
+          <td class="action-cell"><div class="line-end">${by === "smtp"
+            ? `<a class="text-btn" href="${mountPath("smtp")}/">Change in SMTP Relay</a>`
+            : `<button class="text-btn" type="button" id="stager-mail-${esc(domain)}" data-domain="${esc(domain)}" data-hold="${held ? "no" : "yes"}" onclick="setCopyMail(this)">${held ? "Let it send" : "Hold mail"}</button>`}</div></td>
         </tr>`).join("");
   return `
-    <div class="card card-table">
-      <div class="card-header"><div><h2>Mail from staging copies</h2>
-        <p class="hint">A held copy's PHP <code>mail()</code> and sendmail deliver nothing. Mail a plugin sends over SMTP or through an API still goes out.</p></div></div>
-      <div class="table-scroll"><table class="fleet-table">
-        <thead><tr><th scope="col">Staging site</th><th scope="col">Mail</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
+    <div class="card lines stager-mail">${tableHeadHtml({ title: "Mail from staging copies", count: copies.length })}
+      <table class="line-table">
+        <thead><tr><th scope="col">Staging site</th><th scope="col">Mail</th><th scope="col" aria-label="Actions"></th></tr></thead>
         <tbody>${rows}</tbody>
-      </table></div>
+      </table>
+      <div class="lines-foot">A held copy's PHP <code>mail()</code> and sendmail deliver nothing. Mail a plugin sends over SMTP or through an API still goes out.</div>
     </div>`;
 }
 
@@ -158,21 +167,17 @@ export function siteStagingView(
 
   const row = (j: JobView): string => {
     const missing = isSiteMissing(j, snapshotAge, panelSites, snapshotTakenAt);
-    const jobLink = preview ? esc(j.target) : `<a href="${BASE}/jobs/${esc(j.id)}">${esc(j.target)}</a>`;
+    const target = esc(j.target);
     const promoteCell = !canWrite || !canPromote(j, missing)
       ? ""
       : preview
-        ? `<button class="btn" type="button" disabled>Promote</button>`
-        : `<a class="btn" href="${promoteHref(j)}">Promote</a>`;
+        ? `<button class="text-btn" type="button" disabled>Promote</button>`
+        : `<a class="text-btn" href="${promoteHref(j)}" aria-label="Promote ${target}">Promote</a>`;
     return `
         <tr>
-          <td class="site-cell wide-cell">${jobLink}</td>
-          <td class="state-cell" data-label="State">
-            ${missing ? badgeHtml("Deleted", "bad") : stateBadge(j)}
-            ${j.state === "queued" || j.state === "running" ? `<div class="hint">${esc(j.step)}</div>` : ""}
-          </td>
-          <td class="step started-cell" data-label="Started">${esc(whenText(j.createdAt))}</td>
-          <td class="action-cell">${promoteCell}</td>
+          <td class="site-cell">${preview ? `<span class="line-name">${target}</span>` : `<a class="line-open" href="${BASE}/jobs/${esc(j.id)}">${target}</a>`}</td>
+          <td>${stateHtml(j, missing)}</td>
+          <td class="action-cell"><div class="line-end">${promoteCell}${preview ? "" : CHEVRON}</div></td>
         </tr>`;
   };
 
@@ -214,15 +219,15 @@ export function siteStagingView(
   }
 
   const clones = clonesFrom.length > 0
-    ? `<div class="card card-table">
-      <div class="table-scroll"><table class="fleet-table stager-jobs">
-        <thead><tr><th scope="col">Staging site</th><th scope="col">State</th><th scope="col">Started</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead>
+    ? `<div class="card lines stager-clones">${tableHeadHtml({ title: "Staging sites", count: clonesFrom.length })}
+      <table class="line-table stager-jobs">
+        <thead><tr><th scope="col">Site</th><th scope="col">State</th><th scope="col" aria-label="Actions"></th></tr></thead>
         <tbody>${clonesFrom.map(row).join("")}</tbody>
-      </table></div>
+      </table>
     </div>`
     : cloneOf
       ? ""
-      : `<div class="card card-table"><div class="empty">${
+      : `<div class="card"><div class="empty">${
           clonable
             ? `No staging sites for ${esc(domain)} yet.`
             : `${esc(domain)} cannot be cloned, so it has no staging sites.`
@@ -262,31 +267,31 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
   if (!source) {
     const options = sites
       .map((s) => `<tr data-domain="${esc(s.domain)}" data-find="${esc(`${s.domain} ${s.application}`)}" data-show="${filterWord("type", typeLabel(s.siteType))} ${filterWord("app", s.application || "Generic")}">
-        <td class="site-cell"><a href="${BASE}/new?source=${encodeURIComponent(s.domain)}">${esc(s.domain)}</a></td>
-        <td class="type-cell">${esc(typeLabel(s.siteType))}${s.phpVersion ? ` ${esc(s.phpVersion)}` : ""}</td>
-        <td data-label="Application">${esc(s.application || "Generic")}</td>
-        <td class="action-cell"><a class="btn" href="${BASE}/new?source=${encodeURIComponent(s.domain)}">Clone</a></td></tr>`)
+        <td class="site-cell"><a class="line-open" href="${BASE}/new?source=${encodeURIComponent(s.domain)}">${esc(s.domain)}</a></td>
+        <td>${esc(typeLabel(s.siteType))}${s.phpVersion ? ` ${esc(s.phpVersion)}` : ""}</td>
+        <td>${esc(s.application || "Generic")}</td>
+        <td class="action-cell"><div class="line-end">${CHEVRON}</div></td></tr>`)
       .join("");
     return `
       <div class="page-heading"><div><h1>New staging site</h1></div>
         <a class="btn" href="${esc(backHref(admin))}">Back</a></div>
       ${error ? `<div class="alert" role="alert">${esc(error)}</div>` : ""}
-      <div class="card card-table">
-        ${
-          sites.length === 0
-            ? `<div class="empty">No clonable sites found in CloudPanel.</div>`
-            : `${fleetFilterHtml({
-              count: sites.length,
-              filters: [
-                ...valueFilters("Type", "type", sites.map((s) => typeLabel(s.siteType))),
-                ...valueFilters("Application", "app", sites.map((s) => s.application || "Generic")),
-              ],
-              summary: `${sites.length} sites`,
-            })}
-              <div class="table-scroll"><table class="fleet-table"><thead><tr><th scope="col" data-sort="domain">Domain</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="application">Application</th><th scope="col" class="action-cell" aria-label="Actions"></th></tr></thead><tbody>${options}</tbody></table></div>
-              ${FLEET_FOOTER_HTML}`
-        }
-      </div>`;
+      ${sites.length === 0
+        ? '<div class="card"><div class="empty">No clonable sites found in CloudPanel.</div></div>'
+        : `<div class="card lines stager-sources">${tableHeadHtml({
+          title: "Choose the site to clone", count: sites.length,
+          filter: fleetFilterHtml({
+            count: sites.length,
+            placeholder: "Find the site to clone",
+            filters: [
+              ...valueFilters("Type", "type", sites.map((s) => typeLabel(s.siteType))),
+              ...valueFilters("Application", "app", sites.map((s) => s.application || "Generic")),
+            ],
+            summary: `${sites.length} sites`,
+          }),
+        })}
+        <table class="line-table"><thead><tr><th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Runs</th><th scope="col" data-sort="application">Application</th><th scope="col" aria-label="Clone"></th></tr></thead><tbody>${options}</tbody></table>
+        ${FLEET_FOOTER_HTML}</div>`}`;
   }
 
   // The source instance's admin password is posted once, reaches the action

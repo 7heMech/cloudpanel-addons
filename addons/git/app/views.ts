@@ -5,7 +5,7 @@
 
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, JOB_WATCH_JS, ROW_PICKING_JS, fleetFilterHtml, filterWord, pickBoxHtml, pickHeadHtml, valueFilters, jobStateClass,
+  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, JOB_WATCH_JS, SITE_TABLE_JS, fleetFilterHtml, filterWord, pickBoxHtml, tableHeadHtml, valueFilters, jobStateClass,
   sinceText, whenText,
 } from "../../../lib/app-ui";
 import { siteTypeLabel } from "../../../lib/site-context";
@@ -32,7 +32,7 @@ import CLIENT_JS from "./views.client.js" with { type: "text" };
 export { CLIENT_JS };
 
 export const { layout, fragment } = createAddonChrome(
-  { base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${ROW_PICKING_JS}\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_JS}` },
+  { base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${SITE_TABLE_JS}\n${CLIENT_JS}` },
   "git",
 );
 
@@ -349,9 +349,9 @@ export function fleetView(sites: GitSiteStatus[]): string {
       <tr data-domain="${domain}" data-show="${show}" data-sort-attention="${attention(site) ? ATTENTION_RANK.bad : running(site) ? ATTENTION_RANK.info : ATTENTION_RANK.ok}" data-sort-branch="${esc(site.config?.branch ?? "")}"${running(site) ? ` data-job="${esc(site.lastJob!.id)}"` : ""}>
         <td class="site-cell">${pickBoxHtml(site.domain, !available(site))}<a class="line-open" href="${BASE}/?domain=${encodeURIComponent(site.domain)}">${domain}</a></td>
         <td class="repo-cell">${site.config ? `<span title="${esc(site.config.remote)}">${esc(repositoryName(site.config.remote))}</span><span class="git-card-branch">, <span class="visually-hidden">branch </span>${esc(site.config.branch)}</span>` : ""}</td>
-        <td class="type-cell">${esc(type)}</td>
-        <td class="git-branch">${site.config ? `<span class="mono">${esc(site.config.branch)}</span>` : "Unknown"}</td>
-        <td class="commit-cell">${site.commit
+        <td class="line-extra">${esc(type)}</td>
+        <td class="git-branch line-extra">${site.config ? `<span class="mono">${esc(site.config.branch)}</span>` : "Unknown"}</td>
+        <td class="commit-cell line-extra">${site.commit
           ? `<span class="mono" title="${esc(site.commit.hash)}">${esc(site.commit.shortHash)}</span>&ensp;${esc(site.commit.subject)}`
           : "None yet"}</td>
         <td class="deployment-cell">${deploymentCell(site)}</td>
@@ -382,7 +382,7 @@ export function fleetView(sites: GitSiteStatus[]): string {
       ${
         sites.length === 0
           ? `<div class="git-empty"><h2>Deploy your first site</h2><p>Open a site in CloudPanel, choose the Git tab, and connect your repository.</p><a class="btn btn-primary" href="/sites">Open sites</a></div>`
-          : `${pickHeadHtml({
+          : `${tableHeadHtml({
         title: "Sites", count: sites.length, filter,
         actions: '<button class="btn btn-primary" type="button" data-needs-selection disabled onclick="deployGitSelected()">Deploy</button>',
       })}
