@@ -3,7 +3,7 @@ import { memoryCard } from "./memory-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, TWEAK_ROW_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -22,7 +22,8 @@ import STYLE from "./views.css" with { type: "text" };
 interface Field {
   key: keyof PoolProfile;
   label: string;
-  hint?: string;
+  /** Behind the "?" beside the label. */
+  tip?: string;
   /** The process manager modes php-fpm reads this directive under. */
   modes: readonly string[];
 }
@@ -37,26 +38,22 @@ const ALL_MODES = PM_MODES;
 const FIELDS: Field[] = [
   {
     key: "maxChildren",
-    label: "Max children",
-    hint: "The most PHP workers a site in this category may run at once. Each one holds its own memory.",
+    label: "Max PHP workers",
     modes: ALL_MODES,
   },
   {
     key: "startServers",
     label: "Start servers",
-    hint: "Workers started with the pool.",
     modes: ["dynamic"],
   },
   {
     key: "minSpareServers",
     label: "Min spare servers",
-    hint: "Idle workers kept ready for the next request.",
     modes: ["dynamic"],
   },
   {
     key: "maxSpareServers",
     label: "Max spare servers",
-    hint: "Idle workers kept before the extra ones are stopped.",
     modes: ["dynamic"],
   },
   {
@@ -67,27 +64,26 @@ const FIELDS: Field[] = [
   {
     key: "maxRequests",
     label: "Max requests per worker",
-    hint: "Requests a worker serves before it restarts. 0 never restarts it, so a leaking extension keeps its memory.",
+    tip: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "requestTerminateTimeout",
     label: "Request timeout (seconds)",
-    hint: "Seconds one request may run before its worker is killed. 0 turns the limit off.",
+    tip: "0 for no limit.",
     modes: ALL_MODES,
   },
   {
     key: "rlimitFiles",
     label: "Open file limit",
-    hint: "Files and sockets one worker may hold open.",
     modes: ALL_MODES,
   },
 ];
 
 const PM_LABELS: Record<string, string> = {
-  ondemand: "On demand",
-  dynamic: "Dynamic",
-  static: "Static",
+  ondemand: "On demand, stops idle workers",
+  dynamic: "Dynamic, keeps some ready",
+  static: "Static, keeps all running",
 };
 
 function pmLabel(mode: string): string {
@@ -119,14 +115,13 @@ const NO_CATEGORY = "None (CloudPanel's limits)";
 function profileField(field: Field, profile: PoolProfile): string {
   const hidden = field.modes.includes(profile.pm) ? "" : " hidden";
   return `<div class="form-field" data-modes="${esc(field.modes.join(" "))}"${hidden}>
-      <label for="category-${esc(field.key)}">${esc(field.label)}</label>
-      <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}">
-      ${field.hint ? `<div class="hint">${esc(field.hint)}</div>` : ""}
+      ${labelTipHtml(`category-${field.key}`, esc(field.label), field.tip)}
+      <input id="category-${esc(field.key)}" data-field="${esc(field.key)}" type="number" inputmode="numeric" step="1" min="0" value="${esc(profile[field.key])}"${field.tip ? ` aria-describedby="category-${field.key}-tip"` : ""}>
     </div>`;
 }
 
 /**
- * The category dialog: name, process manager and max children, which are what
+ * The category dialog: name, process manager and most workers, which are what
  * a category is chosen by, and the rest behind More limits.
  */
 function categoryForm(profile: PoolProfile): string {
@@ -143,7 +138,6 @@ function categoryForm(profile: PoolProfile): string {
       <div class="form-field">
         <label for="category-pm">Process manager</label>
         <select id="category-pm" data-field="pm" onchange="paintProfileModes()">${modeOptions}</select>
-        <div class="hint">On demand starts a worker per request and stops it when idle. Dynamic keeps a pool warm. Static keeps every worker running.</div>
       </div>
       ${profileField(FIELDS.find((field) => field.key === "maxChildren")!, profile)}
     </div>
@@ -151,9 +145,8 @@ function categoryForm(profile: PoolProfile): string {
       <div class="form-grid">
         ${more}
         <div class="form-field form-field-full">
-          <label for="category-description">Description</label>
+          <label for="category-description">Description (optional)</label>
           <input id="category-description" type="text" maxlength="240" autocomplete="off">
-          <div class="hint">Optional.</div>
         </div>
       </div>
     </details>
@@ -162,7 +155,7 @@ function categoryForm(profile: PoolProfile): string {
 
 export const CLIENT_JS = `
 ${FLEET_ROW_SELECTION_JS}
-${TWEAK_ROW_JS}
+${SETTING_LINES_JS}
 ${MEMORY_JS}
 ${CLIENT_JS_BODY}`;
 

@@ -1,20 +1,18 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { TWEAK_ROW_JS } from "../lib/app-ui";
+import { SETTING_LINES_JS } from "../lib/app-ui";
 
 function resourceMemoryClient() {
-  // As the page has it: working() is shared, in TWEAK_ROW_JS.
-  const source = TWEAK_ROW_JS + ["memory.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
+  // As the page has it: working() is shared, in SETTING_LINES_JS.
+  const source = SETTING_LINES_JS + ["memory.client.js", "views.client.js"].map((name) => readFileSync(join(import.meta.dir, "../addons/resource-limits/app", name), "utf8")).join("\n");
   const events: string[] = [];
   const replies: { path: string; body: string; answer: (body: unknown) => void }[] = [];
   const lines: { textContent: string; removed: boolean }[] = [];
-  const row = {
-    querySelector: () => ({ after: (line: { textContent: string }) => events.push(`working: ${line.textContent}`) }),
-  };
+  const row = { append: (line: { textContent: string }) => events.push(`working: ${line.textContent}`) };
   const control = (label: string) => ({
     dataset: {} as Record<string, string>, type: "checkbox", checked: true, id: "",
-    getAttribute: () => label, closest: (selector: string) => (selector === ".tweak-row" ? row : null),
+    getAttribute: () => label, closest: (selector: string) => (selector === ".setting" ? row : null),
   });
   const document = {
     createElement: () => {

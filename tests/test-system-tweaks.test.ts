@@ -34,7 +34,7 @@ import { DATABASE_FILE } from "../addons/system-tweaks/database";
 import { SYSTEM_TWEAKS_VERBS } from "../addons/system-tweaks/verbs";
 import { VHOST_GUARD_SCRIPT } from "../addons/system-tweaks/vhost-guard";
 import { FILE_MANAGER_GUARD_SCRIPT } from "../addons/system-tweaks/file-manager-guard";
-import { TWEAK_ROW_JS } from "../lib/app-ui";
+import { SETTING_LINES_JS } from "../lib/app-ui";
 import { RUN_REPAIR } from "../lib/notices";
 import { lockedAddons } from "../lib/root-locks";
 
@@ -868,8 +868,8 @@ test("the gateway waits for the longest an install can take", async () => {
 
 /** The page's script against a stand-in DOM: each POST waits for `replies` to answer it. */
 function systemTweaksClient() {
-  // As the page has it: working() is shared, in TWEAK_ROW_JS.
-  const source = TWEAK_ROW_JS + readFileSync(join(import.meta.dir, "../addons/system-tweaks/app/views.client.js"), "utf8");
+  // As the page has it: working() is shared, in SETTING_LINES_JS.
+  const source = SETTING_LINES_JS + readFileSync(join(import.meta.dir, "../addons/system-tweaks/app/views.client.js"), "utf8");
   const events: string[] = [];
   const replies: { path: string; body: string; answer: (body: unknown) => void; fail: (error: Error) => void }[] = [];
   const lines: { textContent: string; removed: boolean }[] = [];
@@ -2453,7 +2453,7 @@ test("System Tweaks exposes panel PHP state and validates its change action", as
   expect(state.panelPhp).toMatchObject({ wanted: "", stock: null, choices: [] });
   await expect(act(b, ["set-panel-php"], { php: 8.4 })).rejects.toThrow("php must be a version");
   await expect(act(b, ["set-panel-php"], { php: "8.4" })).rejects.toThrow("is not the CloudPanel PHP-FPM unit");
-  expect(dashboardView(state)).toContain('<h3>Panel <span class="tip">PHP<button');
+  expect(dashboardView(state)).toContain('<h3>Panel PHP</h3>');
 });
 
 test("systemTweaksMaintenance still reconciles panel PHP when upkeep fails", async () => {

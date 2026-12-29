@@ -13,7 +13,8 @@
 .line { position: relative; display: grid; grid-template-columns: 17% var(--what, 18%) minmax(0, 1fr) auto 14px; align-items: center; gap: 0 20px; padding: 12px 24px; color: var(--muted); font-size: 14px; line-height: 22px; }
 .line + .line { border-top: 1px solid var(--row-border); }
 .line > span { min-width: 0; overflow-wrap: anywhere; }
-.line-open { overflow: hidden; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; outline: 0; }
+/* One pixel lower: capitals sit above the middle of their line. */
+.line-open { overflow: hidden; margin: 1px 0 -1px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 15px; font-weight: 600; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; outline: 0; }
 .line-open::after { content: ""; position: absolute; inset: 0; }
 .line-count { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .line-go { width: 18px; height: 18px; margin-right: -4px; }

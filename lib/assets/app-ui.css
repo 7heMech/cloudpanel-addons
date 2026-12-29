@@ -245,8 +245,14 @@ td a:hover { color: var(--accent); }
 @media (max-width: 940px) {
   .tip { position: static; }
   :has(> .tip) { position: relative; }
+  .dialog-header :has(> .tip) { position: static; }
   .tip [role="tooltip"] { right: auto; left: 0; width: 100%; }
 }
+.label-tip { position: relative; margin-bottom: 7px; }
+.label-tip label { display: inline; }
+.label-tip .tip { position: static; }
+/* Above the label: below it, it would look like the field. */
+.label-tip [role="tooltip"] { inset: auto auto calc(100% + 6px) 0; z-index: 7; width: max-content; max-width: 100%; }
 /* A value left at its default reads quieter than one somebody chose. */
 .is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* A row's destructive button turns red only when the pointer or focus is on it. */
@@ -393,7 +399,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 .copy-chip:hover svg { color: var(--accent); }
 /* What is wrong is amber; what to do about it reads as text. */
 .task-notice > strong { display: block; font-size: 15px; font-weight: 600; }
-.task-notice > p, .tweak-row .task-notice > p { margin: 2px 0 0; color: var(--text); font-size: 14px; }
+.task-notice > p { margin: 2px 0 0; color: var(--text); font-size: 14px; }
 .task-notice > ul { margin: 4px 0; padding-left: 20px; color: var(--text); overflow-wrap: anywhere; }
 .task-notice pre { color: var(--text); }
 .task-notice > .copy-block, .task-notice-action { margin-top: 10px; }

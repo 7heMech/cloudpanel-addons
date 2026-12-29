@@ -609,7 +609,7 @@ function phpChoices(status: PanelPhpStatus, locked: boolean): { choices: PanelPh
 }
 
 export function panelPhpRow(status: PanelPhpStatus | { error: string }, locked = false): string {
-  const row = { key: "panelPhp", title: "Panel PHP", tip: "What CloudPanel, phpMyAdmin and File Manager run on." };
+  const row = { key: "panelPhp", title: "Panel PHP" };
   if ("error" in status) {
     return settingLine({ ...row, control: "", below: `<div class="alert" role="alert">${esc(status.error)}</div>` });
   }

@@ -1,8 +1,8 @@
 import { esc } from "../../../lib/app-http";
-import { createAddonChrome, detailsDialogHtml, dialogHeaderHtml, dialogSubmitHtml, lineHtml, lineListHtml, logosHtml, moreHtml, plural, sectionShellHtml, settingListHtml, sinceText, titleTipHtml, TWEAK_ROW_JS, whenText, type SectionTab } from "../../../lib/app-ui";
+import { createAddonChrome, detailsDialogHtml, dialogHeaderHtml, dialogSubmitHtml, lineHtml, lineListHtml, logosHtml, moreHtml, plural, sectionShellHtml, settingListHtml, sinceText, SETTING_LINES_JS, whenText, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { commandBlock, commandHtml, copyBlock, RUN_REPAIR, taskNotice } from "../../../lib/notices";
-import { panelLogos } from "../../../lib/panel-logos";
+import { panelLogos, type PanelLogos } from "../../../lib/panel-logos";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
 import type { CoverageRow, LastRun, UpdateSettings, UpdatesStatus } from "../updates";
@@ -16,7 +16,7 @@ import { badge, listing, lockableRow, mismatchLine, settingLine, stateRow, statu
 import STYLE from "./views.css" with { type: "text" };
 import SCRIPT from "./views.client.js" with { type: "text" };
 
-export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: TWEAK_ROW_JS + SCRIPT });
+export const { layout } = createAddonChrome({ base: mountPath("system-tweaks"), css: STYLE, script: SETTING_LINES_JS + SCRIPT });
 
 function backupStatus(state: SystemTweaksState["backupCompression"]): Status {
   if (!state.enabled && (state.active || state.leftover)) return `${badge("Still on", "warn")} <span>Remote backups are still compressed. ${RUN_REPAIR}</span>`;
@@ -32,8 +32,8 @@ function backupStatus(state: SystemTweaksState["backupCompression"]): Status {
 
 function backupCompressionCard(state: SystemTweaksState["backupCompression"]): string {
   const available = state.supported && state.installed;
-  const select = (key: "level" | "threads", count: number, title: string, tip = "") => settingLine({
-    key: `backup-${key}`, title, tip, sub: true,
+  const select = (key: "level" | "threads", count: number, title: string) => settingLine({
+    key: `backup-${key}`, title, sub: true,
     control: `<select id="backup-${key}" aria-label="${title}" data-current="${state[key]}" onchange="setBackupCompression(this)"${available ? "" : " disabled"}>
       ${Array.from({ length: count }, (_, index) => index + 1).map((value) => `<option value="${value}"${value === state[key] ? " selected" : ""}>${value}</option>`).join("")}
     </select>`,
@@ -45,7 +45,7 @@ function backupCompressionCard(state: SystemTweaksState["backupCompression"]): s
       note: `File Manager cannot extract them, so ${moreHtml("restore-backup", "restoring one takes SSH")}.`,
       checked: state.enabled, disabled: !available && !state.enabled, onchange: "setBackupCompression(this)",
       below: statusLine(backupStatus(state)),
-    })}${select("level", MAX_BACKUP_LEVEL, "Compression level", "A higher level can make smaller files but uses more CPU time and memory.")}${select("threads", 8, "Worker threads")}`,
+    })}${select("level", MAX_BACKUP_LEVEL, "Compression level")}${select("threads", 8, "Worker threads")}`,
   })}${detailsDialogHtml("restore-backup", "How to restore a backup", `
     <p>Save the backup.tar.zst on the server, make an empty folder next to it, and run this over SSH in that folder:</p>
     ${commandBlock("tar --zstd -xf ../backup.tar.zst")}`)}`;
@@ -169,7 +169,7 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings, now: number
             </select>`,
     }),
     updateOption("nginx", "Nginx", settings),
-    updateOption("database", "MySQL", settings, { note: "An update restarts it, so sites lose their database for a moment." }),
+    updateOption("database", "MySQL", settings, { tip: "An update restarts it, so sites lose their database for a moment." }),
     updateOption("panel", "CloudPanel", settings),
   ].join("") : "";
   return `${settingLine({
@@ -242,7 +242,7 @@ type LoginJailsReady = Exclude<LoginJails, { error: string }>;
 
 const LIMIT_TEXT = `${JAIL_LIMITS.maxretry} within an hour block an address for an hour`;
 
-const NEVER_BLOCKED = "Never blocked: this server, private networks and Cloudflare. If the panel is behind Cloudflare, every login comes from Cloudflare's addresses, so set up rate limiting in Cloudflare instead.";
+const NEVER_BLOCKED = "Never blocks this server, private networks or Cloudflare. A panel behind Cloudflare needs Cloudflare's rate limiting instead.";
 
 function jailLine(jails: LoginJailsReady, jail: string, on: boolean): Status {
   if (jails.jailsUnknown) return { ...unknown(jails.jailsUnknown), row: jail };
@@ -288,7 +288,7 @@ function sshdWarning(sshd: SshLogin | null): string {
 function bansCard(bans: Ban[]): string {
   return lineListHtml({
     id: "st-bans", actions: "", empty: "No address is blocked.",
-    title: titleTipHtml("st-bans", "Blocked", "Over SSH, as root: <code>fail2ban-client unban &lt;address&gt;</code>"),
+    title: "Blocked",
     rows: bans.map((ban, index) => settingLine({
       key: "", id: `ban-${index}`, title: ban.ip, plain: true,
       state: `${ban.jail === PANEL_JAIL ? "Panel" : ban.jail === DOMAIN_JAIL ? "Custom domain, HTTPS" : "SSH"}, until ${esc(ban.until)}`,
@@ -298,7 +298,7 @@ function bansCard(bans: Ban[]): string {
 }
 
 /** Logins through CloudPanel's custom domain reach the panel from loopback, so the sites' nginx counts them. */
-function customDomainLine(jails: LoginJailsReady): Pick<Row, "note" | "below"> {
+function customDomainLine(jails: LoginJailsReady): Pick<Row, "tip" | "below"> {
   const domain = jails.customDomain;
   if (!domain || !jails.panel || jails.jailsUnknown || jails.missing.length || jails.service === "masked") return {};
   if (!domain.supported) {
@@ -310,32 +310,31 @@ function customDomainLine(jails: LoginJailsReady): Pick<Row, "note" | "below"> {
   if (!domain.logged || !jails.running.includes(DOMAIN_JAIL)) {
     return { below: taskNotice({ title: `Logins through ${esc(domain.name)} are not counted yet`, text: "Run this as root:", command: "clp-addons repair" }) };
   }
-  return { note: `An address blocked through ${esc(domain.name)} loses every site on this server too.` };
+  return { tip: ` An address blocked through ${esc(domain.name)} loses every site on this server too.` };
 }
 
 function loginJailsCard(jails: LoginJails, locked: boolean): string {
   const id = "st-failed-logins";
   const title = "Failed logins";
   if ("error" in jails) return `<div class="card lines" id="${id}"><div class="lines-head"><h2>${title}</h2></div><div class="alert" role="alert">${esc(jails.error)}</div></div>`;
-  const { note, below = "" } = customDomainLine(jails);
+  const { tip = "", below = "" } = customDomainLine(jails);
   const install = jails.missing.length && (jails.panel || jails.ssh) ? settingLine({
     key: "fail2ban", title: "fail2ban", note: `${badge("Not installed.", "bad")} These switches need ${listing(jails.missing)}.`,
     control: `<button class="btn btn-primary" type="button" onclick="installFail2ban(this)">Install fail2ban</button>`,
   }) : "";
   return `${settingListHtml({
-    id, title, actions: `<span class="lines-fact">${LIMIT_TEXT}</span>`,
+    id, title, actions: `<span class="lines-fact is-long">${LIMIT_TEXT}</span>`,
     rows: `${lockableRow("set-login-jails", {
       key: "panel",
       title: "Block panel login guessing",
-      tip: NEVER_BLOCKED,
-      note,
+      tip: NEVER_BLOCKED + tip,
       checked: jails.panel,
       onchange: "setLoginJails(this)",
       below: `${statusLine(jailLine(jails, PANEL_JAIL, jails.panel))}${below}`,
     }, locked)}${lockableRow("set-login-jails", {
       key: "ssh",
       title: "Block SSH login guessing",
-      note: "It can block you too: each wrong key an SSH client offers counts, and so do failures from the hour before you switch this on.",
+      tip: "It can block you too, if your SSH client offers several wrong keys.",
       checked: jails.ssh,
       onchange: "setLoginJails(this)",
       below: statusLine(jailLine(jails, "sshd", jails.ssh)),
@@ -357,6 +356,13 @@ function accountMailFields(state: AccountMailState, viewer: string, focus = ""):
         <p class="hint">The test goes to ${esc(to)}.${state.profiles.length ? "" : ` Mail sent straight from a server often lands in spam; a profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.`}</p>`;
 }
 
+/** As mail-logo.ts picks it: an email shows no other picture than a PNG. */
+export function exampleLogo(logos: PanelLogos | null): string {
+  const header = logos?.header ?? logos?.mark;
+  if (!logos || !header) return logosHtml(null);
+  return header.every((url) => url.endsWith(".png")) ? logosHtml({ ...logos, header, mark: null }) : "<b>panel.example.com</b>";
+}
+
 /** What an email looks like, before there is one; drawn like account-message.ts writes it. */
 function accountMailExample(now: number): string {
   const when = new Date(now).toUTCString();
@@ -364,7 +370,7 @@ function accountMailExample(now: number): string {
       <div class="st-example">
         <p class="hint">An example email</p>
         <div class="st-example-mail">
-          <div class="st-example-top">${logosHtml(panelLogos())}</div>
+          <div class="st-example-top">${exampleLogo(panelLogos())}</div>
           <strong>Your password was changed</strong>
           <span>leo on panel.example.com</span>
           <span>${when.slice(5, 16)}, ${when.slice(17, 22)}</span>
@@ -424,13 +430,13 @@ export function accountMailCards(state: AccountMailState, locked: boolean, now: 
         note: state.relayOff ? badge("SMTP Relay is off", "warn") : "",
       })}`,
     })}${state.mail.length ? lineListHtml({ title: "Sent", actions: "", empty: "", rows: state.mail.map(mailLine).join("") }) : ""}
-    <dialog id="account-mail-dialog" aria-labelledby="account-mail-heading"><form onsubmit="setAccountMailSender(event)">
+    <dialog id="account-mail-dialog" aria-labelledby="account-mail-heading" onclose="this.querySelector('form').reset()"><form onsubmit="setAccountMailSender(event)">
       ${dialogHeaderHtml("account-mail-heading", "Sending")}${accountMailFields(state, viewer, " autofocus")}
       ${dialogSubmitHtml("Save and send me a test")}
     </form></dialog>`;
 }
 
-const LOCK_NOTE = `Switches here and under Failed logins can go on but not off, and Panel PHP only moves to a newer version. To unlock, run ${commandHtml("clp-addons unlock system-tweaks")} as root.`;
+const LOCK_NOTE = `Nothing here or under Failed logins can be switched off. To unlock, run ${commandHtml("clp-addons unlock system-tweaks")} as root.`;
 const LOCK_DAMAGED = taskNotice({
   title: "Root's lock file cannot be trusted",
   text: "Switches here and under Failed logins can go on but not off. To see how to fix it, run this as root:",
