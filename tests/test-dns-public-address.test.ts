@@ -1,0 +1,498 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { executeDnsAction, type DnsReply } from "../addons/dns/action";
+import { dashboardContent } from "../addons/dns/app/views";
+import type { PanelSite } from "../addons/dns/engine";
+import { look, resolveHost, settle, type LookOptions } from "../addons/dns/public-address";
+import { movedSpf } from "../addons/dns/spf";
+import { detectAddresses, isPublicIpv4, NO_LOOK, readLooks, serverAddresses, tokenAddresses, type Look, type SavedLooks } from "../lib/addresses";
+import { FakeCloudflare, FakeMailcow, routed } from "./fixtures/dns-api";
+
+const TOKEN = "cf-home-token-0123456789abcdef";
+const START = Date.parse("2026-10-18T10:00:00Z");
+const MINUTE = 60_000;
+const OLD = "203.0.113.10";
+const NEW = "198.51.100.7";
+const HOST = "home.example.net";
+/** One of Cloudflare's own ranges. */
+const CLOUDFLARE = ["104.16.0.0/13"];
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const nic = (...addresses: string[]) => ({ eth0: addresses.map((address) => ({ address, family: address.includes(":") ? "IPv6" : "IPv4", internal: false })) });
+const ROUTER = nic("192.168.1.20");
+const at = (ms: number) => new Date(ms).toISOString();
+const trace = (ip: string, more = "warp=off\ngateway=off") => new Response(`fl=1f1\nh=1.1.1.1\nip=${ip}\n${more}\n`);
+const ethernet = () => ({ device: "eth0", tunnel: false });
+
+describe("believing an address", () => {
+  const known: Look = { ipv4: OLD, confirmedAt: at(START) };
+
+  test("another address is used only once a later look finds it too", () => {
+    const once = settle(known, { ipv4: NEW }, START + 15 * MINUTE);
+    expect(once).toEqual({ ...known, next: { ipv4: NEW, at: at(START + 15 * MINUTE) } });
+    // Check now, pressed twice, is one look.
+    expect(settle(once, { ipv4: NEW }, START + 16 * MINUTE)).toEqual(once);
+    expect(settle(once, { ipv4: NEW }, START + 30 * MINUTE)).toEqual({ ipv4: NEW, confirmedAt: at(START + 30 * MINUTE) });
+  });
+
+  test("one wrong answer changes nothing, and is forgotten", () => {
+    const once = settle(known, { ipv4: NEW }, START + 15 * MINUTE);
+    const back = settle(once, { ipv4: OLD }, START + 30 * MINUTE);
+    expect(back).toEqual({ ipv4: OLD, confirmedAt: at(START + 30 * MINUTE) });
+    expect(settle(back, { ipv4: NEW }, START + 45 * MINUTE).ipv4).toBe(OLD);
+    // Two different ones do not add up either.
+    expect(settle(once, { ipv4: "192.0.2.5" }, START + 30 * MINUTE)).toMatchObject({ ipv4: OLD, next: { ipv4: "192.0.2.5" } });
+  });
+
+  test("a look that finds nothing keeps the address, and what was seen once", () => {
+    expect(settle(known, { failed: "down" }, START + 15 * MINUTE)).toEqual({ ...known, failed: "down" });
+    const once = settle(settle(known, { ipv4: NEW }, START), { failed: "down" }, START + 15 * MINUTE);
+    expect(once).toMatchObject({ ipv4: OLD, next: { ipv4: NEW }, failed: "down" });
+    expect(settle(once, { ipv4: NEW }, START + 30 * MINUTE)).toEqual({ ipv4: NEW, confirmedAt: at(START + 30 * MINUTE) });
+  });
+
+  test("the first address waits as well, but a hostname the operator gave does not", () => {
+    expect(settle(NO_LOOK, { ipv4: OLD }, START)).toMatchObject({ ipv4: null, next: { ipv4: OLD } });
+    expect(settle(NO_LOOK, { ipv4: OLD }, START, "believe").ipv4).toBe(OLD);
+    expect(settle(known, { ipv4: NEW }, START, "believe").ipv4).toBe(OLD);
+  });
+
+  test("a clock set back starts the wait over", () => {
+    const once = settle(known, { ipv4: NEW }, START + 60 * MINUTE);
+    expect(settle(once, { ipv4: NEW }, START).next).toEqual({ ipv4: NEW, at: at(START) });
+  });
+});
+
+describe("looking", () => {
+  const seen = async (options: LookOptions, saved: SavedLooks = {}, server: { ipv4: string; ddns?: string } = { ipv4: "" }) =>
+    look(server, saved, START, { interfaces: ROUTER, route: ethernet, cloudflare: CLOUDFLARE, ...options });
+
+  test("asks Cloudflare by address, and says nothing about this server", async () => {
+    const asked: [string, RequestInit][] = [];
+    const found = await seen({ fetch: async (url, init) => { asked.push([url, init]); return trace(OLD); } });
+    expect(found.outside).toEqual({ ipv4: null, confirmedAt: null, next: { ipv4: OLD, at: at(START) } });
+    expect(asked.map(([url]) => url)).toEqual(["https://1.1.1.1/cdn-cgi/trace"]);
+    const { signal: _signal, ...init } = asked[0]![1];
+    expect(init).toEqual({ headers: { "User-Agent": "" }, redirect: "error" });
+  });
+
+  test("tries the second address, then says it could not ask", async () => {
+    const asked: string[] = [];
+    const second = await seen({ fetch: async (url) => { asked.push(url); if (url.includes("1.1.1.1")) throw new TypeError("fetch failed"); return trace(OLD); } });
+    expect(second.outside!.next!.ipv4).toBe(OLD);
+    expect(asked).toHaveLength(2);
+    for (const reply of [() => { throw new TypeError("fetch failed"); }, () => new Response("<html>sign in to this Wi-Fi</html>"), () => new Response(`ip=${OLD}`, { status: 403 })]) {
+      expect((await seen({ fetch: async () => reply() })).outside).toEqual({ ipv4: null, confirmedAt: null, failed: "Cloudflare could not be asked" });
+    }
+  });
+
+  test("believes no address that is not this server's own", async () => {
+    let asked = 0;
+    const count = async () => { asked++; return trace(OLD); };
+    expect((await seen({ route: () => ({ device: "wg0", tunnel: true }), fetch: count })).outside).toMatchObject({ failed: "its traffic leaves through wg0, as with a VPN", misled: true });
+    expect((await seen({ route: () => null, fetch: count })).outside).toEqual({ ipv4: null, confirmedAt: null, failed: "it has no IPv4 connection" });
+    expect(asked).toBe(0);
+    for (const reply of [trace(OLD, "warp=on\ngateway=off"), trace(OLD, "warp=off\ngateway=on"), trace("104.17.2.3"), trace("100.72.1.1"), trace("10.0.0.5"), trace("2001:db8::1")]) {
+      const { outside } = await seen({ fetch: async () => reply });
+      expect(outside).toMatchObject({ ipv4: null, misled: true });
+      expect(outside!.next).toBeUndefined();
+    }
+  });
+
+  test("asks nobody with an address on an interface or typed in, and forgets what it found before", async () => {
+    const saved: SavedLooks = { outside: { ipv4: OLD, confirmedAt: at(START) } };
+    const fetch = async () => { throw new Error("asked"); };
+    expect(await seen({ interfaces: nic(NEW), fetch }, saved)).toEqual({});
+    expect(await seen({ interfaces: nic(NEW, OLD), fetch }, saved)).toEqual({});
+    expect(await seen({ fetch }, saved, { ipv4: NEW })).toEqual({});
+  });
+
+  test("a DDNS hostname has to lead to one public address that is not Cloudflare's", async () => {
+    const lookup = (found: string[] | Error) => resolveHost(HOST, { cloudflare: CLOUDFLARE, resolve: async () => { if (found instanceof Error) throw found; return found; } });
+    expect(await lookup([OLD, "2001:db8::1"])).toEqual({ ipv4: OLD });
+    expect(await lookup(new Error("timed out"))).toEqual({ failed: `${HOST} could not be looked up` });
+    expect(await lookup([])).toEqual({ failed: `${HOST} has no IPv4 address` });
+    expect(await lookup([OLD, NEW])).toEqual({ failed: `${HOST} has 2 IPv4 addresses` });
+    expect(await lookup(["104.17.2.3"])).toEqual({ failed: `${HOST} is proxied by Cloudflare, which hides its address; turn the proxy off for it` });
+    expect(await lookup(["192.168.1.20"])).toEqual({ failed: `${HOST} resolves to 192.168.1.20, which is not a public address` });
+  });
+});
+
+describe("which address is used", () => {
+  const outside: Look = { ipv4: OLD, confirmedAt: at(START) };
+
+  test("an interface's own wins, then what was found, then CloudPanel's", () => {
+    // Out through a VPN: CloudPanel shows the VPN's address, and visitors still arrive at the server's own.
+    expect(detectAddresses(nic(NEW), OLD, { outside })).toEqual({ ipv4: NEW, ipv6: "" });
+    expect(detectAddresses(nic(NEW, "192.0.2.5"), NEW, { outside }).ipv4).toBe(NEW);
+    expect(detectAddresses(nic(NEW, "192.0.2.5"), OLD, { outside }).ipv4).toBeNull();
+    expect(detectAddresses(ROUTER, NEW, { outside }).ipv4).toBe(OLD);
+    expect(detectAddresses(ROUTER, "", { outside })).toEqual({ ipv4: OLD, ipv6: "", behindRouter: true });
+    expect(detectAddresses(ROUTER, "10.0.0.5", {}).ipv4).toBeNull();
+  });
+
+  test("CloudPanel's stands in only until a look contradicts it", () => {
+    const next = (ipv4: string): SavedLooks => ({ outside: { ...NO_LOOK, next: { ipv4, at: at(START) } } });
+    expect(detectAddresses(ROUTER, OLD, next(OLD)).ipv4).toBe(OLD);
+    expect(detectAddresses(ROUTER, OLD, next(NEW)).ipv4).toBeNull();
+    expect(detectAddresses(ROUTER, "", next(NEW)).ipv4).toBeNull();
+    expect(detectAddresses(ROUTER, OLD, { outside: { ...NO_LOOK, failed: "down" } }).ipv4).toBe(OLD);
+    expect(detectAddresses(ROUTER, OLD, { outside: { ...NO_LOOK, failed: "vpn", misled: true } }).ipv4).toBeNull();
+  });
+
+  test("the operator's own always wins", () => {
+    const looks: SavedLooks = { outside: { ...outside, next: { ipv4: NEW, at: at(START) } }, hosts: { [HOST]: { ipv4: "192.0.2.5", confirmedAt: at(START) } } };
+    const detected = detectAddresses(ROUTER, "", looks);
+    expect(detected.unconfirmed).toEqual({ seen: NEW });
+    expect(serverAddresses({ ipv4: "192.0.2.9", ipv6: "" }, detected, looks)).toEqual({ ipv4: "192.0.2.9", ipv6: "", behindRouter: true });
+    expect(serverAddresses({ ipv4: "", ipv6: "", ddns: HOST }, detected, looks)).toEqual({ ipv4: "192.0.2.5", ipv6: "", behindRouter: true });
+    expect(serverAddresses({ ipv4: "", ipv6: "", ddns: "other.example.net" }, detected, looks).ipv4).toBeNull();
+    expect(serverAddresses({ ipv4: "", ipv6: "" }, detected, looks)).toEqual(detected);
+  });
+
+  test("a token is not limited to an address that can change", () => {
+    expect(tokenAddresses(detectAddresses(nic(OLD, "2001:4860::1"), "", {}))).toEqual([OLD, "2001:4860::1"]);
+    expect(tokenAddresses(detectAddresses(nic("192.168.1.20", "2001:4860::1"), OLD, { outside }))).toEqual([]);
+  });
+
+  test("private, shared, reserved and multicast addresses are not public", () => {
+    for (const address of ["0.1.2.3", "10.0.0.1", "100.64.0.1", "100.127.255.1", "127.0.0.1", "169.254.1.1", "172.16.0.1", "172.31.9.9", "192.0.0.2", "192.168.0.1", "198.18.0.1", "198.19.0.1", "224.0.0.1", "240.0.0.1", "255.255.255.255", "2001:db8::1", "", "1.2.3"]) {
+      expect([address, isPublicIpv4(address)]).toEqual([address, false]);
+    }
+    for (const address of [OLD, NEW, "100.63.0.1", "100.128.0.1", "172.15.0.1", "172.32.0.1", "192.0.1.1", "192.167.0.1", "198.17.0.1", "198.20.0.1", "223.1.1.1", "1.1.1.1"]) {
+      expect([address, isPublicIpv4(address)]).toEqual([address, true]);
+    }
+  });
+});
+
+function site(id: number, domain: string): PanelSite {
+  return { id, domain, type: "php", createdAt: START - 86_400_000, selfSigned: false, cloudflareOnly: false };
+}
+
+/** A server at home: DNS's own actions against a fake Cloudflare, with the world outside in `outside`. */
+function home(options: { interfaces?: LookOptions["interfaces"] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "dns-address-"));
+  dirs.push(dir);
+  writeFileSync(join(dir, "dns.conf"), "enabled");
+  const cf = new FakeCloudflare();
+  const agency = cf.account("Home");
+  cf.token(TOKEN, { owner: "user", accounts: [agency], zoneEdit: true });
+  cf.zone("example.com", agency);
+  const fetch = routed(cf, new FakeMailcow());
+  const file = join(dir, "state", "public-address.json");
+  const env = {
+    dir, cf, file, now: START, sites: [site(1, "example.com"), site(2, "shop.example.com")],
+    /** The address seen from outside; null while Cloudflare's trace cannot be asked. */
+    outside: OLD as string | null,
+    panel: "",
+    asked: 0,
+    hosts: {} as Record<string, string[] | null>,
+    async act<T = DnsReply>(verb: string, body?: unknown): Promise<T> {
+      return await executeDnsAction([verb], {
+        paths: {
+          configFile: join(dir, "dns.conf"), stateDir: join(dir, "state"), smtpConfig: join(dir, "smtp.json"),
+          lockFile: join(dir, "dns.lock"), panelDb: join(dir, "db.sq3"), rootUid: process.getuid!(), clpctl: "/bin/false",
+        },
+        processUid: 0, input: body === undefined ? undefined : JSON.stringify(body), fetch, sites: () => env.sites, now: () => env.now,
+        look: {
+          interfaces: options.interfaces ?? ROUTER, panel: env.panel, route: ethernet, cloudflare: CLOUDFLARE,
+          fetch: async () => { env.asked++; if (!env.outside) throw new TypeError("fetch failed"); return trace(env.outside); },
+          resolve: async (host) => { const found = env.hosts[host]; if (!found) throw new Error("no answer"); return found; },
+        },
+      }) as T;
+    },
+    /** The next scheduled check, a quarter of an hour later. */
+    async pass(): Promise<DnsReply> {
+      env.now += 15 * MINUTE;
+      await env.act("reconcile");
+      return env.act("list");
+    },
+    async confirm(reply: DnsReply): Promise<DnsReply> {
+      expect(reply.review?.blocked).toBe(false);
+      return env.act("confirm", { token: reply.review!.token });
+    },
+    /** Connected, both sites on the Web profile, Automatic, and the address found. */
+    async running(): Promise<void> {
+      await env.act("save-connection", { token: TOKEN });
+      await env.act("assign", { domains: env.sites.map((entry) => entry.domain), profileId: "web" });
+      await env.pass();
+      await env.pass();
+      await env.confirm(await env.act("set-automatic", { automatic: true }));
+    },
+    a: () => cf.recordsOf("example.com").filter((record) => record.type === "A").map((record) => `${record.name} ${record.content}`).sort(),
+    set(name: string, content: string): void { cf.recordsOf("example.com").find((record) => record.name === name && record.type === "A")!.content = content; },
+    writes: () => cf.writes().length,
+  };
+  return env;
+}
+
+const both = (address: string) => [`*.example.com ${address}`, `example.com ${address}`];
+const problems = (reply: DnsReply) => reply.sites.flatMap((entry) => entry.plan?.problems ?? []);
+
+describe("a server at home", () => {
+  test("finds its address by itself once CloudPanel's has expired", async () => {
+    const env = home();
+    await env.act("save-connection", { token: TOKEN });
+    await env.act("assign", { domains: ["example.com"], profileId: "web" });
+    expect(env.asked).toBe(0);
+    const once = await env.pass();
+    expect(once.server.detected.ipv4).toBeNull();
+    expect(once.server.look!.next!.ipv4).toBe(OLD);
+    expect(problems(once)[0]).toContain("IPv4 address could not be detected");
+    const twice = await env.pass();
+    expect(twice.server.detected).toEqual({ ipv4: OLD, ipv6: "", behindRouter: true });
+    expect(problems(twice)).toEqual([]);
+    expect(twice.tokenIps).toEqual([]);
+    // Reading the page asked no one.
+    expect(env.asked).toBe(2);
+    expect(readLooks(env.file, process.getuid!())).toEqual({ outside: { ipv4: OLD, confirmedAt: at(env.now) } });
+  });
+
+  test("asks no one while no provider is connected", async () => {
+    const env = home();
+    await env.pass();
+    expect(env.asked).toBe(0);
+    expect(existsSync(env.file)).toBe(false);
+  });
+
+  test("a changed address moves its records on the second look, and Activity says from what to what", async () => {
+    const env = home();
+    await env.running();
+    expect(env.a()).toEqual(both(OLD));
+    env.outside = NEW;
+    const writes = env.writes();
+    const once = await env.pass();
+    // The records still hold the old one, so nothing is wrong with them yet.
+    expect(problems(once)).toEqual([]);
+    expect(env.writes()).toBe(writes);
+    const twice = await env.pass();
+    expect(env.a()).toEqual(both(NEW));
+    // The wildcard still covers the shop: nothing was made or deleted on the way.
+    expect(env.writes()).toBe(writes + 2);
+    expect(twice.log.slice(0, 2).map((line) => [line.action, line.cause])).toEqual(
+      Array.from({ length: 2 }, () => ["update", `Scheduled check: address changed from ${OLD} to ${NEW}`]));
+    expect(twice.log[0]!.before).toContain(OLD);
+    await env.pass();
+    expect(env.writes()).toBe(writes + 2);
+  });
+
+  test("one wrong answer, and a lookup that is down, write nothing", async () => {
+    const env = home();
+    await env.running();
+    const writes = env.writes();
+    for (const outside of [NEW, OLD, null, NEW, OLD, null, null]) {
+      env.outside = outside;
+      const reply = await env.pass();
+      expect(reply.server.detected.ipv4).toBe(OLD);
+      expect(problems(reply)).toEqual([]);
+    }
+    expect(env.writes()).toBe(writes);
+    // A new site still gets its records from the last known address.
+    env.cf.zone("example.org", [...env.cf.accounts.keys()][0]!);
+    env.sites.push(site(3, "example.org"));
+    await env.act("assign", { domains: ["example.org"], profileId: "web" }).then(env.confirm);
+    expect(env.cf.recordsOf("example.org").map((record) => record.content)).toEqual([OLD, OLD]);
+  });
+
+  test("with Automatic off a changed address is shown and not written", async () => {
+    const env = home();
+    await env.running();
+    await env.act("set-automatic", { automatic: false });
+    env.outside = NEW;
+    const writes = env.writes();
+    await env.pass();
+    const reply = await env.pass();
+    expect(env.a()).toEqual(both(OLD));
+    expect(env.writes()).toBe(writes);
+    expect(reply.sites.find((entry) => entry.domain === "example.com")!.plan!.changes[0]).toMatchObject({ action: "update", detail: expect.stringContaining(NEW) });
+  });
+
+  describe("beside a DDNS client that writes the same records", () => {
+    test("the new address it wrote first stays, and there is nothing left to do", async () => {
+      const env = home();
+      await env.running();
+      env.outside = NEW;
+      env.set("example.com", NEW);
+      env.set("*.example.com", NEW);
+      const writes = env.writes();
+      const once = await env.pass();
+      expect(env.a()).toEqual(both(NEW));
+      expect(problems(once)[0]).toBe(`This server's IPv4 address seems to have changed from ${OLD} to ${NEW}; DNS follows once another check finds it too`);
+      const twice = await env.pass();
+      expect(problems(twice)).toEqual([]);
+      expect(env.a()).toEqual(both(NEW));
+      expect(env.writes()).toBe(writes);
+    });
+
+    test("only the record it leaves behind is moved", async () => {
+      const env = home();
+      await env.running();
+      env.outside = NEW;
+      env.set("example.com", NEW);
+      await env.pass();
+      expect(env.a()).toEqual([`*.example.com ${OLD}`, `example.com ${NEW}`]);
+      const writes = env.writes();
+      const { log } = await env.pass();
+      expect(env.a()).toEqual(both(NEW));
+      expect(env.writes()).toBe(writes + 1);
+      expect(log[0]).toMatchObject({ subject: "A *.example.com", cause: `Scheduled check: address changed from ${OLD} to ${NEW}` });
+    });
+
+    test("its address is not taken back while this server's cannot be checked", async () => {
+      const env = home();
+      await env.running();
+      env.outside = null;
+      env.set("example.com", NEW);
+      env.set("*.example.com", NEW);
+      const writes = env.writes();
+      const reply = await env.pass();
+      expect(env.writes()).toBe(writes);
+      expect(problems(reply)[0]).toBe(`example.com points to ${NEW} instead of ${OLD}, and the last check could not tell which is this server's; DNS leaves it until one can`);
+      // The shop, which only the wildcard serves, gets no record of the old address either.
+      expect(problems(reply)[1]).toStartWith(`*.example.com points to ${NEW}`);
+    });
+
+    test("another address than this server's is put back, as any change made elsewhere", async () => {
+      const env = home();
+      await env.running();
+      env.set("example.com", "192.0.2.5");
+      const { log } = await env.pass();
+      expect(env.a()).toEqual(both(OLD));
+      expect(log[0]).toMatchObject({ cause: "Scheduled check", before: expect.stringContaining("192.0.2.5") });
+      // Also the address it had before the last change: that is no move.
+      env.outside = NEW;
+      await env.pass();
+      await env.pass();
+      env.set("example.com", OLD);
+      expect((await env.pass()).log[0]).toMatchObject({ cause: "Scheduled check", before: expect.stringContaining(OLD) });
+    });
+  });
+
+  test("an address typed in wins, and nothing is looked up", async () => {
+    const env = home();
+    await env.running();
+    await env.confirm(await env.act("save-server", { ipv4: "192.0.2.9", ipv6: "" }));
+    expect(env.a()).toEqual(both("192.0.2.9"));
+    const { asked } = env;
+    env.outside = NEW;
+    await env.pass();
+    await env.pass();
+    expect(env.a()).toEqual(both("192.0.2.9"));
+    expect(env.asked).toBe(asked);
+  });
+
+  test("a DDNS hostname is followed, and one that stops resolving keeps its last address", async () => {
+    const env = home();
+    await env.running();
+    env.hosts[HOST] = [NEW];
+    const { asked } = env;
+    const review = await env.act("save-server", { ipv4: ` ${HOST.toUpperCase()} `, ipv6: "" });
+    expect(review.review!.sites[0]!.changes[0]!.detail).toContain(NEW);
+    const saved = await env.confirm(review);
+    expect(saved.server).toMatchObject({ ipv4: "", ddns: HOST, look: { ipv4: NEW } });
+    expect(env.a()).toEqual(both(NEW));
+    const writes = env.writes();
+    for (const answer of [null, [], ["192.168.1.20"], ["104.17.2.3"]]) {
+      env.hosts[HOST] = answer;
+      const reply = await env.pass();
+      expect(reply.server.look).toMatchObject({ ipv4: NEW, failed: expect.stringContaining(HOST) });
+      expect(problems(reply)).toEqual([]);
+    }
+    expect(env.writes()).toBe(writes);
+    env.hosts[HOST] = ["192.0.2.77"];
+    await env.pass();
+    expect(env.a()).toEqual(both(NEW));
+    await env.pass();
+    expect(env.a()).toEqual(both("192.0.2.77"));
+    expect(env.asked).toBe(asked);
+  });
+
+  test("a hostname that leads nowhere, or that DNS writes itself, is refused as it is saved", async () => {
+    const env = home();
+    await env.running();
+    const save = (ipv4: string) => env.act("save-server", { ipv4, ipv6: "" });
+    await expect(save(HOST)).rejects.toThrow(`${HOST} could not be looked up`);
+    env.hosts["example.com"] = env.hosts["shop.example.com"] = [OLD];
+    await expect(save("example.com")).rejects.toThrow("DNS writes example.com itself");
+    await expect(save("shop.example.com")).rejects.toThrow("DNS writes shop.example.com itself");
+    for (const mistyped of ["203.0.113", "203.0.113.300", "2001:db8::1", "not a name"]) await expect(save(mistyped)).rejects.toThrow("The IPv4 address");
+    expect((await env.act("list")).server).toMatchObject({ ipv4: "", detected: { ipv4: OLD } });
+    expect((await env.act("list")).server.ddns).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(env.dir, "state", "policy.json"), "utf8")).server).toEqual({ ipv4: "", ipv6: "" });
+  });
+
+  test("a server with IPv6 only has no IPv4 to find", async () => {
+    const env = home({ interfaces: nic("2001:4860::1") });
+    env.outside = null;
+    await env.act("save-connection", { token: TOKEN });
+    await env.act("assign", { domains: ["example.com"], profileId: "web" });
+    await env.pass();
+    const reply = await env.pass();
+    expect(reply.server.detected).toEqual({ ipv4: null, ipv6: "2001:4860::1" });
+    // Its IPv6 does not change with a router's, so a token may be limited to it.
+    expect(reply.tokenIps).toEqual(["2001:4860::1"]);
+    expect(problems(reply)[0]).toContain("IPv4 address could not be detected");
+    expect(env.a()).toEqual([]);
+  });
+
+  test("a public address that changes on the interface is followed at once, with its reason", async () => {
+    const interfaces = nic(OLD);
+    const env = home({ interfaces });
+    await env.running();
+    interfaces.eth0[0]!.address = NEW;
+    const { log } = await env.pass();
+    expect(env.a()).toEqual(both(NEW));
+    expect(log[0]!.cause).toBe(`Scheduled check: address changed from ${OLD} to ${NEW}`);
+    expect(env.asked).toBe(0);
+  });
+
+  test("a published SPF gives up the old address with the records", async () => {
+    const env = home();
+    const reply = await env.act("save-connection", { token: TOKEN });
+    expect(reply.connections).toHaveLength(1);
+    await env.act("save-profile", { name: "Own mail", role: "mail", records: [
+      { type: "TXT", name: "{domain}", content: "v=spf1 ip4:{ipv4} ~all", proxied: false, ttl: 1, priority: null, apexOnly: true }] });
+    env.cf.record("example.com", { type: "TXT", name: "example.com", content: "\"v=spf1 include:_spf.example.net ~all\"" });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: "web", mailProfileId: "own-mail" });
+    env.sites = env.sites.slice(0, 1);
+    await env.pass();
+    await env.pass();
+    await env.confirm(await env.act("set-automatic", { automatic: true }));
+    const spf = () => String(env.cf.recordsOf("example.com").find((record) => record.type === "TXT")!.content);
+    expect(spf()).toContain(`v=spf1 include:_spf.example.net ip4:${OLD} ~all`);
+    env.outside = NEW;
+    await env.pass();
+    await env.pass();
+    expect(spf()).toContain(`v=spf1 include:_spf.example.net ip4:${NEW} ~all`);
+    expect(spf()).not.toContain(OLD);
+  });
+});
+
+test("only the old address's own term moves in an SPF, and only while the new one is missing", () => {
+  const moves = [{ from: OLD, to: NEW }];
+  expect(movedSpf(`v=spf1 ip4:${OLD}0 ip4:${OLD} mx ~all`, `v=spf1 ip4:${NEW} ~all`, moves)).toBe(`v=spf1 ip4:${OLD}0 ip4:${NEW} mx ~all`);
+  expect(movedSpf(`v=spf1 ip4:${OLD} ip4:${NEW} ~all`, `v=spf1 ip4:${NEW} ~all`, moves)).toBe(`v=spf1 ip4:${OLD} ip4:${NEW} ~all`);
+  expect(movedSpf(`v=spf1 ip4:${OLD} ~all`, "v=spf1 mx ~all", moves)).toBe(`v=spf1 ip4:${OLD} ~all`);
+});
+
+test("the page says where the address comes from, and what to do without one", async () => {
+  const env = home();
+  await env.running();
+  const state = await env.act("list");
+  const line = (server: Partial<DnsReply["server"]>) => /<span class="mono">\{ipv4\}<\/span>(.*?)<br>/.exec(dashboardContent({ ...state, server: { ...state.server, ...server } }))![1]!.replace(/<[^>]+>/g, "").trim();
+  const found: Look = { ipv4: OLD, confirmedAt: new Date().toISOString() };
+  const detected = { ipv4: null, ipv6: "" };
+  expect(line({})).toBe(`${OLD} detected`);
+  // CloudPanel's own, which the first look agreed with.
+  expect(line({ look: { ...NO_LOOK, next: { ipv4: OLD, at: at(START) } } })).toBe(`${OLD} detected`);
+  expect(line({ ddns: HOST, look: found, detected })).toBe(`${OLD} ${HOST}`);
+  expect(line({ look: { ...found, failed: "Cloudflare could not be asked" } })).toBe(`${OLD} detected`);
+  expect(line({ look: { ipv4: OLD, confirmedAt: "2026-10-15T06:30:00.000Z", failed: "Cloudflare could not be asked" } })).toBe(`${OLD} detected · last found 2026-10-15: Cloudflare could not be asked`);
+  expect(line({ look: { ...found, next: { ipv4: NEW, at: at(START) } } })).toBe(`${OLD} detected · ${NEW} found once, used when the next check finds it too`);
+  expect(line({ look: { ...NO_LOOK, failed: "its traffic leaves through wg0, as with a VPN", misled: true }, detected }))
+    .toBe("not found: its traffic leaves through wg0, as with a VPN. Enter it, or a DDNS hostname, under Edit");
+  expect(line({ look: undefined, detected })).toBe("not found. Enter it, or a DDNS hostname, under Edit");
+});

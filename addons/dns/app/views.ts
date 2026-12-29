@@ -279,10 +279,24 @@ function syncModeCard(state: DnsState): string {
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="dnsSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 
+const LATE_LOOK_MS = 24 * 60 * 60_000;
+
+/** The IPv4 in use, where it comes from, and what about it needs a look. */
+function ipv4Line({ ipv4, ddns, detected, look }: DnsState["server"], now: number): string {
+  const used = ddns ? look?.ipv4 ?? null : detected.ipv4;
+  if (ipv4 || (!look && used)) return address(ipv4, used, "{ipv4}");
+  const name = '<span class="mono">{ipv4}</span>';
+  const next = look?.next && look.next.ipv4 !== used && `${esc(look.next.ipv4)} found once, used when the next check finds it too`;
+  if (!used) return `${name} <span class="tone-warn">${next || `not found${look?.failed ? `: ${esc(look.failed)}` : ""}. Enter it, or a DDNS hostname, under Edit`}</span>`;
+  const late = look?.failed && now - Date.parse(look.confirmedAt ?? "") > LATE_LOOK_MS;
+  const wrong = next || (late ? `last found ${esc(look.confirmedAt!.slice(0, 10))}: ${esc(look.failed!)}` : "");
+  return `${name} ${esc(used)} <span class="hint inline">${ddns ? esc(ddns) : "detected"}${wrong && ` · <span class="tone-warn">${wrong}</span>`}</span>`;
+}
+
 function serverAddressesCard(state: DnsState): string {
   const { server } = state;
   return `<div class="card split-card" id="dns-server"><div class="dns-setting-main"><h2>Server addresses</h2>
-      ${address(server.ipv4, server.detected.ipv4, "{ipv4}")}<br>${address(server.ipv6, server.detected.ipv6, "{ipv6}")}</div>
+      ${ipv4Line(server, Date.now())}<br>${address(server.ipv6, server.detected.ipv6, "{ipv6}")}</div>
       <button class="btn" type="button" onclick="dnsEditServer()">Edit</button></div>`;
 }
 
@@ -784,7 +798,7 @@ export const DIALOGS = `
   <dialog id="dns-server-dialog" class="dialog-wide" aria-labelledby="dns-server-heading"><form id="dns-server-form" onsubmit="dnsSaveServer(event)">
     ${dialogHeaderHtml("dns-server-heading", "Server addresses")}
     <div class="form-grid">
-      ${field("dns-server-ipv4", "IPv4", '<input id="dns-server-ipv4" name="ipv4" autocomplete="off" autofocus>', "Leave empty to use the detected address.")}
+      ${field("dns-server-ipv4", "IPv4 or DDNS hostname", '<input id="dns-server-ipv4" name="ipv4" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus>', "Leave empty to use the detected address. A hostname is looked up at every check.")}
       ${field("dns-server-ipv6", "IPv6", '<input id="dns-server-ipv6" name="ipv6" autocomplete="off">', "Leave empty to use the detected address. Without one, AAAA rows are left out and stale AAAA records removed.")}
     </div>
     ${dialogSubmitHtml("Save")}

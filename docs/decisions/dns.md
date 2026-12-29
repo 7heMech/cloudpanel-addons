@@ -76,9 +76,9 @@ flag. Names and content accept `{domain}`, `{zone}`, `{sub}`, and
 `{mailcow.selector}`; content also accepts `{ipv4}`, `{ipv6}`,
 `{mailcow.host}`, and `{mailcow.dkim}`. Rendered names must lie inside the
 site's zone. A row with an empty address placeholder, such as missing IPv6,
-writes nothing but still owns its name to remove stale records. An undetectable
-address stops affected sites until set under Server addresses. Saves validate
-by rendering both an apex and a subdomain site, refusing duplicates and
+writes nothing but still owns its name to remove stale records. An address that
+cannot be told stops affected sites; see [Server addresses](#server-addresses).
+Saves validate by rendering both an apex and a subdomain site, refusing duplicates and
 multiple CNAMEs at one name.
 
 Fresh unlinked installs seed HTTP Web, Mail Google Workspace, and Mail DMARC on
@@ -221,6 +221,67 @@ Legacy per-profile modes read as Automatic only if every assigned profile
 enforced. Legacy `zone` blocks on `policy.json` are preserved on save until
 `migrateCloudflareEdgeFromDns` finishes, and `cli/repair.ts` skips DNS's repair
 hook if startup migration fails while legacy DNS edge state remains pending.
+
+## Server addresses
+
+A wrong address would be written into every site's DNS, so not knowing one is
+better than guessing. `{ipv4}` is, in this order:
+
+1. What the operator set under **Server addresses**: an address, or a DDNS
+   hostname whose address is followed. Nothing is looked up for a typed address.
+2. The only public IPv4 on an interface. It wins over what others see, because
+   traffic to it arrives here even where the server's own leaves by a VPN. With
+   several, the one CloudPanel shows, if it is one of them.
+3. With none, as behind a router, the address seen from outside.
+4. Until that has settled, the address CloudPanel shows, unless the last look
+   contradicts it. CloudPanel asks when somebody opens it or `clpctl` runs,
+   without checking the certificate, and keeps the answer an hour, so it is known
+   only part of the day.
+
+`{ipv6}` is the operator's, or the only global one on an interface.
+
+**Looking.** Each check, scheduled or by **Check now**, looks once before it
+plans; no page does. `addons/dns/public-address.ts` asks Cloudflare's
+`/cdn-cgi/trace` at `1.1.1.1`, then `1.0.0.1`: by address, so over IPv4 for
+certain and with no name to look up, and with a certificate that covers both. The
+request has an empty `User-Agent` and says nothing about the server. It is made
+only while a provider is connected and rules 1 and 2 give nothing. A hostname is
+resolved through the server's own nameservers instead.
+
+**Believing.** An address is used once two looks at least ten minutes apart found
+it, so one wrong answer, or a line that switches for a moment, changes nothing. A
+hostname's first address is used at once, as the operator named its source and
+sees the address in the review. A look that fails keeps the last address, and
+never means there is none. These are never believed:
+
+- anything while the route out is not over an Ethernet-like interface, as with
+  WireGuard or `tun`, or the trace says WARP or Gateway: it is the VPN's address;
+- private, shared (`100.64.0.0/10`), reserved and Cloudflare's own addresses;
+- a hostname with several IPv4 addresses, proxied by Cloudflare, or that DNS
+  writes itself, which would only read back what DNS wrote.
+
+A VPN on the router, and a provider that shares one address among customers, cannot
+be told from here.
+
+**While the last look did not confirm the address**, a DDNS client may already have
+written the new one. DNS then stops a site where it would put the address in place
+of another one that answers now, and, once the look saw another address, where it
+would write it at all. Records that hold the old address are no difference, so an
+ordinary change shows no problem. After the second look the records DNS wrote follow
+in Automatic, and in Ask first they show as waiting changes. Those a DDNS client
+moved already match. Any other foreign change is put back as always.
+
+A published SPF that names the old address and not yet the new one gets the new one
+in its place, or the old one, soon someone else's, would stay allowed to send.
+
+A token limited to an address stops working when the address changes, just when
+DNS has to write. Behind a router the Connect Cloudflare dialogs of DNS, Redirects
+and Firewall therefore suggest no address for it (`tokenAddresses`).
+
+The look is saved in `public-address.json`, where `lib/addresses.ts` reads it for
+DNS, Redirects, Firewall, Setup and the CLI. Disabling DNS deletes it, since nothing
+keeps it current then. The hostname is a policy field of its own, `server.ddns`,
+because an older release refuses a policy whose `ipv4` is not an address.
 
 ## Sites with no role
 
@@ -559,7 +620,8 @@ retry after 0.5s and 1.5s, then fail if still inconsistent.
 ## Change log
 
 Every successful Cloudflare, PowerDNS, or Mailcow write logs timestamp, sites,
-zone, prior value when known, and cause. Runs flush writes before replying and
+zone, prior value when known, and cause. Where a record DNS had left as it wanted
+changes only because the server's address did, the cause says from what to what. Runs flush writes before replying and
 again on exit so partial progress before an error survives. The log keeps the
 newest 1,000 entries; Activity shows 10 upfront and the next 190 behind a
 disclosure. Provider errors are not logged since they live on the site plan.
@@ -569,7 +631,7 @@ disclosure. Provider errors are not logged since they live on the site plan.
 `/var/lib/clp-addons/cloudflare/` stores `connections.json`, `secrets.json`,
 and `status.json`. `/var/lib/clp-addons/dns/` stores `policy.json` including
 PowerDNS settings, `secrets.json` for PowerDNS and Mailcow keys, last check,
-tracked records, pending review, SSL requests, sites left unmanaged, and change log. Every file is
+tracked records, pending review, SSL requests, sites left unmanaged, the address found, and change log. Every file is
 root-owned `0600`, written atomically, and refused otherwise. Secrets live in
 request headers only, never args, replies, or logs, and are redacted from error
 text. PowerDNS and Mailcow keys remain bound to their saved URL.

@@ -664,7 +664,7 @@ function dnsEditConnection(id, preferredProvider) {
     fillLabel: provider === 'cloudflare',
     templates: dnsState.tokens,
     picks: dnsState.tokenScopes,
-    serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
+    serverIps: dnsState.tokenIps,
   });
   if (!filled) return;
   const form = filled.form;
@@ -789,7 +789,7 @@ function dnsSaveMailcow(event) {
 
 function dnsEditServer() {
   const form = CLP_ROOT.getElementById('dns-server-form');
-  form.elements.namedItem('ipv4').value = dnsState.server.ipv4;
+  form.elements.namedItem('ipv4').value = dnsState.server.ddns || dnsState.server.ipv4;
   form.elements.namedItem('ipv6').value = dnsState.server.ipv6;
   form.elements.namedItem('ipv4').placeholder = dnsState.server.detected.ipv4 || 'None detected';
   form.elements.namedItem('ipv6').placeholder = dnsState.server.detected.ipv6 || 'None detected';

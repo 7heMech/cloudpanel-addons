@@ -12,7 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToAction, requireRoot } from "../../lib/action";
-import { detectAddresses, type Addresses } from "../../lib/addresses";
+import { detectAddresses, tokenAddresses, type Addresses } from "../../lib/addresses";
 import {
   cloudflareConnectionViews, cloudflarePathsFor, jsonHash, JsonStateDir, readCloudflareConnections,
   readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports,
@@ -341,8 +341,6 @@ class Action {
     const cf = cloudflareConnectionViews(edge, (id) => ({
       includeDns: false, requireRedirects: redirectsUse(policy, reports.find((report) => report.id === id)),
     }), this.cfPaths);
-    const detected = this.addresses();
-    const serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
     return {
       automatic: policy.automatic,
       redirects: policy.redirects.map((redirect): RedirectView => ({
@@ -356,7 +354,7 @@ class Action {
       waitUntil: cf.backoffUntil,
       tokens: tokenTemplates(),
       tokenScopes: tokenScopePicks("redirects", { rootUid: this.paths.rootUid }),
-      serverIps,
+      serverIps: tokenAddresses(this.addresses()),
       log: this.files.log().slice(0, PAGE_LOG),
     };
   }

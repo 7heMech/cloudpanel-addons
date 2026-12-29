@@ -18,7 +18,7 @@ import { PROXIABLE, type ComposedProfile, type Profile, type RecordTemplate } fr
 import {
   normalizeRecordForProvider, type DnsRecord, type ProviderCapabilities, type RecordOp, type RecordWrite,
 } from "./provider";
-import { isSpf, mergeSpf } from "./spf";
+import { isSpf, mergeSpf, movedSpf } from "./spf";
 
 export { wildcardSource, ZoneRecordIndex, type RecordOp };
 
@@ -407,6 +407,8 @@ export interface DiffOptions {
   zoneRecords?: RecordWrite[];
   /** Claims of other sites in the same zone, so planned wildcard updates supersede stale published wildcards. */
   zoneClaims?: Claim[];
+  /** Addresses of this server that took another's place, for a published SPF that still names the old one. */
+  moves?: { from: string; to: string }[];
   /** Pre-indexed view of `published` records in `rendered.zone`, reused across sites in one pass. */
   publishedIndex?: ZoneRecordIndex<DnsRecord>;
   /** Pre-indexed sibling layer for `zoneRecords`, avoiding O(N^2) per-site array copies during fleet planning. */
@@ -510,13 +512,14 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
         if (current.type === "TXT" && isSpf(current.content)) existing.push(current.content);
       }
     }
-    const merged = mergeSpf(record.content, existing);
+    const moved = existing.map((value) => movedSpf(value, record.content, options.moves));
+    const merged = mergeSpf(record.content, moved);
     if (!merged.ok) {
       diff.problems.push(`${record.name}: ${merged.problem}`);
       continue;
     }
     // An SPF record that already lists every sender the profile needs is left exactly as written.
-    diff.wanted.push({ ...record, content: merged.changed ? merged.value : existing[0]! });
+    diff.wanted.push({ ...record, content: merged.changed || moved.some((value, i) => value !== existing[i]) ? merged.value : existing[0]! });
   }
 
   if (options.allowWildcard !== false && !diff.problems.length) {

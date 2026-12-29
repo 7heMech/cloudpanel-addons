@@ -136,8 +136,12 @@ export interface Policy {
   powerdns?: PowerDnsConnection[];
   /** Zone name to the connection and zone that manage it, where more than one could. */
   zoneChoices: Record<string, ZoneChoice>;
-  /** Overrides for `{ipv4}` and `{ipv6}`; empty uses what was detected. */
-  server: { ipv4: string; ipv6: string };
+  /**
+   * Overrides for `{ipv4}` and `{ipv6}`; empty uses what was detected. `ddns` is
+   * a hostname whose address `{ipv4}` follows, in a field of its own because an
+   * older release refuses a policy whose `ipv4` is not an address.
+   */
+  server: { ipv4: string; ipv6: string; ddns?: string };
   mailcow: MailcowSettings;
   /** The name DNS points at this server for CloudPanel's custom domain; null for none. */
   panelHost: string | null;
@@ -509,7 +513,7 @@ function migrateV1PolicyWithMapping(raw: Record<string, unknown>, base: {
   connections: Connection[];
   powerdns: PowerDnsConnection[];
   zoneChoices: Record<string, ZoneChoice>;
-  server: { ipv4: string; ipv6: string };
+  server: Policy["server"];
   mailcow: MailcowSettings;
   panelHost: string | null;
   knownSiteIds: number[];
@@ -764,6 +768,7 @@ function parsePolicyBase(raw: Record<string, unknown>) {
     server: {
       ipv4: ipAddress(serverRaw.ipv4, 4, "the server IPv4 override"),
       ipv6: ipAddress(serverRaw.ipv6, 6, "the server IPv6 override"),
+      ...(serverRaw.ddns ? { ddns: hostname(serverRaw.ddns, "the server's DDNS hostname") } : {}),
     },
     mailcow: parseMailcow(raw.mailcow),
     panelHost: raw.panelHost == null ? null : hostname(raw.panelHost, "the panel hostname"),

@@ -93,6 +93,21 @@ function parse(record: string): ParsedSpf {
   return parsed;
 }
 
+/**
+ * A published SPF with this server's old address changed to its new one, where
+ * the profile names the new one and the record does not yet. Merging alone would
+ * leave the old address, soon someone else's, allowed to send.
+ */
+export function movedSpf(published: string, required: string, moves: readonly { from: string; to: string }[] = []): string {
+  const names = (record: string, address: string) => record.split(/\s+/).some((term) => /^\+?ip[46]:/i.test(term) && term.slice(term.indexOf(":") + 1).toLowerCase() === address);
+  let value = published;
+  for (const { from, to } of moves) {
+    if (!names(required, to) || names(value, to)) continue;
+    value = value.split(/(\s+)/).map((term) => names(term, from) ? term.slice(0, term.indexOf(":") + 1) + to : term).join("");
+  }
+  return value;
+}
+
 function ending(spf: ParsedSpf): string {
   return JSON.stringify([spf.all?.key ?? null, spf.modifiers.map((term) => term.key).sort()]);
 }

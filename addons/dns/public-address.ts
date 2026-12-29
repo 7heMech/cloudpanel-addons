@@ -1,0 +1,142 @@
+/**
+ * Finds this server's IPv4 where its interfaces do not have it, as behind a
+ * router, and follows a DDNS hostname where the operator gave one. DNS's check
+ * runs this and no page ever does: what it finds is saved for
+ * `lib/addresses.ts`, because a wrong address would be written into every
+ * site's DNS. So an answer is believed only once a later look agrees, and a
+ * look that finds nothing changes nothing.
+ */
+import { readFileSync } from "node:fs";
+import { isIP } from "node:net";
+import {
+  isPublicIpv4, NO_LOOK, publicAddresses, type Interfaces, type Look, type SavedLooks,
+} from "../../lib/addresses";
+import { readBoundedText } from "../../lib/app-http";
+import { runCommand } from "../../lib/command";
+import { CLOUDFLARE_IPS_PATH } from "../../lib/paths";
+import type { ApiFetch } from "../../lib/provider-http";
+import { contains, parseCidr, readCloudflareRangesFrom } from "../firewall/cloud-firewall";
+import { resolveAddresses } from "../firewall/resolve";
+
+/** Cloudflare's two resolvers, by address: IPv4 for certain, no name to look up, and a certificate that covers both. */
+const TRACES = ["https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace"];
+const TRACE_MS = 5_000;
+const MAX_TRACE_BYTES = 4 * 1024;
+
+/** Less than the time between two checks, so the next one can agree, and more than a line needs to come back. */
+const APART_MS = 10 * 60_000;
+/** A hostname in a review that is still open stays known this long. */
+const KEEP_HOST_MS = 60 * 60_000;
+
+type Answer = { ipv4: string } | { failed: string; misled?: true };
+
+/** The interface this server's own traffic leaves by, and whether it is a tunnel's. */
+interface Route { device: string; tunnel: boolean }
+
+export interface LookOptions {
+  interfaces?: Interfaces;
+  /** The IPv4 CloudPanel shows. */
+  panel?: string;
+  fetch?: ApiFetch;
+  route?: () => Route | null;
+  resolve?: (host: string) => Promise<string[]>;
+  /** Cloudflare's ranges, which are never this server's. */
+  cloudflare?: string[];
+}
+
+/** What `answer` makes of `look`. A hostname the operator gave is believed the first time. */
+export function settle(look: Look, answer: Answer, now: number, first: "believe" | "wait" = "wait"): Look {
+  const { ipv4, confirmedAt, next } = look;
+  if ("failed" in answer) {
+    return { ipv4, confirmedAt, ...(next && { next }), failed: answer.failed, ...(answer.misled && { misled: true as const }) };
+  }
+  const at = new Date(now).toISOString();
+  const waited = next?.ipv4 === answer.ipv4 ? now - Date.parse(next.at) : NaN;
+  if (answer.ipv4 === ipv4 || waited >= APART_MS || (!ipv4 && first === "believe")) return { ipv4: answer.ipv4, confirmedAt: at };
+  // A first sighting in the future is from before the clock was set back.
+  return { ipv4, confirmedAt, next: waited >= 0 ? next! : { ipv4: answer.ipv4, at } };
+}
+
+/** Follows policy routing, which `/proc/net/route` does not show and a VPN uses. */
+function outgoingRoute(): Route | null {
+  try {
+    const [route] = JSON.parse(runCommand("ip", ["-j", "-4", "route", "get", "1.1.1.1"], TRACE_MS).stdout) as { dev?: unknown }[];
+    const device = String(route?.dev ?? "");
+    if (!/^[\w.@-]+$/.test(device)) return null;
+    // Ethernet, Wi-Fi, bridges and a container's own link are type 1; WireGuard, tun and PPP are not.
+    return { device, tunnel: readFileSync(`/sys/class/net/${device}/type`, "utf8").trim() !== "1" };
+  } catch {
+    return null;
+  }
+}
+
+function cloudflareRanges(): string[] {
+  try { return readCloudflareRangesFrom({ ranges: CLOUDFLARE_IPS_PATH, rootUid: 0, panelUid: null }, "").ranges; } catch { return []; }
+}
+
+function isCloudflare(address: string, { cloudflare = cloudflareRanges() }: LookOptions): boolean {
+  const own = parseCidr(address);
+  return own !== null && cloudflare.some((raw) => { const range = parseCidr(raw); return range !== null && contains(range, own); });
+}
+
+/** The `key=value` lines of Cloudflare's trace, or null when it cannot be asked. */
+async function readTrace(url: string, ask: ApiFetch): Promise<Map<string, string> | null> {
+  try {
+    // An empty User-Agent, because the request is to say nothing about who asks.
+    const reply = await ask(url, { headers: { "User-Agent": "" }, redirect: "error", signal: AbortSignal.timeout(TRACE_MS) });
+    if (reply.status !== 200) return null;
+    const lines = (await readBoundedText(reply, MAX_TRACE_BYTES)).split("\n");
+    const trace = new Map(lines.map((line): [string, string] => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim()]));
+    return trace.has("ip") ? trace : null;
+  } catch {
+    return null;
+  }
+}
+
+async function askOutside(options: LookOptions): Promise<Answer> {
+  const route = (options.route ?? outgoingRoute)();
+  if (!route) return { failed: "it has no IPv4 connection" };
+  if (route.tunnel) return { failed: `its traffic leaves through ${route.device}, as with a VPN`, misled: true };
+  for (const url of TRACES) {
+    const trace = await readTrace(url, options.fetch ?? fetch);
+    if (!trace) continue;
+    if (["warp", "gateway"].some((key) => (trace.get(key) ?? "off") !== "off")) return { failed: "its traffic leaves through Cloudflare WARP", misled: true };
+    const ipv4 = trace.get("ip")!;
+    if (!isPublicIpv4(ipv4) || isCloudflare(ipv4, options)) return { failed: "the address seen outside is not a public one of its own", misled: true };
+    return { ipv4 };
+  }
+  return { failed: "Cloudflare could not be asked" };
+}
+
+export async function resolveHost(host: string, options: LookOptions = {}): Promise<Answer> {
+  let found: string[];
+  try {
+    found = (await (options.resolve ?? ((name) => resolveAddresses(name, { ipv4Only: true })))(host)).filter((address) => isIP(address) === 4);
+  } catch {
+    return { failed: `${host} could not be looked up` };
+  }
+  const [ipv4] = found;
+  if (!ipv4) return { failed: `${host} has no IPv4 address` };
+  if (found.length > 1) return { failed: `${host} has ${found.length} IPv4 addresses` };
+  if (isCloudflare(ipv4, options)) return { failed: `${host} is proxied by Cloudflare, which hides its address; turn the proxy off for it` };
+  if (!isPublicIpv4(ipv4)) return { failed: `${host} resolves to ${ipv4}, which is not a public address` };
+  return { ipv4 };
+}
+
+/**
+ * One look, for what `server` needs: nothing with an address typed in or on an
+ * interface, else the hostname it names, else the address seen outside.
+ */
+export async function look(
+  server: { ipv4: string; ddns?: string }, saved: SavedLooks, now: number, options: LookOptions = {}, follow = resolveHost,
+): Promise<SavedLooks> {
+  const { ddns } = server;
+  const hosts = Object.fromEntries(Object.entries(saved.hosts ?? {})
+    .filter(([host, { confirmedAt }]) => host !== ddns && now - Date.parse(confirmedAt ?? "") < KEEP_HOST_MS));
+  if (!server.ipv4 && ddns) hosts[ddns] = settle(saved.hosts?.[ddns] ?? NO_LOOK, await follow(ddns, options), now, "believe");
+  const ask = !server.ipv4 && !ddns && !publicAddresses("IPv4", options.interfaces).length;
+  return {
+    ...(ask && { outside: settle(saved.outside ?? NO_LOOK, await askOutside(options), now) }),
+    ...(Object.keys(hosts).length && { hosts }),
+  };
+}

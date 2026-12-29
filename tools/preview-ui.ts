@@ -227,6 +227,24 @@ function dnsPreviewFresh(base: DnsState, url: URL): DnsState {
   };
 }
 
+/** Behind a router: ?address=home, moved, late, vpn, new, ddns or ddns-late. */
+function dnsPreviewServer(kind: string | null): DnsState["server"] {
+  const at = "2026-10-15T06:30:00.000Z";
+  const found = { ipv4: "203.0.113.10", confirmedAt: at };
+  const server = (look: NonNullable<DnsState["server"]["look"]>, ddns?: string): DnsState["server"] =>
+    ({ ipv4: "", ipv6: "", ...ddns && { ddns }, detected: { ipv4: ddns ? null : look.ipv4, ipv6: "2001:db8::10", behindRouter: true }, look });
+  switch (kind) {
+    case "home": return server(found);
+    case "moved": return server({ ...found, next: { ipv4: "198.51.100.7", at } });
+    case "late": return server({ ...found, failed: "Cloudflare could not be asked" });
+    case "vpn": return server({ ipv4: null, confirmedAt: null, failed: "its traffic leaves through wg0, as with a VPN", misled: true });
+    case "new": return server({ ipv4: null, confirmedAt: null, next: { ipv4: "203.0.113.10", at } });
+    case "ddns": return server(found, "home.example.net");
+    case "ddns-late": return server({ ...found, failed: "home.example.net has no IPv4 address" }, "home.example.net");
+    default: return { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } };
+  }
+}
+
 function dnsPreviewState(url: URL): DnsState {
   const setup = url.searchParams.has("setup");
   const automatic = !setup && !url.searchParams.has("ask");
@@ -338,8 +356,8 @@ function dnsPreviewState(url: URL): DnsState {
     { at: previewAt(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "Cloudflare zone",
       detail: "In Example Agency; nameservers ada.ns.cloudflare.com, bob.ns.cloudflare.com" },
     { at: previewAt(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "A new-client.example.org", detail: "203.0.113.10 · proxied" },
-    { at: previewAt(64), cause: "Scheduled check", sites: ["example.com"], zone: "example.com", action: "update", subject: "A www.example.com",
-      detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
+    { at: previewAt(64), cause: "Scheduled check: address changed from 198.51.100.4 to 203.0.113.10", sites: ["example.com"], zone: "example.com", action: "update",
+      subject: "A www.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · proxied" },
     ...Array.from({ length: 12 }, (_, n) => ({ at: previewAt(1440 + n), cause: "Confirmed review", sites: [`site-${n}.example.com`], zone: "example.com",
       action: "create" as const, subject: `A site-${n}.example.com`, detail: "203.0.113.10 · proxied" })),
   ];
@@ -383,7 +401,7 @@ function dnsPreviewState(url: URL): DnsState {
       ? { url: "https://mail.example.net", host: "mail.example.net", dkimSource: "example.net", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@example.net", hasKey: true, linked: true, affectedSites: [] }
       : { url: "", host: "", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "", hasKey: false, linked: false, affectedSites },
     smtpRelays: [{ profile: "Mailcow", host: "mail.example.net", username: "relay@example.net" }],
-    server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
+    server: dnsPreviewServer(url.searchParams.get("address")), tokenIps: ["203.0.113.10", "2001:db8::10"],
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
     tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),

@@ -13,6 +13,7 @@ import { readPanelSites, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
+import { isIP } from "node:net";
 import { getDomain } from "tldts";
 import {
   ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, readJsonRequest,
@@ -27,9 +28,10 @@ import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } f
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
-import { detectAddresses, type Addresses } from "../../lib/addresses";
+import { detectAddresses, NO_LOOK, readLooks, serverAddresses, tokenAddresses, type Addresses, type Look, type SavedLooks } from "../../lib/addresses";
+import { look, resolveHost, settle, type LookOptions } from "./public-address";
 import {
-  createsZones, DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
+  createsZones, DnsRun, readiness, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
@@ -120,7 +122,9 @@ export interface DnsActionOptions {
   fetch?: ApiFetch;
   /** Test fixtures may provide sites without a CloudPanel database. */
   sites?: () => PanelSite[];
+  /** Test fixtures may say what was detected, which also stops DNS from looking. */
   addresses?: () => Addresses;
+  look?: LookOptions;
   issue?: Issue;
   now?: () => number;
   /** Test fixtures may stand in for CloudPanel's custom domain and its certificate. */
@@ -206,7 +210,10 @@ export interface DnsState {
   mailcow: MailcowSettings & { hasKey: boolean; linked: boolean; affectedSites: string[] };
   /** SMTP Relay's accounts, which the Mailcow form can be filled from. */
   smtpRelays: SmtpRelayAccount[];
-  server: { ipv4: string; ipv6: string; detected: Addresses };
+  /** `look` is what following the DDNS hostname, or asking outside, last found. */
+  server: Policy["server"] & { detected: Addresses; look?: Look };
+  /** What the page suggests limiting a Cloudflare token to. */
+  tokenIps: string[];
   orphans: { domain: string; zone: string; records: number }[];
   checkedAt: string | null;
   waitUntil: number;
@@ -347,6 +354,8 @@ interface Status {
   createdZones?: Record<string, CreatedZoneRecord>;
   /** How the sites with no role compared with the profiles when last read. */
   fits?: Record<string, SiteFit>;
+  /** Each address the last check used, and the one before it. */
+  addresses?: Partial<Record<"ipv4" | "ipv6", { now: string; was?: string }>>;
 }
 
 interface Pending {
@@ -471,6 +480,10 @@ class Files extends JsonStateDir<Pending, LogLine> {
   usedBefore(): boolean { return ["policy", "status"].some((name) => this.read<unknown>(name, () => null) !== null); }
   saveDecisions(decisions: Decisions): void { this.write("takeover", decisions); }
 
+  /** A damaged file counts as none, and the next look writes a new one. */
+  looks(): SavedLooks { return readLooks(this.path("public-address"), this.rootUid); }
+  saveLooks(looks: SavedLooks): void { this.write("public-address", looks); }
+
   managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
   saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
   ssl(): Record<string, SslRequest> { return this.read("ssl", () => ({})); }
@@ -571,8 +584,63 @@ class Action {
   }
 
   addresses(): Addresses {
-    this.cachedAddresses ??= this.options.addresses?.() ?? detectAddresses();
+    this.cachedAddresses ??= this.options.addresses?.() ?? detectAddresses(this.options.look?.interfaces, this.options.look?.panel, this.files.looks());
     return this.cachedAddresses;
+  }
+
+  private addressesFor(policy: Policy): Addresses {
+    return serverAddresses(policy.server, this.addresses(), this.files.looks());
+  }
+
+  private saveLooks(looks: SavedLooks): void {
+    if (JSON.stringify(looks) !== JSON.stringify(this.files.looks())) this.files.saveLooks(looks);
+    this.cachedAddresses = null;
+  }
+
+  /**
+   * Looks for this server's IPv4 where nothing on it says, and remembers the
+   * addresses in use. Asks no one while no provider is connected, since nothing
+   * is written then.
+   */
+  private async findAddresses(policy: Policy): Promise<void> {
+    if (!this.options.addresses && (policy.connections.length || policy.powerdns?.length)) {
+      this.saveLooks(await look(policy.server, this.files.looks(), this.now, this.options.look,
+        (host, options) => this.followHost(policy, host, options)));
+    }
+    const used = this.addressesFor(policy);
+    const status = this.files.status();
+    const known = { ...status.addresses };
+    for (const family of ["ipv4", "ipv6"] as const) {
+      const now = used[family];
+      if (now && known[family]?.now !== now) known[family] = { now, ...known[family] && { was: known[family].now } };
+    }
+    if (JSON.stringify(known) !== JSON.stringify(status.addresses ?? {})) this.files.saveStatus({ ...status, addresses: known });
+  }
+
+  /** Resolves the DDNS hostname, unless DNS writes that name itself: it would then only read back its own address. */
+  private async followHost(policy: Policy, host: string, options = this.options.look): Promise<Awaited<ReturnType<typeof resolveHost>>> {
+    const own = policy.panelHost === host || (policy.assignments[host]?.http && this.domainsOf(policy).includes(host))
+      || Object.values(this.files.managed()).some((entry) => entry.records.some((record) => record.name === host && ["A", "AAAA", "CNAME"].includes(record.type)));
+    return own ? { failed: `DNS writes ${host} itself; use the hostname your DDNS client keeps up to date` } : resolveHost(host, options);
+  }
+
+  /** Resolves a hostname as it is saved, so the review shows its address and one that leads nowhere is refused. */
+  async checkHost(policy: Policy, host: string): Promise<void> {
+    const looks = this.files.looks();
+    const before = looks.hosts?.[host] ?? NO_LOOK;
+    const answer = await this.followHost(policy, host);
+    if ("failed" in answer && !before.ipv4) failAction(answer.failed);
+    this.saveLooks({ ...looks, hosts: { ...looks.hosts, [host]: settle(before, answer, this.now, "believe") } });
+  }
+
+  /** The addresses that took another's place, for a run to say so where it writes the new one. */
+  private moves(used: Addresses): AddressMove[] {
+    const known = this.files.status().addresses ?? {};
+    return (["ipv4", "ipv6"] as const).flatMap((family) => {
+      const to = used[family];
+      const from = known[family]?.now === to ? known[family]?.was : known[family]?.now;
+      return to && from ? [{ from, to }] : [];
+    });
   }
 
   site(domain: string): PanelSite {
@@ -600,8 +668,9 @@ class Action {
 
   run(policy: Policy, secrets = this.files.secrets(), overrides?: { panelProxied?: boolean; panelOnly?: boolean; review?: boolean }): DnsRun {
     const status = this.files.status();
+    const addresses = this.addressesFor(policy);
     const run = new DnsRun({
-      policy, secrets, sites: this.sites(), addresses: this.addresses(), fetch: this.options.fetch,
+      policy, secrets, sites: this.sites(), addresses, moves: this.moves(addresses), fetch: this.options.fetch,
       backoff: status.backoff,
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
@@ -616,7 +685,8 @@ class Action {
 
   /** Appends what every run wrote, so writes made before a failure are logged too. */
   writeLog(): void {
-    this.files.appendLog(this.runs.flatMap((run) => run.log.splice(0).map((entry) => ({ ...entry, cause: this.cause }))));
+    this.files.appendLog(this.runs.flatMap((run) => run.log.splice(0)
+      .map(({ why, ...entry }) => ({ ...entry, cause: why ? `${this.cause}: ${why}` : this.cause }))));
   }
 
   async rememberBackoff(): Promise<void> {
@@ -892,11 +962,7 @@ class Action {
       if (!was || (was.http === assigned.http && was.mail === assigned.mail)) continue;
       const profile = composed(next, domain);
       if (!profile) continue;
-      server ??= {
-        ipv4: next.server.ipv4 || this.addresses().ipv4 || null,
-        ipv6: next.server.ipv6 || this.addresses().ipv6 || null,
-        mailcowHost: next.mailcow.host,
-      };
+      server ??= { ...this.addressesFor(next), mailcowHost: next.mailcow.host };
       const records = recordsOwnedBy(profile, domain, entry.zoneName, entry.records, server);
       if (records.length === entry.records.length) continue;
       if (records.length) managed[domain] = { ...entry, records };
@@ -1006,6 +1072,7 @@ class Action {
     const managed = this.files.managed();
     const decisions = this.decisions();
     const fits = status.fits ?? {};
+    const looks = this.files.looks();
     const stillTaken = this.stillTaken(policy, decisions.taken).length;
     const mailcowLinked = isMailcowLinked(policy.mailcow, secrets);
     const mailcowAffected = mailcowLinked ? [] : this.mailcowSites(policy).sort();
@@ -1083,7 +1150,8 @@ class Action {
       zones: [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort(),
       mailcow: { ...policy.mailcow, hasKey: Boolean(secrets.mailcowKey), linked: mailcowLinked, affectedSites: mailcowAffected },
       smtpRelays: smtpRelayAccounts(this.paths.smtpConfig, this.paths.rootUid),
-      server: { ...policy.server, detected: this.addresses() },
+      server: { ...policy.server, detected: this.addresses(), look: policy.server.ddns ? looks.hosts?.[policy.server.ddns] : looks.outside },
+      tokenIps: tokenAddresses(this.addresses()),
       orphans: Object.entries(managed)
         .filter(([domain]) => !domains.has(domain) && !hidden.has(domain))
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
@@ -1118,7 +1186,7 @@ class Action {
   panelHostHelper(): PanelHostHelper {
     const policy = this.files.policy();
     const status = this.files.status();
-    const detected = this.addresses();
+    const used = this.addressesFor(policy);
     const hasCloudflare = policy.connections.length > 0;
     const hasPowerDns = (policy.powerdns?.length ?? 0) > 0;
     const zones = [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort();
@@ -1145,10 +1213,7 @@ class Action {
       zones,
       zoneProviders,
       panelHost: policy.panelHost,
-      serverIps: {
-        ipv4: policy.server.ipv4 || detected.ipv4 || null,
-        ipv6: policy.server.ipv6 || detected.ipv6 || null,
-      },
+      serverIps: { ipv4: used.ipv4 || null, ipv6: used.ipv6 || null },
     };
   }
 
@@ -1181,6 +1246,7 @@ class Action {
   /** Every site: read, write what Automatic writes, and record the result. */
   async check(): Promise<SitePlan[]> {
     const before = this.files.policy();
+    await this.findAddresses(before);
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
     const run = this.run(policy);
@@ -2851,7 +2917,13 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     return action.change(next, `Removed ${domain}. Its records are left in ${providerLabelFor(next)}.`);
   }
   if (verb === "save-server") {
-    next.server = { ipv4: ipAddress(body.ipv4, 4, "The IPv4 address"), ipv6: ipAddress(body.ipv6, 6, "The IPv6 address") };
+    const typed = typeof body.ipv4 === "string" ? body.ipv4.trim() : "";
+    // A name whose last label is a number is a mistyped address.
+    const ddns = typed && !isIP(typed) && !/(?:^|\.)\d+\.?$/.test(typed) ? hostname(typed, "The IPv4 address or DDNS hostname") : "";
+    next.server = {
+      ipv4: ddns ? "" : ipAddress(body.ipv4, 4, "The IPv4 address"), ipv6: ipAddress(body.ipv6, 6, "The IPv6 address"), ...ddns && { ddns },
+    };
+    if (ddns) await action.checkHost(next, ddns);
     return action.change(next, "Server addresses saved.", "all");
   }
   failAction(`unknown DNS change '${verb}'`);

@@ -20,8 +20,9 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
      Cloudflare** opens Cloudflare's token form with those permissions selected. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard
-     icon, create the token, and paste it back. DNS, Redirects and Firewall
-     share saved Cloudflare connections.
+     icon, create the token, and paste it back. Behind a home router no address
+     is shown: leave the token unlimited, as it would stop working when the
+     address changes. DNS, Redirects and Firewall share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -116,6 +117,26 @@ every record, zone and Mailcow change DNS made, newest first, and what made it.
 When a site is deleted from CloudPanel while DNS manages it, its records stay in
 Cloudflare until you choose **Remove records** or **Keep**; if its zone is deleted
 in Cloudflare, they leave the list on their own. A Mailcow domain is never deleted.
+
+## A server at home
+
+Behind a router no part of the server has the public IPv4, so DNS finds it by
+asking Cloudflare's `1.1.1.1` at every check, and follows it when your provider
+changes it. **Settings → Server addresses** shows it. A new address is used once two
+checks in a row found it, so records follow within about 30 minutes; **Activity**
+then says from what to what the address changed.
+
+- **To say it yourself**, choose **Edit** and enter the address, or the DDNS
+  hostname your router keeps up to date. What you enter always wins. The hostname
+  must not be one DNS writes, and Cloudflare's proxy must be off for it.
+- **A DDNS client that writes the same records** as DNS is not needed any more. If
+  you keep it, DNS leaves the new address it wrote. An address that is not this
+  server's is put back within 15 minutes while Automatic is on.
+- **Through a VPN** on the server the address seen outside is the VPN's, so DNS does
+  not use it. Enter the address or a DDNS hostname.
+- **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If
+  your provider shares one address among customers (carrier-grade NAT), no port
+  can be forwarded, and these records do not lead to the server.
 
 ## Domains without a site
 

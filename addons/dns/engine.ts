@@ -98,7 +98,13 @@ interface ZoneView {
 export type Change = PlanChange;
 
 /** One write DNS made, for the page's change log. */
-export type LogEntry = PlanLogEntry;
+export interface LogEntry extends PlanLogEntry {
+  /** What the write followed, where the cause of the run does not say it. */
+  why?: string;
+}
+
+/** An address of this server that took another's place. */
+export interface AddressMove { from: string; to: string }
 
 export interface SitePlan {
   domain: string;
@@ -145,6 +151,7 @@ export interface RunContext {
   secrets: Secrets;
   sites: PanelSite[];
   addresses: Addresses;
+  moves?: AddressMove[];
   fetch?: ApiFetch;
   /** When each provider asked to be left alone until, carried between runs. */
   backoff: { cloudflare: number; mailcow: number; powerdns?: number };
@@ -889,6 +896,7 @@ export class DnsRun {
           zoneClaims: ctx?.zoneClaims,
         });
         plan.problems.push(...diff.problems);
+        this.checkConfirmed(diff, [], resolved.name, plan);
         this.noteWildcard(plan, diff, site.domain);
         this.checkPanelAddress(site, diff, plan);
         for (const op of diff.ops) plan.changes.push(this.recordChange(op, diff, createProvider.capabilities.proxy));
@@ -917,11 +925,13 @@ export class DnsRun {
       siblingLayer: ctx?.siblingLayer,
       zoneRecords: ctx?.zoneRecords,
       zoneClaims: ctx?.zoneClaims,
+      moves: this.context.moves,
     });
     this.diffs.set(site.domain, diff);
     if (!site.panel) plan.dmarc = this.dmarcText(site.domain, resolved.ref.zone.name, publishedIndex, diff);
     if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);
+    this.checkConfirmed(diff, state.records, resolved.ref.zone.name, plan);
     this.noteWildcard(plan, diff, site.domain);
     if (!http && !site.dnsOnly && !site.panel) this.noteWildcardEnds(site.domain, resolved.ref.zone.name, diff, state.records, plan);
     if (!tunneled.has(site.domain)) this.checkPanelAddress(site, diff, plan);
@@ -1003,6 +1013,30 @@ export class DnsRun {
       }
     }
     return kept;
+  }
+
+  /**
+   * While the last look did not confirm this server's IPv4, DNS puts it nowhere
+   * another address answers now, as a DDNS client may have been there first;
+   * and nowhere at all once the look saw another address.
+   */
+  private checkConfirmed(diff: Diff, published: DnsRecord[], zone: string, plan: SitePlan): void {
+    const { ipv4, unconfirmed } = this.context.addresses;
+    if (!ipv4 || !unconfirmed || plan.problems.length) return;
+    const answering = (name: string): DnsRecord | undefined => published.find((record) => record.name === name && WEB_TYPES.has(record.type))
+      ?? wildcardSource(name, zone, published)?.records.find((record) => WEB_TYPES.has(record.type));
+    for (const op of diff.ops) {
+      if (op.action === "delete" || !op.record.content.includes(ipv4) || op.current?.content.includes(ipv4)) continue;
+      const now = op.record.type === "A" ? op.current ?? answering(op.record.name) : undefined;
+      if (unconfirmed.seen) {
+        plan.problems.push(`This server's IPv4 address seems to have changed from ${ipv4} to ${unconfirmed.seen}; DNS follows once another check finds it too`);
+        return;
+      }
+      if (now && now.content !== ipv4) {
+        plan.problems.push(`${now.name} points to ${now.content} instead of ${ipv4}, and the last check could not tell which is this server's; DNS leaves it until one can`);
+        return;
+      }
+    }
   }
 
   /** Blocks panel hostname preparation when neither an explicit address nor a matching wildcard remains. */
@@ -1451,13 +1485,21 @@ export class DnsRun {
       onApplied: (op, records) => {
         state.records = records;
         const change = this.recordChange(op, diff, provider.capabilities.proxy);
-        this.logged([domain], state.ref.zone.name, op.action, change.subject, change.detail, change.before);
+        this.logged([domain], state.ref.zone.name, op.action, change.subject, change.detail, change.before, this.followsMove(domain, op));
       },
     });
   }
 
-  private logged(sites: string[], zone: string, action: LogEntry["action"], subject: string, detail: string, before?: string): void {
-    this.log.push({ at: new Date().toISOString(), sites, zone, action, subject, detail, ...before !== undefined && { before } });
+  /** Says so when a record DNS had left as it wanted changes only because this server's address did. */
+  private followsMove(domain: string, { action, record, current }: RecordOp): string | undefined {
+    const had = action === "update" && this.context.managed?.[domain]?.records.find((tracked) => tracked.id === current?.id);
+    if (!had || !sameRecord(had, current!)) return undefined;
+    const move = this.context.moves?.find(({ from, to }) => record.content !== current!.content && record.content === current!.content.replaceAll(from, to));
+    return move && `address changed from ${move.from} to ${move.to}`;
+  }
+
+  private logged(sites: string[], zone: string, action: LogEntry["action"], subject: string, detail: string, before?: string, why?: string): void {
+    this.log.push({ at: new Date().toISOString(), sites, zone, action, subject, detail, ...before !== undefined && { before }, ...why && { why } });
   }
 
   // -------------------------------------------------------------------------

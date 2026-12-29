@@ -189,3 +189,5 @@ p.dns-dialog-note { margin:20px 0 0; }
   .dns-adopt-bar { flex-direction:column; align-items:stretch; }
   .dns-panel-host-form input { flex:1 1 100%; }
 }
+/* A cause can name two addresses; the time above it keeps its own line. */
+.dns-log-when .hint { width: max-content; max-width: 240px; white-space: normal; }

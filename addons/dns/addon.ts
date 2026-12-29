@@ -1,6 +1,8 @@
+import { rmSync } from "node:fs";
 import { defineAddon } from "../../lib/addon-definition";
 import { queueAddonPass } from "../../lib/job-store";
 import { tryRun } from "../../lib/command";
+import { LOOKS_FILE } from "../../lib/addresses";
 import { executeDnsAction, runDnsAction, type DnsActionOptions } from "./action";
 import { handle } from "./app/index";
 import { DNS_TARGETS } from "./inject/nameservers";
@@ -14,6 +16,7 @@ export const DNS_ADDON = defineAddon({
   disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider."],
   added: "2.0.0",
   changed: [
+    { in: "2.5.1", note: "A server behind a home router finds its own public IPv4 and follows it when it changes, or follows a DDNS hostname." },
     { in: "2.5.0", note: "PowerDNS is a new provider, web and mail have separate profiles, and DMARC is a setting." },
   ],
   targets: DNS_TARGETS,
@@ -26,6 +29,8 @@ export const DNS_ADDON = defineAddon({
   selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],
   withdrawn: () => {
     tryRun("systemctl", ["stop", "clp-addon-dns-reconcile"]);
+    // Nothing keeps the address found current any more, and others read it.
+    rmSync(LOOKS_FILE, { force: true });
   },
   newSites: {
     label: "DNS",

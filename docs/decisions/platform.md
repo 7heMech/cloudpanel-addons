@@ -944,8 +944,19 @@ The binary has no c-ares, so `resolveAddresses` in `addons/firewall/resolve.ts`
 asks the server's nameservers itself: over UDP, then over TCP when the answer is
 truncated (`TC=1`) or none comes. It returns nothing only for a name DNS says
 has no addresses and throws when a lookup fails, so a caller cannot take a dead
-resolver for a hostname that answers no one. [Firewall](firewall.md) is its only
-caller.
+resolver for a hostname that answers no one. [Firewall](firewall.md) uses it, and
+[DNS](dns.md#server-addresses) for a DDNS hostname, with `ipv4Only`, so a broken
+IPv6 answer does not hide the IPv4.
+
+## What a server asks outside by itself
+
+Besides the providers an operator connects, two requests, neither from a page:
+
+- the [daily update check](releases.md#daily-update-check);
+- [DNS's look for its public IPv4](dns.md#server-addresses), at each check, only
+  behind a router, with a provider connected and no address or hostname set.
+  Nothing on such a server knows the address, and it can change at any time.
+  Cloudflare's `1.1.1.1` answers, and gets nothing but the request.
 
 ## Live panel data
 
