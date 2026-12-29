@@ -53,8 +53,8 @@ describe("every popup", () => {
   });
 
   test("that is a form gives its first field or link the focus, which would go to Cancel", () => {
-    // The table of redirects found in Cloudflare has its fields only once it opens.
-    const forms = all.filter((dialog) => dialog.id !== "redir-found-dialog").filter((dialog) => dialog.querySelectorAll("form").some((form) => form.hasAttribute("onsubmit")) || dialog.id === "nc-connect-dialog");
+    // These two know their first field only once they open.
+    const forms = all.filter((dialog) => !["redir-found-dialog", "smtp-site-dialog"].includes(dialog.id)).filter((dialog) => dialog.querySelectorAll("form").some((form) => form.hasAttribute("onsubmit")) || dialog.id === "nc-connect-dialog");
     expect(forms.length).toBeGreaterThan(9);
     for (const dialog of forms) {
       const first = dialog.querySelectorAll("a, input, select, textarea").find((el) => el.getAttribute("type") !== "hidden")!;

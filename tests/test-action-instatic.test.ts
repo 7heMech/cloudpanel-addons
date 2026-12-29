@@ -210,8 +210,8 @@ describe("version awareness", () => {
 
   test("a site off the mail network says on its row what gives it mail", () => {
     const site = { ...instance("0.0.17"), mail: false };
-    expect(dashboardView([site], live("0.0.18"))).toInclude("Can't send mail until updated or recreated");
-    expect(dashboardView([site], live("0.0.17"))).toInclude("Can't send mail until recreated");
+    expect(dashboardView([site], live("0.0.18"))).toInclude("can't send mail until updated");
+    expect(dashboardView([site], live("0.0.17"))).toInclude("can't send mail until recreated");
     expect(dashboardView([{ ...site, mail: true }], live("0.0.18"))).not.toInclude("Can't send mail");
     expect(dashboardView([{ ...site, panelSite: false }], live("0.0.18"))).not.toInclude("Can't send mail");
     // Without an answer from Docker nothing is known about its mail.
@@ -225,14 +225,15 @@ describe("version awareness", () => {
     const html = dashboardView([instance("0.0.17")], { tags: ["0.0.18"], source: "fallback", latest: null });
     expect(html).not.toInclude("update available: ");
     expect(html).toInclude("Can't reach ghcr.io");
-    expect(html).toInclude('<button class="btn" disabled title="Can\'t reach ghcr.io">Update</button>');
+    expect(html).not.toInclude("askUpdate(");
     expect(html).not.toInclude("(latest)");
     expect(newInstanceView({ tags: ["0.0.18"], source: "fallback", latest: null })).not.toInclude("(latest)");
   });
 
-  test("an instance whose CloudPanel site is gone offers only Logs and Delete, and says deleted once", () => {
+  test("an instance whose CloudPanel site is gone offers only Logs and Delete, and says it is deleted", () => {
     const html = dashboardView([{ ...instance("0.0.17"), panelSite: false }], live("0.0.18"));
-    expect(html.match(/>Deleted</g)?.length).toBe(1);
+    // In its row, and in the window that opens.
+    expect(html.match(/>Deleted</g)?.length).toBe(2);
     expect(html).toInclude("showLogs(");
     expect(html).toInclude("askDelete(");
     for (const verb of ["askStop(", "','restart')", "takeSnapshot(", "','recreate')", "askUpdate("]) expect(html).not.toInclude(verb);
@@ -255,13 +256,13 @@ describe("version awareness", () => {
     ]);
     const html = dashboardView([instance("0.0.18")], live("0.0.18"), [job("new.example.com", "running")]);
     expect(html.indexOf("new.example.com")).toBeLessThan(html.indexOf("demo.example.com"));
-    // Only the site that is up says Running.
+    // Only the site that is up says Running, in its row and in its window.
     expect(html).toInclude(">Creating<");
-    expect(html.match(/>Running</g)?.length).toBe(1);
+    expect(html.match(/>Running</g)?.length).toBe(2);
     expect(dashboardView([], live("0.0.18"), [job("broken.example.com", "failed")])).toInclude(">Creation failed<");
   });
 
-  test("puts the step or reason and its log on the badge's line, in short words", () => {
+  test("puts the step or reason on the state's line in short words, and its log in the window", () => {
     const job = (domain: string, over: Partial<InstaticJobView>): InstaticJobView => ({
       id: `job-${domain}`, domain, port: 39_010, tag: "0.0.19", tls: true, state: "running",
       step: "", createdAt: "2026-07-24T10:00:00Z", ...over,
@@ -273,10 +274,13 @@ describe("version awareness", () => {
       job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
       job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
     ]);
-    expect(html).toMatch(/>Creating<\/span> <a class="state-log" href="[^"]+job-new\.example\.com" title="Open the log">downloading 0\.0\.19<\/a>/);
-    expect(html).toInclude(">starting the site<");
-    expect(html).toMatch(/>Creation failed<\/span> <a class="state-log" [^>]+>health check failed<\/a>/);
-    expect(html).toMatch(/<a class="state-log tone-bad" [^>]+jobs\/s" [^>]+>Snapshot failed<\/a> <a [^>]+jobs\/u" [^>]+>Update to 0\.0\.19 failed</);
+    // A creation has only its log, so its row opens that.
+    expect(html).toMatch(/<a class="line-open" href="[^"]+job-new\.example\.com">new\.example\.com<\/a>/);
+    expect(html).toInclude(">Creating</span>: downloading 0.0.19</td>");
+    expect(html).toInclude(">Creating</span>: starting the site</td>");
+    expect(html).toInclude(">Creation failed</span>: health check failed</td>");
+    expect(html).toInclude('<span class="badge tone-bad">snapshot failed</span>, <span class="badge tone-bad">update to 0.0.19 failed</span>');
+    expect(html).toMatch(/<div class="alert"><a [^>]+jobs\/s"[^>]*>Snapshot failed<\/a><\/div><div class="alert"><a [^>]+jobs\/u"[^>]*>Update to 0\.0\.19 failed</);
   });
 });
 

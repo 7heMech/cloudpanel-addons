@@ -13,7 +13,6 @@
 .dns-pdns-create-wrap { margin-top:20px; }
 p.dns-mixed-note { margin:10px 0 0; }
 .dns-rows.dns-no-proxy .dns-proxy-col { display:none; }
-.notice.dns-quiet { color:var(--text); background:var(--panel); border-color:var(--card-border); }
 .dns-taken { display:flex; align-items:center; justify-content:space-between; gap:12px 20px; }
 .dns-taken .hint { display:block; margin-top:4px; }
 .dns-taken .actions { flex-shrink:0; flex-wrap:nowrap; }
@@ -64,7 +63,7 @@ p.dns-scope { margin:22px 0 6px; }
 
 .dns-mailcow-connect h2 { margin:0 0 8px; }
 .dns-mailcow-connect p.hint { margin:0 0 20px; max-width:68ch; }
-.dns-mailcow-warn-card { border-color:var(--warn); }
+.dns-mailcow-warn-card h2 { color:var(--warn); }
 .dns-mailcow-head { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:0 0 6px; }
 .dns-mailcow-head h2 { margin:0; }
 .dns-mailcow-value { text-align:right; }
@@ -136,7 +135,7 @@ p.dns-dialog-note { margin:20px 0 0; }
 .dns-panel-host-changes .hint { margin:0; }
 .dns-panel-host-next { margin:0; }
 .dns-wildcard-note { margin:0 0 8px; }
-.dns-adopt-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0; color:var(--text); background:var(--surface); border-color:var(--border); }
+.dns-adopt-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0; background:var(--surface); }
 .dns-adopt-bar .btn { flex-shrink:0; white-space:nowrap; }
 .dns-setting-main .mono { color:var(--muted); font-size:13px; }
 .dns-setting-control { flex:0 0 auto; }
@@ -148,11 +147,11 @@ p.dns-dialog-note { margin:20px 0 0; }
   .dns-site-table tbody tr { grid-template-columns:minmax(126px,42%) minmax(0,1fr); gap:4px 12px; padding-bottom:2px; position:relative; }
   .line-table td.site-cell { grid-column:1 / 3; padding-right:28px; white-space:normal; }
   .line-table .site-cell:has(.dns-redirected) .line-open { max-width:100%; }
-  .line-table td.dns-status { white-space:normal; }
+  .line-table td:not(.site-cell) { grid-area:auto; }
   .dns-redirected::after { content:""; position:absolute; inset:-13px -8px; }
   .line-table td.dns-role-cell { display:flex; align-items:baseline; gap:6px; }
   /* The pickers are taller than their text, which stands as far from the line above as that does from the name. */
-  .dns-site-table td.dns-role-cell { grid-row:3; margin-top:-12px; }
+  .dns-site-table td.dns-role-cell { grid-row:3; margin:-12px 0 0; }
   .line-table td.dns-role-cell::before { content:attr(data-label); font-size:13px; }
   .dns-mailcow-table tbody tr { grid-template-columns:minmax(126px,42%) minmax(0,1fr); gap:4px 12px; position:relative; }
   .line-table td.action-cell { position:absolute; top:14px; right:16px; }

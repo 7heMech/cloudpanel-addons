@@ -3677,15 +3677,15 @@ const server = Bun.serve({
     } else if (path === "/addons/redirects/" || path === "/addons/redirects") {
       const redirState = redirectsPreviewState(url);
       const openers: Record<string, string> = {
-        edit: "redirEdit('example-brand.net')", new: "redirEdit('')", detail: "redirShowDetail('book.example.com')",
-        held: "redirShowDetail('legacy.example.net')", review: `redirShowReview(${JSON.stringify(redirectsPreviewReview(redirState))})`,
+        edit: "redirEdit('example-brand.net')", new: "redirEdit('')", detail: "redirEdit('book.example.com')",
+        held: "redirEdit('legacy.example.net')", review: `redirShowReview(${JSON.stringify(redirectsPreviewReview(redirState))})`,
         found: `redirShowFound(${JSON.stringify(REDIRECTS_PREVIEW_FOUND)})`, connect: "redirEditConnection('')",
       };
       html = onDomReady(redirectsLayout("Redirects", redirectsDashboardView(redirState), { notice, admin: true }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/smtp/" || path === "/addons/smtp") {
       const arg = (name: string) => JSON.stringify(url.searchParams.get(name));
       const opener = url.searchParams.has("profile") ? `smtpEditProfile(${arg("profile")})`
-        : url.searchParams.has("domains") ? `smtpEditGrants(${arg("domains")})`
+        : url.searchParams.has("site") ? `smtpEditSite(${arg("site")})`
         : url.searchParams.has("test") ? `smtpOpenTest(${arg("test")})` : "";
       html = onDomReady(smtpLayout("SMTP Relay", smtpDashboardView(smtpPreviewState(url)), { notice, admin: true }), opener);
     } else if (path === "/addons/security-keys/" || path === "/addons/security-keys") {
@@ -3700,7 +3700,7 @@ const server = Bun.serve({
       html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), { notice, admin: true }),
         url.searchParams.get("dialog") === "cloudflare" ? 'fwEditCloudflare("")' : "");
     } else if (path === "/addons/instatic/") {
-      const openers: Record<string, string> = { update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };
+      const openers: Record<string, string> = { site: "openInstatic(CLP_ROOT.querySelector('tr[data-domain=\"docs.example.com\"] .line-open'))", update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };
       html = onDomReady(instaticLayout("Instatic CMS", empty ? dashboardView([], versions) : instaticDashboard(url), { notice, admin: isAdmin }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/instatic/new") {
       html = instaticLayout("New Instatic site", newInstanceView(url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions, url.searchParams.get("from") === "new-site"), { notice, admin: isAdmin });

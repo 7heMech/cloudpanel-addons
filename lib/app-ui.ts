@@ -191,10 +191,6 @@ export function fleetFilterHtml(options: {
     </div>`;
 }
 
-/** Goes in a site table's `.card-header.toolbar`, after its title and before the bulk actions, which are `.when-picked`. */
-export const FLEET_SELECTION_HTML = `<div class="fleet-selection"><span class="visually-hidden" id="picking-hint">Selecting sites shows what can be done with them.</span><span class="toolbar-note" id="site-selection" role="status" data-short="">No sites selected</span>
-<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button></div>`;
-
 export const FLEET_NONE_HTML = `<div class="empty" id="fleet-none" hidden>No site matches.</div>`;
 
 /**
@@ -300,16 +296,21 @@ export function phoneMoreHtml(id: string, label: string): string {
 import FLEET_ROW_SELECTION_JS from "./assets/fleet-row-selection.client.js" with { type: "text" };
 export { FLEET_ROW_SELECTION_JS };
 import ROW_PICKING_JS from "./assets/row-picking.client.js" with { type: "text" };
-/** Goes on the page before `FLEET_ROW_SELECTION_JS`, for a `.line-table`. */
 export { ROW_PICKING_JS };
+/** Goes on the page of a `.line-table`: its rows open and are picked, searched and sorted. */
+export const SITE_TABLE_JS = `${ROW_PICKING_JS}\n${FLEET_ROW_SELECTION_JS}`;
 
 /**
- * The head of a `.line-table`, with `line-table.css` and `ROW_PICKING_JS`: what
- * acts on picked rows takes the place of `idle` once Select is pressed. A search
- * takes the title's place.
+ * The head of a `.line-table`, with `line-table.css` and `SITE_TABLE_JS`. A search
+ * takes the title's place. With `actions`, what acts on picked rows takes the
+ * place of `idle` once Select is pressed. `title` is HTML.
  */
-export function pickHeadHtml(options: { title: string; count: number; filter?: string; idle?: string; actions: string }): string {
-  return `<div class="lines-head" data-picking><h2${options.filter ? ' class="visually-hidden"' : ""}>${esc(options.title)} <span class="hint">${options.count}</span></h2>
+export function tableHeadHtml(options: { title: string; count: number; filter?: string; idle?: string; actions?: string }): string {
+  const title = `<h2${options.filter ? ' class="visually-hidden"' : ""}>${options.title} <span class="hint">${options.count}</span></h2>`;
+  if (options.actions === undefined) {
+    return `<div class="lines-head">${title}${options.filter ?? ""}${options.idle ? `<div class="lines-actions">${options.idle}</div>` : ""}</div>`;
+  }
+  return `<div class="lines-head" data-picking>${title}
       <span class="visually-hidden" role="status"></span>${options.filter ?? ""}
       <div class="lines-actions pick-idle">${options.count > 1 ? '<button class="text-btn" id="pick-start" type="button" onclick="setPicking(true)">Select</button>' : ""}${options.idle ?? ""}</div>
       <div class="lines-actions pick-basket" hidden><span class="pick-count" aria-hidden="true"></span>

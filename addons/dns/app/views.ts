@@ -2,8 +2,8 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, CHEVRON, createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS,
-  fleetFilterHtml, filterWord, formFieldHtml, lineHtml, lineListHtml, newSitesHtml, pageCheckedHtml, pickBoxHtml, pickHeadHtml, plural, ROW_PICKING_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
+  ATTENTION_RANK, changeLogCardHtml, CHEVRON, createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, FLEET_FOOTER_HTML,
+  fleetFilterHtml, filterWord, formFieldHtml, lineHtml, lineListHtml, newSitesHtml, pageCheckedHtml, pickBoxHtml, tableHeadHtml, plural, SITE_TABLE_JS, sectionShellHtml, titleTipHtml, valueFilters, type SectionTab,
 } from "../../../lib/app-ui";
 import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
@@ -20,7 +20,7 @@ import { isDmarcRow } from "../dmarc";
 import { decisionKey, withoutDomain } from "../takeover";
 
 const BASE = mountPath("dns");
-const CLIENT = `${ROW_PICKING_JS}\n${FLEET_ROW_SELECTION_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
+const CLIENT = `${SITE_TABLE_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
 const HTTP_NONE = "DNS-only";
 const MAIL_NONE = "None";
 
@@ -460,14 +460,14 @@ function modeBar(state: DnsState): string {
     ? ` ${plural(changes.length - zones, "change")}${zones ? ` and ${plural(zones, "new zone")}` : ""} across ${plural(busy, "site")} are waiting.`
     : "";
   const managed = state.sites.some((site) => site.httpProfileId || site.mailProfileId);
-  return `<div class="notice dns-quiet dns-mode-bar" id="dns-mode-banner"><span><strong>Ask first.</strong> DNS previews differences and writes nothing until Automatic is on.${waiting}</span>
+  return `<div class="notice is-quiet dns-mode-bar" id="dns-mode-banner"><span><strong>Ask first.</strong> DNS previews differences and writes nothing until Automatic is on.${waiting}</span>
     <button class="btn${managed ? " btn-primary" : ""}" type="button" onclick="dnsSetAutomatic(true)">Review and turn on Automatic</button></div>`;
 }
 
 /** After DNS took over sites whose records already matched. */
 function takenNotice(state: DnsState): string {
   if (!state.taken) return "";
-  return `<div class="notice dns-quiet dns-taken"><div><strong>DNS took over ${plural(state.taken.sites, "site")}.</strong> Their records already matched, so nothing in ${providerName(state)} changed.
+  return `<div class="notice is-quiet dns-taken"><div><strong>DNS took over ${plural(state.taken.sites, "site")}.</strong> Their records already matched, so nothing in ${providerName(state)} changed.
       <span class="hint">${state.automatic ? "DNS now puts back later edits to these records." : "Once DNS is Automatic, it puts back later edits to these records."}</span></div>
       <div class="actions"><button class="btn" type="button" onclick="dnsPost('/api/takeover/undo', {})">Undo</button><button class="btn" type="button" onclick="dnsPost('/api/takeover/dismiss', {})">Dismiss</button></div></div>`;
 }
@@ -580,7 +580,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
 
   const sitesPanel = `${waiting}${modeBar(state)}${takenNotice(state)}${orphans}${decideCard(state)}
     <div class="card lines dns-site-card">
-    ${plain.length ? `${pickHeadHtml({
+    ${plain.length ? `${tableHeadHtml({
         title: "Sites", count: plain.length, idle: ADD_DOMAIN,
         filter: fleetFilterHtml({
           count: plain.length,

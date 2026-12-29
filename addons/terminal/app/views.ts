@@ -1,7 +1,7 @@
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
-  secondFactorFormHtml, THEME_SWITCH_ICONS,
+  CHEVRON, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, fleetFilterHtml, plural, renderToolWindow, SECOND_FACTOR_JS, SECOND_FACTOR_STYLE,
+  secondFactorFormHtml, SITE_TABLE_JS, tableHeadHtml, THEME_SWITCH_ICONS,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { panelLogos } from "../../../lib/panel-logos";
@@ -29,16 +29,15 @@ export const XTERM_ASSETS = {
 export const { layout } = createAddonChrome({
   base: BASE,
   css: FLEET_STYLE,
-  script: `${OPEN_JS}${FLEET_ROW_SELECTION_JS}\n${FLEET_JS}`,
+  script: `${OPEN_JS}${SITE_TABLE_JS}\n${FLEET_JS}`,
 });
 
 function siteRow(site: SanitizedSite): string {
   return `
               <tr data-domain="${esc(site.domain)}" data-find="${esc(`${site.domain} ${site.user}`)}">
-                <td class="site-cell">${esc(site.domain)}<div class="hint mono">${esc(site.user)}</div></td>
-                <td class="action-cell">
-                  <button class="btn" type="button" data-domain="${esc(site.domain)}" onclick="openFromRow(this, event)">Open terminal</button>
-                </td>
+                <td class="site-cell"><button class="line-open" type="button" data-domain="${esc(site.domain)}" onclick="openFromRow(this, event)">${esc(site.domain)}</button></td>
+                <td class="user-cell mono">${esc(site.user)}</td>
+                <td class="action-cell"><div class="line-end">${CHEVRON}</div></td>
               </tr>`;
 }
 
@@ -73,20 +72,16 @@ function rootAllowDialog(user: string): string {
 
 export function dashboardView(sites: SanitizedSite[], root: RootAccess = { granted: false, problem: null }, user = ""): string {
   const table = sites.length === 0
-    ? '<div class="empty">CloudPanel has no sites yet.</div>'
-    : `${fleetFilterHtml({ count: sites.length, placeholder: "Find a site or user" })}
-      <div class="table-scroll">
-        <table class="fleet-table terminal-site-table">
-          <thead>
-            <tr>
-              <th>Site</th>
-              <th class="action-cell"></th>
-            </tr>
-          </thead>
-          <tbody>${sites.map(siteRow).join("")}
-          </tbody>
-        </table>
-      </div>
+    ? '<div class="lines-head"><h2>Sites</h2></div><div class="empty">CloudPanel has no sites yet.</div>'
+    : `${tableHeadHtml({
+        title: "Sites", count: sites.length,
+        filter: fleetFilterHtml({ count: sites.length, placeholder: "Find a site or user", summary: plural(sites.length, "site") }),
+      })}
+      <table class="line-table terminal-site-table">
+        <thead><tr><th scope="col">Site</th><th scope="col">User</th><th scope="col" aria-label="Open terminal"></th></tr></thead>
+        <tbody>${sites.map(siteRow).join("")}
+        </tbody>
+      </table>
       ${FLEET_FOOTER_HTML}`;
   return `
     <div class="page-heading">
@@ -94,10 +89,7 @@ export function dashboardView(sites: SanitizedSite[], root: RootAccess = { grant
         <h1>Terminal</h1>
       </div>${rootButton(root)}
     </div>${root.granted || root.problem !== null ? "" : rootAllowDialog(user)}
-    <div class="card card-table">
-      <div class="card-header"><h2>Sites${sites.length ? ` <span class="hint" id="fleet-count">${sites.length}</span>` : ""}</h2></div>
-      ${table}
-    </div>`;
+    <div class="card lines terminal-sites">${table}</div>`;
 }
 
 export function inventoryUnavailableView(message: string): string {
