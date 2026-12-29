@@ -739,6 +739,20 @@ test("switched off, connections with fewer rights are closed, and trouble with t
   refuse.connections = refusal();
   await setStorage(false, [], limits, options());
   expect([rightsOf("shopuser"), storageView(options()).stage]).toEqual([RIGHTS, "off"]);
+
+  // Its rights came back at the last check, and a connection still waits for its turn.
+  refuse = {};
+  ended = [];
+  await switchedOn();
+  uses(UID.shop, 100);
+  connections = [];
+  await minute();
+  connections = [{ id: 4, user: "shopuser", idle: false, seconds: 0 }];
+  uses(UID.shop, 20);
+  await minute();
+  expect([rightsOf("shopuser"), ended]).toEqual([RIGHTS, []]);
+  await setStorage(false, [], limits, options());
+  expect([ended, storageView(options()).stage]).toEqual([[4], "off"]);
 });
 
 test("switched off, one user that cannot get its rights back keeps no other from them, and the limits go on", async () => {

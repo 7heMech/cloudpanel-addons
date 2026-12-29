@@ -905,15 +905,16 @@ const ownJob = () => /--job (\S+)/.exec(process.argv.join(" "))?.[1];
 /** Takes everything back: rights first, since only they can fail, and then nothing was changed. */
 async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "resume"> = {}): Promise<void> {
   const taken = state.taken = readRights(ctx, state);
-  if (taken.length) {
+  if (taken.length || state.older) {
     const changed = new Set(state.older?.changed);
     const domains = taken.map(({ domain }) => domain);
     let why: unknown;
     try {
       const server = await ctx.server();
       await giveAll(ctx, server, taken, [...taken], changed).catch((error) => { why = error; });
-      if (!taken.length) await endNow(ctx, server, [...changed, ...state.older?.users ?? []]).catch((error) => log.warn(`storage limits: a connection from before may keep its old rights until it ends: ${errorMessage(error)}`));
+      if (!taken.length) await endNow(ctx, server, [...changed, ...state.older?.users ?? []]);
     } catch (error) { why = error; }
+    if (why && !taken.length) log.warn(`storage limits: a connection from before may keep its old rights until it ends: ${errorMessage(why)}`);
     if (taken.length) {
       // Those that got theirs back are looked at anew, as the limits stay on.
       for (const domain of domains) delete state.sites[domain]?.held;
