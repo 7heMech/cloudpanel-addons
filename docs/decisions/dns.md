@@ -198,10 +198,10 @@ Connect PowerDNS setup card. Once connected, `.section-shell` splits the page
 into Sites, Profiles, Mailcow, Settings, and Activity, with deep links opening
 their owning section.
 
-In the Sites and Mailcow tables a status has a second line only when it needs
-something: a problem, nameservers to set, or a certificate that waits. Details
-names the zone, its connection and a wildcard that covers the site. CloudPanel's
-domain has no Details, so its card names them.
+In the Sites and Mailcow tables a status is a word or two; its tooltip and the
+window the row opens say why. That window names the zone, its connection and a
+wildcard that covers the site. CloudPanel's domain has no such window, so its card
+names them.
 
 One global switch controls writing across all profiles and zones. DNS starts in
 Ask first, reading providers and reporting waiting changes without writing.

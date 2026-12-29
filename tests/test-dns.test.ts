@@ -1727,7 +1727,7 @@ describe("wildcard DNS", () => {
       ...applied,
       connections: [...applied.connections, { ...applied.connections[0]!, id: "cf-2", label: "Second" }],
     });
-    expect(html.match(/<td data-label="DNS" class="dns-status"><span class="badge tone-ok">In sync<\/span><\/td>/g)).toHaveLength(2);
+    expect(html.match(/<td class="dns-status"><span class="badge tone-ok">In sync<\/span><\/td>/g)).toHaveLength(2);
 
     // A new subdomain joining the default profile makes zero record writes and is ready immediately.
     await env.act("set-default", { profileId: "web" });

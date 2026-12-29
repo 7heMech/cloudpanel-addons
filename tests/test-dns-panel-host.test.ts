@@ -383,9 +383,9 @@ describe("the panel hostname", () => {
       // As the browser reads the row: a bare attribute is there, and empty.
       const dataset = Object.fromEntries([...row.matchAll(/ data-([a-z-]+)(?:="([^"]*)")?/g)].map(([, name, value]) => [name!.replace(/-(.)/g, (_all, letter: string) => letter.toUpperCase()), value ?? ""]));
       const posted: unknown[] = [], said: string[] = [];
-      await new Function("dnsState", "selectedRows", "CLP_ROOT", "notify", "confirmAction", "dnsPost", "dnsProfile", "plural", `${block}\nreturn dnsAssignSelected();`)(
+      await new Function("dnsState", "selectedRows", "CLP_ROOT", "notify", "confirmAction", "dnsPost", "dnsProfile", "plural", "setPicking", `${block}\nreturn dnsAssignSelected();`)(
         { automatic: true }, () => [{ dataset }], { getElementById: (id: string) => ({ value: id === "bulk-http" ? "web" : "" }) },
-        (text: string) => said.push(text), async () => true, (...call: unknown[]) => posted.push(call), (id: string) => ({ name: id }), String);
+        (text: string) => said.push(text), async () => true, (...call: unknown[]) => posted.push(call), (id: string) => ({ name: id }), String, () => {});
       return { posted, said };
     };
     expect(await assign(true)).toEqual({ posted: [["/api/assign", { domains: ["shop.example.com"], httpProfileId: "web" }]], said: [] });

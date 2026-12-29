@@ -573,6 +573,10 @@ Key layout patterns:
   draw the profiles of DNS, SMTP Relay and Resource Limits: `newSitesHtml` in the
   head says what new sites get, and deleting is in the window a row opens. System
   Tweaks' account emails use them too, with each switch on a line of its own.
+- **Tables whose rows open.** `.line-table` with `line-table.css` draws the sites
+  of DNS and Git Deploy. A row is opened by script, as Safari does not let a link
+  in a table cover its whole row; `.line-open` in it is the link or button the
+  keyboard reaches.
 - **Customizable selects.** Mouse users get styled native customizable selects
   while phones and unsupported browsers keep native pickers.
   `lib/assets/select-width.client.js` measures option text on a canvas to give
@@ -914,11 +918,11 @@ Tools' Connect all unconnected. Desktop `th[data-sort]` headings sort by text
 or `data-sort-<key>`, placing empty values last and breaking ties by domain;
 active filters and sort survive repaints and apply before the phone 10-row cut.
 
-`row-picking` is the same selection with no checkbox to see, as on the Addons
-page: a click anywhere on a row picks it, a slight tint marks it, and while any
-is picked the head shows the count, Select all, Clear and the page's own actions
-(`pickHeadHtml`), at the bottom of the screen on a phone. The checkbox stays,
-visually hidden, as the row's one keyboard stop; Escape clears. DNS uses it.
+`row-picking` is the same selection for a `.line-table`. Select in the head
+(`pickHeadHtml`), offered from two sites, makes a click on a row pick it instead
+of opening it, and shows the count, Select all, Cancel and the page's own actions,
+at the bottom of the screen on a phone. The checkbox is visually hidden and there
+for the keyboard only then; Escape stops. Its script goes on the page first.
 
 ## Reading the panel database
 

@@ -600,13 +600,13 @@ password or a code.
 
 ### The email
 
-The logo and the time stand at the top, then what happened, whose account and on
-which panel, the facts, and what to do if it should not have happened. There are
-two text sizes and no box, button or label. The facts are a standing bar, a piece
-for each: blue is what changed, grey is as before, and hollow is what is off or
-gone. The words say it too, so colour is never the only sign. Administrators are
-named up to three and counted beyond, and a change whose switch is off is left
-out, not called unchanged. A plain text part says the same.
+The logo stands at the top, then what happened, whose account and on which panel,
+when, the facts, and what to do if it should not have happened, all on one left
+edge. There are two text sizes and no box, button or label. The facts are a
+standing bar, a piece for each: blue is what changed, grey is as before, and
+hollow is what is off or gone. The words say it too, so colour is never the only
+sign. Administrators are named up to three and counted beyond, and a change whose
+switch is off is left out, not called unchanged. A plain text part says the same.
 
 `account-message.ts` keeps to what mail programs share: tables, inline styles for
 a light ground, and one style block for dark mode and wider screens. An unseen
