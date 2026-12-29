@@ -9,7 +9,7 @@
 import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import {
-  isPublicIpv4, NO_LOOK, publicAddresses, type Interfaces, type Look, type SavedLooks,
+  isPublicIpv4, NO_LOOK, publicAddresses, type Interfaces, type Kernel, type Look, type SavedLooks,
 } from "../../lib/addresses";
 import { readBoundedText } from "../../lib/app-http";
 import { runCommand } from "../../lib/command";
@@ -37,6 +37,7 @@ export interface LookOptions {
   interfaces?: Interfaces;
   /** The IPv4 CloudPanel shows. */
   panel?: string;
+  kernel?: Kernel;
   fetch?: ApiFetch;
   route?: () => Route | null;
   resolve?: (host: string) => Promise<string[]>;

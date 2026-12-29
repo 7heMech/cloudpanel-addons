@@ -238,7 +238,21 @@ better than guessing. `{ipv4}` is, in this order:
    without checking the certificate, and keeps the answer an hour, so it is known
    only part of the day.
 
-`{ipv6}` is the operator's, or the only global one on an interface.
+`{ipv6}` is the operator's, or the only global one on an interface. Several are a
+question for the operator where they may be there on purpose. Behind a router they
+are not: a PC gives itself a stable and a temporary one, or gets one by SLAAC and
+one by DHCPv6. There `chooseIpv6` in `lib/addresses.ts` takes one from the
+interface of the IPv4 default route, so not a container bridge's or a VPN's, that
+the kernel does not list as temporary, deprecated, tentative or a duplicate; one
+set by hand first, then by text, so each check picks the same. It reads
+`/proc/net/if_inet6` and `/proc/net/route`, which take no command and no waiting,
+also for a page. When they cannot be read, or none is sure to last, none is chosen.
+
+Every lasting one reaches the server, so the one in use stays until it is gone or
+deprecated: in a zone the one this server's own names have there, whoever wrote it,
+as the router may let in only that one, else the one DNS's records have elsewhere or
+the last check used. A new prefix is therefore followed once the router retires the
+old one or its lifetime ends.
 
 **Looking.** Each check, scheduled or by **Check now**, looks once before it
 plans; no page does. `addons/dns/public-address.ts` asks Cloudflare's

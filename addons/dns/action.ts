@@ -46,7 +46,7 @@ import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
 import { PROVIDER_LABELS, type DnsRecord, type ProviderKind } from "./provider";
 import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./presets";
 import { decisionKey, parseDecisions, type Decisions, type SiteFit } from "./takeover";
-import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
+import { canonical, describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
 import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
@@ -584,8 +584,19 @@ class Action {
   }
 
   addresses(): Addresses {
-    this.cachedAddresses ??= this.options.addresses?.() ?? detectAddresses(this.options.look?.interfaces, this.options.look?.panel, this.files.looks());
+    const { interfaces, panel, kernel } = this.options.look ?? {};
+    this.cachedAddresses ??= this.keepIpv6(this.options.addresses?.() ?? detectAddresses(interfaces, panel, this.files.looks(), kernel));
     return this.cachedAddresses;
+  }
+
+  /** Of several IPv6 that reach this server, the one in use stays: first one its records have, then the last check's. */
+  private keepIpv6(found: Addresses): Addresses {
+    const any = found.ipv6Any;
+    if (!any) return found;
+    const last = this.files.status().addresses?.ipv6?.now ?? "";
+    const held = new Set(Object.values(this.files.managed()).flatMap((entry) => entry.records)
+      .map((record) => record.type === "AAAA" ? canonical("AAAA", record.content) : ""));
+    return { ...found, ipv6: [last, ...any].find((address) => any.includes(address) && held.has(address)) ?? (any.includes(last) ? last : found.ipv6) };
   }
 
   private addressesFor(policy: Policy): Addresses {

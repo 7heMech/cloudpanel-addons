@@ -8,13 +8,18 @@
  *    outside (`addons/dns/public-address.ts`), and until it has settled on one,
  *    the one CloudPanel shows, unless the last look contradicts it.
  *
+ * Several public IPv6 are a question for the operator, except behind a router,
+ * where a PC gives itself more than one and any lasting one reaches it.
+ *
  * An address that cannot be told is null, and stops the sites that use it.
  * Empty means the server has none of that family, so its records are removed;
  * an IPv4 is never taken to be missing, because a server behind a router has no
  * public IPv4 on any interface. Nothing here asks the network.
  */
+import { readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
+import { canonicalIp } from "./ip-address";
 import { readPanelPublicIp } from "./panel-public-ip";
 import { addonStateDir } from "./paths";
 import { readState } from "./root-state";
@@ -22,6 +27,8 @@ import { readState } from "./root-state";
 export interface Addresses {
   ipv4: string | null;
   ipv6: string | null;
+  /** Several IPv6 that all reach this server: whichever its records have already stays, and `ipv6` is for those with none. */
+  ipv6Any?: string[];
   /** The interfaces have only private IPv4, so the public one is a router's and can change. */
   behindRouter?: true;
   /** The last look did not confirm `ipv4`: it saw another address, or none (null). */
@@ -69,7 +76,39 @@ export type Interfaces = NodeJS.Dict<{ address: string; family: string; internal
 export function publicAddresses(family: "IPv4" | "IPv6", interfaces: Interfaces = networkInterfaces()): string[] {
   return [...new Set(Object.values(interfaces).flatMap((entries) => entries ?? [])
     .filter((entry) => !entry.internal && entry.family === family && globalAddress(entry.address))
-    .map((entry) => entry.address.toLowerCase()))];
+    .map((entry) => canonicalIp(entry.address)))];
+}
+
+/** The kernel's own lists: they say of each IPv6 what `networkInterfaces` leaves out, and which interface leads to the router. */
+export interface Kernel { ipv6: () => string; routes: () => string }
+const KERNEL: Kernel = {
+  ipv6: () => readFileSync("/proc/net/if_inet6", "latin1"),
+  routes: () => readFileSync("/proc/net/route", "latin1"),
+};
+/** Temporary, a duplicate, deprecated or tentative: what privacy extensions made for a day, what ends with an old prefix, or what is not in use yet. */
+const PASSING = 0x01 | 0x08 | 0x20 | 0x40;
+/** Without an end, so set by hand. */
+const PERMANENT = 0x80;
+
+/** One of several IPv6 behind a router, the same as long as there is no better one; null when none is sure to last. */
+function chooseIpv6(own: string[], kernel: Kernel): Pick<Addresses, "ipv6" | "ipv6Any"> {
+  const rows = (text: string) => text.split("\n").map((line) => line.trim().split(/\s+/));
+  let list: string[][];
+  let uplinks: Set<string | undefined>;
+  try {
+    list = rows(kernel.ipv6());
+    // The IPv4 default route: not a container bridge's, and a VPN leaves it in place beside its own.
+    uplinks = new Set(rows(kernel.routes()).filter((row) => row[1] === "00000000" && row[7] === "00000000").map(([device]) => device));
+  } catch {
+    return { ipv6: null, ipv6Any: own };
+  }
+  if (!uplinks.size) return { ipv6: null };
+  const lasting = list.flatMap(([hex = "", , , , flags = "", device]) => {
+    const address = canonicalIp(hex.replace(/.{4}(?=.)/g, "$&:"));
+    const state = Number.parseInt(flags, 16);
+    return own.includes(address) && !(state & PASSING) ? [{ address, rank: (uplinks.has(device) ? 0 : 2) + (state & PERMANENT ? 0 : 1) }] : [];
+  }).sort((a, b) => a.rank - b.rank || (a.address < b.address ? -1 : 1));
+  return lasting[0] && lasting[0].rank < 2 ? { ipv6: lasting[0].address, ipv6Any: lasting.map(({ address }) => address) } : { ipv6: null, ipv6Any: own };
 }
 
 function savedLook(value: unknown): Look {
@@ -121,21 +160,23 @@ function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look | u
   return { ipv4: contradicted ? null : panel, ...router };
 }
 
-export function detectAddresses(interfaces: Interfaces = networkInterfaces(), panel = readPanelPublicIp(), looks = readLooks()): Addresses {
+export function detectAddresses(
+  interfaces: Interfaces = networkInterfaces(), panel = readPanelPublicIp(), looks = readLooks(), kernel = KERNEL,
+): Addresses {
+  const ipv4 = detectIpv4(interfaces, isPublicIpv4(panel) ? panel : null, looks.outside);
   const ipv6 = publicAddresses("IPv6", interfaces);
-  return {
-    ...detectIpv4(interfaces, isPublicIpv4(panel) ? panel : null, looks.outside),
-    ipv6: ipv6.length > 1 ? null : ipv6[0] ?? "",
-  };
+  if (ipv6.length < 2) return { ...ipv4, ipv6: ipv6[0] ?? "" };
+  return { ...ipv4, ...(ipv4.behindRouter ? chooseIpv6(ipv6, kernel) : { ipv6: null }) };
 }
 
 /** The addresses in use: the operator's own, typed or by a DDNS hostname, else what was detected. */
 export function serverAddresses(
   server: { ipv4: string; ipv6: string; ddns?: string }, detected: Addresses = detectAddresses(), looks: SavedLooks = readLooks(),
 ): Addresses {
-  const { unconfirmed, ...found } = detected;
+  const { unconfirmed, ipv6Any, ...found } = detected;
   return {
     ...found,
+    ...(!server.ipv6 && ipv6Any && { ipv6Any }),
     ...(server.ipv4 ? { ipv4: server.ipv4 }
       : server.ddns ? settled(looks.hosts?.[server.ddns] ?? NO_LOOK)
       : unconfirmed && { unconfirmed }),

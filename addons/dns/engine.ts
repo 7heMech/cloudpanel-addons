@@ -290,6 +290,8 @@ export class DnsRun {
   private activeZonesByName = new Map<string, ZoneRef[]>();
   private readonly zones = new Map<string, ZoneState>();
   private readonly createdZoneInfo = new Map<string, string[]>();
+  /** `ipv6For`'s answer for a zone as last read or written. */
+  private readonly heldIpv6 = new WeakMap<DnsRecord[], string | null>();
   private readonly mail = new Map<string, MailState | { error: string }>();
   private readonly acl = new Map<string, string[] | null | { error: string }>();
   private sourceDkim: MailcowDkim | null | { error: string } | undefined;
@@ -684,6 +686,27 @@ export class DnsRun {
   // Planning
   // -------------------------------------------------------------------------
 
+  /**
+   * Of several IPv6 that all reach this server, the one its own names have in
+   * the domain's zone. Another would gain nothing, and the router may let in
+   * that one only.
+   */
+  private ipv6For(domain: string): string | null {
+    const { ipv6, ipv6Any } = this.context.addresses;
+    const resolved = ipv6Any && this.resolve(domain);
+    const records = resolved?.kind === "zone" && this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id))?.records;
+    if (!records) return ipv6;
+    let held = this.heldIpv6.get(records);
+    if (held === undefined) {
+      const names = new Set(this.entries.map((site) => site.domain));
+      const published = new Set(records.filter((record) => record.type === "AAAA" && names.has(record.name.replace(/^(?:\*|www)\./, "")))
+        .map((record) => canonical("AAAA", record.content)));
+      held = [ipv6, ...ipv6Any!].find((address) => address && published.has(address)) ?? null;
+      this.heldIpv6.set(records, held);
+    }
+    return held ?? ipv6;
+  }
+
   private vars(domain: string, zoneName: string, profile: Profile | null): SiteVars {
     const mail = this.mail.get(domain);
     const state = mail && !("error" in mail) ? mail : undefined;
@@ -691,7 +714,7 @@ export class DnsRun {
       domain,
       zone: zoneName,
       ipv4: this.context.policy.server.ipv4 || this.context.addresses.ipv4,
-      ipv6: this.context.policy.server.ipv6 || this.context.addresses.ipv6,
+      ipv6: this.context.policy.server.ipv6 || this.ipv6For(domain),
       mailcowHost: this.context.policy.mailcow.host,
       mailcowSelector: this.dkimSelector(profile, state),
       mailcowDkim: profile?.mailcow ? state?.dkim?.txt ?? null : null,

@@ -136,7 +136,10 @@ then says from what to what the address changed.
   not use it. Enter the address or a DDNS hostname.
 - **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If
   your provider shares one address among customers (carrier-grade NAT), no port
-  can be forwarded, and these records do not lead to the server.
+  can be forwarded, and the `A` records do not lead to the server.
+- **Allow incoming IPv6 too**, if the server has it: most routers block it even where
+  IPv4 ports are forwarded. Allow TCP 80 and 443 to the address under **Server
+  addresses**, or take the `AAAA` rows out of the **Web** profile and delete those records.
 
 ## Domains without a site
 

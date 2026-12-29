@@ -7,7 +7,7 @@ import { dashboardContent } from "../addons/dns/app/views";
 import type { PanelSite } from "../addons/dns/engine";
 import { look, resolveHost, settle, type LookOptions } from "../addons/dns/public-address";
 import { movedSpf } from "../addons/dns/spf";
-import { detectAddresses, isPublicIpv4, NO_LOOK, readLooks, serverAddresses, tokenAddresses, type Look, type SavedLooks } from "../lib/addresses";
+import { detectAddresses, isPublicIpv4, NO_LOOK, readLooks, serverAddresses, tokenAddresses, type Interfaces, type Kernel, type Look, type SavedLooks } from "../lib/addresses";
 import { FakeCloudflare, FakeMailcow, routed } from "./fixtures/dns-api";
 
 const TOKEN = "cf-home-token-0123456789abcdef";
@@ -168,12 +168,85 @@ describe("which address is used", () => {
   });
 });
 
+const STABLE = "2001:4860:0:1::aaaa";
+const LEASED = "2001:4860:0:1::5";
+const TEMPORARY = "2001:4860:0:1:7cf0:43b:aeb9:82c8";
+const RENUMBERED = "2001:4860:0:2::aaaa";
+const flags = { lasting: "02", temporary: "01", deprecated: "22", tentative: "40", permanent: "82" };
+type Ipv6 = [address: string, state: keyof typeof flags, device?: string];
+
+/** A PC with these IPv6 beside its private IPv4, as Node and as the kernel's /proc/net files list them. */
+function pc(addresses: Ipv6[], { ipv4 = "192.168.1.20", route = "eth0" }: { ipv4?: string; route?: string } = {}): { interfaces: Interfaces; kernel: Kernel } {
+  const interfaces: Interfaces = { ...nic(ipv4), docker0: [{ address: "172.17.0.1", family: "IPv4", internal: false }] };
+  const hex = (address: string) => {
+    const [head = "", tail = ""] = address.split("::");
+    const [left, right] = [head, tail].map((part) => part ? part.split(":") : []) as [string[], string[]];
+    return [...left, ...Array.from({ length: 8 - left.length - right.length }, () => "0"), ...right].map((group) => group.padStart(4, "0")).join("");
+  };
+  const lines = addresses.map(([address, state, device = "eth0"]) => {
+    (interfaces[device] ??= []).push({ address, family: "IPv6", internal: false });
+    return `${hex(address)} 02 40 00 ${flags[state]} ${device.padStart(8)}`;
+  });
+  return { interfaces, kernel: {
+    ipv6: () => `${[...lines, "fe800000000000000000000000000001 02 40 20 80     eth0"].join("\n")}\n`,
+    routes: () => ["Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT", route && `${route}\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0`,
+      "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0"].filter(Boolean).join("\n"),
+  } };
+}
+
+describe("several public IPv6 behind a router", () => {
+  const found = (addresses: Ipv6[], more?: Parameters<typeof pc>[1]) => {
+    const { interfaces, kernel } = pc(addresses, more);
+    const { ipv6, ipv6Any } = detectAddresses(interfaces, "", {}, kernel);
+    return { ipv6, ipv6Any };
+  };
+
+  test("the lasting one is used, never one that privacy extensions, an old prefix or a check in progress will take away", () => {
+    expect(found([[TEMPORARY, "temporary"], [STABLE, "lasting"]])).toEqual({ ipv6: STABLE, ipv6Any: [STABLE] });
+    expect(found([[STABLE, "deprecated"], [RENUMBERED, "lasting"], [LEASED, "tentative"]])).toEqual({ ipv6: RENUMBERED, ipv6Any: [RENUMBERED] });
+  });
+
+  test("of SLAAC's and DHCPv6's it is the same one in whatever order they are listed, and one set by hand goes first", () => {
+    const both = { ipv6: LEASED, ipv6Any: [LEASED, STABLE] };
+    expect(found([[STABLE, "lasting"], [LEASED, "lasting"]])).toEqual(both);
+    expect(found([[LEASED, "lasting"], [STABLE, "lasting"]])).toEqual(both);
+    expect(found([[LEASED, "lasting"], [STABLE, "permanent"]])).toEqual({ ipv6: STABLE, ipv6Any: [STABLE, LEASED] });
+  });
+
+  test("a container bridge's or a tunnel's is not chosen, only kept where it is in use", () => {
+    const tunnel = "2001:4860:0:7::1";
+    expect(found([["2001:4860:0:1:1::1", "permanent", "docker0"], [tunnel, "permanent", "wg0"], [STABLE, "lasting"]]))
+      .toEqual({ ipv6: STABLE, ipv6Any: [STABLE, "2001:4860:0:1:1::1", tunnel] });
+    expect(found([[tunnel, "permanent", "wg0"], [TEMPORARY, "temporary"]])).toEqual({ ipv6: null, ipv6Any: [tunnel, TEMPORARY].sort((a) => a === tunnel ? 1 : -1) });
+  });
+
+  test("without the kernel's lists none is chosen", () => {
+    const { interfaces } = pc([[STABLE, "lasting"], [TEMPORARY, "temporary"]]);
+    const broken = { ipv6: () => { throw new Error("ENOENT"); }, routes: () => "" };
+    expect(detectAddresses(interfaces, OLD, {}, broken)).toEqual({ ipv4: OLD, behindRouter: true, ipv6: null, ipv6Any: [STABLE, TEMPORARY] });
+  });
+
+  test("a server with a public IPv4, or with no IPv4 way out, is still asked for one", () => {
+    const pair: Ipv6[] = [[STABLE, "lasting"], [LEASED, "permanent"]];
+    expect(found(pair, { ipv4: NEW })).toEqual({ ipv6: null, ipv6Any: undefined });
+    // IPv6 only, whose one IPv4 is Docker's bridge.
+    expect(found(pair, { route: "" })).toEqual({ ipv6: null, ipv6Any: undefined });
+  });
+
+  test("a single one is used as before, whatever the kernel says of it, and one typed in wins", () => {
+    expect(found([[STABLE, "deprecated"]])).toEqual({ ipv6: STABLE, ipv6Any: undefined });
+    const { interfaces, kernel } = pc([[STABLE, "lasting"], [LEASED, "lasting"]]);
+    expect(serverAddresses({ ipv4: "", ipv6: "2001:4860:0:9::9" }, detectAddresses(interfaces, OLD, {}, kernel), {}))
+      .toEqual({ ipv4: OLD, behindRouter: true, ipv6: "2001:4860:0:9::9" });
+  });
+});
+
 function site(id: number, domain: string): PanelSite {
   return { id, domain, type: "php", createdAt: START - 86_400_000, selfSigned: false, cloudflareOnly: false };
 }
 
 /** A server at home: DNS's own actions against a fake Cloudflare, with the world outside in `outside`. */
-function home(options: { interfaces?: LookOptions["interfaces"] } = {}) {
+function home(options: Pick<LookOptions, "interfaces" | "kernel"> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "dns-address-"));
   dirs.push(dir);
   writeFileSync(join(dir, "dns.conf"), "enabled");
@@ -198,7 +271,7 @@ function home(options: { interfaces?: LookOptions["interfaces"] } = {}) {
         },
         processUid: 0, input: body === undefined ? undefined : JSON.stringify(body), fetch, sites: () => env.sites, now: () => env.now,
         look: {
-          interfaces: options.interfaces ?? ROUTER, panel: env.panel, route: ethernet, cloudflare: CLOUDFLARE,
+          interfaces: options.interfaces ?? ROUTER, kernel: options.kernel, panel: env.panel, route: ethernet, cloudflare: CLOUDFLARE,
           fetch: async () => { env.asked++; if (!env.outside) throw new TypeError("fetch failed"); return trace(env.outside); },
           resolve: async (host) => { const found = env.hosts[host]; if (!found) throw new Error("no answer"); return found; },
         },
@@ -223,6 +296,7 @@ function home(options: { interfaces?: LookOptions["interfaces"] } = {}) {
       await env.confirm(await env.act("set-automatic", { automatic: true }));
     },
     a: () => cf.recordsOf("example.com").filter((record) => record.type === "A").map((record) => `${record.name} ${record.content}`).sort(),
+    aaaa: () => cf.recordsOf("example.com").filter((record) => record.type === "AAAA").map((record) => `${record.name} ${record.content}`).sort(),
     set(name: string, content: string): void { cf.recordsOf("example.com").find((record) => record.name === name && record.type === "A")!.content = content; },
     writes: () => cf.writes().length,
   };
@@ -468,6 +542,110 @@ describe("a server at home", () => {
     await env.pass();
     expect(spf()).toContain(`v=spf1 include:_spf.example.net ip4:${NEW} ~all`);
     expect(spf()).not.toContain(OLD);
+  });
+});
+
+describe("a PC at home with several IPv6", () => {
+  /** Running with these, which `have` changes as a router or the kernel would. */
+  const pcAtHome = () => {
+    const options: Pick<LookOptions, "interfaces" | "kernel"> = {};
+    const have = (addresses: Ipv6[], more?: Parameters<typeof pc>[1]) => { Object.assign(options, pc(addresses, more)); };
+    have([[STABLE, "lasting"], [TEMPORARY, "temporary"]]);
+    return { ...home(options), options, have };
+  };
+
+  test("its sites no longer stop, and a new temporary address each day moves nothing", async () => {
+    const env = pcAtHome();
+    await env.running();
+    expect(env.a()).toEqual(both(OLD));
+    expect(env.aaaa()).toEqual(both(STABLE));
+    const writes = env.writes();
+    for (const interfaceId of ["1111", "2222"]) {
+      env.have([[STABLE, "lasting"], [TEMPORARY, "deprecated"], [`2001:4860:0:1:9::${interfaceId}`, "temporary"]]);
+      expect(problems(await env.pass())).toEqual([]);
+    }
+    expect(env.writes()).toBe(writes);
+  });
+
+  test("another that would be chosen first does not take the place of the one in use", async () => {
+    const env = pcAtHome();
+    await env.running();
+    const writes = env.writes();
+    env.have([[LEASED, "permanent"], [STABLE, "lasting"], [TEMPORARY, "temporary"]]);
+    const reply = await env.pass();
+    expect(reply.server.detected.ipv6).toBe(STABLE);
+    expect(env.writes()).toBe(writes);
+    // Nor does it for a site in a zone with no records yet.
+    env.cf.zone("example.org", [...env.cf.accounts.keys()][0]!);
+    env.sites.push(site(3, "example.org"));
+    await env.confirm(await env.act("assign", { domains: ["example.org"], profileId: "web" }));
+    expect(env.cf.recordsOf("example.org").filter((record) => record.type === "AAAA").map((record) => record.content)).toEqual([STABLE, STABLE]);
+  });
+
+  test("once the one in use is gone its records move, once, and Activity says why", async () => {
+    const env = pcAtHome();
+    env.have([[STABLE, "lasting"], [LEASED, "lasting"]]);
+    await env.running();
+    expect(env.aaaa()).toEqual(both(LEASED));
+    env.have([[STABLE, "lasting"], [TEMPORARY, "temporary"]]);
+    const { log } = await env.pass();
+    expect(env.aaaa()).toEqual(both(STABLE));
+    expect(log[0]!.cause).toBe(`Scheduled check: address changed from ${LEASED} to ${STABLE}`);
+    const writes = env.writes();
+    env.have([[STABLE, "lasting"], [LEASED, "lasting"]]);
+    await env.pass();
+    expect(env.writes()).toBe(writes);
+  });
+
+  test("a new prefix from the provider is followed once the router retires the old one", async () => {
+    const env = pcAtHome();
+    await env.running();
+    env.have([[RENUMBERED, "lasting"], [STABLE, "lasting"]]);
+    await env.pass();
+    expect(env.aaaa()).toEqual(both(STABLE));
+    env.have([[RENUMBERED, "lasting"], [STABLE, "deprecated"]]);
+    const { log } = await env.pass();
+    expect(env.aaaa()).toEqual(both(RENUMBERED));
+    expect(log[0]!.cause).toBe(`Scheduled check: address changed from ${STABLE} to ${RENUMBERED}`);
+  });
+
+  test("while the kernel's lists cannot be read, the records in use stay as they are", async () => {
+    const env = pcAtHome();
+    await env.running();
+    const writes = env.writes();
+    env.options.kernel = { ipv6: () => { throw new Error("EACCES"); }, routes: () => "" };
+    expect(problems(await env.pass())).toEqual([]);
+    expect(env.aaaa()).toEqual(both(STABLE));
+    // None of what is left is in use, so the sites wait and keep what they have.
+    env.options.interfaces = pc([[LEASED, "lasting"], [TEMPORARY, "temporary"]]).interfaces;
+    expect(problems(await env.pass())[0]).toContain("IPv6 address could not be detected");
+    expect(env.aaaa()).toEqual(both(STABLE));
+    expect(env.writes()).toBe(writes);
+  });
+
+  test("an IPv6 record made by hand that works is kept, also where it is the only way in", async () => {
+    const env = pcAtHome();
+    env.have([[LEASED, "lasting"], [STABLE, "lasting"]]);
+    // The router lets in this one alone, and the provider's shared IPv4 leads nowhere.
+    for (const name of ["example.com", "*.example.com"]) env.cf.record("example.com", { type: "AAAA", name, content: STABLE, proxied: true });
+    // A DDNS client's name for the same PC does not count.
+    env.cf.record("example.com", { type: "AAAA", name: "home.example.com", content: LEASED, proxied: false });
+    await env.running();
+    await env.pass();
+    const reply = await env.pass();
+    expect(problems(reply)).toEqual([]);
+    expect(reply.server.detected.ipv6).toBe(STABLE);
+    expect(env.aaaa()).toEqual([...both(STABLE), `home.example.com ${LEASED}`].sort());
+    expect(reply.log.filter((line) => line.subject.startsWith("AAAA"))).toEqual([]);
+  });
+
+  test("with a public IPv4 of its own the operator is still asked which", async () => {
+    const env = pcAtHome();
+    env.have([[STABLE, "lasting"], [LEASED, "lasting"]], { ipv4: OLD });
+    await env.act("save-connection", { token: TOKEN });
+    await env.act("assign", { domains: ["example.com"], profileId: "web" });
+    expect(problems(await env.pass())[0]).toContain("IPv6 address could not be detected");
+    expect(env.writes()).toBe(0);
   });
 });
 
