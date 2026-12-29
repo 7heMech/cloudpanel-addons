@@ -58,6 +58,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   the left.
 - A setting that belongs to the one above it is indented, is not bold, and hangs
   on a thin line from it. Such rows stand closer together, without separating lines.
+- A setting's switch is level with its name, also with more words below the name.
+  How often it runs is chosen right before the switch, not in a row of its own.
 - On a phone a setting's control stays beside its name and its state goes below.
 - A setting that is a long text has Edit beside its switch, which opens the text in
   a window. Pictures stay on the page, under their setting, to be compared.

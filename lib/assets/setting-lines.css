@@ -11,6 +11,8 @@
 .setting-main > h3:last-child { margin: 1px 0 -1px; }
 .setting-main > p { margin: 1px 0 0; text-wrap: pretty; }
 .setting-side, .setting-controls { display: flex; align-items: center; gap: 16px; }
+/* Level with the name, also above a second line of words. */
+.setting:has(> .setting-main > p) > .setting-side { align-self: start; min-height: 46px; }
 .setting-below { grid-column: 1 / -1; padding-bottom: 14px; }
 .setting .switch { width: 44px; height: 24px; }
 .setting .switch span::after { width: 18px; height: 18px; }
@@ -21,6 +23,7 @@
 .setting.is-sub { --tree: color-mix(in srgb, var(--muted) 45%, var(--panel)); min-height: 38px; padding-left: 48px; }
 .lines-body > .setting.is-sub { border-top: 0; }
 .setting.is-sub > .setting-main { padding-block: 7px; }
+.setting.is-sub:has(> .setting-main > p) > .setting-side { min-height: 38px; }
 .lines .setting.is-sub select { height: 38px; }
 .setting.is-sub:not(:has(+ .is-sub)) { padding-bottom: 5px; }
 :is(.setting.is-sub, .setting.is-plain) h3 { font-weight: 400; }
@@ -68,6 +71,8 @@
   .lines-actions:has(> .lines-fact.is-long) { margin: -14px 0 0; padding-bottom: 14px; }
   /* The control stays beside the name, the state goes below the words. */
   .setting-side { display: contents; }
+  .setting:has(> .setting-main > p) > .setting-side > :not(.setting-state) { align-self: start; margin-top: 10px; }
+  .setting.is-sub:has(> .setting-main > p) > .setting-side > :not(.setting-state) { margin-top: 6px; }
   .setting-state { grid-column: 1 / -1; order: 1; margin-top: -4px; padding-bottom: 11px; }
   .setting-below { order: 2; }
   /* As wide as the row, where the title is not. */
