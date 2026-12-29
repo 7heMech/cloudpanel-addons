@@ -16,7 +16,7 @@ export function untoldRelease({ version, latest, update, urgent }: Pick<SavedAns
   const release = { version: latest, urgent };
   const news = release.urgent
     ? !known.some((each) => each.version === release.version && each.urgent)
-    : known.every((each) => isNewerVersion(release.version, each.version));
+    : known.every((each) => isPrerelease(each.version) || isNewerVersion(release.version, each.version));
   return news ? release : null;
 }
 

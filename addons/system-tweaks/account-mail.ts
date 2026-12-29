@@ -302,9 +302,11 @@ export function checkAccounts(settings: AccountMailSettings, options?: AccountMa
 /** Starts from the accounts as they are, so nothing from before it was on is told. */
 function startAfresh(ctx: Context): void {
   underLock(ctx, () => {
-    let mail: StoredMail[] = [];
-    try { mail = readState(ctx).mail; } catch { /* replaced below */ }
-    const state = { ...emptyState(), mail };
+    const state = emptyState();
+    try {
+      const { mail, releases } = readState(ctx);
+      Object.assign(state, { mail, releases });
+    } catch { /* replaced below */ }
     look(ctx, state, { password: false, twoFactor: false, admins: false, signIns: false, updates: false });
     lookForRelease(ctx, state, false);
     writeState(ctx, state);

@@ -587,14 +587,14 @@ administrator can still break delivery inside the mail service itself.
 
 The same look reads the saved answer of the [daily update
 check](releases.md#daily-update-check), so nothing more asks the network. A
-held-back release is told early only when the header shows it early too: when that
-check had to ask GitHub. `release-mail.ts` tells each administrator once of a
-release newer than all that were told or installed, and once of an urgent one
-whatever its number, as a fix can follow a release that was held back again.
-Pre-releases are left out, also on a server that follows them. What was out
-before the emails or this switch were on is not told, as the header shows it,
-unless it is marked urgent later. The email cannot say what is new, since only the
-new version knows that.
+held-back release is told early only when the header shows it early too: when
+that check got an answer that knows no holds, such as GitHub's.
+`release-mail.ts` tells each administrator once of a release newer than all that
+were told or installed, and once of an urgent one whatever its number, as a fix
+can follow a release that was held back again. Pre-releases are left out, also
+on a server that follows them. What was out before the emails or this switch
+were on is not told, as the header shows it, unless it is marked urgent later.
+The email cannot say what is new, since only the new version knows that.
 
 The switch keeps the rules of the others: off needs step-up and a last email,
 because without it an intruder could keep a security fix from being noticed.

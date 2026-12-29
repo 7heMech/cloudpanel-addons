@@ -522,6 +522,8 @@ test("a finished release newer than every one told or installed is told, and an 
   const known = [{ version: "2.7.0", urgent: false }, { version: "2.6.0", urgent: false }];
   expect(untoldRelease(out("2.6.0"), [])).toBeNull();
   expect(untoldRelease({ ...out("2.7.0"), update: false }, [])).toBeNull();
+  // Going back from a release candidate silences nothing.
+  expect(untoldRelease(out("2.6.1"), [{ version: "2.7.0-rc.1", urgent: false }])).toEqual({ version: "2.6.1", urgent: false });
   // Urgent for 2.6.0, but 2.6.1 may have the fix.
   expect(untold(out("2.7.0", true), "2.6.1", [])).toBeNull();
   expect(untoldRelease(out("2.7.0"), [])).toEqual({ version: "2.7.0", urgent: false });
@@ -557,6 +559,22 @@ test("the first look only remembers the release that is out", () => {
   b.out("2.7.0");
   b.look();
   b.look();
+  expect(b.subjects()).toEqual([]);
+});
+
+test("a release that was told is not told again after the emails were off", async () => {
+  const b = box({ set: { password: false, twoFactor: false, admins: false } });
+  b.look();
+  b.out("2.7.0");
+  b.look();
+  expect(b.subjects()).toHaveLength(2);
+  await act(b, "set-account-mail", { updates: false });
+  b.out("2.6.0");
+  await act(b, "set-account-mail", { updates: true });
+  b.out("2.7.0");
+  b.world.mail.length = 0;
+  b.world.clock += 60_000;
+  checkAccounts(b.saved(), b.tweaks.accountMail);
   expect(b.subjects()).toEqual([]);
 });
 
