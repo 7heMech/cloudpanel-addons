@@ -9,12 +9,12 @@
 /* The search ends where the column of sites does, and what follows it lines up with the next one. */
 .lines-head .fleet-filter > input { flex: 0 1 calc(var(--site-column) * (100% + 48px) - 34px); min-width: 90px; max-width: none; height: 36px; min-height: 0; padding: 0 12px; font-size: 14px; }
 .lines-head .fleet-filter .hint { margin: 0; white-space: nowrap; }
-.lines-head .fleet-show { flex: none; }
+.lines-head .fleet-show { flex: none; min-width: 0; }
 .lines-head .fleet-show > summary { min-height: 46px; padding: 0 20px 0 0; border: 0; background-color: transparent; background-position: right 0 center; background-size: 15px; font-size: 14px; }
 .lines-head .fleet-show.is-filtering > summary { color: var(--link); font-weight: 600; }
 
 .line-table th:first-child { width: calc(var(--site-column) * 100%); }
-.line-table { table-layout: fixed; color: var(--muted); font-size: 14px; line-height: 22px; }
+.line-table { --thead: var(--panel); table-layout: fixed; color: var(--muted); font-size: 14px; line-height: 22px; }
 .line-table :is(th, td) { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line-table :is(th, td):first-child { padding-left: 24px; }
 .line-table :is(th, td):last-child { padding-right: 24px; }
@@ -24,23 +24,44 @@
 .line-table .action-cell { overflow: visible; }
 .line-table th[data-sort] { cursor: pointer; user-select: none; }
 .line-table th[data-sort]::after { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 0 3px 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0; }
+.line-table th.action-cell { text-align: right; }
+.line-table th.action-cell::after { margin-right: -12px; }
 .line-table th[aria-sort="ascending"]::after { margin-bottom: 0; transform: rotate(-135deg); }
 .line-table th:is(:hover, :focus-visible, [aria-sort="ascending"], [aria-sort="descending"]) { color: var(--text); }
 .line-table th:is(:hover, :focus-visible, [aria-sort="ascending"], [aria-sort="descending"])::after { opacity: 1; }
 .line-table th:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 .line-table tr[hidden] { display: none !important; }
-.line-table .line-open { display: inline-block; max-width: 100%; vertical-align: top; text-decoration: none; }
+/* `.line-name` is the name of a row with nothing to open. */
+.line-table :is(.line-open, .line-name) { display: inline-block; max-width: 100%; vertical-align: top; text-decoration: none; }
+.line-name { overflow: hidden; margin: 1px 0 -1px; color: var(--text); font-size: 15px; font-weight: 600; text-overflow: ellipsis; }
+/* A coloured state needs a little more than a space after it. */
+.line-table .badge:not(.tone-ok, .state-done, .state-live) + span { margin-left: 1px; }
+/* A row's switch is as low as its line, and a finger finds it in the whole row's height. */
+.lines-head .switch, .line-table .switch { width: 36px; height: 20px; }
+.new-for > .tip + .switch { margin-left: 4px; }
+:is(.lines-head, .line-table) .switch input { inset: -13px -8px; width: calc(100% + 16px); height: calc(100% + 26px); }
+:is(.lines-head, .line-table) .switch span::after { width: 14px; height: 14px; }
+:is(.lines-head, .line-table) .switch input:checked + span::after { transform: translateX(16px); }
+/* Why a state is what it is, behind a "?" that keeps the row one line. */
+.line-table td:has(.tip) { overflow: visible; }
+/* Opens to the left, as a state and what stands in the head are near the right edge. */
+@media (min-width: 941px) { :is(.lines-actions, .line-table) .tip [role="tooltip"] { right: -16px; } }
+.line-table .tip [role="tooltip"] { overflow-wrap: anywhere; }
+.lines > :is(.notice, .alert) { margin: 0 24px 16px; }
 .line-table a.line-open, .line-table a.line-open:hover { color: var(--text); }
 .line-table .line-open::after { content: none; }
+.line-table .badge { line-height: inherit; }
 .line-table .badge:is(.tone-ok, .state-done, .state-live) { color: var(--muted); }
 .line-table .mono { font-size: 13px; }
 .line-end { display: flex; align-items: center; justify-content: flex-end; gap: 18px; }
 .line-go { flex: none; }
 .line-table tr:has(.line-open), .is-picking .line-table tr:has(.site-checkbox:enabled) { cursor: pointer; }
-.is-picking .line-table tbody :is(a, button, select) { pointer-events: none; }
-.is-picking .line-end { visibility: hidden; }
+
+.is-picking .line-table tbody :is(a, button, select, .switch, .switch input) { pointer-events: none; }
+/* A switch stays, as whether it is on can be why a row is picked. */
+.is-picking .line-end > :not(.switch) { visibility: hidden; }
 .is-picking .line-table tr:has(.site-checkbox:disabled) { opacity: .5; }
-.card:not(.is-picking) .site-checkbox { display: none; }
+.card:not(.is-picking) .line-table .site-checkbox { display: none; }
 @media (hover: hover) {
   .line-table tbody tr:is(:has(.line-open), .is-picking *):hover { background: rgb(127 143 153 / 9%); }
   .line-table tbody tr:has(.line-open):hover .line-go { color: var(--text); }
@@ -60,13 +81,25 @@
 @media (max-width: 940px) {
   .line-table, .line-table tbody { display: block; }
   .line-table thead { display: none; }
-  .line-table tbody tr { display: grid; align-items: center; padding: 12px 16px; border-top: 1px solid var(--row-border); }
-  .line-table td:is(*, :first-child, :last-child) { display: block; width: auto; height: auto; padding: 0; border: 0; }
-  .line-table .site-cell { overflow: visible; }
-  .line-table .line-open { white-space: normal; overflow-wrap: anywhere; }
+  /* A line each for what stays in view, and what acts on the row beside them. */
+  .line-table tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0 12px; padding: 12px 16px; border-top: 1px solid var(--row-border); }
+  .line-table td:is(*, :first-child, :last-child) { display: block; grid-column: 1; width: auto; height: auto; padding: 0; border: 0; white-space: normal; }
+  .line-table td.action-cell { grid-area: 1 / 2 / 5 / 3; white-space: nowrap; }
+  .line-table td:is(.line-extra, :empty) { display: none; }
+  /* A picker is taller than its text, which stands as far from the lines around it as they do from each other. */
+  .line-table td:has(> select) { margin: -12px 0; }
+  /* Above the picker below it, which would take presses on the lower half of the name. */
+  .line-table .site-cell { position: relative; z-index: 1; overflow: visible; }
+  .line-table :is(.line-open, .line-name) { white-space: normal; overflow-wrap: anywhere; }
+  .lines-actions { min-height: 46px; }
+  .lines-head:has(> .fleet-filter:last-child):not(:has(.fleet-show)) { padding-bottom: 12px; }
   .lines-head .fleet-filter > input { flex: 1 0 100%; height: 44px; margin-top: 12px; font-size: 16px; }
   .lines-head .fleet-show { flex: 0 1 auto; }
   .lines-foot { padding: 11px 16px; }
+  /* As wide as the row's text, not as the state. */
+  .line-table td:has(.tip) { position: relative; }
+  .line-table td :has(> .tip) { position: static; }
+  .lines > :is(.notice, .alert) { margin-inline: 16px; }
   .pick-basket { position: fixed; right: 20px; bottom: calc(var(--pick-bottom, 0px) + 12px); left: 20px; z-index: 980; flex-wrap: wrap; gap: 4px 20px; padding: 6px 8px 8px 16px;
     border: 1px solid var(--border); border-radius: 4px; background: var(--panel); box-shadow: 0 4px 18px rgb(0 0 0 / 30%); }
   .pick-count { margin-right: auto; line-height: 44px; }
@@ -75,6 +108,10 @@
   .pick-basket:has(select)::after { content: ""; order: 1; flex-basis: 100%; }
   .pick-basket:has(select) > :is(select, .btn) { order: 2; }
   .pick-basket:has(select) > .btn { margin-left: auto; }
+  /* Two buttons share a line of their own. */
+  .pick-basket:has(.btn ~ .btn)::after { content: ""; order: 1; flex-basis: 100%; }
+  .pick-basket:has(.btn ~ .btn) > .btn { flex: 1 0 0; order: 2; padding-inline: 8px; }
+  .pick-basket > .btn ~ .btn { margin-left: -8px; }
   @media (max-width: 480px) { .lines-head #fleet-summary { display: none; } }
   @media (max-width: 360px) { .pick-basket > .btn { margin-left: auto; } }
   /* At its end the page's last line is not under the basket. */

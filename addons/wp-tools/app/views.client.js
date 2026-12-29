@@ -633,12 +633,11 @@ async function connectMainwpSites(domains) {
     text: 'On each site, MainWP Child is installed from WordPress.org if it is missing, activated, and connected as the site\'s first administrator, replacing any connection to another Dashboard. Sites already connected here are left as they are.',
     confirmLabel: 'Connect',
   });
-  if (!agreed) return;
-  change('/api/mainwp-connect', { domains: domains, confirm: true }, jobStarted);
+  return agreed && change('/api/mainwp-connect', { domains: domains, confirm: true }, jobStarted);
 }
 
-function connectMainwpSelected() {
-  connectMainwpSites(selectedRows().map(function (row) { return row.dataset.domain; }));
+async function connectMainwpSelected() {
+  if (await connectMainwpSites(selectedRows().map(function (row) { return row.dataset.domain; }))) setPicking(false);
 }
 
 function connectMainwpAll() {
@@ -649,9 +648,11 @@ function connectMainwpAll() {
 }
 
 async function cleanupMainwp() {
+  const owned = Array.from(CLP_ROOT.querySelectorAll('tr[data-owned]'), function (row) { return row.dataset.domain; });
   const agreed = await confirmAction({
     title: 'Turn off and clean up MainWP?',
     text: 'Automation stops. Connections WordPress Tools made are removed from the Dashboard, and Child plugins it installed are deleted. Connections and plugins you set up yourself stay.',
+    details: owned.length ? ['Connections it removes: ' + owned.join(', ') + '.'] : [],
     confirmLabel: 'Turn off and clean up',
     danger: true,
   });

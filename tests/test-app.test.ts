@@ -11,7 +11,7 @@ import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BASE_CLIENT_JS, FLEET_ROW_SELECTION_JS, THEME_INIT_JS } from "../lib/app-ui";
+import { BASE_CLIENT_JS, SITE_TABLE_JS, THEME_INIT_JS } from "../lib/app-ui";
 import { headerUpdateScript } from "../lib/panel-nav";
 import { ADDON_NAMES } from "../addons/catalog";
 import { CLIENT_JS as INSTATIC_CLIENT_JS } from "../addons/instatic/app/views";
@@ -96,9 +96,7 @@ test("every confirmAction call uses the keys the shared dialog reads", () => {
 
 test("a fleet table gives the domain its own line on a phone", () => {
   // Squeezed into a sixth of a phone's width, a hostname wrapped one or two
-  // characters at a time. The row becomes a block and every other cell names
-  // the column heading the phone no longer has room to show.
-
+  // characters at a time.
   for (const html of [
     maintenanceFleetView({ global: { global: false, bypasses: [] }, defaultPage: { custom: false, html: "" }, sites: [{
       domain: "a-rather-long-hostname.example.test", user: "site-user", type: "php", enabled: false,
@@ -117,7 +115,7 @@ test("a fleet table gives the domain its own line on a phone", () => {
       cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
     }),
   ]) {
-    expect(html).toContain('<table class="fleet-table');
+    expect(html).toContain('<table class="line-table');
     expect(html).toContain('<td class="site-cell"');
   }
 });
@@ -163,8 +161,8 @@ test("a rejected request carries the state the route says it reached", async () 
 // of these addons paints the reply into the page instead.
 test("converted addon actions repaint without carrying notices through a reload", async () => {
   const pages = [
-    { name: "instatic", script: FLEET_ROW_SELECTION_JS + INSTATIC_CLIENT_JS, run: "act('example.com', 'restart')" },
-    { name: "git", script: FLEET_ROW_SELECTION_JS + GIT_CLIENT_JS, run: "refreshGit()" },
+    { name: "instatic", script: SITE_TABLE_JS + INSTATIC_CLIENT_JS, run: "act('example.com', 'restart')" },
+    { name: "git", script: SITE_TABLE_JS + GIT_CLIENT_JS, run: "refreshGit()" },
     { name: "resource-limits", script: RESOURCE_LIMITS_CLIENT_JS, run: "send('/api/limits', {}, 'Saved.')" },
   ];
   for (const page of pages) {

@@ -134,14 +134,14 @@ Redirects starts in Ask first mode. Until the operator connects Cloudflare or
 adds a redirect, the page renders a focused first-run card without absent
 Cloudflare controls. Once configured, the page uses `.section-shell` with
 Redirects, Settings, and Activity sections. From six redirects on, the card's
-header has a search over domains and targets; phones put it under the buttons.
+header has a search over domains and targets; phones put it above the actions.
 The columns sort, Status by what needs attention first. The list ends its page,
 so phones show it whole.
 
-A row shows only what differs or needs something. Under the target it names a
-status other than 301, or a path or query string that is dropped; under the
-status, what to do about it. Details has the rest: the status code, what is kept,
-the zone and its connection.
+A row shows only what differs or needs something: after the target, a status
+other than 301, or a path or query string that is dropped. It opens the
+redirect's one window: what is wrong or would change, above the fields to edit
+it, with its zone and connection below them and Delete at the left.
 
 In Automatic mode, any change that alters what Redirects writes (turning on
 Automatic, saving or taking over redirects, choosing a zone, or releasing a held

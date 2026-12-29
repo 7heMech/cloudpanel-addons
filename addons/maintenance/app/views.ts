@@ -1,6 +1,6 @@
 import { esc, escJs } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, createAddonChrome, FLEET_NONE_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, plural, valueFilters,
+  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_NONE_HTML, fleetFilterHtml, filterWord, pickBoxHtml, plural, SITE_TABLE_JS, tableHeadHtml, titleTipHtml, valueFilters,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { siteTypeLabel } from "../../../lib/site-context";
@@ -12,7 +12,7 @@ import STYLE from "./views.css" with { type: "text" };
 
 import CLIENT_BODY from "./views.client.js" with { type: "text" };
 
-export const CLIENT_JS = `${FLEET_ROW_SELECTION_JS}\n${CLIENT_BODY}`;
+export const CLIENT_JS = `${SITE_TABLE_JS}\n${CLIENT_BODY}`;
 
 export const { layout, fragment } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS }, "maintenance");
 
@@ -21,26 +21,27 @@ function serving(site: MaintenanceSiteView, globalEnabled: boolean): boolean {
   return !site.uncovered && ((site.enabled && !site.error) || globalEnabled);
 }
 
-function statusBadge(site: MaintenanceSiteView, globalEnabled = false): string {
-  const attrs = `data-status-domain="${esc(site.domain)}"`;
+/** A state with its reason behind a question mark. A row can have one for its setting and one for its coverage. */
+function withReason(site: MaintenanceSiteView, label: string, reason: string, about = "status"): string {
+  return titleTipHtml(`${about}-${esc(site.domain)}`, label, `${esc(reason[0]!.toUpperCase() + reason.slice(1).replace(/\.$/, ""))}.`);
+}
+
+/** `why` says in a table what a notice says on the site's own page. */
+function statusBadge(site: MaintenanceSiteView, globalEnabled = false, why = (label: string, _reason: string) => label): string {
+  const badge = (state: string, label: string) => `<span class="badge state-${state}" data-status-domain="${esc(site.domain)}">${label}</span>`;
   // A setting Nginx does not act on is not what visitors get, so it is not
   // drawn as if it were.
   if (site.uncovered && (site.enabled || globalEnabled)) {
-    return `<span class="badge state-uncovered" ${attrs} title="${esc(site.uncovered)}">Not covered</span>`;
+    return badge("uncovered", why("Not covered", site.uncovered));
   }
   // A site whose saved setting could not be read is still behind the global
   // override, which Nginx serves from one file for every site. Unavailable is
   // what is unknown about the site, not what its visitors are getting.
-  if (site.error && !globalEnabled) return `<span class="badge state-unavailable" ${attrs}>Unavailable</span>`;
-  if (site.enabled && !site.error) return `<span class="badge state-maintenance" ${attrs}>In maintenance</span>`;
-  if (globalEnabled) return `<span class="badge state-maintenance" ${attrs}>In maintenance (global)</span>`;
-  return `<span class="badge state-live" ${attrs}>Live</span>`;
-}
-
-/** Why Nginx does not cover the site, naming the problem only where the badge does not. */
-function uncoveredNote(site: MaintenanceSiteView, globalEnabled: boolean): string {
-  const reason = site.uncovered ?? "";
-  return site.enabled || globalEnabled ? `${reason.charAt(0).toUpperCase()}${reason.slice(1)}.` : `Not covered: ${reason}.`;
+  if (site.error && !globalEnabled) return badge("unavailable", why("Unavailable", site.error));
+  if (site.enabled && !site.error) return badge("maintenance", "In maintenance");
+  const all = "In maintenance (global)";
+  if (globalEnabled) return badge("maintenance", site.error ? why(all, `Its own setting is unknown: ${site.error}`) : all);
+  return badge("live", "Live");
 }
 
 export interface MaintenanceSiteViewOptions {
@@ -169,23 +170,24 @@ function globalCard(
 
 function siteRow(site: MaintenanceSiteView, globalEnabled: boolean): string {
   const notes = [site.customTemplate ? "Custom page" : "", site.bypasses.length ? plural(site.bypasses.length, "bypass", "bypasses") : ""]
-    .filter(Boolean).join(" · ");
+    .filter(Boolean).join(", ");
+  // Before anything is turned on for it, the status says Live, which Nginx does not change.
+  const uncovered = site.uncovered && !site.enabled && !globalEnabled ? `, ${withReason(site, "not covered", site.uncovered, "coverage")}` : "";
   const show = [serving(site, globalEnabled) ? "maintenance" : "live", site.uncovered ? "uncovered" : "", filterWord("type", siteTypeLabel(site.type))].filter(Boolean).join(" ");
   const domain = esc(site.domain);
   const rank = serving(site, globalEnabled) ? ATTENTION_RANK.bad : site.uncovered ? ATTENTION_RANK.warn : ATTENTION_RANK.ok;
-  return `<tr data-domain="${domain}" data-show="${show}" data-sort-status="${rank}"${site.uncovered ? ` data-uncovered="${esc(site.uncovered)}"` : ""} tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${domain}"${site.error ? " disabled" : ""}></td>
-    <td class="site-cell"><a href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a>${notes ? `<div class="hint">${esc(notes)}</div>` : ""}${site.error ? `<div class="hint">${esc(site.error)}</div>` : ""}${site.uncovered ? `<div class="hint">${esc(uncoveredNote(site, globalEnabled))}</div>` : ""}</td>
-    <td class="type-cell">${esc(siteTypeLabel(site.type))}</td>
-    <td data-label="Status">${statusBadge(site, globalEnabled)}</td>
-    <td class="action-cell" data-label="Site setting"><label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${domain}" aria-label="Maintenance mode for ${domain}" ${site.enabled ? "checked" : ""} ${site.error ? "disabled" : ""} onchange="toggleMaintenance('${escJs(site.domain)}', this.checked)"><span></span></label></td>
+  return `<tr data-domain="${domain}" data-show="${show}" data-sort-status="${rank}"${site.uncovered ? ` data-uncovered="${esc(site.uncovered)}"` : ""}>
+    <td class="site-cell">${pickBoxHtml(site.domain, Boolean(site.error))}<a class="line-open" href="${BASE}?domain=${encodeURIComponent(site.domain)}">${domain}</a></td>
+    <td class="line-extra">${esc(siteTypeLabel(site.type))}</td>
+    <td>${statusBadge(site, globalEnabled, (label, reason) => withReason(site, label, reason))}${uncovered}</td>
+    <td class="line-extra">${esc(notes)}</td>
+    <td class="action-cell"><div class="line-end"><label class="switch switch-danger"><input type="checkbox" data-toggle-domain="${domain}" aria-label="Maintenance mode for ${domain}" ${site.enabled ? "checked" : ""} ${site.error ? "disabled" : ""} onchange="toggleMaintenance('${escJs(site.domain)}', this.checked)"><span></span></label>${CHEVRON}</div></td>
   </tr>`;
 }
 
 export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
   const { sites } = fleet;
   const globalEnabled = fleet.global.global;
-  const inMaintenance = sites.filter((site) => serving(site, globalEnabled)).length;
   const uncovered = sites.filter((site) => site.uncovered).length;
   const banner = globalEnabled
     ? `<div class="notice" role="status">Global maintenance is on: every site serves the maintenance page${uncovered ? `, except the ${plural(uncovered, "site")} Nginx does not cover` : ""}.</div>`
@@ -197,27 +199,21 @@ export function fleetView(fleet: MaintenanceFleet, currentIp = ""): string {
     ...valueFilters("Type", "type", sites.map((site) => siteTypeLabel(site.type))),
   ];
   const table = sites.length
-    ? `${fleetFilterHtml({ count: sites.length, filters, summary: plural(sites.length, "site") })}
-      <div class="table-scroll"><table class="fleet-table maintenance-fleet-table"><thead><tr>
-        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
-        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="status">Status</th><th scope="col" class="action-cell">Site setting</th>
-      </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table></div>
+    ? `${tableHeadHtml({
+        title: "Sites", count: sites.length,
+        filter: fleetFilterHtml({ count: sites.length, filters, summary: plural(sites.length, "site") }),
+        actions: `<button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(false)">Turn off</button>
+          <button class="btn btn-danger" type="button" data-needs-selection disabled onclick="toggleSelected(true)">Turn on</button>`,
+      })}
+      <table class="line-table maintenance-fleet-table"><thead><tr>
+        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="type">Type</th><th scope="col" data-sort="status">Status</th><th scope="col" data-sort="notes">Bypasses and page</th><th scope="col" aria-label="Site setting"></th>
+      </tr></thead><tbody>${sites.map((site) => siteRow(site, globalEnabled)).join("")}</tbody></table>
       ${FLEET_NONE_HTML}`
-    : '<div class="empty">No CloudPanel sites were found.</div>';
+    : '<div class="lines-head"><h2>Sites</h2></div><div class="empty">No CloudPanel sites were found.</div>';
   return `<div class="page-heading" id="maintenance-fleet"><div><h1>Maintenance Mode</h1></div></div>
   ${banner}
   ${globalCard(globalEnabled, sites.length === 0, fleet.global.bypasses, currentIp, fleet.defaultPage)}
-  <div class="card card-table">
-    <div class="card-header toolbar">
-      <div><h2>Sites</h2>${sites.length ? `<div class="hint">${inMaintenance} of ${sites.length} in maintenance</div>` : ""}</div>
-      ${sites.length ? `${FLEET_SELECTION_HTML}
-      <div class="toolbar-end actions bulk-actions when-picked">
-        <button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(true)">Turn on selected</button>
-        <button class="btn" type="button" data-needs-selection disabled onclick="toggleSelected(false)">Turn off selected</button>
-      </div>` : ""}
-    </div>
-    ${table}
-  </div>`;
+  <div class="card lines maintenance-sites">${table}</div>`;
 }
 
 export function siteView(

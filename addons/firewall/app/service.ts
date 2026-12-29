@@ -30,7 +30,7 @@ export interface FirewallPageState {
 }
 
 /** What the sites card shows after a change, without reading the rest of the page again. */
-export type SitesReply = { changed: number } & Pick<FirewallPageState, "sites" | "forgeable">;
+export type SitesReply = { changed: number } & Pick<FirewallPageState, "sites" | "forgeable" | "autoEnableNewSites">;
 export type HetznerReply = { review: HetznerReview } | { notice: string };
 export type NetcupPoll = { pending: true; interval: number } | { notice: string };
 

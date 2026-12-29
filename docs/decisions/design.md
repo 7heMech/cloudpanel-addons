@@ -28,6 +28,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   dot stands between them. Colour is for what needs a look or is in progress.
 - A state is coloured text without a box. The text beside it stays grey, unless
   it says something failed and the state does not.
+- In a table a long reason stands behind a "?" after the state, so the row stays one
+  line.
 - A setting's state is itself the link to its details, such as "Valid until
   2029-01-30" opening the certificate.
 - Two things keep a tag: the certificates in the Sites list, where only the ones
@@ -39,7 +41,7 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - Rows and tiles have no visible checkboxes. A click picks one, shown by a
   slight background without a border, and one button acts on everything picked.
   The checkbox stays for the keyboard and screen readers.
-- In a table whose rows open, picking starts with Select in the head. The count,
+- In a table of sites, picking starts with Select in the head. The count,
   Select all, Cancel and what acts on the picked rows then take the head's place,
   or the bottom of the screen on a phone.
 - A table of sites is one line per site under small grey headings: the name bold,
@@ -88,8 +90,8 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   yes or no and a review open with Cancel focused, or the field for a typed word.
 - A dangerous button is outlined in red, and filled where a typed word unlocks
   it, which is typed beside it.
-- A warning is only an amber tint and an error only a red one: plain text and no
-  border. A warning's heading is amber.
+- A warning is only an amber tint, an error a red one and news a grey one, on a page
+  as in a popup: plain text and no border. A warning's heading is amber.
 - A yes or no says in one line what the title does not: what stops, what is lost
   and what stays. A review names in lists what changes, and in a sentence only
   what the lists do not say.

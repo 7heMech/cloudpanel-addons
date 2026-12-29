@@ -1,7 +1,7 @@
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  badgeHtml, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, plural, sectionShellHtml,
+  badgeHtml, createAddonChrome, dialogHeaderHtml, FLEET_FOOTER_HTML, fleetFilterHtml, pickBoxHtml, plural, sectionShellHtml, SITE_TABLE_JS, tableHeadHtml, titleTipHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -28,10 +28,10 @@ import STYLE from "./views.css" with { type: "text" };
 
 // One criterion, so a toggle rather than a menu; it keeps the shared filter's
 // contract, a checkbox inside #fleet-show, so search, count and selection treat it alike.
-const OFF_ONLY_HTML = `<label class="btn cf-off-only" id="fleet-show"><input class="visually-hidden" type="checkbox" value="off" data-group="Status" onchange="pickFleetFilter()">Off only</label>`;
+const OFF_ONLY_HTML = `<label class="cf-off-only" id="fleet-show"><input class="visually-hidden" type="checkbox" value="off" data-group="Status" onchange="pickFleetFilter()">Off only</label>`;
 
 export const CLIENT_JS = `
-${FLEET_ROW_SELECTION_JS}
+${SITE_TABLE_JS}
 ${CLOUDFLARE_SCOPE_JS}
 ${CLIENT_JS_BODY}`;
 
@@ -737,54 +737,42 @@ export function providerReply(provider: Provider, view: Exclude<ProviderView, Cl
 }
 
 /** The inside of the sites card, which a change repaints alone: the rest of the page stays as it is. */
-export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "forgeable">): string {
-  const enabled = state.sites.filter((site) => site.enabled).length;
+export function cloudflareSitesCard(state: Pick<FirewallPageState, "sites" | "forgeable" | "autoEnableNewSites">): string {
   const total = state.sites.length;
-  const summary = `${enabled} of ${total} are Cloudflare only`;
-  // From six sites the count shares the search's row; below that it stays under the title.
-  const filter = fleetFilterHtml({ count: total, summary: `${plural(total, "site")} · ${enabled} Cloudflare only` })
+  const newSites = `<span class="new-for">${titleTipHtml("cf-new-sites", "New sites",
+    "A site that is on answers only through Cloudflare's proxy, not through a Cloudflare Tunnel. With this on, a new site is on seconds after CloudPanel creates it. A site you turn off here is never turned back on.")}
+        <label class="switch"><input id="automatic-policy" type="checkbox" aria-label="Enable Cloudflare-only access on new sites" ${state.autoEnableNewSites ? "checked" : ""} onchange="setAutomatic(this)"><span></span></label></span>`;
+  if (total === 0) {
+    return `<div class="lines-head"><h2>Cloudflare only</h2><div class="lines-actions">${newSites}</div></div><div class="empty">No sites found in CloudPanel.</div>`;
+  }
+  const filter = fleetFilterHtml({ count: total, summary: plural(total, "site") })
     .replace('<span class="hint" id="fleet-summary"', `${OFF_ONLY_HTML}$&`);
-  const rows = state.sites.map((site) => `
-    <tr data-domain="${esc(site.domain)}" data-enabled="${site.enabled}" data-show="${site.enabled ? "on" : "off"}" data-sort-enabled="${site.enabled ? "on" : "off"}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-      <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-      <td class="site-cell"><span class="site-name">${esc(site.domain)}</span></td>
-      <td class="action-cell" data-label="Cloudflare only">
-        <label class="switch"><input class="site-switch" id="cf-switch-${esc(site.domain)}" type="checkbox" aria-label="Cloudflare-only access for ${esc(site.domain)}" ${site.enabled ? "checked" : ""} onchange="setOne(this)"><span></span></label>
-      </td>
-    </tr>`).join("");
-
-  return `${total === 0
-        ? '<div class="empty">No sites found in CloudPanel.</div>'
-        : `<div class="card-header toolbar">
-            <div><h2>Cloudflare only</h2><p class="hint cf-intro">A site that is on answers only through Cloudflare's proxy, not through a Cloudflare Tunnel.</p>${
-              state.forgeable ? `<p class="hint tone-warn">Anyone can get past this by forging their IP. Turn on <a href="/addons/system-tweaks/#tweak-blockForgedRealIp">Block forged visitor IPs</a> in System Tweaks.</p>` : ""}${filter ? "" : `<p class="hint" id="cf-summary">${esc(summary)}</p>`}</div>
-            ${FLEET_SELECTION_HTML}
-            <div class="actions toolbar-actions when-picked">
-              <button class="btn" id="enable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(true)">Enable selected</button>
-              <button class="btn" id="disable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(false)">Disable selected</button>
-            </div>
-          </div>
-          ${filter}
-          <div class="table-scroll"><table class="fleet-table cloudflare-site-table">
-            <thead><tr>
-              <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
-              <th scope="col" data-sort="domain">Site</th><th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>
-            </tr></thead>
-            <tbody>${rows}</tbody>
-          </table></div>
-          ${FLEET_FOOTER_HTML}`}`;
+  const rows = state.sites.map((site) => {
+    const domain = esc(site.domain);
+    return `
+    <tr data-domain="${domain}" data-enabled="${site.enabled}" data-show="${site.enabled ? "on" : "off"}" data-sort-enabled="${site.enabled ? "on" : "off"}">
+      <td class="site-cell">${pickBoxHtml(site.domain)}<span class="line-name">${domain}</span></td>
+      <td class="action-cell"><div class="line-end"><label class="switch"><input id="cf-switch-${domain}" type="checkbox" aria-label="Cloudflare-only access for ${domain}" ${site.enabled ? "checked" : ""} onchange="setOne(this)"><span></span></label></div></td>
+    </tr>`;
+  }).join("");
+  return `${tableHeadHtml({
+      title: "Cloudflare only", count: total, filter, idle: newSites,
+      actions: `<button class="btn" id="disable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(false)">Disable</button>
+        <button class="btn btn-primary" id="enable-selected" type="button" disabled data-needs-selection onclick="setSelectedSites(true)">Enable</button>`,
+    })}
+    ${state.forgeable ? `<div class="notice">Anyone can get past this by forging their IP. Turn on <a href="/addons/system-tweaks/#tweak-blockForgedRealIp">Block forged visitor IPs</a> in System Tweaks.</div>` : ""}
+    <div class="table-scroll"><table class="line-table cloudflare-site-table">
+      <thead><tr><th scope="col" data-sort="domain">Site</th>${filter ? '<th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>' : '<th scope="col" aria-label="Cloudflare only"></th>'}</tr></thead>
+      <tbody>${rows}</tbody>
+    </table></div>
+    ${FLEET_FOOTER_HTML}`;
 }
 
 export function dashboardView(state: FirewallPageState, lock: LockState = "unlocked"): string {
   const total = state.sites.length;
   const sitesPanel = `${providerNote("netcup", state.netcup)}${providerNote("hetzner", state.hetzner)}
-    <div class="card card-table" id="cf-sites-card">
+    <div class="card lines" id="cf-sites-card">
       ${cloudflareSitesCard(state)}
-    </div>
-    <div class="card split-card cf-policy">
-      <div><h2>Enable on new sites</h2>
-        <p class="hint">A site created from now on allows Cloudflare only, seconds after CloudPanel creates it. A site you turn off here is never turned back on.</p></div>
-      <label class="switch"><input id="automatic-policy" type="checkbox" aria-label="Enable Cloudflare-only access on new sites" ${state.autoEnableNewSites ? "checked" : ""} onchange="setAutomatic(this)"><span></span></label>
     </div>
     ${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}
     ${visitorIpCard(state.visitorIp, lock)}`;

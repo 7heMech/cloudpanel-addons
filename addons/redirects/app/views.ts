@@ -2,7 +2,7 @@ import CLIENT_BODY from "./views.client.js" with { type: "text" };
 import STYLE from "./views.css" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, changeLogCardHtml, createAddonChrome, dialogHeaderHtml, FLEET_ROW_SELECTION_JS, fleetFilterHtml, formFieldHtml, pageCheckedHtml, plural, sectionShellHtml,
+  ATTENTION_RANK, changeLogCardHtml, CHEVRON, createAddonChrome, dialogHeaderHtml, FLEET_NONE_HTML, fleetFilterHtml, formFieldHtml, pageCheckedHtml, plural, sectionShellHtml, SITE_TABLE_JS, tableHeadHtml,
   type SectionTab,
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -14,7 +14,7 @@ import { waitClock } from "../../../lib/provider-http";
 import type { RedirectsState, RedirectView } from "../action";
 
 const BASE = mountPath("redirects");
-const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${FLEET_ROW_SELECTION_JS}\n${CLIENT_BODY}`;
+const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${SITE_TABLE_JS}\n${CLIENT_BODY}`;
 
 const REDIRECT_STATUS_LABELS: Record<number, string> = {
   301: "301 Moved permanently",
@@ -25,7 +25,7 @@ const REDIRECT_STATUS_LABELS: Record<number, string> = {
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT });
 
-/** What one redirect's status amounts to, in a badge label, tone, and a hint only when there is something to do; Details names the zone. */
+/** What one redirect's status amounts to: its label, its tone, and why when there is something to do. The window its row opens says the rest. */
 export function redirectStatus(redirect: RedirectView, automatic: boolean): { label: string; tone: string; hint: string } {
   const plan = redirect.plan;
   if (!plan) return { label: "Not checked yet", tone: "muted", hint: "" };
@@ -37,10 +37,10 @@ export function redirectStatus(redirect: RedirectView, automatic: boolean): { la
   const waiting = plan.changes.filter((change) => change.waits).length;
   if (waiting) return { label: "Waits for review", tone: "warn", hint: "Provider changed; review before applying" };
   // Held with nothing else to say, such as a zone no connection lists any more.
-  if (plan.held && plan.changes.length) return { label: "Waits for review", tone: "warn", hint: "Details says what changed" };
+  if (plan.held && plan.changes.length) return { label: "Waits for review", tone: "warn", hint: "What it was served through changed" };
   if (!plan.zone) {
     const pending = plan.changes.some((change) => change.action !== "note");
-    if (redirect.standIn && !pending) return { label: "On this server", tone: "ok", hint: "" };
+    if (redirect.standIn && !pending) return { label: "In sync", tone: "ok", hint: "" };
     return {
       label: redirect.standIn ? "Stand-in to update" : "Stand-in to create",
       tone: "warn",
@@ -53,18 +53,13 @@ export function redirectStatus(redirect: RedirectView, automatic: boolean): { la
   return { label: "In sync", tone: "ok", hint: "" };
 }
 
-function hintLine(text: string): string {
-  return text ? `<span class="hint redir-clamp" title="${esc(text)}">${esc(text)}</span>` : "";
+function servedBy(redirect: RedirectView, hasCloudflare: boolean): string {
+  if (redirect.mode === "local") return "This server";
+  if (redirect.plan?.zone) return "Cloudflare";
+  return redirect.standIn || !hasCloudflare ? "This server" : "Automatic";
 }
 
-function servedByHtml(redirect: RedirectView, hasCloudflare: boolean): string {
-  if (redirect.mode === "local") return "Local stand-in";
-  if (redirect.plan?.zone) return redirect.standIn ? 'Cloudflare<span class="hint">Stand-in retiring</span>' : "Cloudflare";
-  if (redirect.standIn) return "Local stand-in";
-  return hasCloudflare ? 'Auto<span class="hint">Cloudflare or stand-in</span>' : "Local stand-in";
-}
-
-/** How a redirect differs from the default, a 301 that keeps the path and query string; Details has all of it. */
+/** How a redirect differs from the default, a 301 that keeps the path and query string. */
 function targetNote(redirect: RedirectView): string {
   const dropped = [!redirect.keepPath && "path", !redirect.keepQuery && "query"].filter(Boolean).join(" and ");
   return [redirect.status !== 301 && String(redirect.status), dropped && `drops ${dropped}`].filter(Boolean).join(", ");
@@ -76,14 +71,11 @@ function redirectRow(redirect: RedirectView, state: RedirectsState): string {
   const domain = esc(redirect.source);
   const target = esc(redirect.target.replace(/^https?:\/\//, ""));
   return `<tr data-domain="${domain}" data-redirect="${domain}" data-find="${domain} ${target}" data-sort-target="${target}" data-sort-status="${ATTENTION_RANK[status.tone as keyof typeof ATTENTION_RANK] ?? ATTENTION_RANK.muted}">
-    <td class="site-cell"><strong>${domain}</strong><span class="redir-card-target"><span aria-hidden="true">→</span><span class="visually-hidden">redirects to</span> ${target}</span></td>
-    <td data-label="Redirects to" class="redir-target-cell${note ? "" : " redir-target-plain"}"><span class="redir-target" title="${esc(redirect.target)}">${target}</span>${note ? `<span class="hint">${note}</span>` : ""}</td>
-    <td data-label="Served by" class="redir-served-cell">${servedByHtml(redirect, state.connections.length > 0)}</td>
-    <td data-label="Status" class="redir-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${hintLine(status.hint)}</td>
-    <td class="action-cell"><div class="actions">
-      <button class="btn" type="button" onclick="redirEdit('${domain}')">Edit</button>
-      <button class="text-btn" type="button" onclick="redirShowDetail('${domain}')">Details</button>
-    </div></td>
+    <td class="site-cell"><button class="line-open" type="button" aria-haspopup="dialog" onclick="redirEdit('${domain}')">${domain}</button></td>
+    <td title="${esc(redirect.target)}${note ? `, ${note}` : ""}">${target}${note ? `, ${note}` : ""}</td>
+    <td class="line-extra">${servedBy(redirect, state.connections.length > 0)}</td>
+    <td><span class="badge tone-${status.tone}"${status.hint ? ` title="${esc(status.hint)}"` : ""}>${esc(status.label)}</span></td>
+    <td class="action-cell"><div class="line-end">${CHEVRON}</div></td>
   </tr>`;
 }
 
@@ -117,25 +109,25 @@ function modeBar(state: RedirectsState): string {
   const waiting = changes.length
     ? ` ${plural(changes.length, "change")} across ${plural(busy, "redirect")} ${changes.length === 1 ? "is" : "are"} waiting.`
     : "";
-  return `<div class="notice redir-mode-bar" id="redir-mode-banner"><span><strong>Ask first.</strong> Redirects previews differences and writes nothing until Automatic is on.${waiting}</span>
+  return `<div class="notice is-quiet redir-mode-bar" id="redir-mode-banner"><span><strong>Ask first.</strong> Redirects previews differences and writes nothing until Automatic is on.${waiting}</span>
     <button class="btn btn-primary" type="button" onclick="redirSetAutomatic(true)">Review and turn on Automatic</button></div>`;
 }
 
-function redirectsCard(state: RedirectsState, now: number): string {
+function redirectsCard(state: RedirectsState): string {
   const hasCf = state.connections.length > 0;
-  const tools = `<div class="redir-tools">${hasCf ? '<button class="btn" type="button" onclick="redirFind(this)">Find redirects in Cloudflare</button>' : ""}
-    <button class="btn btn-primary" type="button" onclick="redirEdit('')">Add redirect</button></div>`;
-  const footer = `<div class="card-footer"><span class="hint">Drift is checked every 15 minutes.</span></div>`;
-  const search = fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" });
-  return `<div class="card card-table"><div class="card-header"><div><h2>Redirects</h2>
-      <p class="hint">Mail for these domains is set in DNS.</p></div>${search}${tools}</div>
+  const tools = `${hasCf ? '<button class="text-btn" type="button" aria-label="Find redirects in Cloudflare" onclick="redirFind(this)">Find in Cloudflare</button>' : ""}
+    <button class="text-btn" type="button" onclick="redirEdit('')">Add redirect</button>`;
+  return `<div class="card lines redir-list">${tableHeadHtml({
+      title: "Redirects", count: state.redirects.length, idle: tools,
+      filter: fleetFilterHtml({ count: state.redirects.length, placeholder: "Find a domain or target" }),
+    })}
     ${state.redirects.length
-      ? `<div class="table-scroll"><table class="fleet-table redir-table"><thead><tr>
-          <th data-sort="domain">Domain</th><th data-sort="target">Redirects to</th><th data-sort="served">Served by</th><th data-sort="status">Status</th><th class="action-cell"></th>
-        </tr></thead><tbody>${state.redirects.map((redirect) => redirectRow(redirect, state)).join("")}</tbody></table></div>
-        <div class="empty" id="fleet-none" hidden>No redirect matches.</div>`
+      ? `<table class="line-table redir-table"><thead><tr>
+          <th scope="col" data-sort="domain">Domain</th><th scope="col" data-sort="target">Redirects to</th><th scope="col" data-sort="served">Served by</th><th scope="col" data-sort="status">Status</th><th scope="col" aria-label="Details"></th>
+        </tr></thead><tbody>${state.redirects.map((redirect) => redirectRow(redirect, state)).join("")}</tbody></table>
+        ${FLEET_NONE_HTML.replace("No site", "No redirect")}`
       : `<div class="empty">No redirect domains yet.${hasCf ? "" : " Add one to create a local stand-in site."}</div>`}
-    ${footer}
+    <div class="lines-foot">Drift is checked every 15 minutes. Mail for these domains is set in DNS.</div>
   </div>`;
 }
 
@@ -145,7 +137,7 @@ function syncModeCard(state: RedirectsState): string {
     ? cloudflare
       ? "On. One way, from this page: each redirect becomes a Cloudflare redirect rule or a stand-in site here. Edits made in Cloudflare are put back."
       : "On. One way, from this page: each redirect is served by a stand-in site on this server."
-    : `Ask first. New and changed redirects wait for this; deletions still apply after review.${cloudflare ? " Import Cloudflare's rules with Find redirects in Cloudflare." : ""}`;
+    : `Ask first. New and changed redirects wait for this; deletions still apply after review.${cloudflare ? " Import Cloudflare's rules with Find in Cloudflare." : ""}`;
   return `<div class="card split-card" id="redir-mode"><div><h2>Sync redirects to ${cloudflare ? "Cloudflare" : "this server"}</h2>
       <p class="hint">${text}</p></div>
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="redirSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
@@ -188,7 +180,7 @@ export function dashboardContent(state: RedirectsState, now = Date.now()): strin
   const tones = state.redirects.map((redirect) => redirectStatus(redirect, state.automatic).tone);
   const redirectsAttention: "bad" | "warn" | undefined = tones.includes("bad") ? "bad" : tones.includes("warn") ? "warn" : undefined;
 
-  const redirectsPanel = `${waiting}${modeBar(state)}${redirectsCard(state, now)}`;
+  const redirectsPanel = `${waiting}${modeBar(state)}${redirectsCard(state)}`;
   const settingsPanel = `${syncModeCard(state)}${connectionsCard(state)}`;
   const logPanel = changeLogCardHtml(
     "redir",
@@ -221,6 +213,7 @@ function dialogsHtml(state: RedirectsState): string {
   return `
   <dialog id="redir-edit-dialog" class="dialog-wide" aria-labelledby="redir-edit-heading"><form id="redir-edit-form" onsubmit="redirSave(event)">
     ${dialogHeaderHtml("redir-edit-heading", "Add redirect")}
+    <div id="redir-detail-body"></div>
     <div class="form-grid">
       ${field("redir-source", "Domain", '<input id="redir-source" name="source" required autocomplete="off" spellcheck="false" placeholder="old-name.com" autofocus>', "A bare domain like old-name.com also covers its www name. Any other name is redirected alone.")}
       ${field("redir-target", "Redirect to", '<input id="redir-target" name="target" inputmode="url" required autocomplete="off" spellcheck="false" placeholder="example.com">', "A domain or a full address. Without http:// or https://, https is used.")}
@@ -239,14 +232,6 @@ function dialogsHtml(state: RedirectsState): string {
       <button class="btn btn-primary" type="submit">Save</button>
     </div>
   </form></dialog>
-  <dialog id="redir-detail-dialog" class="dialog-wide" aria-labelledby="redir-detail-heading">
-    ${dialogHeaderHtml("redir-detail-heading", "Redirect", "Close")}
-    <div id="redir-detail-body"></div>
-    <div class="actions dialog-actions">
-      <button class="btn dialog-start" id="redir-detail-edit" type="button" onclick="redirEdit(redirShown)">Edit redirect</button>
-      <button class="btn btn-primary" id="redir-detail-review" type="button" hidden onclick="redirReviewHeld()">Review changes</button>
-    </div>
-  </dialog>
   <dialog id="redir-review-dialog" class="dialog-wide" aria-labelledby="redir-review-heading">
     ${dialogHeaderHtml("redir-review-heading", "Review")}
     <p id="redir-review-text"></p>

@@ -9,10 +9,10 @@ site using a lossless encoding of its lowercase domain, so a second click
 focuses the shell already open without confusing dots with hyphens; Shift-click
 opens another. On a phone it is a tab.
 
-Addons → Terminal lists each site with its user under the domain, never cutting
-a long domain short, since it says whose shell opens. It counts
-them beside the title the way Panel Tweaks counts the Sites page. From six
-sites a search appears, focused on a desktop, and Enter opens the only match.
+Addons → Terminal lists each site with its user beside the domain, or below it on
+a phone, never cutting a long domain short, since it says whose shell opens. Their
+number stands beside the title. From six sites a search takes the title's place,
+focused on a desktop, and Enter opens the only match.
 A worker refusal (see below) shows as "Couldn't open a terminal" with Try
 again, not as a session that ended.
 

@@ -746,17 +746,17 @@ test("the page puts sites first and draws only the controls that do something", 
   expect(fresh).not.toContain("Application");
   expect(fresh).toContain('<option value="">Choose a site</option><option value="@remote">On another server</option>');
   // A site without Varnish says so.
-  expect(fresh).toContain('<td data-label="CLP Varnish Cache"><span class="hint" title="Varnish Cache is off');
+  expect(fresh).toContain('data-label="Varnish"><span title="Varnish Cache is off');
 
   const chosen = emptyMainwpState(); chosen.dashboard = "dashboard.test";
   const off = page(sites, chosen);
   const heads = [...off.matchAll(/<th scope="col"[^>]*>([^<]*)<\/th>/g)].map((match) => match[1]);
-  expect(heads).toEqual(["Site", "CLP Varnish Cache", "MainWP Child", ""]);
-  expect(off).toContain('<th scope="col" class="site-select"><input id="select-all"');
+  expect(heads).toEqual(["Site", "User", "Varnish", "MainWP", ""]);
+  expect(off).toContain('id="pick-start"');
   expect(off).toContain("mainwp-automatic");
   // An unchecked site gets its own Connect from a check; a batch can connect it before that.
   expect(off).not.toMatch(/data-domain="new.test"[^>]*onclick="connectMainwp/);
-  expect(off).toContain("Connect all unconnected (2)");
+  expect(off).toContain('Connect all<span class="lines-wide"> unconnected</span> (2)');
   expect(off).toContain('aria-label="Select new.test">');
   expect(off).toContain('aria-label="Select dashboard.test" disabled>');
   // The picker says why it is locked only while cleaning up would unlock it.
@@ -771,13 +771,16 @@ test("the page puts sites first and draws only the controls that do something", 
   chosen.sites["manual.test"] = { status: "connected", seen: true, checkedAt: "", error: "", ownedPlugin: false, ownedConnection: false };
   const checked = page(sites, chosen);
   expect(checked).toMatch(/data-domain="new.test" onclick="connectMainwp\(this\)">Connect</);
-  expect(checked).toContain("Connect all unconnected (1)");
+  expect(checked).toContain('Connect all<span class="lines-wide"> unconnected</span> (1)');
   expect(checked).toContain('aria-label="Select manual.test" disabled>');
+  // Why a check failed is behind a question mark, so the row stays one line.
+  chosen.sites["new.test"] = { status: "error", seen: true, checkedAt: "", error: "it answered <b>403</b>", ownedPlugin: false, ownedConnection: false };
+  expect(page(sites, chosen)).toMatch(/Check <span class="tip">failed<button [^>]*aria-describedby="wp-mainwp-new\.test-tip">\?<\/button><span role="tooltip" id="wp-mainwp-new\.test-tip">It answered &lt;b&gt;403&lt;\/b&gt;\.<\/span><\/span><\/span><button [^>]*>Retry</);
   // Ticking sites only connects them, so it goes once none is left to connect.
   chosen.sites["new.test"]!.status = "connected";
   const all = page(sites, chosen);
-  expect(all).not.toContain('id="select-all"');
-  expect(all).not.toContain("Connect all unconnected");
+  expect(all).not.toContain('id="pick-start"');
+  expect(all).not.toContain("connectMainwpAll()");
   chosen.sites["new.test"]!.status = "not-connected";
   // With both policies on, the only switches are theirs, WP-Cron's and CloudPanel's pages' three, and every row keeps its action.
   chosen.enabled = true;
@@ -1131,13 +1134,13 @@ test("the page offers a Dashboard on another server and Install or Activate per 
     varnish: { enabled: false, sites: {} }, varnishError: "", mainwp: mainwpView(state), mainwpError: "", domainLink: { signIn: true }, domainLinkError: "", jobs: { varnish: null, mainwp: null } });
   expect(page).toContain('<option value="@remote" selected>On another server</option>');
   expect(page).not.toContain("Choose a site");
-  expect(page).toContain('<th scope="col" data-sort="mainwp">MainWP Child</th>');
+  expect(page).toContain('<th scope="col" data-sort="mainwp"');
   expect(page).toContain("Install MainWP Child automatically");
   expect(page).not.toContain("Keep every site connected");
   expect(page).toMatch(/data-domain="new.test" data-remote onclick="connectMainwp\(this\)">Activate</);
   expect(page).not.toMatch(/data-domain="manual.test"[^>]*onclick="connectMainwp/);
   // A Dashboard elsewhere connects each site itself, so there is no batch connection.
-  expect(page).not.toContain("Connect all unconnected");
+  expect(page).not.toContain("connectMainwpAll()");
   expect(page).not.toContain("site-checkbox");
   expect(page).not.toMatch(/data-domain="connected.test"[^>]*onclick="connectMainwp/);
   expect(page).not.toContain(">Connect<");

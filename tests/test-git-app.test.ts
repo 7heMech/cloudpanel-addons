@@ -192,7 +192,7 @@ describe("Git pages", () => {
 
   test("a fleet row carries its branch for the phone's card, and a fleet of one offers no Select", () => {
     const html = fleetView([site]);
-    expect(html).toContain('<td class="type-cell">PHP</td>');
+    expect(html).toContain('<td class="line-extra">PHP</td>');
     expect(html).toContain('example/site</span><span class="git-card-branch">, <span class="visually-hidden">branch </span>main</span>');
     expect(html).not.toContain('id="pick-start"');
   });
