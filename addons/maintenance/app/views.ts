@@ -238,7 +238,7 @@ export function siteView(
     <div><h1>Maintenance Mode</h1></div>
     <div class="heading-controls">${statusBadge(site, globalEnabled)}
       ${toggleSwitch}
-      ${admin ? `<a class="btn" href="${BASE}/">All sites</a>` : ""}
+      ${admin ? `<a class="btn" href="${BASE}/" data-list-back="${esc(site.domain)}">All sites</a>` : ""}
     </div>
   </div>
   ${coverage}

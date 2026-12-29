@@ -682,7 +682,7 @@ test("a site whose pool sets its own sendmail_path is flagged, and only relayed 
   expect(dashboardContent(state)).toContain('<span class="badge tone-warn" title="its PHP-FPM pool sets its own sendmail_path">Bypassed</span>');
   const parts = new Map<string, Record<string, unknown>>([["smtp-state", { textContent: JSON.stringify(state) }]]);
   const part = (id: string) => parts.get(id) ?? parts.set(id, { reset() {}, showModal() {}, setCustomValidity() {}, elements: { namedItem: () => ({}) } }).get(id)!;
-  const edit = new Function("window", "document", "CLP_ROOT", "CSS", "escHtml", `${SMTP_CLIENT}\nsmtpPaintDomains = smtpFocusWindow = paintFleetSelection = () => {};\nreturn smtpEditSite;`)(
+  const edit = new Function("window", "document", "CLP_ROOT", "CSS", "escHtml", `const CLP_MOUNT = CLP_ROOT;\n${SMTP_CLIENT}\nsmtpPaintDomains = smtpFocusWindow = paintFleetSelection = () => {};\nreturn smtpEditSite;`)(
     PAGE, { addEventListener() {} }, { addEventListener() {}, getElementById: (id: string) => id.startsWith("smtp-") ? part(id) : null, querySelector: () => null, querySelectorAll: () => [] }, { escape: String }, String) as (domain: string) => void;
   expect(state.sites.map((site) => {
     edit(site.domain);
@@ -808,7 +808,7 @@ test("changes go to the server one at a time, also after one that failed", async
   const sent: string[] = [];
   const answers: (() => void)[] = [];
   const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
-  const post = new Function("window", "document", "CLP_ROOT", "sendJson", "busy", "notify", "repaintView", `${SMTP_CLIENT}\nreturn smtpPost;`)(
+  const post = new Function("window", "document", "CLP_ROOT", "sendJson", "busy", "notify", "repaintView", `const CLP_MOUNT = CLP_ROOT;\n${SMTP_CLIENT}\nreturn smtpPost;`)(
     PAGE, { addEventListener() {} }, root, (path: string) => new Promise((resolve, reject) => {
       sent.push(path);
       answers.push(() => path === "first" ? reject(new Error("refused")) : resolve({ html: "", data: {} }));
@@ -828,7 +828,7 @@ test("a test from a site's window is sent with what was just typed there", async
   const site = { domain: "a.test", fromName: "Old", grants: ["b.test"] };
   const elements: Record<string, unknown> = { "smtp-grants-domains": { value: "" }, "smtp-from-field": { hidden: false }, "smtp-state": { textContent: JSON.stringify({ profiles: [], sites: [site] }) } };
   const steps: unknown[] = [];
-  const open = new Function("window", "document", "CLP_ROOT", "steps", "saves", "typed", `${SMTP_CLIENT}
+  const open = new Function("window", "document", "CLP_ROOT", "steps", "saves", "typed", `const CLP_MOUNT = CLP_ROOT;\n${SMTP_CLIENT}
     smtpFields = () => ({ domain: "a.test", fromName: typed });
     smtpDomains = ["b.test"];
     smtpPost = async (path, body) => { steps.push(body); return saves; };
@@ -860,7 +860,7 @@ test("the test takes the place of the site's window", () => {
 
 test("the test dialog leads with what the SMTP server did, then its reason", () => {
   const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} };
-  const client = new Function("window", "document", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(PAGE, { addEventListener() {} }, root) as {
+  const client = new Function("window", "document", "CLP_ROOT", `const CLP_MOUNT = CLP_ROOT;\n${SMTP_CLIENT}\nreturn { smtpTestOutcome };`)(PAGE, { addEventListener() {} }, root) as {
     smtpTestOutcome: (data: unknown) => { tone: string; verdict: string; reason: string; from: string };
   };
   const base = { requested: "wordpress@example.com", sender: "wordpress@example.com", replyTo: null };
@@ -888,7 +888,7 @@ test("Also sends as suggests DNS zones and sites that no other profile sends", a
   const page = { server: { domain: "alerts.test", profileId: "b" }, zones: ["agency.test", "alerts.test", "example.com", "free.test", "taken.test", "news.test", "fixed.test"], sites: [
     site("app.example.com", "a"), site("www.shop.test", "a"), site("free.test", null), { ...site("www.taken.test", "b", ["news.test"]), sender: "alerts@fixed.test" },
   ] };
-  const suggest = new Function("window", "document", "CLP_ROOT", `${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)(PAGE, { addEventListener() {} }, {
+  const suggest = new Function("window", "document", "CLP_ROOT", `const CLP_MOUNT = CLP_ROOT;\n${SMTP_CLIENT}\nreturn { smtpSuggestions, smtpLikely };`)(PAGE, { addEventListener() {} }, {
     getElementById: (id: string) => id === "smtp-state" ? { textContent: JSON.stringify(page) } : null, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null,
   }) as { smtpSuggestions: (domain: string) => string[]; smtpLikely: (domain: string, typed: string) => string[] };
   expect(suggest.smtpSuggestions("app.example.com")).toEqual(["example.com", "agency.test", "shop.test"]);

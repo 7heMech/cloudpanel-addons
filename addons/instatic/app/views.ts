@@ -270,7 +270,7 @@ export function jobView(job: InstaticJobView, logText: string): string {
       <div>
         <h1>${heading}</h1>
       </div>
-      <a class="btn" href="${BASE}/">Back to sites</a>
+      <a class="btn" href="${BASE}/" data-list-back="${esc(job.domain)}">Back to sites</a>
     </div>
     <div class="card">
       <div class="card-header"><h2>${esc(job.domain)}</h2><span class="badge ${jobStateClass(job.state)}" id="job-state">${esc(jobStateLabel(job.state))}</span></div>

@@ -14,6 +14,7 @@
 .lines-head .fleet-show.is-filtering > summary { color: var(--link); font-weight: 600; }
 
 .line-table th:first-child { width: calc(var(--site-column) * 100%); }
+.is-finding .line-table tbody { visibility: hidden; }
 .line-table { --thead: var(--panel); table-layout: fixed; color: var(--muted); font-size: 14px; line-height: 22px; }
 .line-table :is(th, td) { padding: 0 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line-table :is(th, td):first-child { padding-left: 24px; }

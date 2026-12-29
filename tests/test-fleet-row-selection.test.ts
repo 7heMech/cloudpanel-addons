@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { FLEET_ROW_SELECTION_JS, SITE_TABLE_JS, tableHeadHtml } from "../lib/app-ui";
+import { BASE_CLIENT_JS, FLEET_ROW_SELECTION_JS, SITE_TABLE_JS, tableHeadHtml, THEME_INIT_JS } from "../lib/app-ui";
 
-/** The selection alone; `picked()` is the count it hands to the script that draws it. */
-const SELECTION_JS = `let count = null; const picked = () => count; function paintPicking(chosen) { count = chosen; }\n${FLEET_ROW_SELECTION_JS}`;
+/** The selection alone, on a page that leaves the address alone; `picked()` is the count it hands to the script that draws it. */
+const SELECTION_JS = `const CLP_MOUNT = CLP_ROOT;\nlet count = null; const picked = () => count; function paintPicking(chosen) { count = chosen; }\n${FLEET_ROW_SELECTION_JS}`;
 
 // A phone shows ten sites of a long list until Show all; Select all and the
 // bulk actions still reach every site the search leaves, not only those ten.
@@ -222,7 +222,7 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
     querySelector: (selector: string) => selector.startsWith(".lines-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [],
   };
   const document = { addEventListener: listen, body: { style: { paddingBottom: "" } } };
-  const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `${SITE_TABLE_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
+  const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `const CLP_MOUNT = CLP_ROOT;\n${SITE_TABLE_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
   const click = (row: unknown, control: unknown = null) => heard.click!({ target: { closest: (selector: string) => selector.startsWith(".line-table") ? row : control } });
 
   expect([basket.hidden, card.size, start.disabled]).toEqual([true, 0, false]);
@@ -247,4 +247,150 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
   client.paintFleetSelection();
   expect(start.disabled).toBe(true);
   expect(tableHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
+});
+
+/** A list with a search, a "Type" and a "Status" filter and two columns, at `address`; `mounted` is inside CloudPanel's page. */
+function listAt(address: string, options: { mounted?: boolean; typed?: string; refuses?: boolean } = {}) {
+  const at = new URL(address, "https://panel.test");
+  const location = { get pathname() { return at.pathname; }, get search() { return at.search; }, get hash() { return at.hash; } };
+  const written: string[] = [];
+  const history = {
+    state: { kept: true },
+    replaceState(state: unknown, _title: string, url: string) {
+      if (options.refuses) throw new Error("SecurityError");
+      expect(state).toBe(history.state);
+      written.push(url);
+      at.href = new URL(url, at).href;
+    },
+  };
+  const rows = [["shop.test", "type-php live"], ["blog.test", "type-static down"], ["app.test", "type-php down"]].map(([domain, show]) => ({
+    hidden: false, dataset: { domain: domain!, show: show! }, parentNode: { appendChild: (row: unknown) => { rows.push(...rows.splice(rows.indexOf(row as never), 1)); } },
+    setAttribute() {}, removeAttribute() {}, hasAttribute: () => false, toggleAttribute() {}, querySelector: () => null, querySelectorAll: () => [],
+  }));
+  const boxes = [["type-php", "Type"], ["type-static", "Type"], ["down", "Status"]].map(([value, group]) =>
+    ({ value: value!, checked: false, dataset: { group }, parentNode: { textContent: value! } }));
+  const heads = ["domain", "status"].map((sort) => ({ dataset: { sort }, setAttribute() {}, cellIndex: 0 }));
+  const find = { value: options.typed ?? "", dataset: {} };
+  const root = {
+    getElementById: (id: string) => id === "fleet-find" ? find : id === "fleet-show" ? { classList: { toggle() {} } } : null,
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? [...rows] : sel === "th[data-sort]" ? heads
+      : sel === "#fleet-show input:checked" ? boxes.filter((box) => box.checked) : sel.startsWith("#fleet-show") ? boxes : [],
+  };
+  let popped = () => {};
+  const window = {
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener: (type: string, handler: () => void) => { if (type === "popstate") popped = handler; },
+  };
+  const client = new Function("CLP_ROOT", "CLP_MOUNT", "window", "plural", "location", "history",
+    `function paintPicking() {}\n${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet, sortFleetBy, pickFleetFilter, clearFleetFilters };`)(
+    root, options.mounted ? root : undefined, window, String, location, history);
+  return {
+    ...client, find, written,
+    address: () => at.pathname + at.search + at.hash,
+    shown: () => rows.filter((row) => !row.hidden).map((row) => row.dataset.domain),
+    type: (text: string) => { find.value = text; client.filterFleet(); },
+    tick: (...values: string[]) => { for (const box of boxes) box.checked = values.includes(box.value); client.pickFleetFilter(); },
+    go: (to: string) => { at.href = new URL(to, at).href; popped(); },
+  };
+}
+
+test("search, filters and sort go in the address beside what is there, and defaults leave nothing", () => {
+  const page = listAt("/addons/dns/?from=new%20site&many#sites");
+  expect(page.written).toEqual([]);
+  page.type(" Test ");
+  expect(page.address()).toBe("/addons/dns/?from=new%20site&many&find=Test#sites");
+  page.tick("type-php", "down");
+  page.sortFleetBy("domain");
+  page.sortFleetBy("domain");
+  expect(page.address()).toBe("/addons/dns/?from=new%20site&many&find=Test&show=type-php&show=down&sort=-domain#sites");
+  expect(page.shown()).toEqual(["app.test"]);
+
+  // A repaint filters again without another write.
+  const writes = page.written.length;
+  page.filterFleet();
+  expect(page.written.length).toBe(writes);
+
+  page.type("");
+  page.clearFleetFilters();
+  expect(page.address()).toBe("/addons/dns/?from=new%20site&many&sort=-domain#sites");
+  const plain = listAt("/addons/dns/#sites");
+  plain.type("a");
+  plain.type("");
+  expect(plain.address()).toBe("/addons/dns/#sites");
+});
+
+test("the address opens the list it names, and what the page does not know is dropped", () => {
+  const page = listAt("/addons/git/?find=TEST&show=type-php&sort=-domain");
+  expect([page.find.value, page.shown(), page.written]).toEqual(["TEST", ["shop.test", "app.test"], []]);
+
+  const odd = listAt("/addons/git/?domain=x&show=gone&sort=nope&show=down#a");
+  expect([odd.shown(), odd.address()]).toEqual([["blog.test", "app.test"], "/addons/git/?domain=x&show=down#a"]);
+
+  const word = "\u00fc & b=1 # +%";
+  const typed = listAt("/addons/git/");
+  typed.type(word);
+  expect(listAt(typed.address()).find.value).toBe(word);
+
+  // What was typed while the page loaded is searched for.
+  expect(listAt("/addons/git/", { typed: "shop" }).address()).toBe("/addons/git/?find=shop");
+});
+
+test("Back and Forward between addresses of one page show the list of each, in its order", () => {
+  const page = listAt("/addons/git/");
+  page.sortFleetBy("domain");
+  page.type("test");
+  expect(page.shown()).toEqual(["app.test", "blog.test", "shop.test"]);
+  page.go("/addons/git/#top");
+  expect([page.find.value, page.shown(), page.address()]).toEqual(["", ["shop.test", "blog.test", "app.test"], "/addons/git/#top"]);
+  page.go("/addons/git/?find=b&sort=-domain");
+  expect([page.find.value, page.shown()]).toEqual(["b", ["blog.test"]]);
+});
+
+test("a page inside CloudPanel's own neither reads nor writes the address", () => {
+  const page = listAt("/site/shop.test/settings?find=blog", { mounted: true });
+  page.type("app");
+  page.sortFleetBy("domain");
+  expect([page.shown(), page.written]).toEqual([["app.test"], []]);
+});
+
+test("a list is still searched in a browser that refuses to change the address", () => {
+  const page = listAt("/addons/git/", { refuses: true });
+  page.type("blog");
+  expect(page.shown()).toEqual(["blog.test"]);
+});
+
+test("a row's page leads back to the list it was opened from, and only that page", () => {
+  const heard: ((event: unknown) => void)[] = [];
+  const root = {
+    addEventListener: (type: string, handler: (event: unknown) => void) => { if (type === "click") heard.push(handler); },
+    getElementById: () => null, querySelector: () => null, querySelectorAll: () => [],
+  };
+  const kept = new Map<string, string>();
+  const sessionStorage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); } };
+  const location = { pathname: "/addons/maintenance/", search: "?find=shop&show=live", hash: "#sites" };
+  new Function("CLP_ROOT", "CLP_MOUNT", "document", "sessionStorage", "location", SITE_TABLE_JS)(root, root, { addEventListener() {} }, sessionStorage, location);
+  const click = (link: object) => heard[0]!({ target: { closest: () => link } });
+  const back = (site: string, pathname = "/addons/maintenance/") => {
+    const link = { dataset: { listBack: site }, pathname, href: pathname };
+    click(link);
+    return link.href;
+  };
+
+  expect(back("shop.test")).toBe("/addons/maintenance/");
+  click({ dataset: {}, textContent: "shop.test" });
+  expect(back("shop.test")).toBe("/addons/maintenance/?find=shop&show=live#sites");
+  expect(back("blog.test")).toBe("/addons/maintenance/");
+  expect(back("shop.test", "/addons/stager/new")).toBe("/addons/stager/new");
+});
+
+test("the rows of a list whose address has a search are held back until the page's script runs", () => {
+  const held = (search: string) => {
+    let on = false;
+    const document = { cookie: "", documentElement: { classList: { toggle: (name: string, value: boolean) => { if (name === "is-finding") on = value; } } } };
+    new Function("document", "location", THEME_INIT_JS)(document, { search });
+    return on;
+  };
+  expect(["?find=a", "?many&show=live", "?sort=-domain", "", "?finder=1", "?domain=show.test"].map(held)).toEqual([true, true, true, false, false, false]);
+  expect(BASE_CLIENT_JS).toContain("classList.toggle('is-finding', false)");
 });

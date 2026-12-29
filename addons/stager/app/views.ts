@@ -344,7 +344,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
       </div>
 
       <div class="form-actions">
-        <a class="btn btn-lg" href="${esc(admin ? `${BASE}/new` : backHref(false, source.domain))}">Back</a>
+        <a class="btn btn-lg" href="${esc(admin ? `${BASE}/new` : backHref(false, source.domain))}" data-list-back="${esc(source.domain)}">Back</a>
         <button class="btn btn-primary btn-lg" type="submit">Create staging site</button>
       </div>
       </form>

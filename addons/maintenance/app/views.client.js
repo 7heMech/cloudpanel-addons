@@ -282,7 +282,8 @@ function updateTemplatePreview() {
   if (!preview) return;
   if (maintenancePreviewUrl) URL.revokeObjectURL(maintenancePreviewUrl);
   maintenancePreviewUrl = URL.createObjectURL(new Blob([templateValue()], { type: 'text/html' }));
-  preview.src = maintenancePreviewUrl;
+  // Set as `src`, each one could add a step for the browser's Back to go through.
+  preview.contentWindow.location.replace(maintenancePreviewUrl);
 }
 
 // The page opens on its preview; the Edit switch is the way into the HTML.

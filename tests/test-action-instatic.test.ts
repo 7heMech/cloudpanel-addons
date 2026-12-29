@@ -368,6 +368,7 @@ describe("the TLS certificate option", () => {
 
   test("a record from before the outcome was kept keeps the old wording", () => {
     const html = jobView(created({}), "");
+    expect(html).toInclude('href="/addons/instatic/" data-list-back=');
     expect(html).toInclude("Encrypt certificate requested");
     expect(html).not.toInclude("No certificate yet");
   });

@@ -611,6 +611,7 @@ describe("the page", () => {
 
   test("the clone form says what is held and what is not", () => {
     const html = newCloneView({ domain: LIVE, siteType: "php", siteUser: "live", phpVersion: "8.4", application: "WordPress", databases: 1 }, []);
+    expect(html).toContain('href="/addons/stager/new" data-list-back="' + LIVE + '">Back');
     expect(html).toContain("sendmail is held, but mail a plugin sends over SMTP or through an API still goes out.");
   });
 });
