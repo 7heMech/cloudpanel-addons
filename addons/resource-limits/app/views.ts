@@ -1,11 +1,11 @@
 import MEMORY_JS from "./memory.client.js" with { type: "text" };
 import STORAGE_JS from "./storage.client.js" with { type: "text" };
 import { memoryCard } from "./memory-view";
-import { storageAttention, storageCard, storageCell, storageShown, usedStorage } from "./storage-view";
+import { storageAttention, storageCard, storageCells, storageShown, usedStorage } from "./storage-view";
 import CLIENT_JS_BODY from "./views.client.js" with { type: "text" };
 import { esc } from "../../../lib/app-http";
 import {
-  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, FLEET_SELECTION_HTML, FLEET_ROW_SELECTION_JS, fleetFilterHtml, filterWord, JOB_PROGRESS_JS, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, plural, titleTipHtml,
+  createAddonChrome, dialogHeaderHtml, dialogSubmitHtml, SETTING_LINES_JS, FLEET_FOOTER_HTML, fleetFilterHtml, filterWord, JOB_PROGRESS_JS, labelTipHtml, lineHtml, lineListHtml, newSitesHtml, pickBoxHtml, plural, SITE_TABLE_JS, tableHeadHtml, titleTipHtml,
   valueFilters, sectionShellHtml, type SectionTab,
 } from "../../../lib/app-ui";
 import { taskNotice } from "../../../lib/notices";
@@ -160,7 +160,7 @@ function categoryForm(profile: PoolProfile): string {
 }
 
 export const CLIENT_JS = `
-${FLEET_ROW_SELECTION_JS}
+${SITE_TABLE_JS}
 ${SETTING_LINES_JS}
 ${JOB_PROGRESS_JS}
 ${MEMORY_JS}
@@ -206,14 +206,14 @@ const runs = (site: PoolSiteState) => site.phpVersion ? `PHP ${site.phpVersion}`
 function siteTableRow(site: PoolSiteState, { categories, storage }: ResourceLimitsState): string {
   const category = categories.find((candidate) => candidate.id === site.categoryId);
   const show = [site.drifted ? "drifted" : "", filterWord("php", runs(site)), filterWord("category", category?.name ?? NO_CATEGORY)].filter(Boolean).join(" ");
-  return `<tr data-domain="${esc(site.domain)}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${site.current ? esc(workerSummary(site.current)) : ""}" data-sort-storage="${usedStorage(storage.sites[site.domain])}" data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}" tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)" onkeydown="toggleSiteSelection(event, this)">
-    <td class="site-select"><input class="site-checkbox" type="checkbox" onchange="paintFleetSelection()" aria-label="Select ${esc(site.domain)}"></td>
-    <td class="site-cell">${esc(site.domain)}<span class="hint">${esc(runs(site))}</span></td>
-    <td data-label="Category"><select id="category-${esc(site.domain)}" aria-label="Category for ${esc(site.domain)}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId, "None")}</select></td>
-    <td class="limit-cell wide-cell" data-label="Now running">${site.current ? esc(workerSummary(site.current)) : "No PHP"}${
-      site.drifted ? `<div class="hint"><span class="tone-warn">${category ? `Not ${esc(category.name)}'s limits` : "Not its category's limits"}</span></div>` : ""}</td>${
-      storageShown(storage) ? `
-    <td class="limit-cell storage-cell wide-cell" data-label="Storage">${storageCell(storage.sites[site.domain], storage.recounting)}</td>` : ""}
+  const domain = esc(site.domain);
+  const running = site.current ? workerSummary(site.current) : "";
+  const used = storage.sites[site.domain];
+  return `<tr data-domain="${domain}" data-show="${show}" data-sort-category="${esc(category?.name ?? "")}" data-sort-running="${esc(running)}"${storageShown(storage) ? ` data-sort-storage="${usedStorage(used)}" data-sort-databases="${used?.databases || ""}"` : ""} data-category-id="${esc(site.categoryId ?? "")}" data-drifted="${site.drifted}">
+    <td class="site-cell">${pickBoxHtml(site.domain)}<span class="line-name">${domain}</span></td>
+    <td class="line-extra">${esc(runs(site))}</td>
+    <td><select id="category-${domain}" aria-label="Category for ${domain}" onchange="assignRow(this)">${categoryOptions(categories, site.categoryId, "None")}</select></td>
+    <td>${site.drifted ? `<span class="badge tone-warn">Not ${category ? esc(category.name) : "its category"}'s limits</span>: ${esc(running.charAt(0).toLowerCase() + running.slice(1))}` : esc(running || "No PHP")}</td>${storageShown(storage) ? storageCells(site.domain, used, storage.recounting) : ""}
   </tr>`;
 }
 
@@ -248,25 +248,22 @@ export function dashboardView(state: ResourceLimitsState): string {
     })
     : ""}
   ${total || state.storage.stage !== "off" ? storageCard(state.storage) : ""}
-  <div class="card card-table">
+  <div class="card lines php-sites${storageShown(state.storage) ? " with-storage" : ""}">
   ${total
-    ? `<div class="card-header toolbar">
-        <h2>Sites</h2>
-        ${FLEET_SELECTION_HTML}
-        <div class="toolbar-end actions bulk-assign when-picked">
-          <select id="bulk-category" data-keep aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
-          <button class="btn" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign selected</button>
-        </div>
-      </div>
-      ${fleetFilterHtml({ count: total, filters: [
-        { value: "drifted", label: "Drifted" },
-        ...valueFilters("Type", "php", state.sites.map(runs)),
-        ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
-      ], summary: plural(total, "site") })}
-      <div class="table-scroll"><table class="fleet-table php-sites-table"><thead><tr>
-        <th scope="col" class="site-select"><input id="select-all" type="checkbox" onchange="selectAllSites(this.checked)" aria-label="Select all sites" aria-describedby="picking-hint"></th>
-        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>${storageShown(state.storage) ? '<th scope="col" data-sort="storage">Storage</th>' : ""}
-      </tr></thead><tbody>${siteRows}</tbody></table></div>
+    ? `${tableHeadHtml({
+        title: "Sites", count: total,
+        filter: fleetFilterHtml({ count: total, filters: [
+          { value: "drifted", label: "Drifted" },
+          ...valueFilters("Type", "php", state.sites.map(runs)),
+          ...valueFilters("Category", "category", state.sites.map((site) => state.categories.find((category) => category.id === site.categoryId)?.name ?? NO_CATEGORY)),
+        ], summary: plural(total, "site") }),
+        actions: `<select id="bulk-category" aria-label="Category to put the selected sites in">${bulkOptions(state.categories)}</select>
+          <button class="btn btn-primary" id="assign-selected" type="button" disabled data-needs-selection onclick="assignSelected()">Assign</button>`,
+      })}
+      <table class="line-table php-sites-table"><thead><tr>
+        <th scope="col" data-sort="domain">Site</th><th scope="col" data-sort="php">Runs</th><th scope="col" data-sort="category">Category</th><th scope="col" data-sort="running">Now running</th>${
+          storageShown(state.storage) ? '<th scope="col" data-sort="storage">Storage</th><th scope="col" data-sort="databases">In databases</th>' : ""}
+      </tr></thead><tbody>${siteRows}</tbody></table>
       ${FLEET_FOOTER_HTML}`
     : '<div class="empty">No sites yet.</div>'}
   </div>`;

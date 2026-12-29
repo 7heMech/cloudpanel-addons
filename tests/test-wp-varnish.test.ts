@@ -268,7 +268,7 @@ test("one site's failure does not block the rest of the fleet and is visible on 
   const result = await act<VarnishSyncResult>("varnish-sync");
   expect(result.installed).toBe(1);
   expect(result.failed).toEqual(["shop.example.com: download failed"]);
-  expect(dashboardView(await act<WpDashboard>("sites"))).toContain("download failed");
+  expect(dashboardView(await act<WpDashboard>("sites"))).toContain(">Download failed.</span>");
   expect(statuses["blog.example.com"]).toBe("active");
 });
 

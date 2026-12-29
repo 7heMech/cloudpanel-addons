@@ -1,7 +1,5 @@
 /* Shared Cloudflare connection card, connect dialog, token permissions, and plan/log layout. */
-.card-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 16px 32px; border-top: 1px solid var(--row-border); }
-.card-footer .hint { margin: 0; }
-.redir-clamp, .fw-edge-clamp { display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.fw-edge-clamp { display: -webkit-box !important; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 /* In a connect popup: the button that leads to the provider, and the field for what comes back, beside its button. */
 :is(.dialog-link, .dialog-field) > .btn { min-height: 44px; }
@@ -32,7 +30,7 @@ p.cf-line { margin: 0 0 7px; }
 .dns-copy code { overflow-wrap: anywhere; }
 .dns-clip { display: inline-flex; flex-shrink: 0; padding: 4px; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; }
 .dns-clip:hover, .dns-clip:focus-visible { color: var(--accent); background: var(--surface); }
-.notice.dns-nameservers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; color: var(--text); border-color: var(--warn); }
+.notice.dns-nameservers { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .dns-nameservers .dns-copy { margin: 0; }
 
 .dns-setting-list { display: flex; flex-direction: column; }
@@ -86,7 +84,7 @@ p.cf-line { margin: 0 0 7px; }
 .dns-log-more > summary, .redir-log-more > summary { padding: 12px 32px; cursor: pointer; color: var(--muted); }
 
 .dns-switch-row, .redir-switch-row { display: flex; align-items: flex-start; gap: 14px; margin: 0 0 16px; cursor: pointer; }
-.dns-switch-row .switch, .redir-switch-row .switch { margin-top: 2px; }
+.dns-switch-row .switch, .redir-switch-row .switch { margin-top: -2px; }
 .dns-switch-row strong, .redir-switch-row strong { display: block; font-weight: 500; }
 .dns-switch-row .hint { margin-top: 2px; }
 .form-grid + .dns-switch-row, .form-grid + .redir-switch-row { margin-top: 22px; }
@@ -108,18 +106,17 @@ p.cf-line { margin: 0 0 7px; }
 .dns-review-site h3, .redir-review-item h3 { margin: 0 0 8px; overflow-wrap: anywhere; }
 :is(.dns-review-site, .redir-review-item):last-child > :last-child { margin-bottom: 0; }
 #dns-review-text, #redir-review-text { margin: 0 0 20px; }
-.dns-facts, .redir-facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 16px; margin: 0 0 20px; }
-.dns-facts dt, .redir-facts dt { color: var(--muted); }
-.dns-facts dd, .redir-facts dd { margin: 0; overflow-wrap: anywhere; }
+.dns-facts { display: grid; grid-template-columns: 130px minmax(0, 1fr); gap: 6px 16px; margin: 0 0 20px; }
+.dns-facts dt { color: var(--muted); }
+.dns-facts dd { margin: 0; overflow-wrap: anywhere; }
 .dns-choice, .redir-choice { margin: 0 0 20px; }
 .dns-inline, .redir-inline { display: flex; gap: 10px; }
 .dns-inline .btn, .redir-inline .btn { white-space: nowrap; }
-#dns-site-heading, #redir-detail-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+#dns-site-heading, #redir-edit-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 #dns-site-body > h3.dns-section:first-child, #redir-detail-body > h3.redir-section:first-child { margin-top: 0; }
 #dns-site-body .alert, #redir-detail-body .alert { margin-bottom: 16px; }
 
 @media (max-width: 940px) {
-  .card-footer { padding: 16px 20px; }
   .dns-access-row { grid-template-columns: minmax(0, 1fr) auto; }
   .dns-access-use { grid-column: 1 / -1; grid-row: 2; font-size: 13px; }
   .dns-access-cols:not(.dns-access-section) { display: none; }
@@ -135,11 +132,10 @@ p.cf-line { margin: 0 0 7px; }
   .cf-ips .dns-clip { margin-block: -4px; padding: 14px; }
   .dns-setting-row { flex-direction: column; align-items: stretch; }
   .dns-setting-row > .actions { flex-wrap: wrap; }
-  .card-footer { flex-direction: column; align-items: stretch; }
   .dns-checklist > li, .redir-checklist > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px 14px; align-items: start; }
   .dns-step-control, .redir-step-control { grid-column: 2; text-align: left; }
   .dns-mode-bar, .redir-mode-bar { flex-direction: column; align-items: stretch; }
-  .dns-facts, .redir-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .dns-facts dd, .redir-facts dd { margin-bottom: 8px; }
+  .dns-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .dns-facts dd { margin-bottom: 8px; }
   .dns-inline, .redir-inline { flex-wrap: wrap; }
 }

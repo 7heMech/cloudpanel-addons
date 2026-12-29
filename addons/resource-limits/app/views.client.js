@@ -59,6 +59,7 @@ function withFailures(message, failures) {
 // `shown`: the page shows the result by itself, so it is only read out. A change
 // that would fill sites at once is refused with their names, and sent again with
 // those once somebody has seen them.
+// Resolves to `ok`, to `warn` when some sites could not be written, or to false.
 async function send(path, body, done, control, progress, shown) {
   clearNotice();
   hold(true);
@@ -74,7 +75,7 @@ async function send(path, body, done, control, progress, shown) {
     paintResources(reply.html);
     if (!shown || flash.kind !== 'ok') notify(flash.message, flash.kind);
     else announce(flash.message);
-    return true;
+    return flash.kind;
   } catch (error) {
     finish();
     const over = error.data && error.data.over;
@@ -218,12 +219,13 @@ async function assignSelected() {
     danger: !id,
   });
   if (!accepted) return;
-  await send('/api/assign', {
+  const saved = await send('/api/assign', {
     domains: rows.map(function (row) { return row.dataset.domain; }),
     categoryId: id,
   }, id
     ? plural(rows.length, 'site') + ' now follow ' + label + '.'
     : plural(rows.length, 'site') + ' are back on the CloudPanel limits.');
+  if (saved === 'ok') setPicking(false);
 }
 
 // Drift is what a PHP version change leaves behind: CloudPanel rewrites the
@@ -264,9 +266,3 @@ async function repairDrifted() {
 }
 
 followStorage();
-
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', paintFleetSelection);
-} else {
-  paintFleetSelection();
-}

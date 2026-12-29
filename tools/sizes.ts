@@ -11,7 +11,7 @@ import { buildPlugins, isBuildArch } from "./build";
 const LIMITS = {
   x64: { binary: 50_800_000, download: 21_975_000 },
   arm64: { binary: 52_550_000, download: 21_275_000 },
-  shared: { "embedded texts": 145_500, "CloudPanel page": 19_600, "addon page": 30_800 },
+  shared: { "embedded texts": 145_100, "CloudPanel page": 19_600, "addon page": 32_300 },
 };
 
 /** What the build plugins make of our pages: every snippet by CloudPanel template, and one addon page. */

@@ -1,4 +1,18 @@
 
+/** What can be done with a site, in the window its row opens. */
+function openInstatic(button) {
+  const dialog = CLP_ROOT.getElementById('instatic-site-dialog');
+  CLP_ROOT.getElementById('instatic-site-title').textContent = button.textContent;
+  CLP_ROOT.getElementById('instatic-site-body').replaceChildren(button.closest('tr').querySelector('template').content.cloneNode(true));
+  dialog.showModal();
+}
+
+// Closed before what was chosen runs, as that may open a window of its own.
+CLP_ROOT.addEventListener('click', function (event) {
+  const list = event.target.closest && event.target.closest('.action-list');
+  if (list && event.target.closest('a, button')) list.closest('dialog').close();
+}, true);
+
 async function act(domain, verb) {
   busy(true);
   try {
@@ -148,6 +162,7 @@ async function bulkInstatic(verb, tag) {
     } else {
       notify(plural(done.length, 'site') + ' restarted.', 'ok');
     }
+    if (!failed.length) setPicking(false);
     watchDashboard();
   } catch (error) {
     notify(error.message, 'error');

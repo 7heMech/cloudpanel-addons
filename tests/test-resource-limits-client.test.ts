@@ -64,20 +64,20 @@ test("MySQL sizing keeps progress visible until the reply and explains that a re
 
 test("bulk assign counts a site that drifted from the chosen category as one that changes", async () => {
   const source = readFileSync(join(import.meta.dir, "../addons/resource-limits/app/views.client.js"), "utf8");
-  const run = async (rows: Record<string, string>[]) => {
-    const notes: string[] = [], details: string[][] = [], sent: string[][] = [];
+  const run = async (rows: Record<string, string>[], outcome = "ok") => {
+    const notes: string[] = [], details: string[][] = [], sent: string[][] = [], picking: boolean[] = [];
     const picker = { value: "lite", selectedIndex: 0, options: [{ textContent: "Lite" }] };
-    const stubs = `send = async (_path, body) => { sent.push(body.domains); return true; };`;
-    await new Function("selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
-      `function paintFleetSelection() {}\nfunction followStorage() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
-      () => rows.map((dataset) => ({ dataset })), sent,
+    const stubs = `send = async (_path, body) => { sent.push(body.domains); return ${JSON.stringify(outcome)}; };`;
+    await new Function("setPicking", "selectedRows", "sent", "notify", "confirmAction", "plural", "CLP_ROOT", "document",
+      `function followStorage() {}\n${source}\n${stubs}\nreturn assignSelected();`)(
+      (on: boolean) => picking.push(on), () => rows.map((dataset) => ({ dataset })), sent,
       (message: string) => notes.push(message),
       async (options: { details: string[] }) => { details.push(options.details); return true; },
       (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`,
       { getElementById: () => picker, querySelector: () => null, querySelectorAll: () => [] },
       { addEventListener() {} },
     );
-    return { notes, details, sent };
+    return { notes, details, sent, picking };
   };
   const drifted = { domain: "a.example.com", categoryId: "lite", drifted: "true" };
   const there = { domain: "b.example.com", categoryId: "lite", drifted: "false" };
@@ -85,6 +85,8 @@ test("bulk assign counts a site that drifted from the chosen category as one tha
   const one = await run([drifted]);
   expect(one.notes).toEqual([]);
   expect(one.sent).toEqual([["a.example.com"]]);
+  // The sites stay picked while one of them could not be written.
+  expect([one.picking, (await run([drifted], "warn")).picking]).toEqual([[false], []]);
   expect((await run([drifted, there])).details[0]![0]).toBe("1 of the 2 selected sites change; the rest are already there.");
 });
 
@@ -111,7 +113,7 @@ test("a change that fills a site at once is sent again with its name once somebo
     return { done, sent, said, asked, checked: control.checked };
   };
   const yes = await run(true);
-  expect(yes).toMatchObject({ done: true, said: ["Moved."], sent: [{ domains: ["shop.example.com"] }, { domains: ["shop.example.com"], over: ["shop.example.com"] }] });
+  expect(yes).toMatchObject({ done: "ok", said: ["Moved."], sent: [{ domains: ["shop.example.com"] }, { domains: ["shop.example.com"], over: ["shop.example.com"] }] });
   expect(yes.asked).toMatchObject([{ title: "shop.example.com would be full at once", details: ["shop.example.com: 6.2 of 5 GB"] }]);
   expect(await run(false)).toMatchObject({ done: false, said: [], checked: false, sent: [{ domains: ["shop.example.com"] }] });
 });

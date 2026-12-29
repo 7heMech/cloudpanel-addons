@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applyStorage, bootStorage, checkStorage, confirmOver, mailStorage, resumeStorage, runCount, setStorage, storageKept, storageNeeds, storageUpkeep, storageView, withdrawStorage,
-  type NearSite, type StorageOptions,
+  type NearSite, type StorageOptions, type StorageSiteView,
 } from "../addons/resource-limits/storage";
-import { storageCard, storageCell } from "../addons/resource-limits/app/storage-view";
+import { storageCard, storageCells } from "../addons/resource-limits/app/storage-view";
 import { countFiles, storageDisk, type StorageDisk, type StorageDiskOptions, walkTree } from "../addons/resource-limits/storage-disk";
 import { nearSitesNotice } from "../addons/resource-limits/storage-mail";
 import {
@@ -84,14 +84,22 @@ test("the switch says what keeps it off or what is not held, and nothing while a
 });
 
 test("a site's storage is plain until it is near its limit", () => {
-  const cell = (files: number | null, databases: number, level: "ok" | "near" | "full" = "ok", blocked = false) => storageCell({ files: files && files * GB, databases: databases * GB, limit: 10 * GB, level, blocked }, false);
-  expect(cell(2.7, 0.4)).toBe('3.1 of 10 GB<div class="hint">0.4 GB in databases</div>');
-  expect(cell(8.5, 0, "near")).toBe('<span class="badge tone-warn">8.5 of 10 GB</span>');
-  expect(cell(9.5, 2, "full", true)).toBe('<span class="badge tone-bad">11.5 of 10 GB, full</span><div class="hint">2 GB in databases, no new rows</div>');
-  const site = { files: 11 * GB, databases: GB, limit: 10 * GB, level: "full" as const, blocked: true };
-  expect(storageCell({ ...site, open: "shop has rights to all databases" }, false)).toEndWith('<div class="hint">1 GB in databases</div><div class="hint">Not blocked: shop has rights to all databases</div>');
-  expect(storageCell({ ...site, problem: "the size of its databases could not be read" }, false)).toContain('<div class="hint">The size of its databases could not be read</div>');
-  expect([cell(null, 1), storageCell(undefined, true)]).toEqual(['Unknown<div class="hint">1 GB in databases</div>', 'Counting<div class="hint"></div>']);
+  const cells = (site: Partial<StorageSiteView> | undefined, counting = false) =>
+    [...storageCells("a.example.com", site && { files: 0, databases: 0, limit: 10 * GB, level: "ok", blocked: false, ...site }, counting).matchAll(/<td class="[a-z-]+">(.*?)<\/td>/g)].map(([, cell]) => cell!);
+  const within = '<span class="storage-in"> in databases</span>';
+  expect(cells({ files: 2.7 * GB, databases: 0.4 * GB })).toEqual(["3.1 of 10 GB", `0.4 GB${within}`]);
+  expect(cells({ files: 8.5 * GB, level: "near" })).toEqual(['<span class="badge tone-warn">8.5 of 10 GB</span>', ""]);
+  expect(cells({ files: 9.5 * GB, databases: 2 * GB, level: "full", blocked: true })).toEqual([
+    '<span class="badge tone-bad">11.5 of 10 GB, full</span>', `2 GB${within}, <span class="badge tone-bad">blocked</span>`]);
+  expect([cells({ files: null, databases: GB }), cells(undefined), cells(undefined, true)]).toEqual([["Not counted", `1 GB${within}`], ["Not counted", ""], ["Counting", ""]]);
+});
+
+test("what is wrong with a site's storage is in its row, and why behind a question mark", () => {
+  const site: StorageSiteView = { files: 11 * GB, databases: GB, limit: 10 * GB, level: "full", blocked: true };
+  const text = (more: Partial<StorageSiteView>) => storageCells("a.example.com", { ...site, ...more }, false).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  expect(text({ open: "shop has rights to <all> databases" })).toBe("12 of 10 GB, full Databases: Not blocked ? shop has rights to &lt;all&gt; databases.");
+  expect(text({ problem: "the size of its databases could not be read" })).toBe("12 of 10 GB, full Databases: Not checked ? The size of its databases could not be read.");
+  expect(text({ files: null, limit: 0, level: "ok", blocked: false, problem: "its files are not on the disk that holds /home" })).toBe("Not counted ? Its files are not on the disk that holds /home. 1 GB in databases");
 });
 
 // --- a server ----------------------------------------------------------------

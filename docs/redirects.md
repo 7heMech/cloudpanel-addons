@@ -24,8 +24,8 @@ a static stand-in site here with a Let's Encrypt certificate. Other addons leave
 stand-ins out of their site lists, and Panel Tweaks hides them on CloudPanel's
 Sites page.
 
-**Find redirects in Cloudflare** lists whole-host redirect rules already in your
-zones, such as ones left by Terraform, and takes over the ones you select.
+**Find in Cloudflare** lists whole-host redirect rules already in your zones,
+such as ones left by Terraform, and takes over the ones you select.
 
 ## Sites replace redirects
 

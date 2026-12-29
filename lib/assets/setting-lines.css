@@ -38,11 +38,9 @@
 @keyframes st-pulse { 50% { opacity: .45; } }
 .setting > .st-working { grid-column: 1 / -1; order: 3; margin: 0; padding-bottom: 14px; }
 .lines > .st-working { margin: -4px 0 0; padding: 0 24px 16px; }
-.lines :is(.task-notice, .alert) { padding: 10px 12px; border: 0; color: var(--text); }
-.lines .task-notice { background: color-mix(in srgb, var(--warn) 11%, transparent); }
-.lines .alert { background: rgb(220 53 69 / 16%); }
+.lines :is(.task-notice, .alert) { padding: 10px 12px; }
 .lines .task-notice a { color: inherit; text-decoration: underline; }
-.lines .task-notice > strong { color: var(--warn); font-size: 14px; }
+.lines .task-notice > strong { font-size: 14px; }
 .lines > :is(.task-notice, .alert) { margin: 0 24px 20px; }
 .st-fold > summary { cursor: pointer; }
 .st-fold > .hint { margin: 6px 0 0; font-size: 13px; }

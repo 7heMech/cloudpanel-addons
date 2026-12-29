@@ -576,10 +576,10 @@ test("the category dialog shows name, process manager and max children, and the 
   }
 });
 
-test("resource-limits site cards and select-all keep selection in sync", () => {
+test("Assign waits for a picked site, and Select all turns into Deselect all", () => {
   const el = (over: any = {}) => ({ textContent: "", dataset: {}, className: "", disabled: false, checked: false, indeterminate: false, ...over });
   const byId: Record<string, any> = {
-    "site-selection": el(), "select-all": el(), "select-all-btn": el(), "assign-selected": el({ disabled: true }),
+    "select-all-btn": el(), "assign-selected": el({ disabled: true }),
   };
   const checkboxes = [el(), el()];
   const rows = checkboxes.map((checkbox, index) => {
@@ -590,10 +590,11 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
       attributes,
       setAttribute: (name: string, value: string) => { attributes[name] = value; },
       querySelector: (sel: string) => sel === ".site-checkbox" ? checkbox : null,
-      getBoundingClientRect: () => ({ top: 0 }),
     };
   });
   const CLP_ROOT = {
+    addEventListener: () => {},
+    querySelector: () => null,
     getElementById: (id: string) => byId[id] ?? null,
     querySelectorAll: (sel: string) => {
       if (sel === "tr[data-domain]") return rows;
@@ -602,31 +603,16 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
     },
   };
   const fakeDoc = { readyState: "complete", addEventListener: () => {} };
-  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection, toggleSiteSelection };`);
+  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection };`);
   const client = factory(CLP_ROOT, fakeDoc, { scrollBy() {} });
   client.paintFleetSelection();
   expect(byId["select-all-btn"].textContent).toBe("Select all");
   expect(byId["assign-selected"].disabled).toBe(true);
 
-  const cardTarget = { closest: () => null };
-  client.toggleSiteSelection({ type: "click", target: cardTarget }, rows[0]);
-  expect(checkboxes[0]!.checked).toBe(true);
+  checkboxes[0]!.checked = true;
+  client.paintFleetSelection();
   expect(rows[0]!.attributes["aria-selected"]).toBe("true");
-  expect(byId["site-selection"].textContent).toBe("1 of 2 selected");
   expect(byId["assign-selected"].disabled).toBe(false);
-  client.toggleSiteSelection({ type: "click", target: { closest: () => ({}) } }, rows[0]);
-  expect(checkboxes[0]!.checked).toBe(true);
-
-  let prevented = false;
-  client.toggleSiteSelection({
-    type: "keydown",
-    key: " ",
-    target: cardTarget,
-    preventDefault: () => { prevented = true; },
-  }, rows[0]);
-  expect(prevented).toBe(true);
-  expect(checkboxes[0]!.checked).toBe(false);
-  expect(rows[0]!.attributes["aria-selected"]).toBe("false");
 
   client.toggleAllSites();
   expect(checkboxes.every((c: any) => c.checked)).toBe(true);
@@ -636,11 +622,7 @@ test("resource-limits site cards and select-all keep selection in sync", () => {
   expect(byId["select-all-btn"].textContent).toBe("Select all");
 });
 
-// The shared shell hides the select-all button on desktop and shows it under
-// the phone breakpoint; this is the half that says this page actually uses it,
-// and that a row is selectable by tapping the card rather than the checkbox
-// the phone layout hides.
-test("the site table carries the mobile select-all control and selectable rows", () => {
+test("a site is one line: its name, what it runs, its category and what runs now", () => {
   const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE,
     categories: [],
     defaultCategoryId: null,
@@ -651,11 +633,11 @@ test("the site table carries the mobile select-all control and selectable rows",
       categoryId: null, categoryName: null, drifted: false,
     }],
   });
-  expect(html).toContain('<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button>');
-  expect(html).toContain('<table class="fleet-table php-sites-table">');
-  expect(html).toContain('tabindex="0" aria-selected="false" onclick="toggleSiteSelection(event, this)"');
-  expect(html).toContain('<span class="hint">PHP 8.2</span>');
-  expect(html).not.toContain('class="type-cell"');
+  expect(html).toContain('<table class="line-table php-sites-table">');
+  expect(html).toContain('<span class="line-name">example.com</span></td>');
+  expect(html).toContain('<td class="line-extra">PHP 8.2</td>');
+  // One site leaves nothing to pick together.
+  expect(html).not.toContain('id="pick-start"');
 });
 
 test("the page puts the sites first and the default for new sites in the Categories header", () => {
@@ -665,7 +647,7 @@ test("the page puts the sites first and the default for new sites in the Categor
     current: { ...STOCK_PROFILE }, categoryId: "lite", categoryName: "Lite", drifted: index === 0,
   }));
   const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: PRESET_CATEGORIES, defaultCategoryId: "standard", sites });
-  expect(html.indexOf("<h2>Sites</h2>")).toBeLessThan(html.indexOf('id="rl-categories"'));
+  expect(html.indexOf("Sites <span")).toBeLessThan(html.indexOf('id="rl-categories"'));
   expect(html.indexOf('id="rl-categories"')).toBeLessThan(html.indexOf('id="default-category"'));
   expect(html).toContain("None (CloudPanel&#x27;s limits)");
   expect(html).toContain('<input type="checkbox" value="drifted" data-group="Status" onchange="pickFleetFilter()"> Drifted</label>');
@@ -673,7 +655,7 @@ test("the page puts the sites first and the default for new sites in the Categor
   expect(html.match(/Not Lite's limits/g)).toHaveLength(1);
   expect(html.match(/ data-sort-running="On demand, up to 250"/g)).toHaveLength(sites.length);
   expect(html).toContain('id="assign-selected" type="button" disabled data-needs-selection');
-  expect(html).toContain('id="bulk-category" data-keep');
+  expect(html).toContain('<select id="bulk-category"');
 });
 
 test("a category opens from its row, and its window deletes it but offers no Delete for a new one", async () => {

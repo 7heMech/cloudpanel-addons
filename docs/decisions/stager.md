@@ -102,13 +102,14 @@ on each finished clone whose staging and live sites both still exist. The job
 reply carries `panelSite` and `sourcePanelSite` from the panel database, and the
 list, the job page, the Staging tab and the promote page all refuse up front
 rather than after the confirmation. An unknown answer, when the panel database
-cannot be read, refuses too, since the action would. `/promote` without `?job=` returns to the
-list. The promote page is one card that lists in a few
-words what is replaced, not changed, not copied and kept for 14 days, by the
-site's type: an Instatic promote overwrites what was added on the live site since
-the clone, and a PHP site cloned without a CloudPanel database may keep an SQLite
-one in the files that are replaced. The page does not look up whether the live
-site still has a database, so it promises a dump only if CloudPanel lists one. The operator types
+cannot be read, refuses too, since the action would. `/promote` without `?job=`
+returns to the list. A row opens its job page, and Promote is the one action in
+it. The promote page is one card that lists in a few words what is replaced, not
+changed, not copied and kept for 14 days, by the site's type: an Instatic
+promote overwrites what was added on the live site since the clone, and a PHP
+site cloned without a CloudPanel database may keep an SQLite one in the files
+that are replaced. The page does not look up whether the live site still has a
+database, so it promises a dump only if CloudPanel lists one. The operator types
 the live hostname in the shared confirmation, which repeats the main effect.
 
 A clone starts from that page, from the site's own Staging tab, or from a Sites
@@ -170,7 +171,8 @@ A clone or promote first measures what it is about to copy, with `du` as the
 source site's user, and stops when that would leave less than 5% of the disk, or
 less than 512 MiB, free: a full disk takes the database and every other site
 down. A promote also stops when the live site's own
-[storage](resource-limits.md#our-own-addons) has no room for the copy. The figures are estimates, and what cannot be measured refuses nothing.
+[storage](resource-limits.md#our-own-addons) has no room for the copy. The
+figures are estimates, and what cannot be measured refuses nothing.
 
 For PHP and static sites the new document root is assembled beside the live one
 and put in place with a rename, so the site is never serving a half-copied tree.

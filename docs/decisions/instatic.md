@@ -30,50 +30,45 @@ stream. Installation and addon settings remain on the administrator's manager
 pages. Image selection is limited to exact versions of the fixed Instatic
 registry image; callers cannot supply container commands or mount paths.
 
-Lifecycle actions return dashboard HTML from the same renderer as
-the first load, and the page repaints in place and reports the outcome. A
-snapshot and a deletion are jobs, as copying and compressing a site's uploads
-can outlast a web request; their row shows the step, and a failure until the
-site's next job. While a site's job runs, any other change to that site is
-refused at once, and its row leaves those buttons out. The snapshot
-and delete commands without `--async` still wait; an update is refused, or one
-queued earlier would undo it. A job runs once, and a
-snapshot, deletion or update only on the instance it was queued for, by its
-creation time, as another can be made at the same domain first. An
-update is a job, like a creation: one update opens its job page, which streams
-the log, including a rolled-back update's container output. Sites can be
-selected and updated to the latest version or restarted together; each update
-is its own job. While any job runs, the dashboard fetches itself again every
-four seconds, and an updating row shows its step and cannot be selected. A job's
-step or failure stands beside the State badge and opens its log, with image,
-container and site names left to that log. A
-failed update is named on its row until another replaces it. From six sites
-the shared search has filters for update available, not running, can't send mail
-and version, and every heading sorts. The number of updates is beside the table's
-title. A site not yet on the mail network says so on its row: a recreate gives it
-mail on its current version, and so does an update when there is one. On a phone
-the number of updates has a line of its own, so ticking a site leaves the sticky
-header's height as it was. A finished job
-repaints its result view. A site's name is plain text, so clicking it selects
-the row like the rest of it; Manage starts with Open admin and Visit site and
-opens a menu. A phone has no menu: Update, Stop or Start, Snapshot, Logs and
-Delete sit in the row, with Recreate for a site not yet on the mail network,
-and the rest stay on a wide screen.
+Lifecycle actions return dashboard HTML from the same renderer as the first
+load, and the page repaints in place and reports the outcome. A snapshot and a
+deletion are jobs, as copying and compressing a site's uploads can outlast a web
+request; their row shows the step, and a failure until the site's next job.
+While a site's job runs, any other change to that site is refused at once, and
+its row leaves those buttons out. The snapshot and delete commands without
+`--async` still wait; an update is refused, or one queued earlier would undo it.
+A job runs once, and a snapshot, deletion or update only on the instance it was
+queued for, by its creation time, as another can be made at the same domain
+first. An update is a job, like a creation: one update opens its job page, which
+streams the log, including a rolled-back update's container output. Sites can be
+selected and updated to the latest version or restarted together; each update is
+its own job. While any job runs, the dashboard fetches itself again every four
+seconds, and an updating row shows its step and cannot be selected. A job's step
+or failure stands beside the state, with image, container and site names left to
+its log. A failed update is named on its row until another replaces it. From six
+sites the shared search has filters for update available, not running, can't
+send mail and version, and every heading sorts. The number of updates is in the
+table's head. A site not yet on the mail network says so on its row: a recreate
+gives it mail on its current version, and so does an update when there is one. A
+finished job repaints its result view. A row opens the site's window on a
+computer and a phone alike: its state and version, the log of a job that runs or
+failed, and everything that can be done with it, from Open admin to Delete. Only
+Update is also in the row, while there is one.
 
-The dashboard reads instances, jobs and registry tags in parallel. A
-creation that is queued, running, or failed with no instance to show for it is a
-row at the top, linking to its job page. An instance is deleted from the panel
-when the action's `list` says `panelSite: false`; such a row offers only Logs and
-Delete. Update appears only when the registry has a newer version and offers only
-newer versions. When ghcr.io cannot be reached, Update is disabled and no tag is
-called the latest; the failure is remembered for a minute, so repaints do not each
-wait out the 8 s timeout. Delete asks for the domain to be typed, and removes the
-CloudPanel site only when the addon created it. The New site form reads only the
-tag list: the port is chosen when the site is created. Its Back link returns to
-CloudPanel's site chooser (`/site/new`) when entered through the New Site tile,
-which adds `?from=new-site` to the form URL. Otherwise it returns to the Instatic
-dashboard. The query selects between these two fixed destinations and survives
-a reload.
+The dashboard reads instances, jobs and registry tags in parallel. A creation
+that is queued, running, or failed with no instance to show for it is a row at
+the top, linking to its job page. An instance is deleted from the panel when the
+action's `list` says `panelSite: false`; such a row offers only Logs and Delete.
+Update appears only when the registry has a newer version and offers only newer
+versions. When ghcr.io cannot be reached, no Update is offered and no tag is
+called the latest; the failure is remembered for a minute, so repaints do not
+each wait out the 8 s timeout. Delete asks for the domain to be typed, and
+removes the CloudPanel site only when the addon created it. The New site form
+reads only the tag list: the port is chosen when the site is created. Its Back
+link returns to CloudPanel's site chooser (`/site/new`) when entered through the
+New Site tile, which adds `?from=new-site` to the form URL. Otherwise it returns
+to the Instatic dashboard. The query selects between these two fixed
+destinations and survives a reload.
 
 A creation job records `certificate` (`issued`, `failed` or `none`), and a failed
 request is a warning on the job page; records from 1.5.x, without it, keep the

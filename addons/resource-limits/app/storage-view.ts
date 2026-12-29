@@ -1,6 +1,6 @@
 // The storage limits' switch, and a site's storage in the table of sites.
 import { esc } from "../../../lib/app-http";
-import { jobProgressHtml, plural, settingLineHtml, settingListHtml, type SettingLine } from "../../../lib/app-ui";
+import { jobProgressHtml, plural, settingLineHtml, settingListHtml, titleTipHtml, type SettingLine } from "../../../lib/app-ui";
 import type { StorageSiteView, StorageView } from "../storage";
 import { gigabytes, usedText } from "../storage-rules";
 
@@ -42,10 +42,19 @@ export const storageAttention = (state: StorageView): "warn" | undefined =>
   state.problems.length || state.stage === "review" || Object.values(state.sites).some(({ level }) => level !== "ok") ? "warn" : undefined;
 export const usedStorage = (site: StorageSiteView | undefined): number => (site?.files ?? 0) + (site?.databases ?? 0);
 
-export function storageCell(site: StorageSiteView | undefined, counting: boolean): string {
-  const databases = site?.databases ? `${gigabytes(site.databases)} in databases${site.blocked && !site.open ? ", no new rows" : ""}` : "";
-  if (!site || site.files === null || site.databases === null) return `${counting ? "Counting" : "Unknown"}<div class="hint">${esc(site?.problem ?? databases)}</div>`;
-  const hints = [databases, site.open ? `Not blocked: ${site.open}` : "", sentence(site.problem ?? "")].filter(Boolean);
-  const text = `${usedText(usedStorage(site), site.limit)}${site.level === "full" ? ", full" : ""}`;
-  return `${site.level === "ok" ? esc(text) : word(text, site.level === "full" ? "bad" : "warn")}${hints.map((hint) => `<div class="hint">${esc(hint)}</div>`).join("")}`;
+/** Two cells: what the site uses of its storage, and how much of that is in databases. On a phone they are one line. */
+export function storageCells(domain: string, site: StorageSiteView | undefined, counting: boolean): string {
+  const known = !!site && site.files !== null && site.databases !== null;
+  const reasons = [site?.open, site?.problem && sentence(site.problem)].filter(Boolean).map((why) => `${esc(why!)}.`).join(" ");
+  const why = (text: string) => titleTipHtml(`storage-${esc(domain)}`, esc(text), reasons);
+  const state = (html: string, tone: "warn" | "bad") => `<span class="badge tone-${tone}">${html}</span>`;
+  const text = known ? `${usedText(usedStorage(site), site.limit)}${site.level === "full" ? ", full" : ""}` : "";
+  const used = !known ? reasons ? state(why("Not counted"), "warn") : counting ? "Counting" : "Not counted"
+    : site.level === "ok" ? esc(text) : word(text, site.level === "full" ? "bad" : "warn");
+  const databases = !site || site.databases === null ? ""
+    : known && reasons ? `<span class="storage-in">Databases: </span>${state(why(site.open ? "Not blocked" : "Not checked"), "warn")}`
+    : site.databases ? `${esc(gigabytes(site.databases))}<span class="storage-in"> in databases</span>${known && site.blocked ? `, ${word("blocked", "bad")}` : ""}` : "";
+  return `
+    <td class="storage-cell">${used}</td>
+    <td class="databases-cell">${databases}</td>`;
 }

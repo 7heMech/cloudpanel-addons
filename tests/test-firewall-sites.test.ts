@@ -106,7 +106,7 @@ const cloudflare = {
   serverIps: [],
 };
 
-test("dashboard puts the sites first, with the summary in their header and the new-site switch below", () => {
+test("dashboard puts the sites first, with the switch for new sites in their header", () => {
   const html = dashboardView({
     autoEnableNewSites: true,
     visitorIp,
@@ -122,12 +122,11 @@ test("dashboard puts the sites first, with the summary in their header and the n
   expect(html).not.toContain("Enable all sites");
   expect(html).not.toContain("Disable all sites");
   expect(html).not.toContain("type-cell");
-  expect(html).toContain('<p class="hint" id="cf-summary">2 of 3 are Cloudflare only</p>');
-  expect(html.indexOf("cloudflare-site-table")).toBeLessThan(html.indexOf('id="automatic-policy"'));
-  expect(html).toContain('<div class="card split-card cf-policy">');
+  expect(html).toContain('<h2>Cloudflare only <span class="hint">3</span></h2>');
+  expect(html.indexOf('id="automatic-policy"')).toBeLessThan(html.indexOf("cloudflare-site-table"));
   expect(html).toContain('id="enable-selected" type="button" disabled data-needs-selection');
   expect(html).toContain('id="disable-selected" type="button" disabled data-needs-selection');
-  expect(html).toContain('onclick="toggleSiteSelection(event, this)"');
+  expect(html).toContain('id="pick-start" type="button" onclick="setPicking(true)">Select</button>');
   expect(html).not.toContain("<script>alert(1)</script>");
   // Under six sites the table fits on a screen and needs no search.
   expect(html).not.toContain('id="fleet-find"');
@@ -139,14 +138,13 @@ test("six sites bring a search and an Off only toggle", () => {
   const sites = ["a", "b", "c", "d", "e", "f"].map((name, index) => site(`${name}.example.test`, index % 2 === 0));
   const html = dashboardView({ autoEnableNewSites: false, visitorIp, forgeable: false, sites, protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
   expect(html).toContain('id="fleet-find"');
-  expect(html).toContain('<label class="btn cf-off-only" id="fleet-show"><input class="visually-hidden" type="checkbox" value="off" data-group="Status" onchange="pickFleetFilter()">Off only</label><span class="hint" id="fleet-summary"');
+  expect(html).toContain('<label class="cf-off-only" id="fleet-show"><input class="visually-hidden" type="checkbox" value="off" data-group="Status" onchange="pickFleetFilter()">Off only</label><span class="hint" id="fleet-summary"');
   expect(html).not.toContain("fleet-show-menu");
   expect(html).toContain('data-domain="b.example.test" data-enabled="false" data-show="off"');
   expect(html).toContain('data-domain="a.example.test" data-enabled="true" data-show="on"');
   expect(html).toContain('id="fleet-none" hidden');
-  // One count per place: the Cloudflare-only count joins the search's row, and the header keeps the selection.
-  expect(html).not.toContain('id="cf-summary"');
-  expect(html).toContain("6 sites · 3 Cloudflare only");
+  // The section's name and count are beside it, so the card repeats them only to a screen reader.
+  expect(html).toContain('<h2 class="visually-hidden">Cloudflare only <span class="hint">6</span></h2>');
 });
 
 test("the page says when forged visitor IPs get past Cloudflare only", () => {
@@ -155,11 +153,10 @@ test("the page says when forged visitor IPs get past Cloudflare only", () => {
   expect(page(false)).not.toContain("blockForgedRealIp");
 });
 
-test("the switch column ends where the table ends, as the Maintenance table does", () => {
-  const html = dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: [site("a.example.test", true)], protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
-  expect(html).toContain('<th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>');
-  expect(html).toContain('<td class="action-cell" data-label="Cloudflare only">');
-  expect(html).toContain('<button class="text-btn mobile-select-all" id="select-all-btn" type="button" aria-describedby="picking-hint" onclick="toggleAllSites()">Select all</button>');
+test("the switches name their column once: in the title, or over the column where the search took its place", () => {
+  const page = (count: number) => dashboardView({ autoEnableNewSites: true, visitorIp, forgeable: false, sites: Array.from({ length: count }, (_, index) => site(`${index}.example.test`, true)), protocols, hetzner, netcup, panelGate, cloudflareEdge, cloudflare });
+  expect(page(6)).toContain('<th scope="col" class="action-cell" data-sort="enabled">Cloudflare only</th>');
+  expect(page(5)).not.toContain('data-sort="enabled">Cloudflare only</th>');
 });
 
 test("the Protocols card switches the protocols and names the UDP ports they open", () => {
@@ -206,7 +203,7 @@ function fakeDashboard(sites: { domain: string; enabled: boolean; selected?: boo
     textContent: "", dataset: {}, hidden: false, disabled: false, checked: false, indeterminate: false, ...over,
   });
   const byId: Record<string, FakeElement> = {
-    "clp-content": el(), "site-selection": el(), "select-all": el(),
+    "clp-content": el(),
     "select-all-btn": el({ textContent: "Select all" }),
     "enable-selected": el({ disabled: true }), "disable-selected": el({ disabled: true }),
   };
@@ -228,6 +225,7 @@ function fakeDashboard(sites: { domain: string; enabled: boolean; selected?: boo
   const document = {
     readyState: "complete",
     addEventListener() {},
+    querySelector: () => null,
     getElementById: (id: string) => byId[id] ?? null,
     querySelectorAll: (selector: string) => {
       if (selector === "tr[data-domain]") return rows;
@@ -398,18 +396,16 @@ test("selection actions stay unavailable until sites are selected", () => {
   const client = loadDashboard(dom, { call: async () => ({ ok: true }) });
 
   client.paintFleetSelection();
-  expect(dom.byId["site-selection"]!.textContent).toBe("1 of 2 selected");
   expect(dom.byId["enable-selected"]!.disabled).toBe(false);
-  expect(dom.byId["select-all"]!.indeterminate).toBe(true);
+  expect(dom.byId["select-all-btn"]!.textContent).toBe("Select all");
 
   dom.rows[1]!.parts.checkbox.checked = false;
   client.paintFleetSelection();
-  expect(dom.byId["site-selection"]!.textContent).toBe("No sites selected");
   expect(dom.byId["enable-selected"]!.disabled).toBe(true);
   expect(dom.byId["disable-selected"]!.disabled).toBe(true);
 });
 
-test("Cloudflare site rows support mouse and keyboard selection", () => {
+test("a row that is ticked by a click, as in the Cloudflare edge's zones, takes the mouse and the keyboard", () => {
   const dom = fakeDashboard([
     { domain: "one.example.test", enabled: true },
     { domain: "two.example.test", enabled: false },
@@ -419,7 +415,6 @@ test("Cloudflare site rows support mouse and keyboard selection", () => {
   client.toggleSiteSelection({ type: "click", target: { closest: () => null } }, dom.rows[0]);
   expect(dom.rows[0]!.parts.checkbox.checked).toBe(true);
   expect(dom.rows[0]!.attributes["aria-selected"]).toBe("true");
-  expect(dom.byId["site-selection"]!.textContent).toBe("1 of 2 selected");
 
   client.toggleSiteSelection({ type: "click", target: { closest: () => ({}) } }, dom.rows[0]);
   expect(dom.rows[0]!.parts.checkbox.checked).toBe(true);
@@ -474,6 +469,27 @@ test("bulk updates change every selected row and reload Nginx once", async () =>
 });
 
 const CLOUDFLARE_MARKER = "include /etc/nginx/cloudflare/ips;";
+
+test("a change to the sites answers with the switch for new sites too, as their card is drawn from it alone", async () => {
+  const f = fixture();
+  const out = spyOn(stdio, "out").mockImplementation((() => true) as typeof stdio.out);
+  try {
+    addSite(f.db, f.paths, "one.example.test", "one");
+    f.db.close();
+    const act = async (argv: string[], input?: string) => {
+      expect(await runFirewallAction(argv, { paths: f.paths, input, run: successCommand })).toBe(0);
+      return JSON.parse(String(out.mock.calls.at(-1)![0])).data;
+    };
+    const change = () => act(["set", "--enabled", "yes"], JSON.stringify({ domains: ["one.example.test"] }));
+    expect(await change()).toMatchObject({ changed: 1, autoEnableNewSites: false });
+    await act(["policy", "--enabled", "yes"]);
+    expect(await change()).toMatchObject({ autoEnableNewSites: true });
+  } finally {
+    out.mockRestore();
+    try { f.db.close(); } catch {}
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
 
 test("failed Nginx validation rolls the database and vhost back", async () => {
   const f = fixture();
