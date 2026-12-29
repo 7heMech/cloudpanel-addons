@@ -226,49 +226,68 @@ A release states the CloudPanel versions it supports as `CLOUDPANEL_RANGE` in
 revision), compared numerically. `max` rises when a release is checked on a
 newer CloudPanel.
 
-The range informs and never refuses. `status` shows the installed CloudPanel
-against it, and `install` and `update` warn outside it, below `min` with a
-suggestion to update CloudPanel with `clp-update`, and go on. Refusing would
-keep System Tweaks' fixes and every other change off the boxes that are behind
-or ahead, and the template and vhost checks already keep the addons off any
-page that changed
+`min` is a floor: a new install of a release, and an update to it, are refused on
+an older CloudPanel before anything is replaced. That lets a release drop a
+protection the CloudPanel it needs has built in, without a server on an older one
+going without it. The refusal says to run `clp-update`, and names the last release
+for the installed CloudPanel when the range's `previous` has one newer than what is
+installed: `previous` lists, for each CloudPanel left behind, the last release that
+runs on it and that release's own `min`. Putting the installed release back is not
+refused.
+
+- `update` reads the range of the release it is about to install.
+- Releases 1.4.0 to 2.5.0 do not refuse, so the new binary they hand over to checks
+  its own `min` before it changes anything, and they roll back. Earlier ones cannot
+  roll back, so nothing stops an update from them.
+- `install`, which `install.sh` runs, checks before the binary puts itself in
+  place, so the script needs no check of its own.
+
+Above `max`, installs and updates only warn, since the template and vhost checks
+already keep the addons off any page that changed
 ([After a CloudPanel upgrade](platform.md#after-a-cloudpanel-upgrade)).
+`status` shows the installed CloudPanel against the range.
 
 `tools/build.ts` writes the same range to `dist/cloudpanel.json`, which the tag
 workflow publishes beside the binaries, lists in `SHA256SUMS` and attests with it.
 `install` reads the range from the binary itself; `update` reads the asset, so it
-can warn about the release it is about to install rather than the one running.
+can judge the release it is about to install rather than the one running.
 The asset's checksum and provenance are checked with the binary's before it is read.
-A malformed range and a release from before the asset skip the warning. A
+A malformed range only warns, and a release from before the asset has none to check. A
 CloudPanel version dpkg cannot give, or one the range cannot compare, gets its
 own warning naming why: dpkg has not finished installing it, does not list it,
 or did not answer.
-
-Turning `min` into a floor that `update` enforces, for a release that truly
-cannot run on an older CloudPanel, is a separate change made with that release.
 
 ## Installer
 
 `install.sh` checks the host, downloads the binary for its architecture from
 GitHub's `/releases/latest/download` or the `--version` tag, gzipped when
-`SHA256SUMS` lists that copy, checks it against `SHA256SUMS`, and installs it.
-It makes no GitHub API call. It then runs `clp-addons install --local=DIR` with
-the addons from `--addons`, if any. With none it installs the manager and its
-CloudPanel hooks with every addon off, the state disabling the last addon
-leaves, and the operator enables addons on the Addons page or in the
-`clp-addons` menu. It never asks, so it needs no terminal. The addon names and
-what each addon needs, such as Docker, live only in the binary, so the script
-reads the names from the downloaded one's `--help` and stops at one the release
-does not have, before it replaces anything.
+`SHA256SUMS` lists that copy, checks it against `SHA256SUMS`, and runs its
+`install --local=DIR` with the addons from `--addons`, if any. It makes no GitHub
+API call. The binary makes every other check, such as the addon names and
+CloudPanel's version, before it puts itself in place, so a refusal or a download
+that does not run leaves the server as it was. With no addons it installs the
+manager and its CloudPanel hooks with every addon off, the state disabling the
+last addon leaves, and the operator enables addons on the Addons page or in the
+`clp-addons` menu. It never asks, so it needs no terminal.
 
 It ends with the pages of the addons it was given, or, given none, with the
 Addons page and the optional guides under `/addons/setup` (left out while root
 has Setup off). It recommends no addon.
 
-Over an installed binary it refuses to go to an older version: an older release
-cannot read all that a newer one saved, and `clp-addons update --version` checks
-that and keeps the replaced binary for a rollback. An installed binary that does
-not say its version is broken and is replaced.
+An older release cannot read all that a newer one saved, so `install` refuses to
+replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
+stops when another version is installed and names `clp-addons update --version`,
+which checks what can go back and keeps the replaced binary for a rollback. Without
+`--version` the script does not compare, so while the latest release is 2.5.0 or
+older it replaces a newer pre-release.
+
+`install` takes the installed release from the artifact manifest, not from the
+binary's `--version`: the 2.5.0 `install.sh`, which an operator may have saved, puts
+the new binary in place before running it. The manifest outlives an uninstall, so
+when the binary is gone or does not run, the server counts as new.
+
+The script's body is one `{ }` block, so a `curl | bash` download cut short runs
+nothing.
 
 The installer does not check provenance. Under `curl | bash`, `install.sh`
 comes from `https://clp.7he.dev/install.sh`, a copy built from `main`, so anyone
