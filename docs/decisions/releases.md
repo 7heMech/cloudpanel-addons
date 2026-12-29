@@ -365,7 +365,8 @@ repair as it ends, which asks at once because the saved answer is for another
 version; the update does not wait for it, as the notice is gone once the
 installed version is the saved one. The answer goes to `/var/lib/clp-addons/update-check.json`,
 root-owned `0644`, which the manager (user `clp-addons`) reads through the state
-directory's group and the menu reads as root. Neither touches the network, so
+directory's group and the menu and the [account
+emails](system-tweaks.md#new-versions) read as root. None touches the network, so
 a page view never waits on it and each server makes one counted request a day.
 A check that reached nothing keeps the last answer, records `failedAt` and the
 version that asked, and the next try for that version waits an hour, whatever

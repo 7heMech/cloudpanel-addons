@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { browserName, compareAccounts, type AccountMailSwitches, type KnownAccounts, type Notice } from "../addons/system-tweaks/account-changes";
+import { releaseNotice, untoldRelease } from "../addons/system-tweaks/release-mail";
 import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, tellsOwners, undelivered, type AccountMailSettings } from "../addons/system-tweaks/account-mail";
 import { accountMessage, plain } from "../addons/system-tweaks/account-message";
 import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
@@ -16,7 +17,7 @@ import { writeLockedAddons } from "../lib/root-locks";
 import { NO_ACCOUNT_MAIL } from "./fixtures/account-mail";
 
 const NOW = Date.parse("2026-12-25T13:32:00Z");
-const ALL: AccountMailSwitches = { password: true, twoFactor: true, admins: true, signIns: true };
+const ALL: AccountMailSwitches = { password: true, twoFactor: true, admins: true, signIns: true, updates: true };
 
 // --- Who is told what ------------------------------------------------------
 
@@ -132,13 +133,13 @@ test("removing an administrator does not silence them", () => {
 
 test("each switch stops only its own emails", () => {
   const changed = [{ ...anna, password: "new", twoFactor: null }, leo, mia];
-  const only = (on: Partial<AccountMailSwitches>) => told(after(changed, { on: { password: false, twoFactor: false, admins: false, signIns: false, ...on } }).notices);
+  const only = (on: Partial<AccountMailSwitches>) => told(after(changed, { on: { password: false, twoFactor: false, admins: false, signIns: false, updates: false, ...on } }).notices);
   expect(only({})).toEqual([]);
   expect(only({ password: true })).toEqual(["Your password was changed > anna@example.com"]);
   expect(only({ twoFactor: true })).toEqual(["Your 2FA was turned off > anna@example.com"]);
   expect(only({ admins: true })).toEqual(["2 changes to anna's account > leo@example.com"]);
   // A change nobody is told of is not called unchanged either.
-  const facts = (on: Partial<AccountMailSwitches>) => after(changed, { on: { password: false, twoFactor: false, admins: false, signIns: false, ...on } }).notices[0]!.facts;
+  const facts = (on: Partial<AccountMailSwitches>) => after(changed, { on: { password: false, twoFactor: false, admins: false, signIns: false, updates: false, ...on } }).notices[0]!.facts;
   expect(facts({ password: true })).toEqual([["new", "New password"]]);
   expect(facts({ twoFactor: true })).toEqual([["gone", "2FA off"]]);
 });
@@ -279,15 +280,17 @@ function box(options: { set?: Partial<AccountMailSettings> | null } = {}) {
   const tweaks: SystemTweaksOptions = {
     processUid: 0, paths: { settingsFile, lockFile: join(dir, "lock"), configFile: join(dir, "none"), rootUid: uid }, locks: { file: join(dir, "etc/locks.json"), rootUid: uid },
     accountMail: {
-      run, now: () => world.clock, panel: "panel.example.com", testWaitMs: 0, smtp: { enabled: false, paths: { stateFile: join(dir, "smtp.json"), lockFile: join(dir, "smtp.lock"), rootUid: uid } },
-      paths: { stateFile: join(dir, "account-mail.json"), lockFile: join(dir, "mail.lock"), panelDb, securityKeys: join(dir, "keys"), systemdDir: units, rootUid: uid },
+      run, now: () => world.clock, panel: "panel.example.com", testWaitMs: 0, version: "2.6.0", smtp: { enabled: false, paths: { stateFile: join(dir, "smtp.json"), lockFile: join(dir, "smtp.lock"), rootUid: uid } },
+      paths: { stateFile: join(dir, "account-mail.json"), lockFile: join(dir, "mail.lock"), panelDb, securityKeys: join(dir, "keys"), systemdDir: units, updateAnswer: join(dir, "update-check.json"), rootUid: uid },
     },
   };
-  const settings: AccountMailSettings = { password: true, twoFactor: true, admins: true, signIns: false, from: "security@example.com", ...options.set };
+  const settings: AccountMailSettings = { password: true, twoFactor: true, admins: true, signIns: false, updates: true, from: "security@example.com", ...options.set };
   if (options.set !== null) writeFileSync(settingsFile, JSON.stringify({ version: 1, accountMail: settings }), { mode: 0o600 });
   return {
     dir, db, world, tweaks, units, settings, settingsFile, stateFile: join(dir, "account-mail.json"),
     look: (seconds = 60) => { world.clock += seconds * 1000; checkAccounts(settings, tweaks.accountMail); },
+    /** What the daily check saved. */
+    out: (latest: string, urgent = false) => writeFileSync(join(dir, "update-check.json"), JSON.stringify({ version: "2.6.0", latest, update: true, urgent }), { mode: 0o644 }),
     saved: () => JSON.parse(readFileSync(settingsFile, "utf8")).accountMail as AccountMailSettings,
     subjects: () => world.mail.map(({ to, message }) => `${to}: ${message.match(/^Subject: (.*)$/m)![1]}`),
   };
@@ -380,7 +383,7 @@ test("an address mail cannot go to is not handed to Postfix", () => {
   expect(b.world.mail.map(({ to }) => to)).toEqual(["mia@example.com"]);
 });
 
-test("the first test that is accepted sets it up, with three of the four on", async () => {
+test("the first test that is accepted sets it up, with all but sign-ins on", async () => {
   const b = box({ set: null });
   await expect(act(b, "set-account-mail", { signIns: true })).rejects.toThrow("send yourself a test first");
   b.world.verdict = "bounced";
@@ -392,7 +395,7 @@ test("the first test that is accepted sets it up, with three of the four on", as
   b.world.verdict = "sent";
   await expect(act(b, "set-account-mail-sender", { ...sender, user: "mia" })).rejects.toThrow("the administrator who asks");
   const state = await act(b, "set-account-mail-sender", sender);
-  expect(state).toMatchObject({ from: "security@example.com", password: true, twoFactor: true, admins: true, signIns: false, running: true, testTo: { anna: "anna@example.com", leo: "leo@example.com" }, mail: [{ title: "Test", to: "anna@example.com", state: "sent" }] });
+  expect(state).toMatchObject({ from: "security@example.com", password: true, twoFactor: true, admins: true, signIns: false, updates: true, running: true, testTo: { anna: "anna@example.com", leo: "leo@example.com" }, mail: [{ title: "Test", to: "anna@example.com", state: "sent" }] });
   expect(readFileSync(join(b.units, "clp-addons-account-mail.service"), "utf8")).toContain("ExecStart=/usr/local/bin/clp-addons account-mail\n");
   // What changed before it was on stays untold.
   b.look();
@@ -404,7 +407,7 @@ test("switching one off first sends what was still untold, then tells every admi
   b.look();
   b.world.timer = true;
   b.db.exec("UPDATE user SET password = 'x' WHERE id = 3");
-  await act(b, "set-account-mail", { password: false, admins: false, twoFactor: false });
+  await act(b, "set-account-mail", { password: false, admins: false, twoFactor: false, updates: false });
   const [first, ...rest] = b.subjects();
   expect(first).toBe("mia@example.com: Your password on panel.example.com was changed");
   expect(rest.sort()).toEqual([
@@ -485,7 +488,7 @@ test("another sender needs step-up, tells the administrators through the old one
 });
 
 test("an owner is told once there is a sender and one of their two emails is on", () => {
-  const on = { password: true, twoFactor: false, admins: true, signIns: true, from: "security@example.com" };
+  const on = { password: true, twoFactor: false, admins: true, signIns: true, updates: true, from: "security@example.com" };
   expect(tellsOwners(on)).toBe(true);
   expect(tellsOwners({ ...on, password: false })).toBe(false);
   expect(tellsOwners({ ...on, from: "" })).toBe(false);
@@ -511,6 +514,59 @@ test("disabling System Tweaks tells the administrators and takes the timer away;
   ACCOUNT_MAIL_TWEAK.restore.run(ctx);
   b.look();
   expect(b.subjects().at(-1)).toBe("mia@example.com: Your password on panel.example.com was changed");
+});
+
+test("a finished release newer than the last one told is told, and once more when it turns urgent", () => {
+  const update = (latest: string, urgent = false) => ({ current: "2.6.0", latest, hasUpdate: true, urgent });
+  const told = { version: "2.7.0", urgent: false };
+  expect(untoldRelease(null, undefined)).toBeNull();
+  expect(untoldRelease({ current: "2.6.0", latest: "2.6.0", hasUpdate: false }, undefined)).toBeNull();
+  expect(untoldRelease(update("2.7.0"), undefined)).toEqual(told);
+  expect(untoldRelease(update("2.7.0"), told)).toBeNull();
+  expect(untoldRelease(update("2.6.1"), told)).toBeNull();
+  expect(untoldRelease(update("2.8.0-rc.1"), told)).toBeNull();
+  expect(untoldRelease(update("2.10.0"), told)).toEqual({ version: "2.10.0", urgent: false });
+  expect(untoldRelease(update("2.7.0", true), told)).toEqual({ version: "2.7.0", urgent: true });
+  expect(untoldRelease(update("2.7.0", true), { ...told, urgent: true })).toBeNull();
+  // Taken off the urgent list again is no news.
+  expect(untoldRelease(update("2.7.0"), { ...told, urgent: true })).toBeNull();
+  const urgent = releaseNotice({ version: "2.7.0", urgent: true }, "2.6.0", [], NOW);
+  expect([urgent.title, urgent.heading, urgent.facts[0]![1]]).toEqual(["Urgent update: 2.7.0", "Urgent update: CloudPanel Addons 2.7.0", "Has an urgent fix"]);
+});
+
+test("a new release is told to administrators only, one email each, and not to an address somebody left", () => {
+  const b = box();
+  b.look();
+  b.db.exec("UPDATE user SET email = 'leo@new.example' WHERE id = 2");
+  b.look();
+  b.world.mail.length = 0;
+  b.out("2.7.0");
+  b.look();
+  b.look();
+  expect(b.subjects().sort()).toEqual(["anna@example.com: New version 2.7.0 of the addons on panel.example.com", "leo@new.example: New version 2.7.0 of the addons on panel.example.com"]);
+  const { text } = decoded(b.world.mail[0]!.message);
+  expect(text).toContain("CloudPanel Addons 2.7.0 is out");
+  expect(text).toContain("- This server has 2.6.0");
+  expect(text).toContain("run clp-addons update.");
+});
+
+test("a release from before the emails or their switch were on is not told", async () => {
+  const b = box({ set: { updates: false } });
+  b.look();
+  b.out("2.7.0");
+  b.look();
+  await act(b, "set-account-mail", { updates: true });
+  const on = () => { b.world.clock += 60_000; checkAccounts(b.saved(), b.tweaks.accountMail); };
+  on();
+  expect(b.subjects()).toEqual([]);
+  b.out("2.8.0");
+  on();
+  expect(b.subjects()).toHaveLength(2);
+  const late = box({ set: null });
+  late.out("2.7.0");
+  await act(late, "set-account-mail-sender", sender);
+  checkAccounts(late.saved(), late.tweaks.accountMail);
+  expect(late.subjects()).toEqual(["anna@example.com: Account emails work on panel.example.com"]);
 });
 
 test("the page is one card until a test was accepted, then says what does not work", () => {

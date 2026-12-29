@@ -1,6 +1,6 @@
 /**
  * Emails people when their CloudPanel account changes, and administrators when
- * one is added. A timer compares CloudPanel's accounts with the last look every
+ * one is added or a new release of the addons is out. A timer compares CloudPanel's accounts with the last look every
  * minute, which sees a change whichever way it was made and never holds one up.
  * See docs/decisions/system-tweaks.md#account-emails.
  */
@@ -19,6 +19,7 @@ import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } fro
 import { panelUserUid } from "../../lib/sso-auth";
 import { daemonReload } from "../../lib/systemd";
 import { isTrustedFile, OWNER_ONLY, regularText } from "../../lib/trusted-file";
+import { savedUpdate, UPDATE_ANSWER_FILE } from "../../lib/update-check";
 import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
@@ -29,6 +30,7 @@ import { accountMessage, plain } from "./account-message";
 import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
 import { mailLogos } from "./mail-logo";
 import { readPanelAccounts } from "./panel-accounts";
+import { releaseNotice, untoldRelease, type Release } from "./release-mail";
 import { tweak, type TweakContext } from "./tweak";
 
 const SERVICE = "clp-addons-account-mail.service";
@@ -62,6 +64,7 @@ const DEFAULT_ACCOUNT_MAIL_PATHS = {
   lockFile: `${LOCK_DIR}/account-mail.lock`,
   panelDb: PANEL_DB,
   securityKeys: addonStateDir("security-keys"),
+  updateAnswer: UPDATE_ANSWER_FILE,
   systemdDir: SYSTEMD_DIR,
   sendmail: "/usr/sbin/sendmail",
   rootUid: ROOT_UID,
@@ -73,6 +76,8 @@ export interface AccountMailOptions {
   now?: () => number;
   /** The panel's name in the emails. */
   panel?: string;
+  /** The addons' own version. */
+  version?: string;
   smtp?: ServerSenderOptions;
   /** How long a test may take to be accepted. */
   testWaitMs?: number;
@@ -88,6 +93,7 @@ type Ctx = TweakContext<Settings, Options>;
 
 const SWITCH_NAMES: Record<(typeof ACCOUNT_MAIL_SWITCHES)[number], string> = {
   password: "Changed passwords and email addresses", twoFactor: "Changed 2FA and passkeys", admins: "Changed administrators", signIns: "Sign-ins from a new browser",
+  updates: "New versions of the addons",
 };
 
 export interface SentMail {
@@ -115,6 +121,8 @@ interface State {
   known: KnownAccounts | null;
   lastEvent: number;
   mail: StoredMail[];
+  /** The newest release there was at the last look. */
+  release?: Release;
   unreadable?: { since: number; why: string };
 }
 
@@ -149,7 +157,7 @@ const later = (now: number, tries: number) => now + Math.min(HOUR, MINUTE * 2 **
 function context(options: AccountMailOptions = {}) {
   const run = options.run ?? ((command: string, args: string[], input?: string) => runCommand(command, args, COMMAND_MS, undefined, input));
   return {
-    paths: { ...DEFAULT_ACCOUNT_MAIL_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(), smtp: options.smtp,
+    paths: { ...DEFAULT_ACCOUNT_MAIL_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(), smtp: options.smtp, version: options.version,
     panel: options.panel ?? panelCustomDomain([ROOT_UID, panelUserUid() ?? ROOT_UID]) ?? hostname(),
   };
 }
@@ -255,7 +263,12 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
   }, on);
   state.known = known;
   state.lastEvent = read.lastEvent;
-  return notices;
+  const update = savedUpdate(ctx.version, ctx.paths.updateAnswer, ctx.paths.rootUid);
+  const release = untoldRelease(update, state.release);
+  if (!update || !release) return notices;
+  state.release = release;
+  const to = administrators(known, ctx.now).filter(({ former }) => !former);
+  return on.updates ? [...notices, releaseNotice(release, update.current, to, ctx.now)] : notices;
 }
 
 function check(ctx: Context, state: State, settings: AccountMailSettings): void {
@@ -283,7 +296,7 @@ function startAfresh(ctx: Context): void {
     let mail: StoredMail[] = [];
     try { mail = readState(ctx).mail; } catch { /* replaced below */ }
     const state = { ...emptyState(), mail };
-    look(ctx, state, { password: false, twoFactor: false, admins: false, signIns: false });
+    look(ctx, state, { password: false, twoFactor: false, admins: false, signIns: false, updates: false });
     writeState(ctx, state);
   });
 }
@@ -488,7 +501,7 @@ export function accountMailNeeds(settings: AccountMailSettings, options?: Accoun
 }
 
 export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: AccountMailState }>()({
-  defaults: { accountMail: { password: true, twoFactor: true, admins: true, signIns: false, from: "" } },
+  defaults: { accountMail: { password: true, twoFactor: true, admins: true, signIns: false, updates: true, from: "" } },
   read(stored, settings) {
     const own = (stored.accountMail ?? {}) as Record<string, unknown>;
     for (const key of ACCOUNT_MAIL_SWITCHES) if (typeof own[key] === "boolean") settings.accountMail[key] = own[key];
@@ -519,7 +532,7 @@ export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: Accoun
       return ctx.state();
     },
   },
-  // Sign-ins stay as they are, and without a sender there is nothing to switch on.
+  // Sign-ins and new versions stay as they are, and without a sender there is nothing to switch on.
   lockOn: {
     verb: "set-account-mail",
     run: (ctx) => { if (ctx.settings.accountMail.from) setSwitches(ctx, { password: true, twoFactor: true, admins: true }); },

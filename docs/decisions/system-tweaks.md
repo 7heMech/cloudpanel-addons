@@ -529,10 +529,10 @@ these three jails and an IP. Legacy shared-Nginx layouts skip the panel jail.
 
 ## Account emails
 
-CloudPanel mails nobody. Four switches email people about their account:
-passwords and email addresses, 2FA and passkeys, administrators, and sign-ins
-from a new browser. The last is off by default; the others start once a test
-from the chosen sender was accepted.
+CloudPanel mails nobody. Five switches do: passwords and email addresses, 2FA
+and passkeys, administrators, sign-ins from a new browser, and new versions of
+the addons. Sign-ins are off by default; the others start once a test from the
+chosen sender was accepted.
 
 ### Noticing a change
 
@@ -582,6 +582,19 @@ disabling SMTP Relay while a profile is in use, need step-up, since either could
 swallow the emails.
 Under root's lock the sender cannot change, but the first one can be set up. An
 administrator can still break delivery inside the mail service itself.
+
+### New versions
+
+The same look reads the saved answer of the [daily update
+check](releases.md#daily-update-check), so nothing more asks the network and a
+held-back release is not told early. `release-mail.ts` tells each administrator
+once of a release newer than the last one seen, and once more if it is marked
+urgent later. Pre-releases are left out, also on a server that follows them. What
+was out before the emails or this switch were on is not told, as the header shows
+it. The email cannot say what is new, since only the new version knows that.
+
+The switch keeps the rules of the others: off needs step-up and a last email,
+because without it an intruder could keep a security fix from being noticed.
 
 ### Sending
 

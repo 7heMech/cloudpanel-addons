@@ -11,9 +11,11 @@ export interface AccountMailSwitches {
   admins: boolean;
   /** Sign-ins from a new browser, to the account's owner. */
   signIns: boolean;
+  /** A new release of the addons, to administrators. */
+  updates: boolean;
 }
 
-export const ACCOUNT_MAIL_SWITCHES = ["password", "twoFactor", "admins", "signIns"] as const satisfies readonly (keyof AccountMailSwitches)[];
+export const ACCOUNT_MAIL_SWITCHES = ["password", "twoFactor", "admins", "signIns", "updates"] as const satisfies readonly (keyof AccountMailSwitches)[];
 
 export interface Passkey { pin: string; name: string }
 
