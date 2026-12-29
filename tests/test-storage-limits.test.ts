@@ -837,6 +837,8 @@ test("switched off, connections with fewer rights are closed, and trouble with t
   uses(UID.shop, 20);
   await minute();
   expect([rightsOf("shopuser"), ended]).toEqual([RIGHTS, []]);
+  // Opened since, so with every right.
+  connections.push({ id: 5, user: "shopuser", idle: true, seconds: 5 });
   await setStorage(false, [], limits, options());
   expect([ended, storageView(options()).stage]).toEqual([[4], "off"]);
 });

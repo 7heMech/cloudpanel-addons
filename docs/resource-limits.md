@@ -44,7 +44,8 @@ in a site's home and the files of its SSH and FTP users count too.
 
 This works on ext4 without a reboot, and on XFS that is mounted with user quotas.
 Elsewhere the switch says why it is not possible. Switching it off takes
-everything back.
+everything back. After a server crash a site can show more than it uses, by files
+that were being deleted; switching the limits off and on counts again.
 
 ## Memory
 

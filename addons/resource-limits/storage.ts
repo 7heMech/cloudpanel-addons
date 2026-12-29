@@ -633,9 +633,10 @@ async function endOlder(state: State, server: DatabaseServer, changed: Set<strin
   else delete state.older;
 }
 
-/** The same with no check to come: those that are open now get five seconds. */
-async function endNow(ctx: Context, server: DatabaseServer, users: string[]): Promise<void> {
-  const ids = new Set((await server.connections(users)).map(({ id }) => id));
+/** The same with no check to come: those that wait for their turn, and all of a user changed just now, get five seconds. */
+async function endNow(ctx: Context, server: DatabaseServer, changed: Set<string>, older: State["older"]): Promise<void> {
+  const users = [...new Set([...changed, ...older?.users ?? []])];
+  const ids = new Set((await server.connections(users)).filter(({ id, user }) => changed.has(user) || older?.ids[id] !== undefined).map(({ id }) => id));
   for (let left = 10; ids.size && left >= 0; left--) {
     const open = (await server.connections(users)).filter(({ id }) => ids.has(id));
     for (const { id, idle, seconds } of open) if (!left || (idle && seconds > 1)) await server.end(id);
@@ -922,7 +923,7 @@ async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "
     try {
       const server = await ctx.server();
       await giveAll(ctx, server, taken, [...taken], changed).catch((error) => { why = error; });
-      if (!taken.length) await endNow(ctx, server, [...changed, ...state.older?.users ?? []]);
+      if (!taken.length) await endNow(ctx, server, changed, state.older);
     } catch (error) { why = error; }
     if (why && !taken.length) log.warn(`storage limits: a connection from before may keep its old rights until it ends: ${errorMessage(why)}`);
     if (taken.length) {
