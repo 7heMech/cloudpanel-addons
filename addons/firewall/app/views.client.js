@@ -277,16 +277,19 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-// `scope`, from a control that sets up Cloudflare Access or the tunnel, asks for that in place of the edge defaults.
-function fwEditCloudflare(id, scope) {
+function fwEditCloudflare(id) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const picks = data.tokenScopes;
-  const filled = cfFillConnectionDialog('fw-cf', {
-    id: id, connection: connection, serverIps: data.serverIps, picks: picks,
-    scopes: scope && picks ? picks.page.filter(function (each) { return each !== 'edge'; }).concat(scope) : undefined,
-  });
+  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps, check: fwCheckCloudflare });
   if (filled) openDialog('fw-cf-connection-dialog');
+}
+
+// After the token was edited at Cloudflare, so what it lacked is read anew.
+async function fwCheckCloudflare() {
+  const sent = await busyPost('/addons/api/cloudflare/check', {});
+  if (sent.error) return notify('Could not check Cloudflare: ' + sent.error, 'error');
+  forgetPanelGate();
+  replyNotice(Object.assign(await repaint(), { reply: sent.reply.data }));
 }
 
 async function fwSaveCloudflare(event) {

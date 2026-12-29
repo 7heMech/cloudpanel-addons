@@ -54,8 +54,6 @@ import { dashboardView as redirectsDashboardView, layout as redirectsLayout } fr
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
 import { appliedChangeCount, type RedirectPlan } from "../addons/redirects/engine";
 import { createSiteRedirectSnippet } from "../addons/redirects/inject/create-site";
-import { tokenScopePicks } from "../lib/cloudflare/store";
-import { tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
@@ -386,7 +384,6 @@ function dnsPreviewState(url: URL): DnsState {
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
     taken: null,
   };
@@ -553,7 +550,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
     automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("redirects", { enabled: () => false }), serverIps: PREVIEW_SERVER_IPS, log,
+    serverIps: PREVIEW_SERVER_IPS, log,
   };
 }
 
@@ -1183,8 +1180,6 @@ function firewallPreviewState(url: URL) {
           access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true }),
         },
       ],
-      templates: cloudflareTokenTemplates(),
-      tokenScopes: tokenScopePicks("edge", { enabled: () => false }),
       serverIps: ["203.0.113.10", "2001:db8::10"],
     },
   };

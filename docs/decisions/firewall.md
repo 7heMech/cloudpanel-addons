@@ -254,8 +254,8 @@ approved, where active or while `trackedManagedRules` awaits cleanup as
 `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs to DNS,
 Redirects, and Manager. `firewallPermissionScopes` there requires Cloudflare
 Access's and the tunnel's permissions only on the connection each was set up
-with. A token with the edge scope asks for all three whatever the defaults use;
-see [DNS](dns.md) for the shared Connect Cloudflare dialog.
+with. See [DNS](dns.md#cloudflare-connections) for the shared Connect Cloudflare
+dialog, whose token has every permission.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then

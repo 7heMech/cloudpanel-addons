@@ -53,9 +53,9 @@ import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
   readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
-  tokenScopePicks, withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
+  withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
-import { tokenTemplates, type PermissionName, type TokenTemplates } from "../../lib/cloudflare/tokens";
+import { type PermissionName } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
@@ -210,8 +210,6 @@ export interface DnsState {
   orphans: { domain: string; zone: string; records: number }[];
   checkedAt: string | null;
   waitUntil: number;
-  tokens: TokenTemplates;
-  tokenScopes: TokenScopePicks;
   firewallEnabled?: boolean;
   presets: Preset[];
   /** Newest first. */
@@ -1089,8 +1087,6 @@ class Action {
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
-      tokens: tokenTemplates(),
-      tokenScopes: tokenScopePicks("dns", { rootUid: this.paths.rootUid }),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
       presets: presetsFor(mailcowLinked),
       log: this.files.log().slice(0, PAGE_LOG),

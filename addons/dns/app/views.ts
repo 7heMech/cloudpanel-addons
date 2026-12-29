@@ -13,14 +13,14 @@ import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
   accessDisclosureHtml, endedSentence,
-  CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
+  CLOUDFLARE_CONNECT_JS, CLOUDFLARE_PLAN_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
 import { isDmarcRow } from "../dmarc";
 import { decisionKey, withoutDomain } from "../takeover";
 
 const BASE = mountPath("dns");
-const CLIENT = `${SITE_TABLE_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
+const CLIENT = `${SITE_TABLE_JS}\n${CLOUDFLARE_CONNECT_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
 const HTTP_NONE = "DNS-only";
 const MAIL_NONE = "None";
 
@@ -225,6 +225,7 @@ function connectionRow(connection: DnsState["connections"][number]): string {
     prefix: "dns",
     onEdit: "dnsEditConnection",
     onRemove: "dnsRemoveConnection",
+    check: "dnsPost('/api/check', {})",
     titleHtml,
     renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblems(access), accessRow),
   });

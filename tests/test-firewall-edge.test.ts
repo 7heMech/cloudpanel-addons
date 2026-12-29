@@ -19,7 +19,6 @@ import {
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
 import { esc } from "../lib/app-http";
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
-import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, hexId, policy } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
@@ -1808,7 +1807,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
+      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], serverIps: [] },
       cloudflareEdge: view,
     });
     expect(html).not.toContain("fwReviewEdgeZone");
@@ -1951,7 +1950,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
+      cloudflare: { connections: [], serverIps: [] },
     };
     const unconfigured = dashboardView({
       ...base,

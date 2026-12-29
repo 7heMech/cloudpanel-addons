@@ -6,7 +6,7 @@ import {
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml,
+  CLOUDFLARE_CONNECT_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml, tokenEditLinkHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { SSL_LABELS } from "../../../lib/cloudflare/edge";
 import { compareAscii } from "../../../lib/compare";
@@ -32,7 +32,7 @@ const OFF_ONLY_HTML = `<label class="cf-off-only" id="fleet-show"><input class="
 
 export const CLIENT_JS = `
 ${SITE_TABLE_JS}
-${CLOUDFLARE_SCOPE_JS}
+${CLOUDFLARE_CONNECT_JS}
 ${CLIENT_JS_BODY}`;
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
@@ -96,8 +96,8 @@ function accessNote(view: PanelGateView): string {
   if (view.pending) return `<div class="pa-note"><p class="pa-pending" role="status">Checking what it needs in Cloudflare…</p></div>`;
   if (!view.problems.length) return `<div class="pa-note"><p>Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p></div>`;
   return paNeeds(view.problems, [
-    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('', 'panelGate')">Connect Cloudflare</button>` : "",
-    view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "",
+    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>` : "",
+    view.editUrl ? tokenEditLinkHtml(view.editUrl, "fwCheckCloudflare()", "Edit token", "btn pa-small") : "",
   ].join(""));
 }
 
@@ -146,8 +146,8 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
     const text = view.proxied
       ? `Optional: ${host} already comes through Cloudflare's proxy. A tunnel is for a server that cannot take incoming connections.`
       : `Optional: brings ${host} to this server without an open port. A proxied DNS record works too.`;
-    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('', 'panelTunnel')"));
-    const edit = view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "";
+    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('')"));
+    const edit = view.editUrl ? tokenEditLinkHtml(view.editUrl, "fwCheckCloudflare()", "Edit token", "btn pa-small") : "";
     return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
       view.problems.length ? paNeeds(view.problems, edit) : "");
   }
@@ -482,6 +482,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
     prefix: "fw-cf",
     onEdit: "fwEditCloudflare",
     onRemove: "fwRemoveCloudflare",
+    check: "fwCheckCloudflare()",
   })).join("");
   const body = cf.connections.length
     ? `<div class="dns-setting-list">${rows}</div>`
@@ -493,7 +494,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
   return `
     <div class="card hz-card" id="fw-cf-card">
       <div class="card-header"><div><h2>Cloudflare connections</h2>
-        <p class="hint">Shared with DNS. Used by Cloudflare edge defaults and Cloudflare Access for the panel.</p></div>${headerButton}</div>
+        <p class="hint">Shared with DNS and Redirects. Used by Cloudflare edge defaults, and by Panel access.</p></div>${headerButton}</div>
       ${body}
     </div>`;
 }
@@ -777,12 +778,11 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     ${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}
     ${visitorIpCard(state.visitorIp, lock)}`;
 
-  const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label }) => ({ id, label })), serverIps: state.cloudflare.serverIps, tokenScopes: state.cloudflare.tokenScopes }));
+  const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label, access }) => ({ id, label, access: access && { editUrl: access.editUrl } })), serverIps: state.cloudflare.serverIps }));
   const cfDialog = cloudflareConnectDialogHtml({
     prefix: "fw-cf",
     onSubmit: "fwSaveCloudflare(event)",
     copyFn: "copyText",
-    templates: state.cloudflare.templates,
     clipboardIcon: CLIPBOARD,
   }).replace('<dialog id="fw-cf-connection-dialog"', `<dialog id="fw-cf-connection-dialog" data-fw-cf="${cfData}"`);
 

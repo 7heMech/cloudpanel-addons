@@ -223,8 +223,7 @@ function redirEditConnection(id) {
   const filled = cfFillConnectionDialog('redir-cf', {
     id: id,
     connection: connection,
-    templates: redirState.tokens,
-    picks: redirState.tokenScopes,
+    check: function () { redirPost('/api/check', {}); },
     serverIps: redirState.serverIps,
   });
   if (!filled) return;

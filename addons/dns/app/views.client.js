@@ -662,8 +662,7 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    templates: dnsState.tokens,
-    picks: dnsState.tokenScopes,
+    check: function () { dnsPost('/api/check', {}); },
     serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
   });
   if (!filled) return;

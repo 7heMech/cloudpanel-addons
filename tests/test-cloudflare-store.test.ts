@@ -2,16 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectionPermissions, readAccess } from "../lib/cloudflare/access";
-import { CLOUDFLARE_SCOPE_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml } from "../lib/cloudflare/connect-dialog";
+import { esc } from "../lib/app-http";
+import { connectionPermissions, readAccess, tokenEditUrl } from "../lib/cloudflare/access";
+import { CLOUDFLARE_CONNECT_JS, cloudflareAccessDetailsHtml, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml } from "../lib/cloudflare/connect-dialog";
 import {
   checkCloudflareConnections, cloudflareConnectionViews, cloudflareTokenHolds, firewallPermissionScopes, hasSharedCloudflareStore,
   legacyDnsCloudflarePending, listCloudflareSecrets, MAX_CLOUDFLARE_CONNECTIONS, migrateCloudflareFromDns,
   readCloudflareStore, readFirewallEdgeNeeds, recordCloudflareReports, removeCloudflareConnection,
-  saveCloudflareConnection, tokenScopePicks, type CloudflareStorePaths,
+  saveCloudflareConnection, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
 import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/edge";
-import { listedPermissions, PERMISSIONS, TOKEN_SCOPES, tokenTemplate, tokenTemplates, type TokenScope } from "../lib/cloudflare/tokens";
+import { listedPermissions, PERMISSIONS, TOKEN_TEMPLATE } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
@@ -107,49 +108,31 @@ test("rejected and rate-limited token saves redact the token and persist Cloudfl
   expect(readCloudflareStore(paths).backoffUntil).toBeGreaterThan(Date.now());
 });
 
-test("tokenTemplates separates DNS, Cloudflare edge, Panel gate, and combined scopes", () => {
-  const templates = tokenTemplates();
-  expect(templates.dns.permissions).toContain("DNS: Edit");
-  expect(templates.dns.permissions).not.toContain("Zone Settings: Edit");
-  expect(templates.dns.permissions).not.toContain("SSL and Certificates: Edit");
-  expect(templates.dns.url).not.toContain("ssl_and_certificates");
+test("a token made from Cloudflare's form as we fill it in lacks nothing, whatever is in use", () => {
+  const token = readAccess({ owner: "user", accountId: null }, [
+    { allow: true, permissions: Object.values(PERMISSIONS).map((permission) => permission.grantedBy[0]!), resources: [{ account: "*", zone: "*" }] },
+    { allow: true, permissions: ["API Tokens Read"], resources: [{ account: "", zone: "", user: true }] },
+  ], { zones: [], accounts: [] });
+  const everything = { includeEdge: true, requireRedirects: true, requirePanelGate: true, requirePanelTunnel: true, requireZoneCreation: true };
+  expect(connectionPermissions({ token }, { ...DEFAULT_EDGE_DEFAULTS, webmailFullSsl: true, skipFirewallIps: ["192.0.2.1"] }, everything)).toEqual({ readable: true, missing: [] });
+});
 
-  expect(templates.edge.permissions).toContain("Zone: Read");
-  expect(templates.edge.permissions).toContain("Zone Settings: Edit");
-  expect(templates.edge.permissions).toContain("Config Rules: Edit");
-  expect(templates.edge.permissions).toContain("API Tokens: Read");
-  expect(templates.edge.permissions).not.toContain("DNS: Edit");
-  expect(templates.edge.permissions).not.toContain("SSL and Certificates: Edit");
+test("a token's edit link opens the token itself, or its list where Cloudflare has no such page for it", async () => {
+  expect(tokenEditUrl({ owner: "user", accountId: null, tokenId: "a".repeat(32) })).toBe(`https://dash.cloudflare.com/profile/api-tokens/${"a".repeat(32)}`);
+  expect(tokenEditUrl({ owner: "user", accountId: null })).toBe("https://dash.cloudflare.com/profile/api-tokens");
+  expect(tokenEditUrl({ owner: "account", accountId: "b".repeat(32), tokenId: "a".repeat(32) })).toBe(`https://dash.cloudflare.com/${"b".repeat(32)}/api-tokens`);
 
-  expect(templates.panelGate.permissions).toContain("SSL and Certificates: Edit");
-  expect(templates.panelGate.permissions).toContain("Access: Apps and Policies: Edit");
-  expect(templates.panelGate.permissions).toContain("API Tokens: Read");
-  expect(templates.panelGate.permissions).not.toContain("DNS: Edit");
-  expect(templates.panelGate.permissions).not.toContain("Zone: Edit");
-  expect(templates.panelGate.url).toContain("ssl_and_certificates");
-  expect(templates.panelGate.url).not.toContain("dns_records");
-
-  expect(templates["dns+edge+panelGate"].permissions).toContain("DNS: Edit");
-  expect(templates["dns+edge+panelGate"].permissions).toContain("Zone Settings: Edit");
-  expect(templates["dns+edge+panelGate"].permissions).toContain("SSL and Certificates: Edit");
-  expect(templates["dns+edge+panelGate"].permissions).toContain("API Tokens: Read");
-
-  // Direct tokenTemplate with Panel gate required matches templates.panelGate.
-  expect(tokenTemplate({ panelGate: true })).toEqual(templates.panelGate);
-  // The panel's tunnel needs its own permission and the domain's DNS record.
-  expect(templates.panelTunnel.permissions).toContain("Cloudflare Tunnel: Edit");
-  expect(templates.panelTunnel.permissions).toContain("DNS: Edit");
-  expect(templates.panelTunnel.permissions).not.toContain("SSL and Certificates: Edit");
-  expect(templates["dns+redirects+edge+panelGate"].permissions).not.toContain("Cloudflare Tunnel: Edit");
-  expect(templates.redirects.permissions).toContain("DNS: Edit");
-  expect(templates.redirects.permissions).toContain("Single Redirect: Edit");
-  expect(templates.redirects.permissions).toContain("Zone: Read");
-  expect(templates.redirects.permissions).not.toContain("SSL and Certificates: Edit");
-  expect(templates["dns+redirects"].permissions).toContain("Single Redirect: Edit");
-  expect(templates["dns+redirects"].permissions).toContain("Zone: Edit");
-  expect(templates["dns+redirects+edge+panelGate"].permissions).toContain("Single Redirect: Edit");
-  expect(templates["dns+redirects+edge+panelGate"].permissions).toContain("SSL and Certificates: Edit");
-  expect(tokenTemplate({ redirects: true })).toEqual(templates.redirects);
+  const { paths, cf, agency } = makeStore();
+  cf.token(USER_TOKEN, { owner: "user", accounts: [agency], policies: [policy(["DNS Write", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" })] });
+  await saveCloudflareConnection({ token: USER_TOKEN }, { paths, fetch: cf.fetch });
+  const view = cloudflareConnectionViews(DEFAULT_EDGE_DEFAULTS, {}, paths).connections[0]!;
+  expect(view.access!.editUrl).toMatch(/^https:\/\/dash\.cloudflare\.com\/profile\/api-tokens\/[a-f0-9]{32}$/);
+  const row = cloudflareConnectionRowHtml(view, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "check('all')" });
+  expect(row).toContain(`<a class="btn" href="${view.access!.editUrl}"`);
+  expect(row).toContain(`cfAfterTokenEdit(function () { ${esc("check('all')")}; })`);
+  // A token that stopped working has no link, so replacing it is the button.
+  expect(cloudflareConnectionRowHtml({ ...view, active: false, access: null }, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "check()" }))
+    .toMatch(/<button class="btn" type="button" onclick="edit\('[^']+'\)">Rename or replace/);
 });
 
 test("cloudflareTokenHolds answers from the stored read without network calls", async () => {
@@ -208,79 +191,73 @@ test("migrateCloudflareFromDns moves connections, tokens and status while keepin
   expect(existsSync(cfDir)).toBe(false);
 });
 
-test("a token asks for everything its scopes can use, and all scopes together for every permission", () => {
-  expect(tokenTemplate({ edge: true }).permissions).toEqual(expect.arrayContaining(["Zone Settings: Edit", "Config Rules: Edit", "Zone WAF: Edit"]));
-  expect(tokenTemplate({ dns: true, panelGate: true }).permissions).toContain("Zone Settings: Read");
-
-  const all = tokenTemplates()["dns+redirects+edge+panelGate+panelTunnel"];
-  expect(all.permissions).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label));
-});
-
-test("the dialog's picks are the page's scope and the other enabled addons', and Access or the tunnel only for the connection that has it", () => {
-  const dir = mkdtempSync(join(tmpdir(), "clp-scope-picks-"));
+test("Cloudflare Access's and the tunnel's permissions are required only of the connection each was set up with", () => {
+  const dir = mkdtempSync(join(tmpdir(), "clp-panel-use-"));
   dirs.push(dir);
-  const picks = (page: TokenScope, enabled: string[]) => tokenScopePicks(page, { firewallDir: dir, rootUid: uid, enabled: (addon) => enabled.includes(addon) });
-  expect(picks("dns", ["dns"]).page).toEqual(["dns"]);
-  expect(picks("redirects", ["redirects"]).page).toEqual(["redirects"]);
-  expect(picks("edge", ["firewall"])).toEqual({ page: ["edge"], connections: {} });
-  expect(picks("dns", ["dns", "redirects", "firewall"]).page).toEqual(["dns", "redirects", "edge"]);
-
+  const scopes = (id: string) => firewallPermissionScopes({ firewallDir: dir, rootUid: uid })(id);
   writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: true, connectionId: "cf-a" }), { mode: 0o600 });
   writeFileSync(join(dir, "panel-tunnel.json"), JSON.stringify({ hostname: "panel.example.com", connectionId: "cf-b" }), { mode: 0o600 });
-  expect(picks("dns", ["dns", "firewall"])).toEqual({ page: ["dns", "edge"], connections: { "cf-a": ["panelGate"], "cf-b": ["panelTunnel"] } });
-  const scopes = firewallPermissionScopes({ firewallDir: dir, rootUid: uid });
   expect(scopes("cf-a")).toMatchObject({ requirePanelGate: true, requirePanelTunnel: false });
   expect(scopes("cf-b")).toMatchObject({ requirePanelGate: false, requirePanelTunnel: true });
   expect(scopes("cf-c")).toMatchObject({ requirePanelGate: false, requirePanelTunnel: false });
 
   // Only through its domain takes nothing from Cloudflare.
   writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: true, level: "domain", connectionId: "cf-a" }), { mode: 0o600 });
-  expect(picks("dns", ["dns"]).connections).toEqual({ "cf-b": ["panelTunnel"] });
+  expect(scopes("cf-a")).toMatchObject({ requirePanelGate: false });
 
   // What Cloudflare Access left behind is still deleted through its connection, at Open and at Only through its domain.
   for (const gate of [{ on: false, leftover: true }, { on: true, level: "domain", leftover: true }]) {
     writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ ...gate, connectionId: "cf-a" }), { mode: 0o600 });
-    expect(picks("dns", ["dns"]).connections).toEqual({ "cf-a": ["panelGate"], "cf-b": ["panelTunnel"] });
-    expect(firewallPermissionScopes({ firewallDir: dir, rootUid: uid })("cf-a")).toMatchObject({ requirePanelGate: true });
+    expect(scopes("cf-a")).toMatchObject({ requirePanelGate: true });
   }
   writeFileSync(join(dir, "panel-gate.json"), JSON.stringify({ on: false, connectionId: "cf-a" }), { mode: 0o600 });
-  expect(picks("dns", ["dns"]).connections).toEqual({ "cf-b": ["panelTunnel"] });
+  expect(scopes("cf-a")).toMatchObject({ requirePanelGate: false });
 });
 
-test("the Connect Cloudflare dialog opens with the picked scopes ticked and asks for their permissions only", () => {
-  const templates = tokenTemplates();
-  const html = cloudflareConnectDialogHtml({ prefix: "x", onSubmit: "s(event)", copyFn: "c", templates, clipboardIcon: "" });
-  expect(html).not.toMatch(/<input type="checkbox"[^>]* checked /);
+test("the Connect Cloudflare dialog links to a new token, and to the saved one when editing it, which is read again on coming back", () => {
+  const html = cloudflareConnectDialogHtml({ prefix: "x", onSubmit: "s(event)", copyFn: "c", clipboardIcon: "" });
+  expect(html).not.toContain('type="checkbox"');
+  expect(html.replaceAll("&amp;", "&")).toContain(`id="x-token-link" href="${TOKEN_TEMPLATE.url}"`);
 
   const node = () => ({ hidden: false, textContent: "", href: "" });
-  const boxes = [...html.matchAll(/id="(x-scope-\w+)" data-cf-scope="(\w+)"/g)].map(([, id, scope]) => ({ id: id!, checked: false, dataset: { cfScope: scope! } }));
-  expect(boxes.map((box) => box.dataset.cfScope)).toEqual([...TOKEN_SCOPES]);
   const connect = node();
+  const edit = { ...node(), onclick: () => {} };
   const fields: Record<string, object> = { id: {}, label: {}, token: {} };
-  const form = { reset() { for (const box of boxes) box.checked = false; }, elements: { namedItem: (name: string) => fields[name] }, querySelectorAll: () => [connect] };
+  let closed = 0;
   const nodes: Record<string, object> = {
-    "x-connection-dialog": { dataset: { cfTemplates: JSON.stringify(templates) }, querySelector: () => null, querySelectorAll: () => boxes },
-    "x-connection-form": form, "x-token-permissions": node(), "x-token-link": node(), "x-connection-heading": node(),
-    ...Object.fromEntries(boxes.map((box) => [box.id, box])),
+    "x-connection-dialog": { close: () => { closed++; } },
+    "x-connection-form": { reset() {}, elements: { namedItem: (name: string) => fields[name] }, querySelectorAll: () => [connect] },
+    "x-token-edit": edit, "x-connection-heading": node(),
   };
-  const fill = new Function("CLP_ROOT", `${CLOUDFLARE_SCOPE_JS}\nreturn cfFillConnectionDialog;`)({ getElementById: (id: string) => nodes[id] ?? null }) as (prefix: string, opts: object) => unknown;
-  const ticked = () => boxes.filter((box) => box.checked).map((box) => box.dataset.cfScope);
-  const asked = () => (nodes["x-token-permissions"] as { textContent: string }).textContent;
-  const picks = { page: ["dns"], connections: { "cf-a": ["panelGate"] } };
+  const listeners = new Set<() => void>();
+  const document = {
+    visibilityState: "visible",
+    addEventListener: (_type: string, listener: () => void) => { listeners.add(listener); },
+    removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
+  };
+  const fill = new Function("CLP_ROOT", "document", `${CLOUDFLARE_CONNECT_JS}\nreturn cfFillConnectionDialog;`)(
+    { getElementById: (id: string) => nodes[id] ?? null }, document,
+  ) as (prefix: string, opts: object) => unknown;
+  const show = (state: string) => { document.visibilityState = state; for (const listener of [...listeners]) listener(); };
 
-  fill("x", { id: "", picks });
-  expect(ticked()).toEqual(["dns"]);
-  expect(connect.textContent).toBe("Connect");
-  expect(asked()).toBe(templates.dns.permissions.join(", "));
-  expect(asked()).not.toMatch(/Access|Tunnel/);
-  // Replacing the token Cloudflare Access is on through keeps asking for it.
-  fill("x", { id: "cf-a", connection: { label: "Agency" }, picks });
-  expect(ticked()).toEqual(["dns", "panelGate"]);
-  expect(connect.textContent).toBe("Save");
-  // The control that sets the tunnel up asks for that.
-  fill("x", { id: "", picks, scopes: ["panelTunnel"] });
-  expect(ticked()).toEqual(["panelTunnel"]);
-  expect(asked()).toContain("Cloudflare Tunnel: Edit");
+  let checks = 0;
+  const check = () => { checks++; };
+  fill("x", { id: "", check });
+  expect([edit.hidden, connect.textContent]).toEqual([true, "Connect"]);
+  // A token that stopped working has no page to link to.
+  fill("x", { id: "cf-a", connection: { label: "Agency", access: null }, check });
+  expect([edit.hidden, connect.textContent]).toEqual([true, "Save"]);
+  fill("x", { id: "cf-a", connection: { label: "Agency", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } }, check });
+  expect([edit.hidden, edit.href]).toEqual([false, "https://dash.cloudflare.com/profile/api-tokens/abc"]);
+
+  edit.onclick();
+  edit.onclick();
+  expect(closed).toBe(2);
+  show("hidden");
+  expect(checks).toBe(0);
+  show("visible");
+  show("visible");
+  expect([checks, listeners.size]).toEqual([1, 0]);
 });
 
 test("a token is missing only what a feature in use needs", () => {
@@ -444,7 +421,7 @@ test("a token that cannot read itself opens no table of unknowns, only what Clou
   const unread = access(false);
   expect(unread).not.toContain("<details");
   expect(unread).not.toContain("Permissions</span>");
-  expect(unread).toContain('to see its permissions here. <a href="https://dash.cloudflare.com/profile/api-tokens"');
+  expect(unread).toContain('to see its permissions here.');
   const refused = access(true);
   expect(refused).toContain("<details");
   expect(refused).toContain("Refused by Cloudflare");

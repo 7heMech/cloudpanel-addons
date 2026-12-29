@@ -539,7 +539,7 @@ describe("what each token holds", () => {
     const reply = await env.connect(SECOND_TOKEN);
     const access = reply.connections[0]!.access!;
     expect(access.reach).toBe("All zones");
-    expect(access.editUrl).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(access.editUrl).toBe(`https://dash.cloudflare.com/profile/api-tokens/${env.cf.tokens.get(SECOND_TOKEN)!.id}`);
     const held = Object.fromEntries(access.rows.map((row) => [row.label, row.detail ?? row.held]));
     expect(held).toMatchObject({ "DNS: Edit": "yes", "Zone: Edit": "yes", "Single Redirect: Edit": "Not on example.org", "API Tokens: Read": "yes" });
     expect(access.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ usedFor: "Redirects", optional: true });

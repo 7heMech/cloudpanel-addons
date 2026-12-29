@@ -6,7 +6,7 @@
 import { errorMessage } from "../../lib/errors";
 import { ProviderError, type ApiFetch, type Backoff } from "../../lib/provider-http";
 import { grants, selfReadPermission, targetFor, type TokenOwner } from "../../lib/cloudflare/access";
-import { CloudflareApi, type CfZone } from "../../lib/cloudflare/api";
+import { CloudflareApi, tokenOwner, type CfZone } from "../../lib/cloudflare/api";
 import { listCloudflareSecrets, sharedBackoff } from "../../lib/cloudflare/store";
 import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 
@@ -72,7 +72,7 @@ export async function connectionFor(
 /** Which of `names` the token lacks for this zone, or why that cannot be told. */
 export async function missingPermissions(api: CloudflareApi, zone: CfZone, names: readonly PermissionName[]): Promise<{ missing: string[]; owner: TokenOwner | null }> {
   const verified = await api.verify();
-  const owner = { owner: verified.owner, accountId: verified.accountId };
+  const owner = tokenOwner(verified);
   if (!verified.active || !verified.id) return { missing: ["an active token"], owner };
   let list;
   try {

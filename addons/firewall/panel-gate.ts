@@ -24,7 +24,7 @@ import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import { stepUpHeld } from "../../lib/root-locks";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
-import { tokenListUrl } from "../../lib/cloudflare/access";
+import { tokenEditUrl } from "../../lib/cloudflare/access";
 import type { CloudflareApi } from "../../lib/cloudflare/api";
 import { jsonHash } from "../../lib/cloudflare/store";
 import type { PermissionName } from "../../lib/cloudflare/tokens";
@@ -506,7 +506,7 @@ async function check(options: GateOptions, seen: PanelSeen | null): Promise<Gate
   if (permissions.status === "rejected") problems.push(`The token's permissions could not be read: ${errorMessage(permissions.reason)}`);
   else {
     const { missing, owner } = permissions.value;
-    if (owner) result.editUrl = tokenListUrl(owner);
+    if (owner) result.editUrl = tokenEditUrl(owner);
     if (missing.length) problems.push(`The token of Cloudflare connection ${connection.label} lacks ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} to the token in Cloudflare.`);
   }
   if (mode.status === "rejected") {

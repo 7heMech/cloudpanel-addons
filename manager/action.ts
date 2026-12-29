@@ -25,7 +25,6 @@ import {
   checkCloudflareConnections, cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds, removeCloudflareConnection,
   saveCloudflareConnection, type CloudflareStorePaths,
 } from "../lib/cloudflare/store";
-import { tokenTemplates } from "../lib/cloudflare/tokens";
 import type { ApiFetch } from "../lib/provider-http";
 import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB } from "../lib/paths";
 import { withPanelDb, withoutStandIns } from "../lib/panel-db";
@@ -895,24 +894,24 @@ export async function runManagerAction(
       }
       case "cloudflare-list": {
         const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
-        return reply({ ok: true, data: { ...view, templates: tokenTemplates() } }, options.emitReply !== false);
+        return reply({ ok: true, data: view }, options.emitReply !== false);
       }
       case "cloudflare-save": {
         const body = await readJsonRequest(options.input, 32 * 1024);
         const saved = await saveCloudflareConnection(body, options.cloudflare);
         const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
-        return reply({ ok: true, data: { ...view, templates: tokenTemplates(), id: saved.id, notice: saved.notice } }, options.emitReply !== false);
+        return reply({ ok: true, data: { ...view, id: saved.id, notice: saved.notice } }, options.emitReply !== false);
       }
       case "cloudflare-remove": {
         const body = await readJsonRequest(options.input, 4 * 1024);
         const removed = await removeCloudflareConnection(String(body.id ?? ""), options.cloudflare);
         const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
-        return reply({ ok: true, data: { ...view, templates: tokenTemplates(), notice: removed.notice } }, options.emitReply !== false);
+        return reply({ ok: true, data: { ...view, notice: removed.notice } }, options.emitReply !== false);
       }
       case "cloudflare-check": {
         await checkCloudflareConnections(options.cloudflare);
         const view = cloudflareConnectionViews(readFirewallEdgeNeeds(), firewallPermissionScopes(), options.cloudflare?.paths);
-        return reply({ ok: true, data: { ...view, templates: tokenTemplates(), notice: "Checked Cloudflare connections." } }, options.emitReply !== false);
+        return reply({ ok: true, data: { ...view, notice: "Checked Cloudflare connections." } }, options.emitReply !== false);
       }
       case "run": {
         if (!id) return failReply("'run' needs --job", undefined, options.emitReply !== false);

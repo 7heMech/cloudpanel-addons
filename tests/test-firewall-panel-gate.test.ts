@@ -931,7 +931,7 @@ describe("turning it on", () => {
     expect(view.on).toBe(false);
     expect(view.problems.join(" ")).toContain("lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit");
     expect(view.problems.join(" ")).toContain(`${HOST} is not proxied through Cloudflare`);
-    expect(view.editUrl).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(view.editUrl).toBe(`https://dash.cloudflare.com/profile/api-tokens/${b.cf.tokens.get(TOKEN)!.id}`);
     await expect(setPanelGate("access", undefined, b.options)).rejects.toThrow("cannot be turned on yet");
     expect(b.cf.writes()).toEqual([]);
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
@@ -1985,21 +1985,6 @@ describe("the page's script", () => {
     ) as { loadPanelGate: () => Promise<void>; choosePanelAccess: (level: string) => Promise<void>; setCloud: (input: { checked: boolean }, provider: string) => Promise<void> };
     return { client, said };
   }
-
-  test("Connect Cloudflare asks for what the button sets up in place of the edge defaults", () => {
-    const asked: { id: string; scopes?: string[] }[] = [];
-    const tokenScopes = { page: ["dns", "edge"], connections: {} };
-    const edit = new Function("CLP_ROOT", "cfFillConnectionDialog", "document",
-      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\n${source}\nreturn fwEditCloudflare;`)(
-      { getElementById: (id: string) => id !== "fw-cf-connection-dialog" ? null : ({ dataset: { fwCf: JSON.stringify({ connections: [], serverIps: [], tokenScopes }) } }), querySelector: () => null },
-      (_prefix: string, options: { id: string; scopes?: string[] }) => { asked.push(options); return null; },
-      { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
-    ) as (id: string, scope?: string) => void;
-    edit("");
-    edit("", "panelGate");
-    edit("", "panelTunnel");
-    expect(asked.map((options) => options.scopes)).toEqual([undefined, ["dns", "panelGate"], ["dns", "panelTunnel"]]);
-  });
 
   test("a failed read says so on its own status, opens Other choices when it sits there, and leaves Only through its domain's notice", async () => {
     const domainNotice = { textContent: "This page came in through a Cloudflare Tunnel at panel.example.com instead." };

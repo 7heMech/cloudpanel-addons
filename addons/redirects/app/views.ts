@@ -7,14 +7,14 @@ import {
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
+  CLOUDFLARE_CONNECT_JS, CLOUDFLARE_PLAN_JS, cloudflareConnectDialogHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
 import type { RedirectsState, RedirectView } from "../action";
 
 const BASE = mountPath("redirects");
-const CLIENT = `${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${SITE_TABLE_JS}\n${CLIENT_BODY}`;
+const CLIENT = `${CLOUDFLARE_CONNECT_JS}\n${CLOUDFLARE_PLAN_JS}\nconst REDIR_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\n${SITE_TABLE_JS}\n${CLIENT_BODY}`;
 
 const REDIRECT_STATUS_LABELS: Record<number, string> = {
   301: "301 Moved permanently",
@@ -148,6 +148,7 @@ function connectionsCard(state: RedirectsState): string {
     prefix: "redir-cf",
     onEdit: "redirEditConnection",
     onRemove: "redirRemoveConnection",
+    check: "redirPost('/api/check', {})",
   })).join("");
   const headerButton = state.connections.length
     ? '<button class="btn" type="button" onclick="redirEditConnection(\'\')">Add Cloudflare connection</button>'
@@ -207,7 +208,6 @@ function dialogsHtml(state: RedirectsState): string {
     prefix: "redir-cf",
     onSubmit: "redirSaveConnection(event)",
     copyFn: "copyText",
-    templates: state.tokens,
     clipboardIcon: CLIPBOARD,
   });
   return `

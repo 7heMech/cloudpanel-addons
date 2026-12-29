@@ -6,7 +6,7 @@ import { esc } from "../app-http";
 import { dialogHeaderHtml, plural } from "../app-ui";
 import type { AccessView } from "./access";
 import type { CloudflareConnectionView } from "./store";
-import type { TokenTemplates } from "./tokens";
+import { TOKEN_TEMPLATE } from "./tokens";
 
 export interface CloudflareDialogOptions {
   /** Prefix for DOM element IDs (e.g. "dns", "redir-cf" or "fw-cf"). */
@@ -15,8 +15,6 @@ export interface CloudflareDialogOptions {
   onSubmit: string;
   /** Copy button onclick expression (passed elementId, label). */
   copyFn: string;
-  /** Prefilled templates keyed by active scope combinations; omitted when filled client-side. */
-  templates?: TokenTemplates;
   /** Clipboard SVG markup. */
   clipboardIcon: string;
 }
@@ -42,11 +40,11 @@ export function cloudflareAccessProblems(access: AccessView): string {
  * The connection's status line, which opens the table of what its token holds;
  * optional permissions follow under their own heading. Of a token that cannot
  * read itself only what Cloudflare refused is known, so nothing opens without that.
+ * The row's own Edit token button leads to Cloudflare.
  */
 export function accessDisclosureHtml(id: string, access: AccessView, status: string, problems: string, rowHtml: (row: AccessView["rows"][number]) => string): string {
   const known = access.reach === null ? access.rows.filter((row) => row.held !== "unknown") : access.rows;
-  const edit = `<a href="${esc(access.editUrl)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Edit in Cloudflare ↗</a>`;
-  if (!known.length) return `<span class="hint">${status}</span><span class="dns-access-problems">${problems} ${edit}</span>`;
+  if (!known.length) return `<span class="hint">${status}</span>${problems ? `<span class="dns-access-problems">${problems}</span>` : ""}`;
   const required = known.filter((row) => !row.optional);
   const optional = known.filter((row) => row.optional);
   const heads = (section: string, name: string, use: string, held: string) =>
@@ -56,13 +54,17 @@ export function accessDisclosureHtml(id: string, access: AccessView, status: str
     + (optional.length ? heads(required.length ? " dns-access-section" : "", "Optional", "Enables", required.length ? "<span></span>" : token) + optional.map(rowHtml).join("") : "");
   return `<details class="dns-access-details" id="${esc(id)}"><summary><span class="hint">${status} · <span class="dns-access-toggle">Permissions</span></span>${problems ? `<span class="dns-access-problems">${problems}</span>` : ""}</summary>
     <div class="dns-access"><div class="dns-access-grid" role="table" aria-label="Token permissions">
-      ${rows}</div>
-      <p class="dns-access-foot hint">${edit}</p></div></details>`;
+      ${rows}</div></div></details>`;
 }
 
 export function cloudflareAccessDetailsHtml(id: string, access: AccessView, status: string, prefix = "cf"): string {
   return accessDisclosureHtml(`${prefix}-access-${id}`, access, status, cloudflareAccessProblems(access), (row) =>
     `<div class="dns-access-row" role="row"><span class="dns-access-perm" role="cell">${esc(row.label)}</span><span class="dns-access-use hint" role="cell">${esc(row.usedFor)}</span><span class="dns-access-held" role="cell">${heldBadge(row)}</span></div>`);
+}
+
+/** Leads to the token in Cloudflare, and reads it again on coming back, so what was added there counts at once. */
+export function tokenEditLinkHtml(url: string, check: string, label = "Edit token", className = "btn"): string {
+  return `<a class="${className}" href="${esc(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick="cfAfterTokenEdit(function () { ${esc(check)}; })">${esc(label)} ↗</a>`;
 }
 
 export function cloudflareConnectionRowHtml(
@@ -71,6 +73,8 @@ export function cloudflareConnectionRowHtml(
     prefix: string;
     onEdit: string;
     onRemove: string;
+    /** Expression that checks the connections again, run on coming back from Cloudflare. */
+    check: string;
     titleHtml?: string;
     renderAccess?: (id: string, access: AccessView, line: string) => string;
   },
@@ -87,13 +91,16 @@ export function cloudflareConnectionRowHtml(
     ? (options.renderAccess ? options.renderAccess(connection.id, connection.access, line) : cloudflareAccessDetailsHtml(connection.id, connection.access, line, options.prefix))
     : `<span class="hint">${line}</span>`;
   const id = esc(connection.id);
+  // Without a link to it, such as for a token that no longer works, replacing it is what is left to do.
+  const editToken = connection.access ? tokenEditLinkHtml(connection.access.editUrl, options.check) : "";
   return `<div class="dns-setting-row dns-connection-row" data-connection="${id}">
     <div class="dns-setting-main">
       ${options.titleHtml ?? `<strong>${esc(connection.label)}</strong>`}${accounts ? `<span class="hint">${esc(accounts)}</span>` : ""}
       ${accessHtml}
     </div>
     <div class="actions">
-      <button class="btn" type="button" onclick="${options.onEdit}('${id}')">Edit</button>
+      ${editToken}
+      <button class="${editToken ? "text-btn" : "btn"}" type="button" onclick="${options.onEdit}('${id}')">Rename or replace</button>
       <button class="text-btn is-danger" type="button" onclick="${options.onRemove}('${id}')">Remove</button>
     </div>
   </div>`;
@@ -111,28 +118,17 @@ export function cloudflareConnectionAttention(
   return warn ? "warn" : undefined;
 }
 
-/** What a token can be for: its box's id and scope, its name and what that covers. */
-const SCOPE_PICKS: [id: string, scope: string, name: string, covers?: string][] = [
-  ["dns", "dns", "DNS records and zones"],
-  ["redirects", "redirects", "Redirect domains", "Single Redirect rules"],
-  ["edge", "edge", "Cloudflare edge defaults", "SSL/TLS, HTTPS, rules"],
-  ["gate", "panelGate", "Panel access", "Cloudflare Access and origin pulls"],
-  ["tunnel", "panelTunnel", "Cloudflare Tunnel to the panel"],
-];
-
-/** Creating a Cloudflare token and pasting it, shared by standalone and multi-provider dialogs. `cfFillConnectionDialog` ticks the scopes. */
+/** Creating a Cloudflare token and pasting it, shared by standalone and multi-provider dialogs. `cfFillConnectionDialog` fills it. */
 export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions, "onSubmit"> & { ipsHidden?: boolean }): string {
   const p = esc(options.prefix);
-  const picks = SCOPE_PICKS.map(([id, scope, name, covers], index) =>
-    `<label class="cf-scope-pick"><input type="checkbox" id="${p}-scope-${id}" data-cf-scope="${scope}" onchange="cfSyncScope('${p}', this)"${index ? "" : " autofocus"}><span>${name}${covers ? ` <span class="hint">${covers}</span>` : ""}</span></label>`).join("");
-  return `<p class="cf-line" id="${p}-scopes-label">What the token is for</p>
-    <div class="cf-scope-picks" role="group" aria-labelledby="${p}-scopes-label">${picks}</div>
-    <div class="dialog-link" id="${p}-token-step">
-      <p class="cf-line hint">All zones also covers zones you add later.</p>
-      <details class="cf-perms"><summary>Permissions to check</summary><p id="${p}-token-permissions"></p></details>
+  const external = 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
+  return `<div class="dialog-link" id="${p}-token-step">
+      <a class="btn cf-token-edit" id="${p}-token-edit" ${external} hidden autofocus>Edit this token in Cloudflare ↗</a>
+      <p class="cf-line hint">One token is enough for every addon. Keep All zones, so it covers the ones you add later.</p>
+      <details class="cf-perms"><summary>Permissions to check</summary><p>${esc(TOKEN_TEMPLATE.permissions.join(", "))}</p></details>
       <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="cf-line hint">In Client IP Address Filtering, allow only this server:</p>
         <div class="dns-copy cf-ips"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
-      <a class="btn" id="${p}-token-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Create token in Cloudflare ↗</a>
+      <a class="btn" id="${p}-token-link" href="${esc(TOKEN_TEMPLATE.url)}" ${external} autofocus>Create token in Cloudflare ↗</a>
     </div>
     <div class="dialog-field cf-field">
       <div class="form-field cf-name"><label for="${p}-connection-label">Name (optional)</label>
@@ -143,15 +139,10 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
     </div>`;
 }
 
-/**
- * Shared Connect Cloudflare `<dialog>`. It opens with the scopes the page and
- * the other enabled addons use ticked (`TokenScopePicks`); the operator can
- * tick more, so that one token serves them all.
- */
+/** Shared Connect Cloudflare `<dialog>`: one token with every permission the addons can use. */
 export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): string {
   const p = esc(options.prefix);
-  const templatesAttr = options.templates ? ` data-cf-templates="${esc(JSON.stringify(options.templates))}"` : "";
-  return `<dialog id="${p}-connection-dialog" aria-labelledby="${p}-connection-heading"${templatesAttr}><form id="${p}-connection-form" onsubmit="${options.onSubmit}">
+  return `<dialog id="${p}-connection-dialog" aria-labelledby="${p}-connection-heading"><form id="${p}-connection-form" onsubmit="${options.onSubmit}">
     ${dialogHeaderHtml(`${p}-connection-heading`, "Connect Cloudflare")}
     <input type="hidden" name="id">
     ${cloudflareConnectStepsHtml(options)}
@@ -159,30 +150,20 @@ export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): s
 }
 
 /** Shared client helpers embedded by pages that render `cloudflareConnectDialogHtml`. */
-export const CLOUDFLARE_SCOPE_JS = `
-function cfSyncScope(prefix, changed) {
-  var dialog = CLP_ROOT.getElementById(prefix + '-connection-dialog');
-  if (!dialog) return;
-  var boxes = [['dns', 'dns'], ['redirects', 'redirects'], ['edge', 'edge'], ['gate', 'panelGate'], ['tunnel', 'panelTunnel']];
-  var parts = [];
-  boxes.forEach(function (pair) {
-    var box = CLP_ROOT.getElementById(prefix + '-scope-' + pair[0]);
-    if (box && box.checked) parts.push(pair[1]);
+export const CLOUDFLARE_CONNECT_JS = `
+// Cloudflare opens in another tab: check again once this one is back in view. Only the last link pressed counts.
+var cfTokenEdited = null;
+function cfAfterTokenEdit(check) {
+  if (!cfTokenEdited) document.addEventListener('visibilitychange', function back() {
+    if (document.visibilityState !== 'visible') return;
+    document.removeEventListener('visibilitychange', back);
+    var run = cfTokenEdited;
+    cfTokenEdited = null;
+    run();
   });
-  if (!parts.length && changed) {
-    changed.checked = true;
-    if (changed.dataset && changed.dataset.cfScope) parts.push(changed.dataset.cfScope);
-  }
-  var templates;
-  try { templates = JSON.parse(dialog.dataset.cfTemplates || '{}'); } catch (e) { return; }
-  var chosen = templates[parts.join('+')] || templates.dns || templates.edge || templates.panelGate;
-  if (!chosen) return;
-  var perms = CLP_ROOT.getElementById(prefix + '-token-permissions');
-  var link = CLP_ROOT.getElementById(prefix + '-token-link');
-  if (perms) perms.textContent = (chosen.permissions || []).join(', ');
-  if (link) link.href = chosen.url || '';
+  cfTokenEdited = check;
 }
-// picks is the page's TokenScopePicks; scopes stands in for its page list where a control needs others.
+// connection, when editing one, is the page's own entry; check reads the connections again.
 function cfFillConnectionDialog(prefix, opts) {
   var dialog = CLP_ROOT.getElementById(prefix + '-connection-dialog');
   var form = CLP_ROOT.getElementById(prefix + '-connection-form');
@@ -194,11 +175,13 @@ function cfFillConnectionDialog(prefix, opts) {
   var token = form.elements.namedItem('token');
   token.required = !connection;
   token.placeholder = connection ? 'Leave empty to keep the saved token' : 'Paste the token';
-  if (opts.templates) dialog.dataset.cfTemplates = JSON.stringify(opts.templates);
-  var picks = opts.picks || { page: [], connections: {} };
-  var ticked = (opts.scopes || picks.page).concat((opts.id && picks.connections[opts.id]) || []);
-  dialog.querySelectorAll('[data-cf-scope]').forEach(function (box) { box.checked = ticked.indexOf(box.dataset.cfScope) !== -1; });
-  cfSyncScope(prefix);
+  var edit = CLP_ROOT.getElementById(prefix + '-token-edit');
+  if (edit) {
+    var url = connection && connection.access ? connection.access.editUrl : '';
+    edit.hidden = !url;
+    if (url) edit.href = url;
+    edit.onclick = function () { dialog.close(); cfAfterTokenEdit(opts.check); };
+  }
   var ips = opts.serverIps || [];
   var ipNode = CLP_ROOT.getElementById(prefix + '-token-ips');
   var ipWrap = CLP_ROOT.getElementById(prefix + '-token-ips-hint');

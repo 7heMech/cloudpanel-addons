@@ -1,4 +1,3 @@
-import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -101,8 +100,6 @@ const panelGate = { error: "not read" };
 const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] };
 const cloudflare = {
   connections: [],
-  templates: tokenTemplates(),
-  tokenScopes: { page: [], connections: {} },
   serverIps: [],
 };
 

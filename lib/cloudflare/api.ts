@@ -210,6 +210,8 @@ function parsePolicies(policies: unknown): Grant[] {
   });
 }
 
+export const tokenOwner = ({ owner, accountId, id }: Verified): TokenOwner => ({ owner, accountId, ...(id ? { tokenId: id } : {}) });
+
 function verified(result: unknown, owner: TokenOwner): Verified {
   const raw = object(result);
   const status = text(raw.status, 40);
