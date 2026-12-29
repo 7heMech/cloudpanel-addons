@@ -68,7 +68,7 @@ width goes to the site card. Category pickers remain independent controls and
 never alter selection.
 
 The category editor is a popup showing the name, process manager
-and max children, which are what a category is chosen by; idle or spare
+and Max PHP workers, which are what a category is chosen by; idle or spare
 workers, recycling, request timeout, open files and the description sit under
 More limits. Cancel, Escape, or a click on its backdrop dismisses it without
 saving.

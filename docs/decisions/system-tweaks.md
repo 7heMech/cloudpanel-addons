@@ -619,7 +619,8 @@ The logo is a PNG inside the message, since programs block pictures from
 elsewhere and show no SVG. CloudPanel's has a white plate, unseen on white, as
 Gmail can darken an email but not its pictures. A logo of the owner's from Theme
 & Branding takes its place if it is a PNG of at most 100 KB for both grounds;
-otherwise the panel's name stands there, never CloudPanel's logo.
+otherwise the panel's name stands there, never CloudPanel's logo. The example
+email at first setup follows this, except that it does not know the size.
 
 ## Database exposure
 

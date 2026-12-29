@@ -54,5 +54,12 @@ async function resetLogo(button) {
 async function saveBrandingText(event) {
   event.preventDefault();
   const area = event.target.querySelector('textarea');
-  if (await saveBranding({ [area.name]: area.value })) event.target.closest('dialog').close();
+  if (!await saveBranding({ [area.name]: area.value })) return;
+  area.defaultValue = area.value;
+  event.target.closest('dialog').close();
+}
+
+function warnUnsavedText(dialog) {
+  const area = dialog.querySelector('textarea');
+  if (area.value !== area.defaultValue) notify('Your changes are not saved yet. Edit still has them.', 'warn');
 }

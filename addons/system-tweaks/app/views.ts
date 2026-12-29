@@ -2,7 +2,7 @@ import { esc } from "../../../lib/app-http";
 import { createAddonChrome, detailsDialogHtml, dialogHeaderHtml, dialogSubmitHtml, lineHtml, lineListHtml, logosHtml, moreHtml, plural, sectionShellHtml, settingListHtml, sinceText, SETTING_LINES_JS, whenText, type SectionTab } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
 import { commandBlock, commandHtml, copyBlock, RUN_REPAIR, taskNotice } from "../../../lib/notices";
-import { panelLogos } from "../../../lib/panel-logos";
+import { panelLogos, type PanelLogos } from "../../../lib/panel-logos";
 import type { LockState } from "../../../lib/root-locks";
 import { HARDENING, type SystemTweaksState } from "../registry";
 import type { CoverageRow, LastRun, UpdateSettings, UpdatesStatus } from "../updates";
@@ -356,6 +356,13 @@ function accountMailFields(state: AccountMailState, viewer: string, focus = ""):
         <p class="hint">The test goes to ${esc(to)}.${state.profiles.length ? "" : ` Mail sent straight from a server often lands in spam; a profile in <a href="/addons/smtp/">SMTP Relay</a> sends it through a mail service.`}</p>`;
 }
 
+/** As mail-logo.ts picks it: an email shows no other picture than a PNG. */
+export function exampleLogo(logos: PanelLogos | null): string {
+  const header = logos?.header ?? logos?.mark;
+  if (!logos || !header) return logosHtml(null);
+  return header.every((url) => url.endsWith(".png")) ? logosHtml({ ...logos, header, mark: null }) : "<b>panel.example.com</b>";
+}
+
 /** What an email looks like, before there is one; drawn like account-message.ts writes it. */
 function accountMailExample(now: number): string {
   const when = new Date(now).toUTCString();
@@ -363,7 +370,7 @@ function accountMailExample(now: number): string {
       <div class="st-example">
         <p class="hint">An example email</p>
         <div class="st-example-mail">
-          <div class="st-example-top">${logosHtml(panelLogos())}</div>
+          <div class="st-example-top">${exampleLogo(panelLogos())}</div>
           <strong>Your password was changed</strong>
           <span>leo on panel.example.com</span>
           <span>${when.slice(5, 16)}, ${when.slice(17, 22)}</span>
@@ -423,7 +430,7 @@ export function accountMailCards(state: AccountMailState, locked: boolean, now: 
         note: state.relayOff ? badge("SMTP Relay is off", "warn") : "",
       })}`,
     })}${state.mail.length ? lineListHtml({ title: "Sent", actions: "", empty: "", rows: state.mail.map(mailLine).join("") }) : ""}
-    <dialog id="account-mail-dialog" aria-labelledby="account-mail-heading"><form onsubmit="setAccountMailSender(event)">
+    <dialog id="account-mail-dialog" aria-labelledby="account-mail-heading" onclose="this.querySelector('form').reset()"><form onsubmit="setAccountMailSender(event)">
       ${dialogHeaderHtml("account-mail-heading", "Sending")}${accountMailFields(state, viewer, " autofocus")}
       ${dialogSubmitHtml("Save and send me a test")}
     </form></dialog>`;

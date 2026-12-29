@@ -8,7 +8,7 @@ import { ACCOUNT_MAIL_TWEAK, accountMailNeeds, checkAccounts, tellsOwners, undel
 import { accountMessage, plain } from "../addons/system-tweaks/account-message";
 import { executeSystemTweaksAction, type SystemTweaksOptions } from "../addons/system-tweaks/action";
 import { mailLogos, type MailLogos } from "../addons/system-tweaks/mail-logo";
-import { accountMailCards } from "../addons/system-tweaks/app/views";
+import { accountMailCards, exampleLogo } from "../addons/system-tweaks/app/views";
 import type { PanelAccount, PanelEvent } from "../addons/system-tweaks/panel-accounts";
 import type { SystemTweaksState } from "../addons/system-tweaks/registry";
 import { STEP_UP_ENV } from "../lib/gateway-protocol";
@@ -545,4 +545,14 @@ test("under root's lock an account email that is on cannot be switched off on th
   const html = accountMailCards({ ...NO_ACCOUNT_MAIL, from: "security@example.com", running: true, password: true, signIns: false }, true, NOW);
   const disabled = (key: string) => new RegExp(`data-setting="${key}"[^>]*disabled`).test(html);
   expect([disabled("password"), disabled("signIns")]).toEqual([true, false]);
+});
+
+test("the example email shows an owner's logo only where an email can", () => {
+  const logos = (kind: string) => ({ header: [`/a.${kind}`, `/b.${kind}`] as [string, string], mark: null, favicon: "" });
+  expect(exampleLogo(null)).toContain("<svg");
+  expect(exampleLogo(logos("png"))).toContain('src="/a.png"');
+  expect(exampleLogo(logos("svg"))).toBe("<b>panel.example.com</b>");
+  // The picture for phones stands in for a missing header logo, never beside one.
+  expect(exampleLogo({ ...logos("png"), header: null, mark: ["/m.png", "/m.png"] })).toContain('src="/m.png"');
+  expect(exampleLogo({ ...logos("png"), mark: ["/m.svg", "/m.svg"] })).not.toContain("/m.svg");
 });
