@@ -3,8 +3,7 @@
 //
 // This is NOT part of `bun test` / CI. It requires:
 //   - root (the binary refuses to run as anyone else, and this script also
-//     inspects Docker containers and the CloudPanel panel database)
-//   - Docker
+//     inspects the sites' units and the CloudPanel panel database)
 //   - an installed `clp-addons` binary
 //   - a real CloudPanel host, with its panel SQLite database in place
 //
@@ -98,7 +97,7 @@ console.log("== rejects hostile input ==");
 expect(
   "shell metacharacters in --domain",
   /"ok":false.*invalid domain/,
-  ["create", "--domain", "foo.com; touch /tmp/clp-test-pwned", "--port", "39000", "--tag", "1.0.0"],
+  ["create", "--domain", "foo.com; touch /tmp/clp-test-pwned", "--port", "39000", "--tag", "1.1.0"],
 );
 expect(
   "path traversal in --domain",
@@ -110,17 +109,17 @@ expect("single-label domain", /"ok":false.*invalid domain/, ["stop", "--domain",
 expect(
   "port below the reserved range",
   /"ok":false.*outside reserved range/,
-  ["create", "--domain", "a.example.com", "--port", "8080", "--tag", "1.0.0"],
+  ["create", "--domain", "a.example.com", "--port", "8080", "--tag", "1.1.0"],
 );
 expect(
   "port above the reserved range",
   /"ok":false.*outside reserved range/,
-  ["create", "--domain", "a.example.com", "--port", "40000", "--tag", "1.0.0"],
+  ["create", "--domain", "a.example.com", "--port", "40000", "--tag", "1.1.0"],
 );
 expect(
   "non-numeric port",
   /"ok":false.*(must be an integer|outside reserved)/,
-  ["create", "--domain", "a.example.com", "--port", "39000x", "--tag", "1.0.0"],
+  ["create", "--domain", "a.example.com", "--port", "39000x", "--tag", "1.1.0"],
 );
 expect(
   "tag 'latest'",
@@ -135,7 +134,12 @@ expect(
 expect(
   "unknown flag",
   /"ok":false.*unknown argument/,
-  ["create", "--domain", "a.example.com", "--port", "39000", "--tag", "1.0.0", "--registry", "evil.io"],
+  ["create", "--domain", "a.example.com", "--port", "39000", "--tag", "1.1.0", "--registry", "evil.io"],
+);
+expect(
+  "a version with no server of its own",
+  /"ok":false.*cannot run on this server/,
+  ["create", "--domain", "a.example.com", "--port", "39000", "--tag", "0.0.19"],
 );
 expect("unknown verb", /"ok":false.*unknown verb/, ["exec", "--domain", "a.example.com"]);
 expect("flag without a value", /"ok":false.*needs a value/, ["stop", "--domain"]);
@@ -147,7 +151,7 @@ expect(
 expect(
   "update rejects --port",
   /"ok":false.*does not take --port/,
-  ["update", "--domain", "a.example.com", "--port", "39000", "--tag", "1.0.0"],
+  ["update", "--domain", "a.example.com", "--port", "39000", "--tag", "1.1.0"],
 );
 expect(
   "stop rejects --tag",
@@ -169,7 +173,7 @@ expect("restart reaches the body", /"ok":(true|false)/, ["restart", "--domain", 
 expect("status reaches the body", /"ok":true.*absent/, ["status", "--domain", NOPE]);
 expect("logs reaches the body", /"ok":(true|false)/, ["logs", "--domain", NOPE]);
 expect("snapshot reaches the body", /"ok":(true|false)/, ["snapshot", "--domain", NOPE]);
-expect("update reaches the body", /"ok":false.*no such instance/, ["update", "--domain", NOPE, "--tag", "1.0.0"]);
+expect("update reaches the body", /"ok":false.*no such instance/, ["update", "--domain", NOPE, "--tag", "1.1.0"]);
 expect("delete reaches the body", /"ok":(true|false)/, ["delete", "--domain", NOPE, "--confirm", NOPE]);
 expect("recreate reaches the body", /"ok":false.*no such instance/, ["recreate", "--domain", NOPE]);
 expect(
@@ -180,16 +184,13 @@ expect(
 
 // create is the one verb whose body has side effects, so stop it at its
 // first guard rather than letting it build anything.
-const containerNames = spawnText(["docker", "ps", "-a", "--format", "{{.Names}}"])
-  .split("\n")
-  .filter((name) => name.length > 0);
-const existingInstatic = containerNames.find((name) => name.startsWith("instatic-"));
-if (existingInstatic) {
-  const existing = existingInstatic.slice("instatic-".length);
+interface Listed { domain: string; port: number; state: string; docker: boolean }
+const listed = (JSON.parse(runAction(["list"]) || "{}") as { data?: { instances?: Listed[] } }).data?.instances ?? [];
+if (listed.length) {
   expect(
     "create reaches the body",
     /"ok":false.*already exists/,
-    ["create", "--domain", existing, "--port", "39999", "--tag", "1.0.0"],
+    ["create", "--domain", listed[0]!.domain, "--port", "39999", "--tag", "1.1.0"],
   );
 } else {
   console.log("  skip  create reaches the body (no existing instance to collide with)");
@@ -197,56 +198,53 @@ if (existingInstatic) {
 
 // The instance identity model: an instance runs as the site user CloudPanel
 // created for its domain, and never as a system account. A regression here
-// is not visible from the outside -- a container that cannot write its
-// database still serves pages -- so it is asserted rather than eyeballed.
+// is not visible from the outside -- a server that cannot write its database
+// still serves pages -- so it is asserted rather than eyeballed.
 console.log("== instances run as their own site user ==");
-const running = spawnText(["docker", "ps", "--filter", "label=clp-addon=instatic", "--format", "{{.Names}}"])
-  .split("\n")
-  .find((name) => name.length > 0);
-if (running) {
-  const dom = running.startsWith("instatic-") ? running.slice("instatic-".length) : running;
+const site = listed.find((entry) => entry.state === "running" && !entry.docker);
+if (site) {
+  const unit = `clp-instatic@${site.domain}.service`;
   const want = spawnText([
     "sqlite3",
     "-readonly",
     "/home/clp/htdocs/app/data/db.sq3",
-    `SELECT user FROM site WHERE domain_name = '${dom}';`,
+    `SELECT user FROM site WHERE domain_name = '${site.domain}';`,
   ]);
-  const wantUidText = want ? spawnText(["id", "-u", want]) : "";
-  const wantUid = wantUidText !== "" && /^\d+$/.test(wantUidText) ? Number(wantUidText) : undefined;
-  const gotUidField = spawnText(["docker", "inspect", running, "--format", "{{.Config.User}}"]);
-  const gotUid = gotUidField.split(":")[0] ?? "";
-
-  if (wantUid !== undefined && gotUid === String(wantUid)) {
-    console.log(`  ok    ${dom} runs as ${want} (uid ${wantUid})`);
-    pass++;
-  } else {
-    console.log(`  FAIL  ${dom} runs as uid ${gotUid || "<image default>"}, expected ${want} (uid ${wantUid ?? "?"})`);
-    fail++;
-  }
-
-  if ((wantUid ?? 0) >= 1000 && want !== "clp") {
-    console.log(`  ok    ${want} is a site account, not the panel account`);
-    pass++;
-  } else {
-    console.log(`  FAIL  ${want} is not a site account (uid ${wantUid ?? "?"})`);
-    fail++;
-  }
-
-  // The failure this actually catches: data owned by someone the container
-  // is not, which leaves it serving reads and silently refusing every write.
-  const writeProbe = Bun.spawnSync(
-    ["docker", "exec", running, "sh", "-c", "touch /app/data/.wtest && rm -f /app/data/.wtest"],
-    { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: process.env },
+  const wantUid = want ? spawnText(["id", "-u", want]) : "";
+  const pid = spawnText(["systemctl", "show", "-p", "MainPID", "--value", unit]);
+  const report = (ok: boolean, good: string, bad: string) => {
+    console.log(ok ? `  ok    ${good}` : `  FAIL  ${bad}`);
+    if (ok) pass++;
+    else fail++;
+  };
+  const uids = spawnText(["ps", "-o", "ruid=,euid=", "-p", pid]).split(/\s+/);
+  report(
+    wantUid !== "" && uids.length === 2 && uids.every((uid) => uid === wantUid),
+    `${site.domain} runs as ${want} (uid ${wantUid})`,
+    `${site.domain} runs as uid ${uids.join("/") || "?"}, expected ${want} (uid ${wantUid || "?"})`,
   );
-  if (writeProbe.success) {
-    console.log(`  ok    ${dom} can write its own data directory`);
-    pass++;
-  } else {
-    console.log(`  FAIL  ${dom} cannot write /app/data`);
-    fail++;
-  }
+  report(
+    Number(wantUid) >= 1000 && want !== "clp",
+    `${want} is a site account, not the panel account`,
+    `${want} is not a site account (uid ${wantUid || "?"})`,
+  );
+
+  // Data owned by someone the server is not leaves it serving reads and
+  // silently refusing every write; more than its data would be a way out.
+  const home = `/home/${want}`;
+  const canWrite = (dir: string) => Bun.spawnSync(
+    ["nsenter", "-t", pid, "-m", "runuser", "-u", want, "--", "sh", "-c", 'touch "$1/.wtest" && rm -f "$1/.wtest"', "sh", dir],
+    { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: process.env },
+  ).success;
+  report(canWrite(`${home}/instatic/${site.domain}/data`), `${site.domain} can write its own data directory`, `${site.domain} cannot write its data directory`);
+  report(!canWrite(home), `${site.domain} cannot write the rest of its home`, `${site.domain} can write all of ${home}`);
+  report(
+    spawnText(["nsenter", "-t", pid, "-m", "ls", "/home"]) === want,
+    `${site.domain} sees no other home`,
+    `${site.domain} sees other homes than its own`,
+  );
 } else {
-  console.log("  skip  instance identity (no running instance)");
+  console.log("  skip  instance identity (no running instance outside Docker)");
 }
 
 // Best-effort cleanup of any lock left by rejected verbs above; the binary

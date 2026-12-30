@@ -252,7 +252,7 @@ describe("HTML and JavaScript escaping", () => {
     const spies = [
       spyOn(instaticService, "listInstancesOrThrow").mockRejectedValue(new Error(markup)),
       spyOn(instaticService, "listJobs").mockResolvedValue([]),
-      spyOn(tags, "listAvailableTags").mockResolvedValue({ tags: [], latest: "", source: "registry" } as never),
+      spyOn(tags, "listAvailableTags").mockResolvedValue({ tags: [], latest: "", source: "releases" } as never),
       spyOn(stagerService, "snapshot").mockRejectedValue(new Error("no snapshot")),
       spyOn(stagerService, "listJobs").mockRejectedValue(new Error(markup)),
       spyOn(stagerService, "getJob").mockResolvedValue({ ok: false, error: markup } as never),

@@ -436,12 +436,12 @@ describe("one job for several addons", () => {
     }
   });
 
-  test.skipIf(!off)("runs in catalog order, with what must install Docker or Postfix last, and only when enabling", async () => {
+  test.skipIf(!off)("runs in catalog order, with what must install Postfix last, and only when enabling", async () => {
     const asked = ["smtp", "instatic", "git", "dns", "stager"];
     const catalog = Object.keys(ADDONS).filter((name) => asked.includes(name));
     const names = async (installed: boolean) => (await request("enable", asked, { unitInstalled: () => installed })).reply.data.job.addons.map((item: AddonProgress) => item.name);
     expect(await names(true)).toEqual(catalog);
-    const installing = catalog.filter((name) => ["smtp", "instatic"].includes(name));
+    const installing = ["smtp"];
     expect(await names(false)).toEqual([...catalog.filter((name) => !installing.includes(name)), ...installing]);
   });
 
@@ -863,7 +863,7 @@ describe("the manager index", () => {
     const group = running.slice(running.indexOf('data-group="enable"'));
     expect(group).toContain('<div class="addon-progress" data-manager-job-status>');
     expect(group).toContain('<span role="status" data-progress>Enabling</span>');
-    // Enabling an addon can spend minutes installing Docker, and what it is
+    // Enabling an addon can spend minutes installing Postfix, and what it is
     // doing is in the log. The heading keeps it, closed.
     expect(group).toContain('<details data-user-closed="true"><summary>Output</summary><pre id="job-log">');
     expect(running.match(/ data-manager-job-status>/g)).toHaveLength(1);

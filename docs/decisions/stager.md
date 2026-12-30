@@ -61,7 +61,7 @@ CloudPanel site. A multisite is rewritten by bare hostname instead. A job whose
 rewrite replaced nothing says so in its notes. Other applications may retain
 absolute source URLs in their database.
 
-For Instatic sites, Stager creates a separate container, key, owner, and port,
+For Instatic sites, Stager creates a separate instance, key, owner, and port,
 then transfers pages and media through Instatic's export and import APIs. The
 operator must publish the clone once to build its runtime assets. Exported
 content is limited to what the supplied Instatic account can access.
@@ -210,7 +210,7 @@ through Instatic's export and import APIs. The live instance's own content is
 exported first and kept with the job. An export that was cut off fails the job
 before anything is replaced: curl has to finish, and the zip has to reach its
 end, because the HTTP status is sent before the content. The live instance
-keeps its container, port, key, users and integration secrets; the operator
+keeps its version, port, key, users and integration secrets; the operator
 must publish it once afterwards.
 
 Every read, write, removal and move inside a site's document root, and every

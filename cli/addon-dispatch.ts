@@ -120,7 +120,11 @@ export const CLI_COMMAND_SPECS: Record<string, CliCommandSpec> = {
   "instatic-supervise": {
     addon: "instatic",
     root: true,
-    load: () => import("../addons/instatic/action").then((m) => m.runInstaticSupervisor),
+    load: () => import("../addons/instatic/docker").then((m) => m.runInstaticSupervisor),
+  },
+  "instatic-mail-setup": {
+    addon: "instatic",
+    load: () => import("../addons/instatic/mail-setup").then((m) => m.runInstaticMailSetup),
   },
   terminal: {
     addon: "terminal",

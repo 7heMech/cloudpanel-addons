@@ -74,11 +74,14 @@ git:webhook-disable                delegated-write
 git:webhook-enable                 delegated-write
 instatic:create                    delegated-write
 instatic:delete                    delegated-write
+instatic:docker                    admin
 instatic:job                       delegated-read
 instatic:jobs                      delegated-read
+instatic:keep-docker               admin
 instatic:list                      delegated-read
 instatic:logs                      delegated-read
 instatic:recreate                  delegated-write
+instatic:remove-docker             admin
 instatic:restart                   delegated-write
 instatic:snapshot                  delegated-write
 instatic:start                     delegated-write
