@@ -340,7 +340,8 @@ async function setupRefresh(body, fresh, from) {
 function setupTokenCheck() {
   return {
     root: 'setup-page-root',
-    read: function () { return setupApi(null, true); },
+    // A refresh asked for before the token was read anew must not draw over this one.
+    read: function () { clpSetupRefreshTicket++; return setupApi(null, true); },
     paint: function (data) { setupDraw(CLP_ROOT.getElementById('setup-page-root'), data); },
   };
 }

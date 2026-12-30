@@ -175,7 +175,13 @@ test("Edit token on Setup draws the page again once the token was read anew", as
   expect(tab.tokenChecks).toHaveLength(1);
   expect(tab.root.querySelector("[data-setup-token]")).not.toBeNull();
   const check = tab.tokenChecks[0]!();
-  check.paint(await check.read());
+  // The page's own refresh on coming back started first, and is not drawn once the check has.
+  const before = tab.root.children[0];
+  const refresh = tab.back(view());
+  const reply = check.read();
+  await refresh;
+  expect(tab.root.children[0]).toBe(before!);
+  check.paint(await reply);
   expect(tab.root.querySelector("[data-setup-token]")).toBeNull();
   expect(tab.notices).toEqual([]);
 });
