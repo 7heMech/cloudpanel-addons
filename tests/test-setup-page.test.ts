@@ -38,10 +38,23 @@ function open(first: SetupView) {
       return { ok: true, json: async () => ({ ok: true, data: { html: setupPanelHtml(answer) } }) };
     },
   };
-  new Function(...Object.keys(globals), SETUP_PAGE_JS)(...Object.values(globals));
+  const { setupSavePanelHost } = new Function(...Object.keys(globals), `${SETUP_PAGE_JS}\nreturn { setupSavePanelHost };`)(...Object.values(globals)) as { setupSavePanelHost: (event: unknown) => void };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
     page, root, notices, posted, access,
+    get host() { const form = root.querySelector("form")!; return { form, name: form.elements.namedItem("name")!, zone: form.elements.namedItem("zone")! }; },
+    /** Fills in a field of CloudPanel's domain and leaves it. */
+    fill(field: El, value: string) {
+      field.value = value;
+      for (const type of ["input", "change"]) for (const fn of root.listeners[type]!) fn({ target: field });
+    },
+    /** What Save sends, if anything. */
+    async save() {
+      posted.length = 0;
+      setupSavePanelHost({ preventDefault() {}, currentTarget: root.querySelector("form") });
+      await settle();
+      return posted.map((body) => (body as { name: string }).name);
+    },
     async click(selector: string, then: SetupView) {
       const target = root.querySelector(selector);
       if (!target) throw new Error(`no ${selector}`);
@@ -135,6 +148,67 @@ test("Access in the menu follows an addon switched on in Setup, and an answer th
   expect(tab.access.hidden).toBe(false);
   await tab.back(view({ enabledAddons: undefined }));
   expect(tab.access.hidden).toBe(false);
+});
+
+describe("the name typed for CloudPanel's domain", () => {
+  const at = (dnsZones: string[], dnsPanelHost: string | null = null) => view({
+    guides: ["domain"], steps: [step("panel-hostname")],
+    context: { customDomain: null, dnsConnected: true, dnsAutomatic: true, dnsPanelHost, dnsZones, serverIps: { ipv4: null, ipv6: null } },
+  });
+
+  test("is never saved as another name", async () => {
+    for (const zones of [["example.com"], ["example.com", "example.org"]]) {
+      // A connected domain itself, and one under it.
+      for (const [typed, name, zone] of [["example.com", "example.com", "."], ["Panel.Example.com.", "panel", "example.com"], ["a.b.example.com", "a.b", "example.com"]] as const) {
+        const tab = open(at(zones));
+        tab.fill(tab.host.name, typed);
+        expect([tab.host.name.value, tab.host.zone.value]).toEqual([name, zone]);
+        expect(await tab.save()).toEqual([typed.toLowerCase().replace(/\.$/, "")]);
+      }
+      // With a dot it can be a whole name or one in front of the domain, so that is asked.
+      for (const [choice, saved] of [[".", "panel.other.org"], ["example.com", "panel.other.org.example.com"]] as const) {
+        const tab = open(at(zones));
+        tab.fill(tab.host.zone, "example.com");
+        tab.fill(tab.host.name, "panel.other.org");
+        expect(tab.host.zone.value).toBe("");
+        expect(await tab.save()).toEqual([]);
+        tab.fill(tab.host.zone, choice);
+        expect(await tab.save()).toEqual([saved]);
+      }
+    }
+  });
+
+  test("is asked about on Save too, as a page drawn anew says nothing of a change", async () => {
+    const tab = open(at(["example.com"]));
+    tab.host.name.value = "panel.other.org";
+    expect(await tab.save()).toEqual([]);
+    expect(tab.host.zone.value).toBe("");
+    tab.host.name.value = "example.com";
+    expect(await tab.save()).toEqual(["example.com"]);
+  });
+
+  test("is not asked about while it is the saved one", async () => {
+    const tab = open(at(["example.com"], "a.b.example.com"));
+    tab.fill(tab.host.name, "a.b");
+    expect(tab.host.zone.value).toBe("example.com");
+    expect(tab.host.form.querySelector('[type="submit"]')!.hidden).toBe(true);
+    expect(await tab.save()).toEqual([]);
+  });
+
+  test("keeps to its own field when the domains go, so a saved name is not cut short", () => {
+    const id = (zones: string[]) => open(at(zones, "panel.example.com")).host.name.id;
+    expect(id([])).not.toBe(id(["example.com"]));
+  });
+});
+
+test("the open step for CloudPanel's domain says what is wrong, and not what its form already does", () => {
+  const line = (reason: string, customDomain: { name: string; issued: boolean } | null = null) => open(view({
+    guides: ["domain"], steps: [step("panel-hostname", "todo", { reason })],
+    context: { customDomain, dnsConnected: true, dnsAutomatic: true, dnsPanelHost: null, dnsZones: ["example.com"], serverIps: { ipv4: null, ipv6: null } },
+  })).root.querySelector(".setup-finding-line")?.textContent;
+  expect(line("CloudPanel has no custom domain")).toBeUndefined();
+  expect(line("panel.example.com is still on a self-signed certificate", { name: "panel.example.com", issued: false })).toBe("panel.example.com is still on a self-signed certificate");
+  expect(line("Could not be checked: timed out")).toBe("Could not be checked: timed out");
 });
 
 describe("what Setup says when a guide ends", () => {

@@ -522,14 +522,13 @@ describe("collecting the checklist", () => {
     const name = (html: string) => html.match(/name="name"[^>]* value="([^"]*)"/)![1]!;
     const fresh = form({});
     expect(name(fresh)).toMatch(/^[a-hjkmnp-z][a-hjkmnp-z2-9]{7}$/);
-    expect(fresh).toContain('.example.com</span><input type="hidden" name="zone" value="example.com">');
+    expect(fresh).toContain('<option value="example.com" selected>.example.com</option><option value=".">As typed</option></select>');
     expect(fresh).toContain('<button class="btn btn-primary" type="submit">Save</button>');
     const several = form({ dnsZones: ["example.com", "example.org"] });
-    expect(several).toContain('<option value="" disabled selected>Choose a domain</option>');
+    expect(several).toContain('<option value="" disabled hidden selected>Choose a domain</option>');
     const saved = form({ dnsPanelHost: "a.b.example.com", dnsZones: ["b.example.com", "example.com"] });
     expect(name(saved)).toBe("a");
     expect(saved).toContain('<option value="b.example.com" selected>');
-    expect(saved).not.toContain("Choose a domain");
     // CloudPanel already has a name of its own, which can be taken over instead.
     expect(name(form({ customDomain: { name: "panel.example.com", issued: true } }))).toBe("");
     // DNS can create a zone, so no known domain and a saved name outside them leave one free field.
@@ -641,7 +640,7 @@ describe("collecting the checklist", () => {
     const panelCard = guidedHtml.slice(panelStart, guidedHtml.indexOf("data-setup-panel=\"panel-gate\"", panelStart));
     expect(panelCard).toContain("Copy &amp; open Custom Domain");
     expect(panelCard).toContain('data-setup-open-url="/admin/settings?clp-setup=panel-hostname"');
-    expect(panelCard).toContain('id="setup-panel-host-domain-k7m2p9x4.example.com" data-keep');
+    expect(panelCard).toContain('id="setup-panel-host-whole-domain-k7m2p9x4.example.com" data-keep');
     expect(panelCard).toContain('data-setup-copy-open="k7m2p9x4.example.com"');
     expect(panelCard).not.toContain("onclick=\"setupCopy");
     expect(panelCard).not.toContain('class="setup-finding-line"');

@@ -3033,6 +3033,7 @@ const setupPreviewPrefs: {
  * Setup opens with no guide started; ?guides=secure,mail starts those.
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
  * ?host= shows CloudPanel's domain with no name saved, and ?zones=example.com the connected domains,
+ * ?selfsigned one whose certificate is still CloudPanel's own,
  * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
@@ -3102,6 +3103,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     } else if (scenario === "done" || scenario === "fallback") {
       mapped = { ...mapped, state: "done", reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
     }
+    if (step.id === "panel-hostname" && page.has("selfsigned")) mapped = { ...mapped, reason: "panel.example.com is still on a self-signed certificate" };
     if (fresh && (step.id === "netcup-firewall" || step.id === "cloudflare-edge")) mapped = { ...mapped, state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
     if (addon && !addon.enabled && mapped.state === "todo") mapped = { ...mapped, reason: `${addon.title} is off` };
     return mapped;
@@ -3121,7 +3123,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     ...(scenario === "off" ? {} : { usageSharing }),
     news: { since: page.get("since") ?? (page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE), seen: [] },
     context: {
-      customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : null,
+      customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : page.has("selfsigned") ? { name: "panel.example.com", issued: false } : null,
       dnsConnected: !fresh,
       dnsAutomatic: scenario === "done" || scenario === "fallback",
       dnsPanelHost: scenario === "done" || scenario === "fallback" ? "panel.example.com" : fresh ? null : (page.get("host") ?? "k7m2p9x4.example.com") || null,

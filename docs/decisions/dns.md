@@ -319,10 +319,13 @@ unambiguous lowercase label starting with `a-z` and continuing with `a-z` and
 leaf names to Certificate Transparency logs, a random name deters casual
 guessing while [Panel access](firewall.md#panel-access) enforces access control.
 Setup asks only for the name in front of one of the connected domains, with a
-random one filled in while none is saved. A wildcard does not spare it:
-CloudPanel requests its certificate for one exact name. DNS's page takes any
-name, as does Setup while no connected domain is known or the saved name is
-outside them, since DNS can create a zone.
+random one filled in while none is saved. A whole name typed or pasted there is
+never saved as another: one under a connected domain is split, and a connected
+domain itself stands as typed. Any other with a dot could be meant either way,
+so Setup has the domain or **As typed** chosen before it saves. A wildcard does
+not spare it: CloudPanel requests its certificate for one exact name. DNS's page
+takes any name, as does Setup, since DNS can create a zone; while no connected
+domain is known or the saved name is outside them, Setup has one plain field.
 Records track as orphans on removal. While this name or CloudPanel's custom
 domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
 row covers it, as addresses in its place would cut the panel off.

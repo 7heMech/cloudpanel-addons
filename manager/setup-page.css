@@ -85,11 +85,13 @@ button.setup-row:disabled { opacity: .5; }
 .setup-host-form:last-child { margin-bottom: 0; }
 .setup-host-form > .text-btn { margin-left: 12px; }
 .setup-host-input { flex: 0 1 310px; min-width: 0; font-family: var(--setup-mono); }
-.setup-host-name { position: relative; flex: 0 1 190px; }
+.setup-host-name { position: relative; flex: 0 1 240px; }
+/* A random name needs a domain after it. */
+.setup-host-form:has(option[value="."]:checked) .setup-host-random { display: none; }
 .setup-host-form .setup-host-name > .setup-host-input { padding-right: 44px; }
 .setup-host-random { position: absolute; inset: 0 0 0 auto; width: 42px; display: flex; align-items: center; justify-content: center; padding: 0; border: 0; background: none; color: var(--muted); cursor: pointer; }
 .setup-host-random:hover { color: var(--text); }
-.setup-host-zone { flex: 0 1 auto; min-width: 0; font-family: var(--setup-mono); font-size: 16px; overflow-wrap: anywhere; }
+.setup-host-zone { flex: 0 1 auto; min-width: 0; font-family: var(--setup-mono); font-size: 16px; }
 select.setup-host-zone { width: auto; max-width: 100%; text-overflow: ellipsis; }
 .setup-copy-chip { padding: 2px 8px; min-height: 0; font-size: 13px; vertical-align: baseline; }
 .setup-adopt-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 12px; color: var(--text); background: var(--surface); border-color: var(--border); }

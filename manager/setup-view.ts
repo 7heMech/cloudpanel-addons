@@ -1,7 +1,7 @@
 import { randomInt } from "node:crypto";
 import { esc } from "../lib/app-http";
 import { ROTATE_ICON } from "../lib/app-ui";
-import { actionKey, enableKey, firstRunHasItems, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
+import { actionKey, enableKey, firstRunHasItems, NOT_CHECKED, pressingActions, viewerBadge, type ActionItem, type SetupContext, type SetupItem, type SetupView } from "./setup";
 import { guideItems, hasOpenStep, openGuides, SETUP_GUIDES, type SetupGuide } from "./setup-guides";
 import { isDelegatableAddon } from "../lib/delegated-addons";
 import { commandsHtml } from "../lib/notices";
@@ -55,20 +55,19 @@ function randomLabel(): string {
 
 /**
  * A name in front of one of the connected domains, filled in while none is
- * saved. Without a known domain, or with a saved name outside them, it is one
- * free field: DNS can also create a zone.
+ * saved, or a whole name as typed. Without a known domain, or with a saved name
+ * outside them, it is one free field: DNS can also create a zone.
  */
 function panelHostForm(ctx: SetupContext, guideId: string, suggest: boolean, skipBtn: string): string {
   const saved = ctx.dnsPanelHost ?? "";
   const zone = ctx.dnsZones.filter((each) => saved.endsWith(`.${each}`)).sort((a, b) => b.length - a.length)[0];
   const split = ctx.dnsZones.length > 0 && (!saved || zone !== undefined);
   const name = !split ? saved : zone ? saved.slice(0, -zone.length - 1) : suggest ? randomLabel() : "";
-  // The saved name is in the id, so what was typed is kept only while that name stands.
-  const id = `setup-panel-host-${esc(guideId)}-${esc(saved)}`;
+  // The kind of field and the saved name are in the id, so what was typed is kept only while both stand.
+  const id = `setup-panel-host-${split ? "label" : "whole"}-${esc(guideId)}-${esc(saved)}`;
   const input = `<input class="setup-host-input" id="${id}" data-keep name="name" aria-label="${split ? "Name" : "CloudPanel's domain"}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${split ? "k7m2p9x4" : "k7m2p9x4.example.com"}" value="${esc(name)}">`;
-  const zones = ctx.dnsZones.length === 1
-    ? `<span class="setup-host-zone">.${esc(ctx.dnsZones[0]!)}</span><input type="hidden" name="zone" value="${esc(ctx.dnsZones[0]!)}">`
-    : `<select class="setup-host-zone" id="${id}-zone" data-keep name="zone" aria-label="Domain" required>${zone ? "" : '<option value="" disabled selected>Choose a domain</option>'}${ctx.dnsZones.map((each) => `<option value="${esc(each)}"${each === zone ? " selected" : ""}>.${esc(each)}</option>`).join("")}</select>`;
+  const chosen = zone ?? (ctx.dnsZones.length === 1 ? ctx.dnsZones[0] : undefined);
+  const zones = `<select class="setup-host-zone" id="${id}-zone" data-keep name="zone" aria-label="Domain" required><option value="" disabled hidden${chosen ? "" : " selected"}>Choose a domain</option>${ctx.dnsZones.map((each) => `<option value="${esc(each)}"${each === chosen ? " selected" : ""}>.${esc(each)}</option>`).join("")}<option value=".">As typed</option></select>`;
   return `<form class="setup-host-form" data-setup-host="${esc(saved)}" onsubmit="setupSavePanelHost(event)">
           ${split ? `<span class="setup-host-name">${input}<button class="setup-host-random" type="button" data-setup-random-host title="New random name" aria-label="New random name">${ROTATE_ICON}</button></span>${zones}` : input}
           <button class="btn${saved ? "" : " btn-primary"}" type="submit"${saved ? " hidden" : ""}>Save</button>${saved ? "" : skipBtn}
@@ -207,7 +206,9 @@ function stepRowHtml(
   const skipBtn = step.state === "todo"
     ? `<button class="text-btn" type="button" data-setup-skip="${esc(step.id)}" aria-label="Skip ${esc(step.title)}">Skip</button>`
     : "";
-  const showFinding = !(step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled));
+  // The form of CloudPanel's domain says what is left to do, but not what is wrong.
+  const formSaysIt = step.id === "panel-hostname" && step.state === "todo" && ctx && (!step.addon || step.addon.enabled)
+    && !ctx.customDomain && !step.reason.startsWith(NOT_CHECKED);
 
   return `<li class="${cls}" data-setup-step="${esc(step.id)}" data-setup-panel="${esc(step.id)}" data-setup-state="${esc(step.state)}">
     <button class="setup-row" type="button" data-setup-toggle="${esc(step.id)}" aria-expanded="${isOpen ? "true" : "false"}" aria-controls="setup-body-${esc(guideId)}-${esc(step.id)}">
@@ -216,7 +217,7 @@ function stepRowHtml(
       ${step.state === "done" ? CHECK : OPENS}
     </button>
     <div class="setup-step-body" id="setup-body-${esc(guideId)}-${esc(step.id)}"${isOpen ? "" : " hidden"}>
-      ${showFinding ? `<p class="setup-finding-line">${esc(step.reason)}</p>` : ""}
+      ${formSaysIt ? "" : `<p class="setup-finding-line">${esc(step.reason)}</p>`}
       ${step.why && step.state === "todo" ? `<p class="setup-why">${esc(step.why)}</p>` : ""}
       ${returnLinks(stepControlsHtml(step, ctx, guideId, skipBtn), step.id)}
     </div>

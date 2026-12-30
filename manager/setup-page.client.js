@@ -334,19 +334,17 @@ function setupCopyAndOpen(value, url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
-/** The name and the domain chosen beside it; one typed with its domain stands as it is. */
-function setupHostName(form) {
-  const name = form.elements.namedItem('name').value.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
-  const zone = form.elements.namedItem('zone');
-  if (!name || !zone || setupHostZone(zone, name)) return name;
-  return zone.value && name + '.' + zone.value;
+/** The name in the field, without what surrounds a pasted one. */
+function setupHostTyped(form) {
+  return form.elements.namedItem('name').value.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
 }
 
-/** The longest domain on offer that `name` already ends in. */
-function setupHostZone(zone, name) {
-  return Array.from(zone.options || [zone], function (each) { return each.value; })
-    .filter(function (each) { return each && name.endsWith('.' + each); })
-    .sort(function (a, b) { return b.length - a.length; })[0];
+/** The name and the domain chosen beside it, "." for none; empty until one is chosen. */
+function setupHostName(form) {
+  const name = setupHostTyped(form);
+  const zone = form.elements.namedItem('zone');
+  if (!name || !zone || zone.value === '.') return name;
+  return zone.value && name + '.' + zone.value;
 }
 
 /** Save shows only while there is something to save. */
@@ -355,14 +353,23 @@ function setupHostEdited(form) {
   form.querySelector('button[type="submit"]').hidden = Boolean(saved) && setupHostName(form) === saved;
 }
 
-/** Moves a domain typed or pasted into the name to where it is chosen. */
-function setupHostSplit(form) {
+/**
+ * Makes the choice beside a typed or pasted name agree with it. A connected
+ * domain stands as it is, and a name under one is split. Any other with a dot
+ * can be whole or in front of a domain, so that has to be chosen for it.
+ */
+function setupHostSettle(form, chosen) {
   const zone = form.elements.namedItem('zone');
-  const name = setupHostName(form);
-  const best = name && zone && setupHostZone(zone, name);
-  if (!best) return;
-  zone.value = best;
-  form.elements.namedItem('name').value = name.slice(0, -best.length - 1);
+  if (!zone) return;
+  const name = setupHostTyped(form);
+  const zones = Array.from(zone.options, function (each) { return each.value; }).filter(function (each) { return each && each !== '.'; });
+  const under = zones.filter(function (each) { return name.endsWith('.' + each); }).sort(function (a, b) { return b.length - a.length; })[0];
+  if (zones.includes(name)) zone.value = '.';
+  else if (under) {
+    zone.value = under;
+    form.dataset.setupNamed = form.elements.namedItem('name').value = name.slice(0, -under.length - 1);
+  } else if (chosen) form.dataset.setupNamed = name;
+  else if (name.includes('.') && zone.value !== '.' && form.dataset.setupNamed !== name && setupHostName(form) !== form.dataset.setupHost) zone.value = '';
 }
 
 function setupRandomPanelHost(button) {
@@ -431,7 +438,10 @@ async function setupSavePanelHostName(name, source) {
 function setupSavePanelHost(event) {
   event.preventDefault();
   const form = event.currentTarget;
+  setupHostSettle(form);
+  setupHostEdited(form);
   const name = setupHostName(form);
+  if (!name) form.reportValidity();
   if (!name || name === form.dataset.setupHost) return;
   setupSavePanelHostName(name, form.querySelector('button[type="submit"]'));
 }
@@ -589,7 +599,7 @@ function setupShowStarted(name) {
     root.addEventListener(type, function (event) {
       const form = event.target.form;
       if (!form || form.dataset.setupHost === undefined) return;
-      if (type === 'change') setupHostSplit(form);
+      if (type === 'change') setupHostSettle(form, event.target.name === 'zone');
       setupHostEdited(form);
     });
   });

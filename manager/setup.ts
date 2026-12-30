@@ -35,6 +35,8 @@ export const CACHE_MS = 60_000;
 export const SETUP_OFF_FILE = `${CONFIG_DIR}/setup-off`;
 /** How long one check may take before it reads as not checked; the others go on without it. */
 export const CHECK_LIMIT_MS = 10_000;
+/** How the reason of a step whose check failed begins. */
+export const NOT_CHECKED = "Could not be checked: ";
 
 export interface SetupItem {
   id: string;
@@ -257,7 +259,7 @@ export async function setupSteps(
     const off: SetupCheck | null = addon && !addon.enabled ? { state: "todo", reason: `${addon.title} is off` } : null;
     const checked = async (): Promise<SetupCheck> => {
       const result = await within(() => step.check(options), limitMs);
-      return "error" in result ? { state: "todo", reason: `Could not be checked: ${result.error}` } : result.value;
+      return "error" in result ? { state: "todo", reason: `${NOT_CHECKED}${result.error}` } : result.value;
     };
     const found = off && !step.whileOff && !step.hostSpecific ? off : await checked();
     const result = off && (found.state === "todo" || (step.whileOff !== true && found.state !== "na")) ? off : found;
