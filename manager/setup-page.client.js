@@ -364,8 +364,16 @@ function setupHostSettle(form, chosen) {
   const name = setupHostTyped(form);
   const zones = Array.from(zone.options, function (each) { return each.value; }).filter(function (each) { return each && each !== '.'; });
   const under = zones.filter(function (each) { return name.endsWith('.' + each); }).sort(function (a, b) { return b.length - a.length; })[0];
-  if (zones.includes(name)) zone.value = '.';
-  else if (under) {
+  // "As typed" was chosen here for a connected domain, so it goes once that is corrected.
+  const before = form.dataset.setupZone;
+  if (before !== undefined && !zones.includes(name)) {
+    delete form.dataset.setupZone;
+    if (!chosen && zone.value === '.') zone.value = before;
+  }
+  if (zones.includes(name)) {
+    if (zone.value !== '.') form.dataset.setupZone = zone.value;
+    zone.value = '.';
+  } else if (under) {
     zone.value = under;
     form.dataset.setupNamed = form.elements.namedItem('name').value = name.slice(0, -under.length - 1);
   } else if (chosen) form.dataset.setupNamed = name;

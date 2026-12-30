@@ -187,6 +187,28 @@ describe("the name typed for CloudPanel's domain", () => {
     expect(await tab.save()).toEqual(["example.com"]);
   });
 
+  test("goes back to the domain chosen before once a connected domain typed in its place is corrected", async () => {
+    const tab = open(at(["example.com", "example.org"]));
+    tab.fill(tab.host.zone, "example.org");
+    tab.fill(tab.host.name, "example.com");
+    expect(tab.host.zone.value).toBe(".");
+    tab.fill(tab.host.name, "panel");
+    expect(tab.host.zone.value).toBe("example.org");
+    expect(await tab.save()).toEqual(["panel.example.org"]);
+    tab.fill(tab.host.name, "example.com");
+    tab.fill(tab.host.name, "a.b");
+    expect(tab.host.zone.value).toBe("");
+    expect(await tab.save()).toEqual([]);
+    // Chosen by the person, it stays.
+    tab.fill(tab.host.zone, ".");
+    tab.fill(tab.host.name, "c.d");
+    expect(tab.host.zone.value).toBe(".");
+  });
+
+  test("cannot be saved empty", () => {
+    for (const zones of [[], ["example.com"]]) expect(open(at(zones)).host.name.hasAttribute("required")).toBe(true);
+  });
+
   test("is not asked about while it is the saved one", async () => {
     const tab = open(at(["example.com"], "a.b.example.com"));
     tab.fill(tab.host.name, "a.b");

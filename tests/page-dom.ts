@@ -67,6 +67,7 @@ export class El {
     return new Proxy({}, {
       get: (_target, key: string) => this.attrs.get(kebab(key)),
       set: (_target, key: string, value) => { this.attrs.set(kebab(key), String(value)); return true; },
+      deleteProperty: (_target, key: string) => { this.attrs.delete(kebab(key)); return true; },
     }) as Record<string, string | undefined>;
   }
   get classList() {

@@ -65,7 +65,7 @@ function panelHostForm(ctx: SetupContext, guideId: string, suggest: boolean, ski
   const name = !split ? saved : zone ? saved.slice(0, -zone.length - 1) : suggest ? randomLabel() : "";
   // The kind of field and the saved name are in the id, so what was typed is kept only while both stand.
   const id = `setup-panel-host-${split ? "label" : "whole"}-${esc(guideId)}-${esc(saved)}`;
-  const input = `<input class="setup-host-input" id="${id}" data-keep name="name" aria-label="${split ? "Name" : "CloudPanel's domain"}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${split ? "k7m2p9x4" : "k7m2p9x4.example.com"}" value="${esc(name)}">`;
+  const input = `<input class="setup-host-input" id="${id}" data-keep name="name" required aria-label="${split ? "Name" : "CloudPanel's domain"}" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="${split ? "k7m2p9x4" : "k7m2p9x4.example.com"}" value="${esc(name)}">`;
   const chosen = zone ?? (ctx.dnsZones.length === 1 ? ctx.dnsZones[0] : undefined);
   const zones = `<select class="setup-host-zone" id="${id}-zone" data-keep name="zone" aria-label="Domain" required><option value="" disabled hidden${chosen ? "" : " selected"}>Choose a domain</option>${ctx.dnsZones.map((each) => `<option value="${esc(each)}"${each === chosen ? " selected" : ""}>.${esc(each)}</option>`).join("")}<option value=".">As typed</option></select>`;
   return `<form class="setup-host-form" data-setup-host="${esc(saved)}" onsubmit="setupSavePanelHost(event)">
