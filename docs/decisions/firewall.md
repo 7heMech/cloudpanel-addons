@@ -697,8 +697,11 @@ Root computes a digested review on preview and re-verifies on confirmation:
 ### The token and Setup state
 
 Read & Write project tokens arrive on stdin, validate as 32 to 128
-alphanumerics, verify with `GET /servers/<id>`, store in root-owned `0600`
-`hetzner-token.json`, send only via `Authorization`, and redact from errors.
+alphanumerics, verify with `GET /servers/<id>`, and are refused when Hetzner
+answers `forbidden` to a `POST /firewalls` without the required name, which
+creates nothing: no read tells a read-only token. Any other answer to it lets the
+token through, so a hiccup does not block connecting. Tokens store in root-owned
+`0600` `hetzner-token.json`, send only via `Authorization`, and redact from errors.
 Removal is refused while a Cloudflare role firewall is attached unless Hetzner
 is unreachable or rejects the token, ensuring leaked tokens stay removable.
 When the metadata service does not answer and `hetzner.json` cannot be read,

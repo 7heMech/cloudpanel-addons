@@ -195,7 +195,7 @@ Choose **Connect Hetzner** on the card:
    dialog names it), then **Security → API tokens → Generate API token**, with
    **Read & Write**. Hetzner has no link that fills the form in, and none that
    opens one project's tokens without knowing its id.
-2. Paste the token and choose **Connect**. The page never shows it again;
+2. Paste the token and choose **Connect**; a read-only token is refused. The page never shows it again;
    **Replace token** and **Remove token** are on the card.
 
 Once any firewall is attached, Hetzner drops whatever no attached firewall

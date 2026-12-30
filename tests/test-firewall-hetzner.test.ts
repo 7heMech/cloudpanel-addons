@@ -1410,6 +1410,17 @@ describe("the token", () => {
     expect(JSON.stringify(view)).not.toContain(TOKEN);
   });
 
+  test("with Read alone is refused before it is saved, and checking that creates nothing", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = box(fake);
+    fake.readOnly = true;
+    expect(await refusal(connectHetzner({ token: TOKEN }, server.options))).toBe("This token is read-only; generate another with Read & Write");
+    expect(existsSync(join(server.dir, "state", "hetzner-token.json"))).toBe(false);
+    fake.readOnly = false;
+    await connectHetzner({ token: TOKEN }, server.options);
+    expect(fake.firewalls).toEqual([]);
+  });
+
   test("before a token, the card names the server so the operator finds its project", async () => {
     const server = box(new FakeHetzner(TOKEN));
     expect(await hetznerView(server.options)).toEqual({ state: "disconnected", serverId: SERVER, serverName: "cp-fra-1" });

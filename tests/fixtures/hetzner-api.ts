@@ -18,6 +18,8 @@ export class FakeHetzner {
   serverId: number | null;
   /** An error message that repeats the token, as some providers' do. */
   echoToken = false;
+  /** Refuse every write, as Hetzner does for a token with Read alone. */
+  readOnly = false;
   /** Answer every apply with not_found, as if another server deleted the firewall each time. */
   applyNotFound = false;
   private nextId = 1000;
@@ -41,8 +43,9 @@ export class FakeHetzner {
     return this.firewalls.filter((firewall) => firewall.applied_to.some((entry) => entry.server?.id === serverId));
   }
 
+  /** What asked for a change; connecting's check for a read-only token, a firewall without a name, changes nothing. */
   writes(): { method: string; path: string; body?: unknown }[] {
-    return this.calls.filter((call) => call.method !== "GET");
+    return this.calls.filter((call) => call.method !== "GET" && !(call.path === "/firewalls" && !(call.body as { name?: string }).name));
   }
 
   /** As the fetch of a server with this id; the metadata service answers for it. */
@@ -70,6 +73,8 @@ export class FakeHetzner {
       return refuse(401, "unauthorized", this.echoToken ? `unable to authenticate with ${auth?.replace("Bearer ", "")}` : "unable to authenticate");
     }
 
+    if (this.readOnly && method !== "GET") return refuse(403, "forbidden", "insufficient permissions for this request");
+
     let match = /^\/servers\/(\d+)$/.exec(path);
     if (match && method === "GET") {
       const id = Number(match[1]);
@@ -86,6 +91,7 @@ export class FakeHetzner {
       return json({ firewalls: structuredClone(slice), meta: { pagination: { page, per_page: per, next_page: page * per < list.length ? page + 1 : null } } });
     }
     if (path === "/firewalls" && method === "POST") {
+      if (!body.name) return refuse(422, "invalid_input", "invalid input in field 'name'");
       if (this.firewalls.some((firewall) => firewall.name === body.name)) return refuse(409, "uniqueness_error", "name is already used");
       const firewall = this.firewall(body.name, body.rules, body.apply_to.map((entry: { server: { id: number } }) => entry.server.id), body.labels);
       return json({ firewall: structuredClone(firewall), actions: [{ id: 1, status: "success" }] }, 201);
