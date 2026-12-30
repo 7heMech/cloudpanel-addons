@@ -49,12 +49,11 @@ the archive timestamp is newer than the last successful run before restoring.
 ## Restore
 
 1. Restore or create the CloudPanel reverse proxy site for the same domain and
-   port. Install CloudPanel Addons with Instatic enabled and make sure Docker is
-   running.
+   port. Install CloudPanel Addons with Instatic enabled.
 2. Restore the site's home directory, including its `uploads/` directory and
    recovery archive. Stop an existing instance before replacing files, with
-   `clp-addons action instatic stop --domain example.com`; one stopped with
-   `docker stop` starts again.
+   `clp-addons action instatic stop --domain example.com`; one stopped another way
+   starts again.
 3. Run as root:
 
    ```sh
@@ -65,8 +64,8 @@ A site whose data or uploads folder, or a folder above them, is a link does not
 start. Move the files to the real place instead of linking to them.
 
 The command validates the archive, restores the database and key, fixes
-ownership for the current site user, starts the recorded version, and runs a
-health check. It refuses an archive larger than 512 MiB or a database larger than
+ownership for the current site user, starts the recorded version, or the oldest one
+that runs on this server when that is newer, and runs a health check. It refuses an archive larger than 512 MiB or a database larger than
 1 GiB. Uploads must already be present. On success, the command reports a
 `previousData` directory when older local data was preserved; remove it after
 you verify the restored site.
