@@ -22,8 +22,6 @@ export interface GrantRow {
   host: string;
   /** Every right it has, such as "INSERT" and "SHOW VIEW", in order. */
   rights: string[];
-  /** Its `_` or `%` also matches another database there is, so what is taken from it is missing there too. */
-  shared?: boolean;
 }
 export type GrantName = Pick<GrantRow, "pattern" | "user" | "host">;
 
@@ -42,8 +40,10 @@ export interface DatabaseServer {
   grants(database: string, users: string[]): Promise<GrantRow[]>;
   /** Whether the account is there; its row in mysql.db goes with its last right. */
   exists(user: string, host: string): Promise<boolean>;
-  /** Whether a row with this pattern would also match another database than its own. */
-  shared(database: string, pattern: string): Promise<boolean>;
+  /** The names of the tables in these databases whose engine gives each a file. */
+  tables(databases: string[]): Promise<{ database: string; table: string }[]>;
+  /** About what these tables take, wherever they are. */
+  size(database: string, tables: string[]): Promise<number>;
   /** Who can add data to a database now, and why. */
   writers(database: string, users: string[]): Promise<{ user: string; why: string }[]>;
   revoke(row: GrantRow, rights: Right[]): Promise<void>;
@@ -149,20 +149,29 @@ SELECT TABLE_NAME AS name, DATA_FREE AS free FROM information_schema.TABLES WHER
       const names = users.filter(usableName);
       if (!names.length) return [];
       const rows = await query(
-        `SELECT d.*, EXISTS (SELECT 1 FROM information_schema.SCHEMATA s WHERE CAST(s.SCHEMA_NAME AS BINARY) LIKE CAST(d.Db AS BINARY) AND s.SCHEMA_NAME <> ${list([database])}) AS shared
-FROM mysql.db d JOIN mysql.user u ON u.User = d.User AND u.Host = d.Host WHERE d.User IN (${list(names)}) AND ${PLAIN("d")} = ${list([database])};`,
+        `SELECT d.* FROM mysql.db d JOIN mysql.user u ON u.User = d.User AND u.Host = d.Host WHERE d.User IN (${list(names)}) AND ${PLAIN("d")} = ${list([database])};`,
       );
       return rows.map((row) => ({
         pattern: row.Db!, user: row.User!, host: row.Host!,
         rights: Object.keys(row).filter((key) => key.endsWith("_priv") && row[key] === "Y").map(rightOf).sort(),
-        ...row.shared === "1" ? { shared: true } : {},
       }));
     },
     async exists(user, host) {
       return (await query(`SELECT 1 AS there FROM mysql.user WHERE User = ${list([user])} AND Host = '${quoted(host, HOST)}';`)).length > 0;
     },
-    async shared(database, pattern) {
-      return (await query(`SELECT 1 AS there FROM information_schema.SCHEMATA WHERE CAST(SCHEMA_NAME AS BINARY) LIKE CAST('${quoted(pattern, PATTERN).replaceAll("\\", "\\\\")}' AS BINARY) AND SCHEMA_NAME <> ${list([database])} LIMIT 1;`)).length > 0;
+    async tables(databases) {
+      const names = databases.filter(usableName);
+      if (!names.length) return [];
+      // Without any size: those are what makes this table slow with thousands. In hex, as the client answers in ASCII.
+      const rows = await query(`SELECT TABLE_SCHEMA AS db, HEX(TABLE_NAME) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA IN (${list(names)}) AND TABLE_TYPE = 'BASE TABLE' AND ENGINE IN ('InnoDB', 'MyISAM', 'Aria');`);
+      return rows.map((row) => ({ database: row.db!, table: Buffer.from(row.name!, "hex").toString() }));
+    },
+    async size(database, tables) {
+      // As numbers, since a table's name can be anything.
+      const names = tables.map((name) => `CONVERT(0x${Buffer.from(name).toString("hex")} USING utf8)`);
+      const rows = await query(`/*!80000 SET SESSION information_schema_stats_expiry = 0 */;
+SELECT SUM(DATA_LENGTH + INDEX_LENGTH) AS bytes FROM information_schema.TABLES WHERE TABLE_SCHEMA = ${list([database])} AND TABLE_NAME IN (${names.join(", ")});`);
+      return Number(rows[0]?.bytes) || 0;
     },
     async writers(database, users) {
       const names = users.filter(usableName);
@@ -205,6 +214,14 @@ UNION SELECT 'table', User FROM mysql.tables_priv WHERE Db = ${name} AND (${["In
       catch (error) { if (!/\bERROR 1094\b/.test(String(error))) throw error; }
     },
   };
+}
+
+/** Whether a grant for `pattern` reaches a database, as MySQL's LIKE has it. */
+export function reaches(pattern: string): (database: string) => boolean {
+  const parts = pattern.match(/\\[^]|[^]/g) ?? [];
+  const body = parts.map((part) => part === "_" ? "[^]" : part === "%" ? "[^]*" : part.at(-1)!.replace(/[^\w]/g, "\\$&")).join("");
+  const whole = new RegExp(`^${body}$`);
+  return (database) => whole.test(database);
 }
 
 /** A row's pattern as the name it spells, for a table called `row`. */

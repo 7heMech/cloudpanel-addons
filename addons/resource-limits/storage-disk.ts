@@ -1,7 +1,7 @@
 // Switches Linux quotas on for the disk that holds /home, without a reboot and
 // without a change to /etc/fstab, and counts what is there already. See
 // docs/decisions/resource-limits.md#quotas-without-fstab.
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, readdirSync, readlinkSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { release } from "node:os";
 import { join, relative } from "node:path";
 import { requireSuccess, type CommandResult } from "../../lib/command";
@@ -18,6 +18,9 @@ export interface StorageDiskOptions {
   module?: () => boolean;
   /** Test-only: whose folders count as root's. */
   rootUid?: number;
+  /** Test-only: what is taken of the whole disk, and its files that have no name left. */
+  taken?: () => number;
+  nameless?: () => Nameless;
 }
 
 export interface StorageDisk {
@@ -28,6 +31,9 @@ export interface StorageDisk {
   id: string;
   mounts: DiskMount[];
   rootUid?: number;
+  /** What is taken of the disk, whoever has it. */
+  taken: () => number;
+  nameless: () => Nameless;
   state: "off" | "counting" | "on";
 }
 
@@ -54,7 +60,10 @@ export function storageDisk(run: (command: string, args: string[]) => CommandRes
   if (!["ext4", "ext3", "xfs"].includes(mount.type)) return { why: `They need ext4, or XFS mounted with user quotas. /home is on ${mount.type}.` };
   if (mount.options.includes("ro")) return { why: `${mount.target} is read-only.` };
   const device = deviceOf(mount);
-  const disk: StorageDisk = { target: mount.target, device, id: mount.id, mounts, rootUid: options.rootUid, state: kernel.state(device) };
+  const disk: StorageDisk = { target: mount.target, device, id: mount.id, mounts, rootUid: options.rootUid, state: kernel.state(device),
+    taken: options.taken ?? (() => { const { blocks, bfree, bsize } = statfsSync(mount.target); return (blocks - bfree) * bsize; }),
+    nameless: options.nameless ?? (() => namelessFiles(mount.id, run)),
+  };
   if (disk.state === "on") return disk;
   if (mount.type === "xfs") return { why: `XFS has to be mounted with user quotas, and ${mount.target} is not: that takes uquota in /etc/fstab and a reboot.` };
   if (disk.state === "counting" || ours?.made === "file") return disk;
@@ -134,10 +143,10 @@ export interface Tree {
   /** Folders to leave out. */
   skip: string[];
 }
-type Walk = (tree: Tree, uids: Set<number>, linked: Set<string>) => Promise<Map<number, Counted>>;
+type Walk = (tree: Tree, linked: Set<string>) => Promise<Map<number, Counted>>;
 
-/** What `find` says of a file that went away, or of another disk that only its user may read. */
-const HARMLESS = /: (?:No such file or directory|Permission denied|Transport endpoint is not connected|Stale file handle)$/;
+/** What `find` says of a file that went away, or of another disk that only its user may read. From anything else on the way to it, the same words are an error. */
+const HARMLESS = /^find: .*: (?:No such file or directory|Permission denied|Transport endpoint is not connected|Stale file handle)$/;
 
 /**
  * Mounts the disk once more, for this process alone and without what is mounted
@@ -156,8 +165,8 @@ export function treeCommand({ disk, roots, skip }: Tree, root = process.getuid!(
   ];
 }
 
-/** Adds up what each of `uids` has in a tree. `linked` are the files with several names that were counted already. */
-export const walkTree: Walk = async (tree, uids, linked) => {
+/** Adds up what each user has in a tree. `linked` are the files with several names that were counted already. */
+export const walkTree: Walk = async (tree, linked) => {
   const total = new Map<number, Counted>();
   if (!tree.roots.length) return total;
   const child = Bun.spawn(treeCommand(tree), { cwd: tree.disk, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C" } });
@@ -166,7 +175,6 @@ export const walkTree: Walk = async (tree, uids, linked) => {
   await lines(child.stdout, (row) => {
     const [uid, blocks, links, inode, type] = row.split(" ");
     const owner = Number(uid);
-    if (!uids.has(owner)) return;
     if (type !== "d" && Number(links) > 1) {
       if (linked.has(inode!)) return;
       linked.add(inode!);
@@ -180,6 +188,29 @@ export const walkTree: Walk = async (tree, uids, linked) => {
   if (code > 1 || child.signalCode || (code && trouble)) throw new Error(`the files under ${tree.roots[0]} could not be counted${trouble ? `: ${trouble.replace(/^find: /, "").slice(0, 200)}` : ""}`);
   return total;
 };
+
+/** Files that were deleted and are still open, by inode: they take room, and no walk finds them. */
+export type Nameless = Map<string, { uid: number; bytes: number }>;
+
+export function namelessFiles(id: string, run: (command: string, args: string[], timeoutMs?: number) => CommandResult): Nameless {
+  const open = readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+    try {
+      return readdirSync(`/proc/${pid}/fd`).map((fd) => `/proc/${pid}/fd/${fd}`)
+        .filter((path) => { try { return readlinkSync(path).endsWith(" (deleted)"); } catch { return false; } });
+    } catch { return []; }
+  });
+  const [major, minor] = id.split(":").map(Number) as [number, number];
+  const device = String(((major & 0xfff) << 8) | (minor & 0xff) | ((minor & ~0xff) << 12));
+  const found: Nameless = new Map();
+  for (let index = 0; index < open.length; index += 1000) {
+    // In a command that can be given up, as one can be on a mount that never answers. Those that closed meanwhile fail it.
+    for (const row of run("stat", ["-L", "--printf=%d %h %i %u %b\\n", "--", ...open.slice(index, index + 1000)], 20_000).stdout.split("\n")) {
+      const [dev, names, inode, uid, blocks] = row.split(" ");
+      if (dev === device && names === "0" && blocks) found.set(inode!, { uid: Number(uid), bytes: Number(blocks) * 512 });
+    }
+  }
+  return found;
+}
 
 async function lines(stream: ReadableStream<Uint8Array>, each: (line: string) => void): Promise<void> {
   const decoder = new TextDecoder();
@@ -197,20 +228,25 @@ const START: Counted = { used: 2 ** 50, files: 2 ** 40 };
 /** A site that changed by more than this while it was counted is counted again. */
 const MOVED = 64 * 1024 * 1024;
 const ROUNDS = 3;
+/** The disk's own bookkeeping, and what other programs do meanwhile, stay below this and this part of what is taken. */
+const UNSEEN = { bytes: 1024 ** 3, part: 0.01 };
 
 /**
  * Counts every site's files and tells the kernel, which goes on from there.
  * Nobody may have a limit meanwhile. What a site writes while it is walked is
  * counted by the kernel too, so when one wrote much all is walked once more: it
  * can have written anywhere, and moved a file with several names to where
- * another walk had been.
+ * another walk had been. Returns what is taken of the disk and was not found,
+ * where that is more than the disk's own: a file can be moved out of a walk's
+ * way, which nothing says but the sum.
  */
 export async function countFiles(
-  disk: StorageDisk, sites: { domain: string; users: { uid: number; home: string }[] }[],
+  disk: StorageDisk, sites: { domain: string; users: { uid: number; /** "" where nobody knows it any more. */ home: string }[] }[],
   progress: (at: { completed: number; total: number; site: string }) => void, kernel: QuotaKernel = quotaKernel, walk: Walk = walkTree,
-): Promise<void> {
+): Promise<number> {
   // One that cannot be found, or is on another disk, is left to the walk of the rest.
   const homes = new Map(sites.map((site) => [site, site.users.flatMap(({ home }) => {
+    if (!home) return [];
     try { return onDisk(homePlace(home, disk.mounts, disk.rootUid), disk) ?? []; } catch { return []; }
   })]));
   // An FTP user's home is a folder in the site's, so one walk finds the files of both.
@@ -224,13 +260,26 @@ export async function countFiles(
   const start = (each: Iterable<number>) => { for (const uid of each) kernel.setUsed(disk.device, uid, START); };
   start(uids);
   let open = uids;
+  let unseen = 0;
   for (let round = 0; open.size && round < ROUNDS; round++) {
     const found: Map<number, Counted>[] = [];
     const linked = new Set<string>();
+    const before = disk.taken();
+    const nameless = disk.nameless();
     for (const [index, tree] of trees.entries()) {
       progress({ completed: index, total: trees.length, site: tree.name });
-      found.push(await walk(tree, uids, linked));
+      found.push(await walk(tree, linked));
     }
+    // One deleted meanwhile was found or not, which nobody can tell.
+    const unsure = new Map<number, number>();
+    for (const [inode, { uid, bytes }] of disk.nameless()) if (!nameless.has(inode)) unsure.set(uid, (unsure.get(uid) ?? 0) + bytes);
+    const kept = new Map<number, Counted>();
+    for (const { uid, bytes } of nameless.values()) kept.set(uid, { used: (kept.get(uid)?.used ?? 0) + bytes, files: (kept.get(uid)?.files ?? 0) + 1 });
+    found.push(kept);
+    const taken = Math.min(before, disk.taken());
+    const missing = taken - found.flatMap((each) => [...each.values()]).reduce((sum, { used }) => sum + used, 0);
+    unseen = missing > Math.max(UNSEEN.bytes, taken * UNSEEN.part) ? missing : 0;
+    if (unseen && round < ROUNDS - 1) open = uids;
     const moved = new Set<number>();
     for (const uid of open) {
       const all = found.map((each) => each.get(uid));
@@ -238,13 +287,14 @@ export async function countFiles(
       const now = kernel.get(disk.device, uid);
       if (!now) throw new Error("quotas were switched off while the files were counted");
       const change = now.used - START.used;
-      if (round < ROUNDS - 1 && Math.abs(change) > Math.max(MOVED, sum.used / 100)) {
+      if (round < ROUNDS - 1 && (unseen || Math.max(Math.abs(change), unsure.get(uid) ?? 0) > Math.max(MOVED, sum.used / 100))) {
         moved.add(uid);
         start([uid]);
       } else kernel.setUsed(disk.device, uid, sum);
     }
     open = moved;
   }
+  return unseen;
 }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);

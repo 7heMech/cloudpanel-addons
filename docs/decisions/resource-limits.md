@@ -349,6 +349,33 @@ answer with the sites that would be full at once, by name and size, and go ahead
 only when the request comes back with those names. Raising the limit of a site
 that is over asks nothing.
 
+### What the limit promises
+
+It holds a site that is careless, such as a cache or log that grows, an import
+or old backups, and an ordinary break-in, such as a script that fills
+the disk or a table with spam: files stop at the limit as they are written, and
+databases within a minute or two of 110%.
+
+It is no wall against somebody with a shell or the database password who sets
+out to go around it. What is known of that:
+
+- **Closed.** A path the site controls decides nothing. A database made to match
+  its grant keeps no site from being blocked. What a removed user left goes on
+  counting. Deleted files that are still open are counted.
+- **Only shown to the administrator**, on the page and in Setup. Data that a
+  database user puts [where no count has it](#data-that-counts-for-no-site), and
+  files moved out of the way of [a count](#quotas-without-fstab).
+- **Neither.** MySQL's temporary tables, undo and binary log grow with what a
+  user does, and count for nobody. Between two checks a database can grow
+  freely, and several users of a site can each add what it has left. A program can
+  keep a deleted file mapped without having it open, which the count then misses,
+  though the sum shows a large one. A user can give files away only with root's
+  help, so no site fills another.
+
+What is not surely a site's own never counts against it and blocks nothing. Where
+closing a gap would take a growing machinery of guesses, it is shown instead: an
+administrator knows whose data it is, and what to do with the site.
+
 ### The check
 
 `clp-addons-storage.timer` runs `clp-addons storage-check` every minute, only
@@ -417,9 +444,32 @@ further than this site. The page names the site and the reason, Setup too after
 five minutes, and it is looked at again every five minutes.
 
 `_` in a grant matches any character, and CloudPanel does not escape it, so the
-rights to `shop_db` are also rights to `shopxdb`. Where such a database exists,
-nothing is taken from that row, and it counts as one that cannot be blocked. A
-new database in the panel makes every blocked site be looked at again.
+rights to `shop_db` are also rights to `shopxdb`. Where another site in the panel
+has such a database, nothing is taken from that row, and it counts as one that
+cannot be blocked. One the panel does not have changes nothing, since anybody
+with the grant can create it. A new database in the panel makes every blocked
+site be looked at again.
+
+### Data that counts for no site
+
+With rights to one database only, a user can keep data outside its folder. All of
+it was tried on MySQL 8.0 and MariaDB 11. The check looks for it once an hour, and at
+the first check after a repair, and names:
+
+- **A database that is not in the panel**, of 100 MB or more, that a site's grant reaches, found
+  among the server's folders. It counts for no site, as an administrator can have
+  made it as well.
+- **Tables in MySQL's system tablespace, or in another folder** through MariaDB's
+  `DATA DIRECTORY`: those that have no file in their database's folder. They are
+  the site's, but MySQL only estimates their size, and a table's own options can
+  keep that too small. So they block nothing, and are named whatever their size. The other
+  folder can be one the site controls, so root never looks into it, and follows no
+  link there. A server with `innodb_file_per_table` off has all tables there.
+
+That is one query for the names of all tables, about 30 ms for 4,000 of them, and
+the size of only those that were found. Asking MySQL for each table's tablespace
+instead took two seconds. When it does not answer, what was said stands until the
+next hour.
 
 ### Quotas without fstab
 
@@ -457,7 +507,11 @@ site cannot hide files under a mount or hold the walk up with one, and a second
 mount of the disk counts nothing twice. A walk that could not read a part is no
 count. The kernel counts too while it walks, and when a site wrote more than
 64 MB or 1%, all is walked again, as it can have written or moved files
-anywhere, three times at most. The count holds only once the disk has it. A count that is
+anywhere, three times at most. Deleted files that are still open are added from
+`/proc`. A file can also be moved out of the walk's way, which leaves no trace: so
+all that was found, whoever has it, is compared with what the disk says is taken.
+When more than 1 GB and 1% is missing, all is walked again, and if it still is, the
+page says so until the next count. The count holds only once the disk has it. A count that is
 interrupted, also by a reboot, is started again by the check once the job store
 gives the old one up, about six minutes later.
 
@@ -488,7 +542,8 @@ no format of its database or key is copied here. It is the only use of it in
 these addons, and kept small:
 
 - Only root asks for it, and only when a site near its limit has to be looked at
-  or blocked, or a blocked one gets its rights back. No request carries or
+  or blocked, a blocked one gets its rights back, or once an hour for
+  [data that counts for no site](#data-that-counts-for-no-site). No request carries or
   returns it.
 - It stays in memory. The `mysql` client gets it as an option file on a
   descriptor: a `memfd`, which has no name and is gone with the client. It is in
@@ -529,6 +584,13 @@ own, and an FTP user's is a folder in the site's. They count towards the site,
 and each may add what the site has left. The kernel does not share that rest
 between them, so together they can go over it until the next
 check, for at most a minute.
+
+CloudPanel may leave the files of a user it removes, and Linux gives the uid to the
+next new user, also of another site. So the check remembers whose uid each was, and
+what a removed user left counts for its site until it is deleted. When somebody else
+gets the uid, only what was there before counts for the old site and only the rest for
+the new one, and the page says so. Users removed while the limits were off are not
+known.
 
 ### Our own addons
 

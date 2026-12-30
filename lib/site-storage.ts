@@ -2,7 +2,7 @@
 // MySQL keeps its databases in. Shared, so Resource Limits and Panel Tweaks say
 // the same with either of them off.
 import type { Database } from "bun:sqlite";
-import { readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "./command";
 import { tableColumns } from "./panel-db";
@@ -144,7 +144,8 @@ export function databaseFiles(dataDir: string, database: string): DatabaseFiles 
   let newest = 0;
   let count = 0;
   for (const name of names) {
-    const file = statSync(join(folder, name), { throwIfNoEntry: false });
+    // A link leads to where a user of the database chose, which root does not follow.
+    const file = lstatSync(join(folder, name), { throwIfNoEntry: false });
     if (!file) found.rebuilding = true;
     if (!file?.isFile()) continue;
     if (REBUILD.test(name)) {
@@ -160,6 +161,29 @@ export function databaseFiles(dataDir: string, database: string): DatabaseFiles 
   }
   found.stamp = `${count}:${found.bytes}:${newest}`;
   return found;
+}
+
+const SYSTEM = ["mysql", "sys", "performance_schema", "information_schema"];
+
+/** The databases there are besides `known` ones and the server's own, by name. */
+export function otherDatabases(dataDir: string, known: Set<string>): string[] {
+  return readdirSync(dataDir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && /^[\w$@]+$/.test(entry.name))
+    .map(({ name }) => name.replace(/@([0-9a-f]{4})/g, (_, code: string) => String.fromCharCode(parseInt(code, 16))))
+    .filter((name) => !name.includes("@") && !known.has(name) && !SYSTEM.includes(name)).sort();
+}
+
+/** Which of a database's tables have no file of their own in its folder, so that their data is somewhere else. */
+export function tablesElsewhere(dataDir: string, database: string, tables: string[]): string[] {
+  const folder = join(dataDir, mysqlFileName(database));
+  const files = new Set(readdirSync(folder).flatMap((name) => {
+    const stem = /^(.+?)(?:#[pP]#.*)?\.(?:ibd|MYD|MAD)$/.exec(name)?.[1]?.replace(/@@@$/, "");
+    return stem && lstatSync(join(folder, name), { throwIfNoEntry: false })?.isFile() ? [stem] : [];
+  }));
+  // Letters beyond ASCII have a spelling of MySQL's own, so those names are only counted.
+  const plain = (name: string) => /^[\0-\x7f]*$/.test(name);
+  const others = tables.filter((name) => !plain(name));
+  const spelled = [...files].filter((stem) => /@(?!00[0-7][0-9a-f])/.test(stem)).length;
+  return [...tables.filter((name) => plain(name) && !files.has(mysqlFileName(name))), ...others.length > spelled ? others : []];
 }
 
 // --- What the last check found ---------------------------------------------
