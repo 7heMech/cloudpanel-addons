@@ -324,7 +324,13 @@ row covers it, as addresses in its place would cut the panel off.
 
 On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
 and serves a CA-issued certificate checked by `lib/panel-custom-domain.ts`,
-then proxy or delete if covered by an unobstructed proxied wildcard. Direct
+then proxy or delete if covered by an unobstructed proxied wildcard. A proxy
+that is on without a valid certificate stays on, whether a person or DNS turned
+it on: a lapsed certificate that turned it off would publish the server's
+address. That holds for the name's own proxied record, which then stays beside a
+wildcard, and, once CloudPanel uses the name, for a proxied wildcard that covers
+it. Only Custom Domain's preparation step turns the proxy off, for a first
+certificate on a server with port 80 open. Direct
 HTTP-01 avoids Flexible SSL redirect loops on initial issuance; later renewals
 rely on Firewall's Cloudflare edge ACME Full SSL rule. The certificate watcher
 runs `sync-panel-host`, reaching Cloudflare only when desired and last proxy

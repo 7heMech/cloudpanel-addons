@@ -393,7 +393,7 @@ function dnsPreviewState(url: URL): DnsState {
   return url.searchParams.has("fresh") ? dnsPreviewFresh(state, url) : state;
 }
 
-/** ?panelhost=new|waiting|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
+/** ?panelhost=new|waiting|kept|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
 function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, extra: Partial<DnsSitePlan>) => DnsSitePlan, powerdnsOnly = false): DnsState["panelHost"] {
   const stage = url.searchParams.get("panelhost") ?? (setup ? null : "new");
   if (!stage || stage === "none" || stage === "adopt") return null;
@@ -405,8 +405,8 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   return {
     name,
     problem: stage === "clash" ? `CloudPanel has a site ${name}; remove the panel hostname or delete the site` : null,
-    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...(stage === "proxied" ? { wildcard: "*.example.com" } : {}) }), panel: true, changes },
-    customDomain: stage === "waiting" ? { name, issued: false } : stage === "proxied" ? { name, issued: true } : null,
+    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...(stage === "proxied" ? { wildcard: "*.example.com" } : stage === "kept" ? { proxied: "record" } : {}) }), panel: true, changes },
+    customDomain: stage === "waiting" || stage === "kept" ? { name, issued: false } : stage === "proxied" ? { name, issued: true } : null,
     proxied: !powerdnsOnly && stage === "proxied",
   };
 }

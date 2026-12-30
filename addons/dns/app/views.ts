@@ -405,13 +405,17 @@ function panelHostCard(state: DnsState): string {
     const settings = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
     const custom = host.customDomain;
     const isPowerDns = host.plan?.zone ? host.plan.zone.provider === "powerdns" : !hasCloudflare;
+    const waiting = `Waiting for CloudPanel's certificate${!isPowerDns && state.automatic ? ", then DNS proxies the name" : ""}. With port 80 closed, it never comes.`;
     const next = hasProblems ? ""
       : isPowerDns && custom?.name === host.name && custom.issued && !pending.length && host.plan
         ? `CloudPanel's custom domain, pointed directly at this server${host.plan.wildcard ? ` via ${esc(host.plan.wildcard)}` : ""}.`
       : isPowerDns && custom?.name === host.name && !custom.issued
-        ? "CloudPanel is getting its certificate."
+        ? waiting
       : !isPowerDns && host.proxied && !pending.length && host.plan ? `CloudPanel's custom domain, proxied through Cloudflare${host.plan.wildcard ? ` via ${esc(host.plan.wildcard)}` : ""}. The zone's Full SSL rule keeps Let's Encrypt renewals working.`
-      : !isPowerDns && !host.proxied && custom?.name === host.name ? "CloudPanel is getting its certificate. DNS proxies it through Cloudflare once issued."
+      : !isPowerDns && !host.proxied && custom?.name === host.name
+        ? host.plan?.proxied === "tunnel" ? "Proxied, but CloudPanel has no valid certificate."
+          : host.plan?.proxied ? `Proxied, but CloudPanel has no valid certificate. If port 80 is open, save the name again under ${settings}: the proxy then stays off until the certificate comes.`
+          : waiting
       : pending.length || !host.plan ? (state.automatic ? (pending.length ? "The next check writes these, within 15 minutes." : "") : "DNS asks first, so the record is written once you turn on Automatic.")
       : isPowerDns
         ? `Next: enter ${esc(host.name)} under ${settings} in CloudPanel.${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`
