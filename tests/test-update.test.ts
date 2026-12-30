@@ -645,6 +645,8 @@ test("a downgrade below 2.1 waits until Resource Limits is disabled", async () =
 test("a downgrade to a release without storage limits waits until they are off", async () => {
   const { downgradeRefusal } = await import("../cli/update");
   expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], () => true)).toContain("switch them off under Resource Limits first");
+  // It saves the categories without what it does not know, so that has to be set again.
+  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], () => true)).toContain("does not keep the storage of the categories");
   expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], () => false)).toBeNull();
   // Not asked for otherwise, so a damaged record of them cannot stop the update that repairs it.
   const damaged = () => { throw new Error("storage.json is malformed"); };

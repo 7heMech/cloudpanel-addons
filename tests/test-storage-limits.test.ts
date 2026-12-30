@@ -19,7 +19,7 @@ import { emptyQuotaFile, homePlace, mountOf, QuotaError, readMounts, type DiskMo
 import { NO_STORAGE } from "./fixtures/storage";
 import { runCommand } from "../lib/command";
 import { acquireFileLock } from "../lib/file-lock";
-import { countedSites, databaseFiles, mysqlDataDir, mysqlFileName, readSitesOnDisk, tablesElsewhere } from "../lib/site-storage";
+import { countedSites, databaseFiles, mysqlDataDir, mysqlFileName, readSitesOnDisk } from "../lib/site-storage";
 
 const MB = 1024 ** 2;
 const HOUR = 3_600_000;
@@ -119,9 +119,6 @@ let mysqlDown: string;
 /** Refuses what a user would lose or get back, by user. */
 let refuse: Record<string, DatabaseError>;
 let accounts: string[];
-/** What MySQL lists, and what it was asked the size of. */
-let tables: { database: string; table: string }[];
-let sized: string[][];
 let writers: { user: string; why: string }[];
 let kernelTakes: () => void;
 let connections: Connection[];
@@ -142,15 +139,13 @@ const kernel: QuotaKernel = {
   setUsed(device, uid, usage) { quotas.set(uid, { ...kernel.get(device, uid)!, ...usage }); },
 };
 const mount = (extra: Partial<DiskMount> = {}): DiskMount => ({ id: "0:0", source: "/dev/none", root: "/", target: root, type: "ext4", options: ["rw", "relatime"], ...extra });
-const disk = (extra: StorageDiskOptions = {}): StorageDiskOptions => ({ kernel, mounts: () => [mount()], home: at("home"), module: () => true, rootUid: process.getuid!(), taken: () => 0, nameless: () => new Map(), ...extra });
+const disk = (extra: StorageDiskOptions = {}): StorageDiskOptions => ({ kernel, mounts: () => [mount()], home: at("home"), module: () => true, rootUid: process.getuid!(), nameless: () => new Map(), ...extra });
 
 const refused = (user: string) => { if (refuse[user]) throw refuse[user]; };
 const server: DatabaseServer = {
   free: async (database) => { asked++; refused(database); return free; },
   grants: async (_database, users) => { users.forEach(refused); return grants.filter(({ user }) => users.includes(user)).map((row) => ({ ...row, rights: [...row.rights] })); },
   exists: async (user) => accounts.includes(user),
-  tables: async (databases) => tables.filter(({ database }) => databases.includes(database)),
-  size: async (database, names) => { sized.push([database, ...names]); return names.length * 300 * MB; },
   writers: async () => { refused("writers"); return writers; },
   async revoke({ user }, rights) {
     const saved = JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken as { user: string; taken: string[] }[];
@@ -215,7 +210,6 @@ beforeEach(() => {
   for (const dir of ["state", "systemd", "home/shop", "home/docs", "home/extra", "mysql/shopdb"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
   now = Date.parse("2026-12-01T12:00:00Z");
   [commands, quotas, quotaState, free, asked, mysqlDown, refuse, connections, ended, mails] = [[], new Map(), "off", 0, 0, "", {}, [], [], 0];
-  [tables, sized] = [[], []];
   [accounts, writers, kernelTakes, opened] = [["shopuser", "reader"], [], () => {}, 0];
   walked = { "shop.example.com": 20 * MB, extra: 10 * MB, "docs.example.com": 5 * MB };
   grants = [{ pattern: "shopdb", user: "shopuser", host: "%", rights: [...RIGHTS] }, { pattern: "shopdb", user: "reader", host: "%", rights: ["SELECT"] }];
@@ -553,25 +547,6 @@ test("the rights of a database the panel no longer has go back too", async () =>
   expect([rightsOf("shopuser"), JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken]).toEqual([RIGHTS, []]);
 });
 
-test("a lost or damaged record of what was taken is made good from the state, and stops nothing", async () => {
-  await switchedOn();
-  uses(UID.shop, 92);
-  await minute();
-  const file = at("state", "storage-rights.json");
-  const good = readFileSync(file, "utf8");
-  for (const damage of [() => writeFileSync(file, "", { mode: 0o600 }), () => writeFileSync(file, good.slice(0, 40), { mode: 0o600 }), () => rmSync(file)]) {
-    damage();
-    await minute();
-    expect([readFileSync(file, "utf8"), site().blocked]).toEqual([good, true]);
-  }
-  writeFileSync(file, "", { mode: 0o600 });
-  expect(storageKept(options())).toBe("used");
-  expect(await storageUpkeep(options())).toBe("the record of taken database rights put right");
-  writeFileSync(file, "", { mode: 0o600 });
-  await withdrawStorage(options());
-  expect([rightsOf("shopuser"), existsSync(file)]).toEqual([RIGHTS, false]);
-});
-
 test("UPDATE comes back first, below 115%, and somebody's own choice is not widened", async () => {
   await switchedOn();
   uses(UID.shop, 98);
@@ -646,7 +621,7 @@ test("rights that came back in a check that was killed are not taken for missing
   await minute();
   uses(UID.shop, 20);
   await killedAt("connections", (server) => minute(1, { server: async () => server }));
-  expect([rightsOf("shopuser"), savedState().taken.length]).toEqual([RIGHTS, 1]);
+  expect([rightsOf("shopuser"), JSON.parse(readFileSync(rightsFile(), "utf8")).taken.length]).toEqual([RIGHTS, 0]);
   // Between 105% and 110%, where only a site that is blocked stays so.
   uses(UID.shop, 87);
   await minute();
@@ -1176,12 +1151,6 @@ printf 'Db\\tUser\\tHost\\tSelect_priv\\tInsert_priv\\tCreate_tmp_table_priv\\ns
     await (await open()).end(7);
     fake(`echo "ERROR 1095 (HY000) at line 1: You are not owner of thread 7" >&2; exit 1`);
     await expect((await open()).end(7)).rejects.toThrow("not owner");
-    fake(`cat > ${at("sql")}; printf 'db\\tname\\nshop_db\\tC3A4\\n'`);
-    expect(await (await open()).tables(["shop_db", "it's"])).toEqual([{ database: "shop_db", table: "ä" }]);
-    expect(readFileSync(at("sql"), "utf8")).toContain("TABLE_SCHEMA IN ('shop_db')");
-    fake(`cat > ${at("sql")}; printf 'bytes\\n42\\n'`);
-    expect(await (await open()).size("shop_db", ["it's"])).toBe(42);
-    expect(readFileSync(at("sql"), "utf8")).toContain("TABLE_NAME IN (CONVERT(0x69742773 USING utf8))");
     fake(`cat > ${at("sql")}`);
     await (await open()).revoke({ pattern: "shop_db", user: "shopuser", host: "%", rights: [] }, ["INSERT"]);
     expect(readFileSync(at("sql"), "utf8")).toBe("SET SESSION lock_wait_timeout = 10;\nREVOKE INSERT ON `shop_db`.* FROM 'shopuser'@'%';\nFLUSH LOCAL ENGINE LOGS;");
@@ -1379,7 +1348,7 @@ function underscored(): void {
   grants.forEach((row) => { row.pattern = "shop_db"; });
 }
 
-test("a database the panel does not have keeps no site from being blocked, and is said with who can fill it", async () => {
+test("a database the panel does not have keeps no site from being blocked, and counts for none", async () => {
   underscored();
   for (const name of ["shopxdb", "other"]) {
     mkdirSync(at("mysql", name));
@@ -1389,38 +1358,8 @@ test("a database the panel does not have keeps no site from being blocked, and i
   uses(UID.shop, 92);
   await minute();
   expect([rightsOf("shopuser"), site().open]).toEqual([TAKEN, undefined]);
-  // Whose it is nobody can tell, so it counts for no site.
+  // Whose it is nobody can tell.
   expect(site().databases).toBe(10);
-  expect(problems()).toEqual(["This counts for no site: 0.1 GB in the database shopxdb, which is not in CloudPanel and which shop.example.com can fill."]);
-  // Looked for once an hour, and once it is gone that is said no more.
-  rmSync(at("mysql/shopxdb"), { recursive: true });
-  await minute();
-  expect(problems()).toHaveLength(1);
-  await minute(60);
-  expect(problems()).toEqual([]);
-});
-
-test("tables outside their database's folder are said with their size, and no link of theirs is followed", async () => {
-  await switchedOn();
-  tables = ["posts", "in-system", "elsewhere", "linked", "parted"].map((table) => ({ database: "shopdb", table }));
-  writeFileSync(at("mysql/shopdb/elsewhere.isl"), "/tmp/plain/elsewhere.ibd");
-  writeFileSync(at("mysql/shopdb/parted#P#p0.ibd"), "");
-  writeFileSync(at("far"), Buffer.alloc(30 * MB, 1));
-  symlinkSync(at("far"), at("mysql/shopdb/linked.MYD"));
-  await minute();
-  expect(sized).toEqual([["shopdb", "in-system", "elsewhere", "linked"]]);
-  expect([site().databases, problems()]).toEqual([10, ["This counts for no site: 3 tables of shop.example.com outside its databases' folders, about 0.9 GB."]]);
-  // While MySQL does not answer, what was said stands.
-  mysqlDown = "gone";
-  await minute(60);
-  expect(problems()).toHaveLength(1);
-});
-
-test("tables with a file are found by MySQL's spelling, and names beyond ASCII by their number", () => {
-  const folder = at("mysql/shopdb");
-  for (const name of ["a@002db.ibd", "aux@@@.ibd", "@1u.ibd", "log.MAD"]) writeFileSync(join(folder, name), "");
-  expect(tablesElsewhere(at("mysql"), "shopdb", ["a-b", "aux", "ä", "log", "posts"])).toEqual([]);
-  expect(tablesElsewhere(at("mysql"), "shopdb", ["a-b", "ä", "ö"])).toEqual(["ä", "ö"]);
 });
 
 test("a grant's pattern reaches what MySQL's LIKE does", () => {
@@ -1457,7 +1396,6 @@ test("what a removed user left goes on counting for its site, and never for the 
   expect([site().files, site("docs.example.com").files, site("docs.example.com").level]).toEqual([160, 15, "ok"]);
   // It has 160, and its site 85 left.
   expect(hard(UID.extra)).toBe(245);
-  expect(problems()).toEqual(["newcomer of docs.example.com got the uid of a removed user of shop.example.com, who left 0.1 GB. That does not count for docs.example.com. Delete those files."]);
 
   // Deleted, they count for nobody, and the uid is the newcomer's alone.
   uses(UID.extra, 0);
@@ -1485,28 +1423,6 @@ test("what a removed user left is counted anew too, and forgotten once it is gon
 
 const one = (home: string) => [{ domain: "shop.example.com", users: [{ uid: UID.shop, home }] }];
 
-test("files that were moved out of the walk's way are missed no more than twice, and then said", async () => {
-  quotaState = "on";
-  let walks = 0;
-  const counted = async (seen: (round: number) => number) => {
-    walks = 0;
-    const found = storageDisk(() => NO, disk({ taken: () => 10 * GB })) as StorageDisk;
-    return await countFiles(found, one(at("home", "shop")), () => {}, kernel, async (tree) => tree.roots.includes(root) ? new Map([[0, { used: 6 * GB, files: 9 }]]) : new Map([[UID.shop, { used: seen(walks++) * GB, files: 1 }]]));
-  };
-  expect([await counted(() => 3.5), walks]).toEqual([0, 1]);
-  expect([await counted((round) => round ? 4 : 0.5), walks, quotas.get(UID.shop)!.used]).toEqual([0, 2, 4 * GB]);
-  expect([await counted(() => 0.5), walks]).toEqual([3.5 * GB, 3]);
-});
-
-test("what the count did not find is said on the page until the next one does", async () => {
-  const counting = (taken: number) => runCount(lastJob(), () => limits, options({ disk: disk({ taken: () => taken }) }));
-  await setStorage(true, [], limits, options());
-  await counting(20 * GB);
-  expect(problems()).toEqual([expect.stringContaining("The count did not find 20 GB of what is on the disk")]);
-  await minute();
-  expect(problems()).toHaveLength(1);
-});
-
 test("a deleted file that is still open counts for who has it, also when it was deleted during the walk", async () => {
   quotaState = "on";
   const big = { uid: UID.shop, bytes: 100 * MB };
@@ -1528,3 +1444,96 @@ test("deleted files are found by who has them open, on the one disk", () => {
     expect([has(id), has("0:1")]).toEqual([1, 0]);
   } finally { closeSync(file); }
 });
+
+test("a new site that got the uid of a deleted one is counted and held as any other", async () => {
+  await switchedOn();
+  uses(UID.shop, 300);
+  await minute();
+  // Deleted and followed by another before the next check, with files of its own by then.
+  const db = new Database(at("panel.db"));
+  db.run("DELETE FROM ssh_user");
+  db.run("DELETE FROM site WHERE id = 1");
+  db.run("INSERT INTO site VALUES (7, 'php', 'new.example.com', 'fresh')");
+  db.close();
+  mkdirSync(at("home", "fresh"));
+  writeFileSync(at("passwd"), readFileSync(at("passwd"), "utf8").replace(/^shop:.*$/m, `fresh:x:${UID.shop}:${UID.shop}::${at("home", "fresh")}:/bin/bash`).replace(/^extra:.*\n/m, ""));
+  uses(UID.shop, 250);
+  limits.set("new.example.com", 100 * MB);
+  await minute();
+  expect([site("new.example.com").files, site("new.example.com").level, hard(UID.shop)]).toEqual([250, "full", 100]);
+  expect(problems().join()).not.toContain("Delete");
+});
+
+test("rights that cannot be given back as CloudPanel uses a server elsewhere say how to get out, switching off and disabling", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const elsewhere = options({ server: () => openDatabaseServer(() => ({ ...OK, stdout: "| Host | db.example.com |\n| User Name | root |\n| Password | pw |\n| Port | 3306 |\n" })) });
+  const way = "Make the one on this server active in CloudPanel, then try again";
+  await expect(setStorage(false, [], limits, elsewhere)).rejects.toThrow(way);
+  await expect(withdrawStorage(elsewhere)).rejects.toThrow(way);
+  await withdrawStorage(options());
+  expect(rightsOf("shopuser")).toEqual(RIGHTS);
+});
+
+test("a disk that is read-only keeps the limits on, as quotas could not be taken off it", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const readOnly = options({ disk: disk({ mounts: () => [mount({ options: ["ro"] })] }) });
+  await expect(setStorage(false, [], limits, readOnly)).rejects.toThrow("is read-only");
+  expect([quotaState, storageView(options()).stage, rightsOf("shopuser"), existsSync(at("aquota.user"))]).toEqual(["on", "on", TAKEN, true]);
+  await setStorage(false, [], limits, options());
+  expect([quotaState, rightsOf("shopuser"), existsSync(at("aquota.user"))]).toEqual(["off", RIGHTS, false]);
+});
+
+test("the last site can be deleted, and the check goes on", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const db = new Database(at("panel.db"));
+  for (const table of ["site", "ssh_user", "database_user", '"database"']) db.run(`DELETE FROM ${table}`);
+  db.close();
+  writeFileSync(at("passwd"), "root:x:0:0::/root:/bin/bash\n");
+  await minute(11);
+  expect([storageNeeds(options()), storageView(options()).sites, JSON.parse(readFileSync(rightsFile(), "utf8")).taken]).toEqual([[], {}, []]);
+});
+
+test("a check killed at any step still gives every right back", async () => {
+  await switchedOn();
+  const files = [at("state", "storage.json"), rightsFile()];
+  /** Runs `body` as if it were killed at the `at`th moment around a statement: what came later never was. Returns whether there was one. */
+  const killed = async (moment: number, body: (server: DatabaseServer) => Promise<unknown>): Promise<boolean> => {
+    let passed = 0;
+    let kept: { files: (string | null)[]; grants: string } | undefined;
+    const step = () => { if (passed++ === moment) kept = { files: files.map((file) => existsSync(file) ? readFileSync(file, "utf8") : null), grants: JSON.stringify(grants) }; };
+    await body({ ...server, async grant(...given) { step(); await server.grant(...given); step(); }, async revoke(...given) { step(); await server.revoke(...given); step(); }, async writers(...given) { step(); return await server.writers(...given); }, async connections(...given) { step(); return await server.connections(...given); } });
+    if (!kept) return false;
+    for (const [index, file] of files.entries()) kept.files[index] === null ? rmSync(file, { force: true }) : writeFileSync(file, kept.files[index]!, { mode: 0o600 });
+    grants = JSON.parse(kept.grants);
+    return true;
+  };
+  let moments = 0;
+  // Taken, UPDATE taken too, UPDATE given back, everything given back, and switched off.
+  for (const [from, to] of [[20, 92], [92, 102], [102, 92], [92, 20], [92, null]] as const) {
+    for (let moment = 0, more = true; more; moment++) {
+      quotaState = "on";
+      uses(UID.shop, from);
+      await minute(6);
+      if (from > 100) await minute(6);
+      const run = async (server: DatabaseServer) => {
+        if (to === null) return setStorage(false, [], limits, options({ server: async () => server }));
+        uses(UID.shop, to);
+        await minute(6, { server: async () => server });
+      };
+      more = await killed(moment, run);
+      if (more) moments++;
+      quotaState = "on";
+      if (storageView(options()).stage === "off") { quotaState = "off"; await switchedOn(); }
+      uses(UID.shop, 20);
+      await minute(6);
+      expect([from, to, moment, rightsOf("shopuser")]).toEqual([from, to, moment, RIGHTS]);
+    }
+  }
+  expect(moments).toBeGreaterThan(12);
+}, 60_000);

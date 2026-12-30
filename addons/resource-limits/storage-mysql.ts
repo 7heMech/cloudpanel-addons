@@ -40,10 +40,6 @@ export interface DatabaseServer {
   grants(database: string, users: string[]): Promise<GrantRow[]>;
   /** Whether the account is there; its row in mysql.db goes with its last right. */
   exists(user: string, host: string): Promise<boolean>;
-  /** The names of the tables in these databases whose engine gives each a file. */
-  tables(databases: string[]): Promise<{ database: string; table: string }[]>;
-  /** About what these tables take, wherever they are. */
-  size(database: string, tables: string[]): Promise<number>;
   /** Who can add data to a database now, and why. */
   writers(database: string, users: string[]): Promise<{ user: string; why: string }[]>;
   revoke(row: GrantRow, rights: Right[]): Promise<void>;
@@ -127,7 +123,7 @@ export async function openDatabaseServer(run: (command: string, args: string[], 
   const said = run(CLPCTL, ["db:show:master-credentials"], CREDENTIALS_MS);
   const login = said.ok ? parseLogin(said.stdout) : null;
   if (!login) throw new Error("CloudPanel did not give its MySQL login");
-  if (!["127.0.0.1", "localhost", "::1"].includes(login.host)) throw new Error("CloudPanel's active database server is on another machine");
+  if (!["127.0.0.1", "localhost", "::1"].includes(login.host)) throw new Error("CloudPanel's active database server is on another machine. Make the one on this server active in CloudPanel, then try again");
   const query = (statements: string) => ask(login, statements);
   // The disk has a change before it counts as made: MySQL may write it a second later, and a power cut would undo it.
   const change = (statement: string) => query(`SET SESSION lock_wait_timeout = ${LOCK_WAIT_S};\n${statement};\nFLUSH LOCAL ENGINE LOGS;`);
@@ -158,20 +154,6 @@ SELECT TABLE_NAME AS name, DATA_FREE AS free FROM information_schema.TABLES WHER
     },
     async exists(user, host) {
       return (await query(`SELECT 1 AS there FROM mysql.user WHERE User = ${list([user])} AND Host = '${quoted(host, HOST)}';`)).length > 0;
-    },
-    async tables(databases) {
-      const names = databases.filter(usableName);
-      if (!names.length) return [];
-      // Without any size: those are what makes this table slow with thousands. In hex, as the client answers in ASCII.
-      const rows = await query(`SELECT TABLE_SCHEMA AS db, HEX(TABLE_NAME) AS name FROM information_schema.TABLES WHERE TABLE_SCHEMA IN (${list(names)}) AND TABLE_TYPE = 'BASE TABLE' AND ENGINE IN ('InnoDB', 'MyISAM', 'Aria');`);
-      return rows.map((row) => ({ database: row.db!, table: Buffer.from(row.name!, "hex").toString() }));
-    },
-    async size(database, tables) {
-      // As numbers, since a table's name can be anything.
-      const names = tables.map((name) => `CONVERT(0x${Buffer.from(name).toString("hex")} USING utf8)`);
-      const rows = await query(`/*!80000 SET SESSION information_schema_stats_expiry = 0 */;
-SELECT SUM(DATA_LENGTH + INDEX_LENGTH) AS bytes FROM information_schema.TABLES WHERE TABLE_SCHEMA = ${list([database])} AND TABLE_NAME IN (${names.join(", ")});`);
-      return Number(rows[0]?.bytes) || 0;
     },
     async writers(database, users) {
       const names = users.filter(usableName);

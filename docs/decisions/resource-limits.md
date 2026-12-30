@@ -356,25 +356,16 @@ or old backups, and an ordinary break-in, such as a script that fills
 the disk or a table with spam: files stop at the limit as they are written, and
 databases within a minute or two of 110%.
 
-It is no wall against somebody with a shell or the database password who sets
-out to go around it. What is known of that:
-
-- **Closed.** A path the site controls decides nothing. A database made to match
-  its grant keeps no site from being blocked. What a removed user left goes on
-  counting. Deleted files that are still open are counted.
-- **Only shown to the administrator**, on the page and in Setup. Data that a
-  database user puts [where no count has it](#data-that-counts-for-no-site), and
-  files moved out of the way of [a count](#quotas-without-fstab).
-- **Neither.** MySQL's temporary tables, undo and binary log grow with what a
-  user does, and count for nobody. Between two checks a database can grow
-  freely, and several users of a site can each add what it has left. A program can
-  keep a deleted file mapped without having it open, which the count then misses,
-  though the sum shows a large one. A user can give files away only with root's
-  help, so no site fills another.
-
-What is not surely a site's own never counts against it and blocks nothing. Where
-closing a gap would take a growing machinery of guesses, it is shown instead: an
-administrator knows whose data it is, and what to do with the site.
+It is no wall against somebody with a shell or the database password who sets out
+to go around it. A path the site controls decides nothing, a database made to
+match its grant keeps no site from being blocked, and what a removed user left or
+a deleted file still open takes is counted. These gaps are known and nothing
+reports them: a database the panel does not have, tables in MySQL's system
+tablespace or in another `DATA DIRECTORY`, MySQL's temporary tables, undo and
+binary log, files moved out of the way of [the count](#quotas-without-fstab), and
+what grows between two checks. A server with `innodb_file_per_table` off keeps all
+tables where they do not count. What is not surely a site's own never counts
+against it and blocks nothing.
 
 ### The check
 
@@ -450,27 +441,6 @@ cannot be blocked. One the panel does not have changes nothing, since anybody
 with the grant can create it. A new database in the panel makes every blocked
 site be looked at again.
 
-### Data that counts for no site
-
-With rights to one database only, a user can keep data outside its folder. All of
-it was tried on MySQL 8.0 and MariaDB 11. The check looks for it once an hour, and at
-the first check after a repair, and names:
-
-- **A database that is not in the panel**, of 100 MB or more, that a site's grant reaches, found
-  among the server's folders. It counts for no site, as an administrator can have
-  made it as well.
-- **Tables in MySQL's system tablespace, or in another folder** through MariaDB's
-  `DATA DIRECTORY`: those that have no file in their database's folder. They are
-  the site's, but MySQL only estimates their size, and a table's own options can
-  keep that too small. So they block nothing, and are named whatever their size. The other
-  folder can be one the site controls, so root never looks into it, and follows no
-  link there. A server with `innodb_file_per_table` off has all tables there.
-
-That is one query for the names of all tables, about 30 ms for 4,000 of them, and
-the size of only those that were found. Asking MySQL for each table's tablespace
-instead took two seconds. When it does not answer, what was said stands until the
-next hour.
-
 ### Quotas without fstab
 
 The kernel's own user quotas stop a write where it happens, with no gap a loop
@@ -508,10 +478,7 @@ mount of the disk counts nothing twice. A walk that could not read a part is no
 count. The kernel counts too while it walks, and when a site wrote more than
 64 MB or 1%, all is walked again, as it can have written or moved files
 anywhere, three times at most. Deleted files that are still open are added from
-`/proc`. A file can also be moved out of the walk's way, which leaves no trace: so
-all that was found, whoever has it, is compared with what the disk says is taken.
-When more than 1 GB and 1% is missing, all is walked again, and if it still is, the
-page says so until the next count. The count holds only once the disk has it. A count that is
+`/proc`. The count holds only once the disk has it. A count that is
 interrupted, also by a reboot, is started again by the check once the job store
 gives the old one up, about six minutes later.
 
@@ -530,9 +497,13 @@ Switching off, disabling the addon and so uninstalling take everything back:
 first the database rights, so that nothing else was changed when MySQL does not
 answer, then the limits, the mount option, the file and the units. While a
 database user cannot get its rights back the limits stay on, and so does the
-addon; the others get theirs. When the addon could not be disabled after the
+addon; the others get theirs. They also stay on while the disk is read-only, as
+its quotas cannot be switched off then. When the addon could not be disabled after the
 limits were off, the next repair switches them on again. An update to a release without storage limits
 waits until they are off.
+
+A panel that suddenly lists no site is being restored, so the check stops and
+changes nothing. When none of the users are left either, the last site was deleted.
 
 ### MySQL's master password
 
@@ -542,8 +513,7 @@ no format of its database or key is copied here. It is the only use of it in
 these addons, and kept small:
 
 - Only root asks for it, and only when a site near its limit has to be looked at
-  or blocked, a blocked one gets its rights back, or once an hour for
-  [data that counts for no site](#data-that-counts-for-no-site). No request carries or
+  or blocked, or a blocked one gets its rights back. No request carries or
   returns it.
 - It stays in memory. The `mysql` client gets it as an option file on a
   descriptor: a `memfd`, which has no name and is gone with the client. It is in
@@ -552,16 +522,17 @@ these addons, and kept small:
   strict pattern and are quoted; one that does not is never blocked, and the
   page says so.
 - A server on another machine is not used, and its databases are not counted,
-  since they are not on this disk.
+  since they are not on this disk. When such a one is made active while a site
+  here is blocked, the limits cannot be switched off either, and the error says to
+  make the local one active again.
 
 It works with MySQL, Percona and MariaDB. Without it the file limits still hold,
 and the page says that databases are only counted.
 
 What is taken from a user is written to `storage-rights.json` before it is
 taken, with every right the user had, and the disk has it before MySQL is asked,
-so neither a crash nor a power cut in between can lose it. The state has a copy
-for when that file is lost or damaged. With nothing taken the file stays, empty,
-until the limits are off, so that a missing one is always a lost one. MySQL's own change is flushed too before
+so neither a crash nor a power cut in between can lose it. It is forgotten only
+once MySQL has given it back. MySQL's own change is flushed too before
 it counts as made, as CloudPanel lets MySQL write a commit up to a second later.
 
 A right is given back only while the user still has all we left it. A right that
@@ -589,8 +560,8 @@ CloudPanel may leave the files of a user it removes, and Linux gives the uid to 
 next new user, also of another site. So the check remembers whose uid each was, and
 what a removed user left counts for its site until it is deleted. When somebody else
 gets the uid, only what was there before counts for the old site and only the rest for
-the new one, and the page says so. Users removed while the limits were off are not
-known.
+the new one, and the log says so. With the whole site gone, all under its uid counts
+for the next one. Users removed while the limits were off are not known.
 
 ### Our own addons
 

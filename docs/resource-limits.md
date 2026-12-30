@@ -45,8 +45,8 @@ here and there usually free nothing until an administrator runs
 in a site's home and the files of its SSH and FTP users count too.
 
 The limit is for sites that grow or are broken into, not a wall against somebody who
-sets out to go around it. What can be put past it is named on the page, such as a
-database that is not in CloudPanel: look at that site and delete it.
+sets out to go around it: a database that is not in CloudPanel, for example, does
+not count, and nothing says so.
 
 This works on ext4 without a reboot, and on XFS that is mounted with user quotas.
 Elsewhere the switch says why it is not possible. Switching it off takes

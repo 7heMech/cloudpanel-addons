@@ -22,7 +22,7 @@ import { withPanelDb } from "../../lib/panel-db";
 import { addonConfigFile, addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
 import { quotaKernel } from "../../lib/quota";
 import { readUnixAccounts } from "../../lib/site-accounts";
-import { databaseFiles, mysqlDataDir, otherDatabases, readSitesOnDisk, STORAGE_STATE_FILE, tablesElsewhere, type SiteOnDisk } from "../../lib/site-storage";
+import { databaseFiles, mysqlDataDir, readSitesOnDisk, STORAGE_STATE_FILE, type SiteOnDisk } from "../../lib/site-storage";
 import { daemonReload } from "../../lib/systemd";
 import { OWNER_ONLY, readTrustedJsonFile, regularText } from "../../lib/trusted-file";
 import { countFiles, holdsHome, plannedChange, storageDisk, switchOff, switchOn, walkTree, type DiskChange, type StorageDisk, type StorageDiskOptions } from "./storage-disk";
@@ -91,12 +91,6 @@ const MAIL_AGAIN_MS = 10 * MINUTE;
 const TRY_AGAIN_MS = 5 * MINUTE;
 /** After a count that failed, as each walks the whole disk. */
 const COUNT_AGAIN_MS = 30 * MINUTE;
-/** Between two looks for data that no site's count has. */
-const LOOK_AGAIN_MS = 60 * MINUTE;
-/** Less than this that counts for nobody is not worth a word. */
-const WORTH_SAYING = 100 * 1024 ** 2;
-/** Of one database, how many tables and how many databases are looked up at most. */
-const LOOK_AT = 1000;
 /** Idle this long, a connection is one a program keeps, not a request between two queries. */
 const KEPT_OPEN_S = 30;
 /** Checks after which a connection that never was idle is closed too. */
@@ -171,13 +165,9 @@ interface State {
   sites: Record<string, SiteRecord>;
   /** By uid: who has a limit from us, and what there was before. */
   limits: Record<string, { name: string; hard: number; was: { hard: number; soft: number } }>;
-  problems: Partial<Record<"disk" | "count" | "limits" | "unseen" | "users" | "outside" | "mysql" | "sites" | "refused" | "open", Problem>>;
+  problems: Partial<Record<"disk" | "count" | "limits" | "mysql" | "sites" | "refused" | "open", Problem>>;
   /** By uid: every user a site has or had whose files are still there. */
   owners?: Record<string, Owner>;
-  /** When to look again for data that counts for nobody. */
-  lookAt?: number;
-  /** What the rights file has, for when that one is lost. */
-  taken?: TakenRights[];
   /** Connections from before a change, which keep the rights they were opened with, with the checks each has waited. `changed` are users whose connections nobody has looked at yet. */
   older?: { ids: Record<string, number>; users: string[]; changed?: string[] };
   /** By site: what MySQL refused there, which stops no other site. */
@@ -243,29 +233,16 @@ function readState(ctx: Context): State {
 const save = (file: string, value: unknown) => writeFileAtomic(file, `${JSON.stringify(value)}\n`, { mode: 0o600, createParent: true, sync: true });
 const writeState = (ctx: Context, state: State) => save(ctx.paths.stateFile, state);
 
-/** What was taken, from the state's copy where the file is lost or damaged: that is `healed`. With nothing taken the file is empty, so a missing one is a lost one. */
-function savedRights(ctx: Context, state: State): { taken: TakenRights[]; healed: boolean } {
-  const copy = state.taken ?? [];
-  try {
-    const saved = trusted(ctx, ctx.paths.rightsFile);
-    if (!saved) return { taken: copy, healed: copy.length > 0 };
-    if (saved.version !== 1 || !Array.isArray(saved.taken)) throw new Error(`${ctx.paths.rightsFile} is malformed`);
-    return { taken: saved.taken as TakenRights[], healed: false };
-  } catch (error) {
-    log.warn(`storage limits: ${errorMessage(error)}, so the copy in its state counts`);
-    return { taken: copy, healed: true };
-  }
-}
-
-function readRights(ctx: Context, state: State): TakenRights[] {
-  const { taken, healed } = savedRights(ctx, state);
-  if (healed) writeRights(ctx, taken);
-  return taken;
+/** What was taken from database users. On the disk before it is taken, so no crash loses it. */
+function readRights(ctx: Context): TakenRights[] {
+  const saved = trusted(ctx, ctx.paths.rightsFile);
+  if (!saved) return [];
+  if (saved.version !== 1 || !Array.isArray(saved.taken)) throw new Error(`${ctx.paths.rightsFile} is malformed`);
+  return saved.taken as TakenRights[];
 }
 
 const writeRights = (ctx: Context, taken: TakenRights[]) => save(ctx.paths.rightsFile, { version: 1, taken });
 
-/** Only once the state is saved without its copy, which would count for a file that is missing. */
 function removeRights(ctx: Context): void {
   if (!existsSync(ctx.paths.rightsFile)) return;
   rmSync(ctx.paths.rightsFile, { force: true });
@@ -321,24 +298,28 @@ function heldTo({ record: { limit, files, databases, unsure, exact }, raw, big }
 /**
  * CloudPanel removes an SSH or FTP user, not surely its files, and Linux gives
  * its uid to the next new user, also of another site. So what a removed user
- * left goes on counting for its site, and never for whoever has the uid next.
+ * left goes on counting for its site while there is one, and not for whoever has the uid next.
  */
 function settleOwners(ctx: Context, state: State, disk: StorageDisk, sites: SiteOnDisk[]): void {
   const owners = state.owners ??= {};
   const users = new Map(sites.flatMap((site) => site.users.map(({ uid, name }) => [uid, { site: site.id, domain: site.domain, name, used: 0 }] as const)));
   const accounts = new Set([...readUnixAccounts(ctx.paths.passwd).values()].map(({ uid }) => uid));
+  const there = new Set(sites.map(({ id }) => id));
+  // CloudPanel deletes a site's files with it, so what a new one with its uid has is its own.
+  for (const [uid, { site }] of Object.entries(owners)) if (!there.has(site)) delete owners[uid];
   for (const uid of new Set([...users.keys(), ...Object.keys(owners).map(Number)])) {
     const used = ctx.kernel.get(disk.device, uid)?.used;
     if (used === undefined) continue;
     const [user, before] = [users.get(uid), owners[uid]];
     if (user && (!before?.used || before.site === user.site)) owners[uid] = { ...user, used };
     // What somebody else adds under this uid is not the removed user's.
-    else if (user || before!.mixed || accounts.has(uid)) owners[uid] = { ...before!, used: Math.min(before!.used, used), mixed: true };
+    else if (user || before!.mixed || accounts.has(uid)) {
+      if (user && !before!.mixed) log.warn(`storage limits: ${user.name} of ${user.domain} got the uid of a removed user of ${before!.domain}, so ${gigabytes(Math.min(before!.used, used))} of what it has count for ${before!.domain}`);
+      owners[uid] = { ...before!, used: Math.min(before!.used, used), mixed: true };
+    }
     else owners[uid] = { ...before!, used };
     if (!user && !owners[uid]!.used) delete owners[uid];
   }
-  const mixed = [...users].flatMap(([uid, user]) => owners[uid] && owners[uid]!.site !== user.site && owners[uid]!.used >= WORTH_SAYING ? [{ user, left: owners[uid]! }] : []);
-  note(ctx, state, "users", mixed.length ? `${some(mixed.map(({ user }) => user.name))} of ${mixed[0]!.user.domain} got the uid of a removed user of ${mixed[0]!.left.domain}, who left ${gigabytes(mixed[0]!.left.used)}. That does not count for ${mixed[0]!.user.domain}. Delete those files.` : "");
 }
 
 function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: StorageLimits, taken: TakenRights[]): Measured[] {
@@ -347,6 +328,11 @@ function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: S
   const unread: string[] = [];
   const sites = sitesOf(ctx);
   const names = createHash("sha256").update(sites.flatMap(({ databases }) => databases.map(({ name }) => name)).join()).digest("hex").slice(0, 16);
+  // A list without a site is a panel being restored, unless the users are gone too.
+  if (!sites.length && Object.keys(before).length) {
+    const accounts = readUnixAccounts(ctx.paths.passwd);
+    if (Object.values(state.owners ?? {}).some(({ name }) => accounts.has(name))) throw new Error("CloudPanel lists no sites");
+  }
   const known = disk && state.counted;
   if (known) settleOwners(ctx, state, disk, sites);
   const inUse = new Set([...readUnixAccounts(ctx.paths.passwd).values()].map(({ uid }) => uid));
@@ -406,8 +392,6 @@ function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: S
     return { site, record, users, used, raw, stamp: stamps.join(" "), big, without, names, others: () => sites.flatMap((each) => each === site ? [] : each.databases.map(({ name }) => name)) };
   });
   note(ctx, state, "sites", unread.length ? `The size of a database could not be read. ${unread[0]}` : "");
-  // A list without a site is a panel being restored, never every site deleted.
-  if (!all.length && Object.keys(before).length) throw new Error("CloudPanel lists no sites");
   state.sites = Object.fromEntries(all.map(({ site, record }) => [site.domain, record]));
   settleLevels(all);
   return all;
@@ -712,67 +696,6 @@ async function endNow(ctx: Context, server: DatabaseServer, changed: Set<string>
   }
 }
 
-// --- What counts for nobody -------------------------------------------------
-
-/**
- * Data that a site's database user can keep where no count has it: a database
- * the grant's `_` reaches and the panel does not have, and tables in a shared
- * tablespace or another folder. Only said, once an hour: whose the first is
- * nobody can tell, and how much the second take MySQL only estimates.
- */
-async function lookOutside(ctx: Context, state: State, all: Measured[]): Promise<void> {
-  if (ctx.now < (state.lookAt ?? 0)) return;
-  state.lookAt = ctx.now + LOOK_AGAIN_MS;
-  const held = all.filter(({ site, record }) => record.limit && site.databases.length);
-  const found: { bytes: number; text: string }[] = [];
-  try {
-    const dataDir = ctx.options.dataDir ?? mysqlDataDir(ctx.run);
-    const others = held.length ? otherDatabases(dataDir, new Set(all.flatMap(({ site }) => site.databases.map(({ name }) => name)))) : [];
-    if (others.length) {
-      const patterns = held.flatMap(({ site }) => site.databases.filter(({ name }) => name.includes("_")).map(({ name }) => ({ domain: site.domain, reaches: reaches(name) })));
-      for (const name of others.slice(0, LOOK_AT)) {
-        const domains = [...new Set(patterns.filter((pattern) => pattern.reaches(name)).map(({ domain }) => domain))];
-        if (!domains.length) continue;
-        const { bytes } = databaseFiles(dataDir, name);
-        if (bytes >= WORTH_SAYING) found.push({ bytes, text: `${gigabytes(bytes)} in the database ${name}, which is not in CloudPanel and which ${some(domains)} can fill` });
-      }
-    }
-    if (held.length) {
-      const server = await ctx.server();
-      const tables = new Map<string, string[]>();
-      for (const { database, table } of await server.tables(held.flatMap(({ site }) => site.databases.map(({ name }) => name)))) {
-        const list = tables.get(database);
-        if (list) list.push(table);
-        else tables.set(database, [table]);
-      }
-      for (const { site } of held) {
-        let [bytes, count] = [0, 0];
-        for (const { name } of site.databases) {
-          const has = tables.get(name);
-          if (!has) continue;
-          try {
-            const away = tablesElsewhere(dataDir, name, has);
-            count += away.length;
-            if (away.length) bytes += await server.size(name, away.slice(0, LOOK_AT));
-          } catch (error) {
-            // One database stops no other.
-            if (isLost(error)) throw error;
-            log.warn(`storage limits: ${name}: ${errorMessage(error)}`);
-          }
-        }
-        // Whatever the size, which is a guess that a table's own options can keep too small.
-        if (count) found.push({ bytes, text: `${count} ${count === 1 ? "table" : "tables"} of ${site.domain} outside its databases' folders, about ${gigabytes(bytes)}` });
-      }
-    }
-  } catch (error) {
-    // What was said stands until the next look.
-    log.warn(`storage limits: could not look for data that counts for no site: ${errorMessage(error)}`);
-    return;
-  }
-  found.sort((a, b) => b.bytes - a.bytes);
-  note(ctx, state, "outside", found.length ? `This counts for no site: ${found.slice(0, 3).map(({ text }) => text).join("; ")}${found.length > 3 ? `; and ${found.length - 3} more` : ""}.` : "");
-}
-
 // --- The check -------------------------------------------------------------
 
 /** What a site writes while quotas are off is not in the kernel's count, whatever becomes of them next. */
@@ -821,7 +744,7 @@ async function check(ctx: Context, state: State, limits: StorageLimits, database
   // Limits from before belong to a count that no longer holds.
   if (disk && !state.counted) note(ctx, state, "limits", lift(ctx, state, disk.device));
   recount(ctx, state, disk);
-  const taken = state.taken = readRights(ctx, state);
+  const taken = readRights(ctx);
   const all = measure(ctx, state, disk, limits, taken);
   const ask = new Set(all.filter((each) => toAsk(ctx, each)));
   settleLevels(all);
@@ -832,9 +755,6 @@ async function check(ctx: Context, state: State, limits: StorageLimits, database
   if (databases) {
     await holdDatabases(ctx, state, all, taken, ask);
     holdFiles();
-    // Saved first: it is the slower part, and nothing waits for it.
-    writeState(ctx, state);
-    await lookOutside(ctx, state, all);
   }
   tellOf(ctx, state, all);
   writeState(ctx, state);
@@ -973,12 +893,11 @@ export async function runCount(id: string, limits: () => StorageLimits, options?
         if (still) failAction(still);
         return { ...found, count: state.disk.made === "file", owners: state.owners ?? {} };
       });
-      let unseen = 0;
       if (disk.count) {
         const sites = sitesOf(ctx);
         const users = new Set(sites.flatMap((site) => site.users.map(({ uid }) => uid)));
         const left = Object.keys(disk.owners).map(Number).filter((uid) => !users.has(uid)).map((uid) => ({ uid, home: "" }));
-        unseen = await countFiles(disk, [...sites, ...left.length ? [{ domain: "removed users", users: left }] : []], progress, ctx.kernel, ctx.options.walk);
+        await countFiles(disk, [...sites, ...left.length ? [{ domain: "removed users", users: left }] : []], progress, ctx.kernel, ctx.options.walk);
         // The state may be on another disk, and must not have the count before this one does.
         requireSuccess(ctx.run("sync", ["-f", disk.target]), "the count could not be saved");
       }
@@ -990,7 +909,6 @@ export async function runCount(id: string, limits: () => StorageLimits, options?
         delete state.failure;
         delete state.countFailed;
         note(ctx, state, "count", "");
-        note(ctx, state, "unseen", unseen ? `The count did not find ${gigabytes(unseen)} of what is on the disk, so a site can have more than it shows. Files were moved while they were counted, or something else keeps them. To count again, switch the limits off and on.` : "");
         if (state.stage === "counting") {
           const all = measure(ctx, state, disk, limits(), []);
           state.stage = overOf(all).length ? "review" : "on";
@@ -1051,7 +969,9 @@ const ownJob = () => /--job (\S+)/.exec(process.argv.join(" "))?.[1];
 
 /** Takes everything back: rights first, since only they can fail, and then nothing was changed. */
 async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "resume"> = {}): Promise<void> {
-  const taken = state.taken = readRights(ctx, state);
+  const disk = storageDisk(ctx.run, ctx.options.disk, state.disk);
+  if ("why" in disk && disk.readOnly && state.disk) failAction(`${disk.why} Quotas can only be switched off once it can be written, so storage limits stay on.`);
+  const taken = readRights(ctx);
   if (taken.length || state.older) {
     const changed = new Set(state.older?.changed);
     const domains = taken.map(({ domain }) => domain);
@@ -1072,7 +992,6 @@ async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "
     }
   }
   stopCount(ctx);
-  const disk = storageDisk(ctx.run, ctx.options.disk, state.disk);
   if (!("why" in disk) && state.disk && disk.target === state.disk.target) {
     const still = disk.state === "on" ? lift(ctx, state, disk.device) : "";
     if (still) throw new Error(still);
@@ -1118,7 +1037,7 @@ export async function withdrawStorage(options?: StorageOptions): Promise<void> {
   const ctx = context(options);
   await underLock(ctx, 60, async () => {
     const state = readState(ctx);
-    if (state.stage !== "off" || savedRights(ctx, state).taken.length) await undo(ctx, state, state.stage !== "off" || state.resume ? { resume: true } : {});
+    if (state.stage !== "off" || readRights(ctx).length) await undo(ctx, state, state.stage !== "off" || state.resume ? { resume: true } : {});
   });
 }
 
@@ -1126,7 +1045,7 @@ export async function withdrawStorage(options?: StorageOptions): Promise<void> {
 export function storageKept(options?: StorageOptions): "used" | "resume" | null {
   const ctx = context(options);
   const state = readState(ctx);
-  return state.stage !== "off" || savedRights(ctx, state).taken.length ? "used" : state.resume ? "resume" : null;
+  return state.stage !== "off" || readRights(ctx).length ? "used" : state.resume ? "resume" : null;
 }
 
 /** Whether sites are held to their limits now. */
@@ -1148,8 +1067,7 @@ export async function storageUpkeep(options?: StorageOptions): Promise<string | 
   try {
     return await underLock(ctx, 2, async () => {
       const state = readState(ctx);
-      const { taken, healed } = savedRights(ctx, state);
-      if (state.stage === "off" && taken.length) {
+      if (state.stage === "off" && readRights(ctx).length) {
         await undo(ctx, state, state.resume ? { resume: true } : {});
         return "database rights given back";
       }
@@ -1160,13 +1078,12 @@ export async function storageUpkeep(options?: StorageOptions): Promise<string | 
           return "storage limits are being switched on again";
         }
       } else {
-        if (healed) writeRights(ctx, taken);
         // Whoever repairs has put right what stood in the way, so the next check tries everything at once.
-        for (const key of ["mysqlTried", "diskTried", "refused", "lookAt"] as const) delete state[key];
+        for (const key of ["mysqlTried", "diskTried", "refused"] as const) delete state[key];
         for (const { open } of Object.values(state.sites)) if (open) open.at = 0;
         writeState(ctx, state);
       }
-      return applyUnits(ctx, state) ? "storage limits put right" : healed ? "the record of taken database rights put right" : null;
+      return applyUnits(ctx, state) ? "storage limits put right" : null;
     });
   } catch (error) {
     // The check that is running does the same, and the next repair the rest.

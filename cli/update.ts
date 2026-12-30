@@ -188,7 +188,7 @@ export function downgradeRefusal(current: string, target: string, enabled: strin
     return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
   }
   if (before(STORAGE_LIMITS_SINCE) && storageLimits()) {
-    return `clp-addons ${target} predates storage limits and would leave them on with nothing to check them; switch them off under Resource Limits first`;
+    return `clp-addons ${target} predates storage limits and would leave them on with nothing to check them; switch them off under Resource Limits first. It does not keep the storage of the categories, nor which sites without PHP are in one, so note those: they have to be set again after the next update`;
   }
   const split = before(DNS_SPLIT_SINCE) ? DNS_SPLIT_ADDONS.filter((name) => enabled.includes(name)) : [];
   if (!split.length) return null;

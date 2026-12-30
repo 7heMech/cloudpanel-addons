@@ -1,7 +1,7 @@
 // Switches Linux quotas on for the disk that holds /home, without a reboot and
 // without a change to /etc/fstab, and counts what is there already. See
 // docs/decisions/resource-limits.md#quotas-without-fstab.
-import { existsSync, readFileSync, realpathSync, readdirSync, readlinkSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { release } from "node:os";
 import { join, relative } from "node:path";
 import { requireSuccess, type CommandResult } from "../../lib/command";
@@ -18,8 +18,7 @@ export interface StorageDiskOptions {
   module?: () => boolean;
   /** Test-only: whose folders count as root's. */
   rootUid?: number;
-  /** Test-only: what is taken of the whole disk, and its files that have no name left. */
-  taken?: () => number;
+  /** Test-only: the disk's files that have no name left. */
   nameless?: () => Nameless;
 }
 
@@ -31,8 +30,6 @@ export interface StorageDisk {
   id: string;
   mounts: DiskMount[];
   rootUid?: number;
-  /** What is taken of the disk, whoever has it. */
-  taken: () => number;
   nameless: () => Nameless;
   state: "off" | "counting" | "on";
 }
@@ -50,7 +47,7 @@ function hasModule(): boolean {
 const noModule = () => `This server's kernel has no quotas. On Ubuntu, install linux-modules-extra-${release()}.`;
 
 /** The disk storage limits are kept on, or why there can be none. */
-export function storageDisk(run: (command: string, args: string[]) => CommandResult, options: StorageDiskOptions = {}, ours: DiskChange | null = null): StorageDisk | { why: string } {
+export function storageDisk(run: (command: string, args: string[]) => CommandResult, options: StorageDiskOptions = {}, ours: DiskChange | null = null): StorageDisk | { why: string; readOnly?: true } {
   const kernel = options.kernel ?? quotaKernel;
   if (run("systemd-detect-virt", ["--container", "--quiet"]).ok) return { why: "This server is a container, whose disk belongs to the machine it runs on." };
   const mounts = (options.mounts ?? readMounts)();
@@ -58,10 +55,9 @@ export function storageDisk(run: (command: string, args: string[]) => CommandRes
   const mount = holds && (holds.root === "/" ? holds : mounts.find((each) => each.id === holds.id && each.root === "/"));
   if (!mount) return { why: "The disk that holds /home could not be found." };
   if (!["ext4", "ext3", "xfs"].includes(mount.type)) return { why: `They need ext4, or XFS mounted with user quotas. /home is on ${mount.type}.` };
-  if (mount.options.includes("ro")) return { why: `${mount.target} is read-only.` };
+  if (mount.options.includes("ro")) return { why: `${mount.target} is read-only.`, readOnly: true };
   const device = deviceOf(mount);
   const disk: StorageDisk = { target: mount.target, device, id: mount.id, mounts, rootUid: options.rootUid, state: kernel.state(device),
-    taken: options.taken ?? (() => { const { blocks, bfree, bsize } = statfsSync(mount.target); return (blocks - bfree) * bsize; }),
     nameless: options.nameless ?? (() => namelessFiles(mount.id, run)),
   };
   if (disk.state === "on") return disk;
@@ -228,22 +224,18 @@ const START: Counted = { used: 2 ** 50, files: 2 ** 40 };
 /** A site that changed by more than this while it was counted is counted again. */
 const MOVED = 64 * 1024 * 1024;
 const ROUNDS = 3;
-/** The disk's own bookkeeping, and what other programs do meanwhile, stay below this and this part of what is taken. */
-const UNSEEN = { bytes: 1024 ** 3, part: 0.01 };
 
 /**
  * Counts every site's files and tells the kernel, which goes on from there.
  * Nobody may have a limit meanwhile. What a site writes while it is walked is
  * counted by the kernel too, so when one wrote much all is walked once more: it
  * can have written anywhere, and moved a file with several names to where
- * another walk had been. Returns what is taken of the disk and was not found,
- * where that is more than the disk's own: a file can be moved out of a walk's
- * way, which nothing says but the sum.
+ * another walk had been.
  */
 export async function countFiles(
   disk: StorageDisk, sites: { domain: string; users: { uid: number; /** "" where nobody knows it any more. */ home: string }[] }[],
   progress: (at: { completed: number; total: number; site: string }) => void, kernel: QuotaKernel = quotaKernel, walk: Walk = walkTree,
-): Promise<number> {
+): Promise<void> {
   // One that cannot be found, or is on another disk, is left to the walk of the rest.
   const homes = new Map(sites.map((site) => [site, site.users.flatMap(({ home }) => {
     if (!home) return [];
@@ -260,11 +252,9 @@ export async function countFiles(
   const start = (each: Iterable<number>) => { for (const uid of each) kernel.setUsed(disk.device, uid, START); };
   start(uids);
   let open = uids;
-  let unseen = 0;
   for (let round = 0; open.size && round < ROUNDS; round++) {
     const found: Map<number, Counted>[] = [];
     const linked = new Set<string>();
-    const before = disk.taken();
     const nameless = disk.nameless();
     for (const [index, tree] of trees.entries()) {
       progress({ completed: index, total: trees.length, site: tree.name });
@@ -276,10 +266,6 @@ export async function countFiles(
     const kept = new Map<number, Counted>();
     for (const { uid, bytes } of nameless.values()) kept.set(uid, { used: (kept.get(uid)?.used ?? 0) + bytes, files: (kept.get(uid)?.files ?? 0) + 1 });
     found.push(kept);
-    const taken = Math.min(before, disk.taken());
-    const missing = taken - found.flatMap((each) => [...each.values()]).reduce((sum, { used }) => sum + used, 0);
-    unseen = missing > Math.max(UNSEEN.bytes, taken * UNSEEN.part) ? missing : 0;
-    if (unseen && round < ROUNDS - 1) open = uids;
     const moved = new Set<number>();
     for (const uid of open) {
       const all = found.map((each) => each.get(uid));
@@ -287,14 +273,13 @@ export async function countFiles(
       const now = kernel.get(disk.device, uid);
       if (!now) throw new Error("quotas were switched off while the files were counted");
       const change = now.used - START.used;
-      if (round < ROUNDS - 1 && (unseen || Math.max(Math.abs(change), unsure.get(uid) ?? 0) > Math.max(MOVED, sum.used / 100))) {
+      if (round < ROUNDS - 1 && Math.max(Math.abs(change), unsure.get(uid) ?? 0) > Math.max(MOVED, sum.used / 100)) {
         moved.add(uid);
         start([uid]);
       } else kernel.setUsed(disk.device, uid, sum);
     }
     open = moved;
   }
-  return unseen;
 }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
