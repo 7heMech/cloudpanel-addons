@@ -57,7 +57,7 @@ const ENABLES_QUIETLY: Record<string, string> = {
   "wp-tools": "every automation starts switched off",
   stager: "repair only expires job records and fixes copies it made",
   git: "repair only expires job records and tends repositories set up earlier",
-  instatic: "only reconnects sites made earlier; a missing Docker is said by lib/addon-changes.ts",
+  instatic: "only reconnects sites made earlier",
 };
 
 test("an addon that can change the server when enabled says what it changes, or is listed with why it need not", () => {

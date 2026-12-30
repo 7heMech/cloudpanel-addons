@@ -21,4 +21,6 @@
 .job-step:empty { display: none; }
 .job-alert { margin: 0 0 12px; }
 .job-links { margin-top: 20px; }
+.docker-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; }
+.docker-notice > span { flex: 1 1 260px; }
 .mail-hint .mono { white-space: nowrap; }

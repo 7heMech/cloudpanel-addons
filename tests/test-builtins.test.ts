@@ -8,7 +8,7 @@ import { reconcile, reconcileNginxProxy, type Injection } from "../cli/inject";
 import { CommandError, have, run, tryRun } from "../lib/command";
 import { clipLine, paint } from "../lib/log";
 import { stdio } from "../lib/stdio";
-import { isNewerThan, listAvailableTags, resetTagCache, tagArchRefusal } from "../addons/instatic/app/tags";
+import { isNewerThan, listAvailableTags, resetTagCache, runnableVersions, serverRefusal } from "../addons/instatic/app/tags";
 
 test("have finds and rejects commands", () => {
   expect(have("sh")).toBe(true);
@@ -145,22 +145,26 @@ test("tag comparison remains numeric", () => {
   expect(isNewerThan("0.0.9", "0.0.18")).toBe(false);
 });
 
-test("Instatic tags before 1.0.0 are refused on arm64, which they have no image for", () => {
-  expect(tagArchRefusal("0.0.24", "arm64")).toBe("Instatic 0.0.24 has no arm64 image; arm64 servers need 1.0.0 or later");
-  expect(tagArchRefusal("1.0.0", "arm64")).toBeNull();
-  expect(tagArchRefusal("0.0.24", "x64")).toBeNull();
+test("an Instatic version without a server that runs everything is refused", () => {
+  expect(serverRefusal("0.0.23", "0.0.24")).toBe("Instatic 0.0.23 cannot run on this server; choose 0.0.24 or later");
+  expect(serverRefusal("0.0.24", "0.0.24")).toBeNull();
+  expect(serverRefusal("1.0.0", "1.1.0")).not.toBeNull();
 });
 
-test("registry tags are filtered and sorted descending", async () => {
+test("only published versions with a download for this server are listed, newest first", async () => {
+  const release = (version: string, over: Record<string, unknown> = {}) =>
+    ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: [{ name: `instatic-server-${version}-linux-${process.arch}.tar.gz` }], ...over });
+  const releases = [
+    release("1.1.9"), release("1.1.18"), release("1.1.10"), release("1.2.0-rc.1"), release("1.3.0", { draft: true }), release("1.4.0", { prerelease: true }),
+    // Still being published, and one from before every version had a server.
+    release("1.5.0", { assets: [] }), release("0.0.18"),
+  ];
+  expect(runnableVersions(releases)).toEqual(["1.1.18", "1.1.10", "1.1.9"]);
   const originalFetch = globalThis.fetch;
   resetTagCache();
   try {
-    globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
-      if (String(input).includes("/token?")) return new Response(JSON.stringify({ token: "test-token" }));
-      return new Response(JSON.stringify({ tags: ["1.0.9", "1.0.18", "not-a-version", "1.0.18-rc1", "v1.0.20", "1.0.10"] }));
-    }, { preconnect: originalFetch.preconnect }) satisfies typeof fetch;
-    const listed = await listAvailableTags();
-    expect(listed.tags).toEqual(["1.0.18", "1.0.10", "1.0.9"]);
+    globalThis.fetch = Object.assign(async () => Response.json(releases), { preconnect: originalFetch.preconnect }) satisfies typeof fetch;
+    expect(await listAvailableTags()).toEqual({ tags: ["1.1.18", "1.1.10", "1.1.9"], source: "releases", latest: "1.1.18" });
   } finally {
     globalThis.fetch = originalFetch;
     resetTagCache();

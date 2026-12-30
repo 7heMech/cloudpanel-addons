@@ -188,22 +188,20 @@ test("a start that fails keeps the unit of a site that is meant to run, and give
   });
 });
 
-test("an update keeps the unit away from the container until the new one serves, or the old one is back", () => {
-  const update = ["update", "--domain", domain, "--tag", "1.0.0"];
+test("an update keeps the unit away from the container until the site serves without it, or the container is back", () => {
+  const update = ["update", "--domain", domain, "--tag", "1.1.0"];
   withFixture((f) => {
     enabled(f, "running");
     const result = action(f, update);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
-    expect(transitions(result.calls)).toEqual(["unit stop", "stop site", "rename site site-prev", "create", "start site", "rm site-prev", "unit enable"]);
-    const created = result.calls.find((call) => call[1] === "create")!;
-    expect(created[created.indexOf("--restart") + 1]).toBe("no");
+    expect(transitions(result.calls)).toEqual(["unit stop", "stop site", "unit reenable", "unit start", "rm -f site", "unit enable"]);
   });
   withFixture((f) => {
     enabled(f, "running");
     const result = action(f, update, { FAIL_RUN: "1" });
     expect(result.reply.ok).toBe(false);
     expect(transitions(result.calls)).toEqual([
-      "unit stop", "stop site", "rename site site-prev", "create", "start site", "rm -f site", "rename site-prev site", "start site", "unit enable",
+      "unit stop", "stop site", "unit reenable", "unit start", "unit disable", "unit disable", "start site", "unit enable",
     ]);
   });
 });
@@ -211,7 +209,7 @@ test("an update keeps the unit away from the container until the new one serves,
 /** An update, and a restore of a recovery archive made just before. Each returns what it did to the unit and the containers. */
 const REPLACEMENTS = {
   update: (f: Fixture, env: Record<string, string>) => {
-    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], env);
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"], env);
     return { ...result, done: transitions(result.calls) };
   },
   restore: (f: Fixture, env: Record<string, string>) => {
@@ -240,18 +238,30 @@ for (const [what, replace] of Object.entries(REPLACEMENTS)) {
       enabled(f, "running", policy);
       const result = replace(f, { FAIL_STOP: "1" });
       expect(result.reply.ok).toBe(false);
-      expect(result.done, policy).toEqual(["unit stop", "stop site", "unit enable"]);
+      expect(result.done, policy).toEqual(["unit stop", ...policy === "no" ? [] : ["update --restart no site"], "stop site", "unit enable"]);
       expect(result.containers).toEqual({ [site]: "running" });
     });
   });
 
-  test(`${what}: a new container that cannot be removed leaves the unit disabled`, () => withFixture((f) => {
+  test(`${what}: a new server that cannot be stopped leaves the container stopped and the unit disabled`, () => withFixture((f) => {
     enabled(f, "running");
-    const result = replace(f, { FAIL_RUN: "1", FAIL_RM: "1" });
+    const result = replace(f, { FAIL_RUN: "1", FAIL_SECOND_STOP: "1" });
     expect(result.reply.ok).toBe(false);
-    expect(result.reply.error).toMatch(/could not be removed|could not remove candidate container/);
-    expect(result.done).toEqual(["unit stop", "stop site", "rename site site-prev", "create", "start site", "rm -f site", "unit disable"]);
+    expect(result.reply.error).toContain("could not be stopped: ");
+    expect(result.done).toEqual(["unit stop", "stop site", "unit reenable", "unit start", "unit disable"]);
+    expect(result.containers).toEqual({ [site]: "exited" });
     expect(supervised(f)).toBe(false);
+  }));
+
+  test(`${what}: a container Docker does not remove stays stopped, and repair removes it`, () => withFixture((f) => {
+    enabled(f, "running");
+    const result = replace(f, { FAIL_RM: "1" });
+    expect(result.reply, result.stderr).toMatchObject({ ok: true });
+    expect(result.containers).toEqual({ [site]: "exited" });
+    expect(supervised(f)).toBe(true);
+    const dropped = runIn(f, "console.log(String(instatic.dropLeftContainers(options)), String(instatic.superviseInstances(options)));");
+    expect(dropped.stdout, dropped.stderr).toBe("1 0");
+    expect(dropped.containers).toEqual({});
   }));
 }
 
@@ -341,14 +351,17 @@ test("withdrawing the supervisor takes out every unit and names the sites, or sa
   try {
     expect(withdrawSupervisor(dir)).toEqual([]);
     superviseInstance("a.example.com", dir);
+    // One that left Docker needs nothing of clp-addons to run, so its unit stays.
+    writeFileSync(join(dir, "clp-instatic@own.example.com.service"), "");
+    symlinkSync("../clp-instatic@own.example.com.service", join(wants, "clp-instatic@own.example.com.service"));
     superviseInstance("b-c.example.com", dir);
     process.env.FAIL_SYSTEMCTL = "disable";
     expect(() => withdrawSupervisor(dir)).toThrow("systemd says no");
     delete process.env.FAIL_SYSTEMCTL;
-    expect(readdirSync(dir).sort()).toEqual(["clp-instatic@.service", "multi-user.target.wants"]);
+    expect(readdirSync(dir).sort()).toEqual(["active.json", "clp-instatic@.service", "clp-instatic@own.example.com.service", "multi-user.target.wants"]);
     expect(withdrawSupervisor(dir).sort()).toEqual(["a.example.com", "b-c.example.com"]);
-    expect(readdirSync(dir)).toEqual(["multi-user.target.wants"]);
-    expect(readdirSync(wants)).toEqual([]);
+    expect(readdirSync(dir).sort()).toEqual(["active.json", "clp-instatic@own.example.com.service", "multi-user.target.wants"]);
+    expect(readdirSync(wants)).toEqual(["clp-instatic@own.example.com.service"]);
 
     // No site is enabled, and then a directory that cannot be read, which is not the same.
     rmSync(wants, { recursive: true });
