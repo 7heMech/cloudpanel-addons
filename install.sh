@@ -115,5 +115,12 @@ ok "checksum verified"
 
 # The binary checks the server, then puts itself in place.
 chmod 0755 "${TMP}/${ARTIFACT}"
+installed=$("$CLI_TARGET" --version 2>/dev/null) || installed=""
+release=$("${TMP}/${ARTIFACT}" --version 2>/dev/null) || release=""
+# An older release cannot read all that a newer one saved. dpkg sorts what follows a ~ first, as pre-releases are.
+tilde="~"
+if [[ -n $installed && -n $release ]] && dpkg --compare-versions "${installed/-/$tilde}" gt "${release/-/$tilde}"; then
+  die "clp-addons ${installed} is installed, which is newer; to go back, run clp-addons update --version=v${release}"
+fi
 "${TMP}/${ARTIFACT}" install "${ADDON_LIST[@]}" --local="$TMP"
 }

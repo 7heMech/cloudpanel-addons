@@ -174,8 +174,10 @@ and enabling the addon queue a move for each one whose version has a server:
   replaces the failed one. While Docker does not answer, no move is queued.
 - A container with another image, or other data or uploads directories, than the
   site's record gives was made by hand. It is not moved, since the recorded ones
-  could be older data, and the site's row says so. A recreate or an update asked
-  for still uses the record.
+  could be older data, and the site's row says so. A move compares again right
+  before it takes the site down. A recreate or an update asked for still uses the
+  record, after a snapshot of the recorded directories. Others the container had
+  stay where they are.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place
@@ -280,7 +282,7 @@ added again. An Instatic without mail tables is tried again at the next
 update. A restore from backup brings its own mail setup. In both, a
 connector for `smtp-relay:2525`, from when the site was in Docker, gets the new
 port. The record then keeps `mailPort`. Without it, as when the database was locked,
-repair tries the setup again, which changes only the database and not what runs.
+or after another version was installed, repair tries the setup again, which changes only the database and not what runs.
 
 `MAIL_ALLOW_PRIVATE_HOSTS` also lets an Instatic admin point a connector at
 other private addresses: the server's own services, and the rest of the server's
@@ -348,7 +350,8 @@ starts again. If those units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 
-An update, and a recreate that moves older storage, take a clean local snapshot
+An update, and a recreate that moves older storage or replaces a container that
+differs from its record, take a clean local snapshot
 before the new version starts. The uploads are copied while the site still
 serves; once it is stopped, only those whose change time or inode moved on since
 are copied again, and any written less than a second before its first copy, as a

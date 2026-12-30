@@ -278,8 +278,8 @@ An older release cannot read all that a newer one saved, so `install` refuses to
 replace a newer one. Releases up to 2.5.1 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
 which checks what can go back and keeps the replaced binary for a rollback. Without
-`--version` the script does not compare, so while the latest release is 2.5.0 or
-older it replaces a newer pre-release.
+`--version` it asks the downloaded binary for its version, once the checksum matched,
+and stops when the installed one is newer, such as a pre-release.
 
 `install` takes the installed release from the artifact manifest, not from the
 binary's `--version`: the 2.5.0 `install.sh`, which an operator may have saved, puts
@@ -504,9 +504,15 @@ them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
 disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
 A downgrade below 2.6, its pre-releases not included, is refused while an Instatic
-site runs without Docker or is on its way there, also with Instatic disabled:
-those releases would start a container beside the site's own server, on the same
-data. Records that cannot be read refuse it too.
+site runs without Docker, is on its way there, or has a unit left of a failed
+rollback, which Start removes, also with Instatic disabled: those releases would
+start a container beside the site's own server, on the same data. Records that
+cannot be read refuse it too, and while a site is being changed the refusal says
+to wait. This is checked before the download and again before the binary is
+replaced. From then until the update is over, rolled back or not, it holds a lock
+that every action that changes a site shares, and such an action does nothing
+once its own binary has been replaced. Putting the previous release back after a
+failed update asks none of this.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`

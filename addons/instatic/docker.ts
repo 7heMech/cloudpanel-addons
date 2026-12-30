@@ -141,6 +141,15 @@ export function containerDiffers(domain: string, { image, mounts }: ContainerSta
     || !bindsOnly(mounts, pinnedDirs(domain, paths)) && !bindsOnly(mounts, storage);
 }
 
+/** Whether the site has a container and that differs. Throws while Docker does not say. */
+export function containerChanged(domain: string, paths: InstaticActionPaths): boolean {
+  const name = containerName(domain);
+  if (!containerExists(name)) return false;
+  const status = containerStatuses([name]).get(name);
+  if (!status) failAction(`Docker does not say what ${name} is`);
+  return containerDiffers(domain, status, paths);
+}
+
 /** The directories the running container `name` has; null once it has ended. */
 function mountedDirs(name: string, paths: InstaticActionPaths): BoundDirs | null {
   const pid = runCommand("docker", ["inspect", "-f", "{{.State.Pid}}", name]).stdout.trim();

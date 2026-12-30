@@ -6,18 +6,21 @@
 import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
+  chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { ActionCommandFailure, failAction } from "../../lib/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { runCommand } from "../../lib/command";
+import { errorMessage } from "../../lib/errors";
+import { tryAcquireFileLockSync, withFileLock, type FileLockHandle } from "../../lib/file-lock";
 import { isDirectory as isDir, isRegularFile, readable, readFlatJsonField } from "../../lib/files";
 import { diagnostic, forwardCommandOutput } from "../../lib/job-store";
 import { at, openFileNoFollow, readFileNoFollow, withDirNoFollow } from "../../lib/no-follow";
 import { hasSite, withPanelDb } from "../../lib/panel-db";
 import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, PANEL_IDENTITY_PATH, SYSTEMD_DIR } from "../../lib/paths";
+import { hasOwnUnit } from "./supervisor";
 
 export interface InstaticActionPaths {
   lockDir: string;
@@ -312,9 +315,32 @@ export function instanceDomains(paths: InstaticActionPaths, runtime?: Runtime): 
     isRegularFile(join(paths.dataBaseDir, domain, "meta.json")) && (!runtime || runtimeOf(domain, paths) === runtime));
 }
 
+const runtimeLock = (paths: InstaticActionPaths) => join(paths.lockDir, "instatic-runtime.lock");
+
 /**
- * The sites that run without Docker, or are on their way there. Throws when a
- * record cannot be read: what depends on this must not take that for none.
+ * Runs what can take a site off Docker or make one without it. An update to a
+ * release that knows no such site keeps this from starting until it is over,
+ * and from going on in a process that is left of the replaced release.
+ */
+export async function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>): Promise<T> {
+  return withFileLock(runtimeLock(paths), 300, "an older clp-addons release is being installed", async () => {
+    let program = "";
+    try { program = readlinkSync(join(paths.procDir, "self", "exe")); } catch {}
+    if (program.endsWith(" (deleted)")) failAction("clp-addons was replaced while this waited; nothing was changed, so try again");
+    return body();
+  }, { shared: true });
+}
+
+/** Keeps every site where it runs until released; null while one is being moved, made or replaced. */
+export function holdSites(paths: InstaticActionPaths = pathsFor()): FileLockHandle | null {
+  return tryAcquireFileLockSync(runtimeLock(paths));
+}
+
+/**
+ * The sites that run without Docker, are on their way there, or have a unit
+ * left of a rollback that failed, which an older release would start beside the
+ * container. Throws when a record cannot be read: what depends on this must not
+ * take that for none.
  */
 export function movedSites(paths: InstaticActionPaths = pathsFor()): string[] {
   const unlessMissing = <T>(read: () => T, missing: T): T => {
@@ -328,10 +354,12 @@ export function movedSites(paths: InstaticActionPaths = pathsFor()): string[] {
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
     .map((entry) => entry.name)
     .filter((domain) => {
-      const read = (file: string) => unlessMissing(() => readFileSync(join(paths.dataBaseDir, domain, file), "utf8"), null);
-      if (read("change.json") !== null) return true;
+      const file = (name: string) => join(paths.dataBaseDir, domain, name);
+      const read = (name: string) => unlessMissing(() => readFileSync(file(name), "utf8"), null);
+      if (hasOwnUnit(domain, paths.systemdDir) || read("change.json") !== null) return true;
       const meta = read("meta.json");
-      return meta !== null && (JSON.parse(meta) as { runtime?: unknown }).runtime === "systemd";
+      try { return meta !== null && (JSON.parse(meta) as { runtime?: unknown }).runtime === "systemd"; }
+      catch (error) { throw new Error(`${file("meta.json")}: ${errorMessage(error)}`); }
     })
     .sort();
 }

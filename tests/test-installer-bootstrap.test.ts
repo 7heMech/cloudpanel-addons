@@ -29,7 +29,7 @@ function bootstrap(version: string, {
     const fixtures = join(root, "fixtures");
     mkdirSync(bin);
     mkdirSync(fixtures);
-    for (const cmd of ["bash", "gzip", "sha256sum", "mktemp", "grep", "chmod", "rm", "cp", "cat"]) {
+    for (const cmd of ["bash", "gzip", "sha256sum", "mktemp", "grep", "chmod", "rm", "cp", "cat", "dpkg"]) {
       const executable = Bun.which(cmd);
       if (!executable) throw new Error(`test needs ${cmd}`);
       symlinkSync(executable, join(bin, cmd));
@@ -184,6 +184,14 @@ test.each([
   expect(result.kept).toBe(true);
   expect(result.events).toEqual([]);
   expect(result.output).toContain("run clp-addons update --version=v1.2.3");
+});
+
+test.each([
+  ["1.2.4", false], ["1.2.10", false], ["1.3.0-rc.1", false], ["1.2.3", true], ["1.2.3-rc.4", true], ["1.2.2", true], ["0.0.0-dev", true],
+] as const)("the latest release over an installed %s installs: %p; a newer one is left to update", (installed, allowed) => {
+  const result = bootstrap("latest", { installed: `echo ${installed}` });
+  expect([result.status === 0, result.replaced, installs(result.events).length, result.left], result.output).toEqual([allowed, allowed, allowed ? 1 : 0, []]);
+  if (!allowed) expect(result.output).toContain("run clp-addons update --version=v1.2.3");
 });
 
 test("a binary that refuses to install leaves the server as it was", () => {

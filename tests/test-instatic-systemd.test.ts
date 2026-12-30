@@ -2,7 +2,7 @@
 // from Docker, and what an operation that fails goes back to.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { siteEnvironment } from "../addons/instatic/systemd";
 import { FIRST_SERVER_TAG } from "../addons/instatic/app/tags";
@@ -25,6 +25,13 @@ function withFixture(body: (f: Fixture) => void): void {
 function contained(f: Fixture, tag: string): void {
   installCommands(f);
   writeFileSync(f.meta, JSON.stringify({ ...recorded(f), tag }));
+}
+
+/** Has the site's container be another than its record says. */
+function remake(f: Fixture, changed: Record<string, string>): void {
+  const file = join(f.root, "containers.json.details");
+  const details = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...details, [site]: { ...details[site], ...changed } }));
 }
 
 const queueMoves = (f: Fixture) => runIn(f, "console.log(String(instatic.queueMoves(options)));").stdout;
@@ -269,9 +276,7 @@ test("a move systemd refuses to start waits a day too, and none is queued while 
 test("a container with another image or other directories than its record stays in Docker, and the list says so", () => {
   for (const [changed, differs] of [[{}, false], [{ image: "ghcr.io/corebunch/instatic:1.2.0" }, true], [{ data: "/srv/custom-data" }, true], [{ uploads: "/srv/media" }, true]] as const) withFixture((f) => {
     contained(f, "1.1.0");
-    const file = join(f.root, "containers.json.details");
-    const details = JSON.parse(readFileSync(file, "utf8"));
-    writeFileSync(file, JSON.stringify({ ...details, [site]: { ...details[site], ...changed } }));
+    remake(f, changed);
     expect(action(f, ["list"]).reply.data.instances[0].differs).toBe(differs ? true : undefined);
     expect(queueMoves(f)).toBe(differs ? "0" : "1");
   });
@@ -294,6 +299,61 @@ test("repair sets up mail that failed in the move, and leaves the site running a
   expect(retry()).toEqual([1, []]);
   expect(recorded(f)).toMatchObject({ mailPort: 525, mailConnected: true });
   expect(retry()).toEqual([0, []]);
+}));
+
+const moved = (f: Fixture) => runIn(f, "const { movedSites } = await import('./addons/instatic/instance.ts'); console.log(movedSites(options.paths).join());").stdout;
+
+test("a move under way is seen from its start, and one left of a replaced release does nothing", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  expect(queueMoves(f)).toBe("1");
+  const run = ["run", "--job", jobs(f)[0]!.id];
+  mkdirSync(join(f.paths.procDir, "self"));
+  const exe = join(f.paths.procDir, "self", "exe");
+  symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
+  expect(action(f, run).reply).toMatchObject({ ok: false, error: expect.stringContaining("clp-addons was replaced") });
+  expect(recorded(f).runtime).toBeUndefined();
+  rmSync(exe);
+  // As soon as it asks for the site's owner, before it downloads or copies anything.
+  const result = runIn(f, `
+    const { holdSites } = await import('./addons/instatic/instance.ts');
+    const { spawnSync } = Bun; let held;
+    Bun.spawnSync = (...args) => { held ??= holdSites(options.paths) === null; return spawnSync(...args); };
+    await instatic.runInstaticAction(${JSON.stringify(run)}, options);
+    const after = holdSites(options.paths); console.error('HELD ' + held + ' ' + (after !== null));`);
+  expect(result.stderr).toContain("HELD true true");
+  expect(moved(f)).toBe(domain);
+}));
+
+test("a container changed after its move was queued is left running", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
+  expect(queueMoves(f)).toBe("1");
+  remake(f, { image: "ghcr.io/corebunch/instatic:1.2.0" });
+  const seen = action(f, ["status", "--domain", domain]).calls.length;
+  const result = action(f, ["run", "--job", jobs(f)[0]!.id]);
+  expect(result.reply).toMatchObject({ ok: false, error: expect.stringContaining("its container is not as recorded") });
+  expect([transitions(result.calls.slice(seen)), result.containers, jobs(f)[0]!.get("untouched")]).toEqual([[], { [site]: "running" }, "yes"]);
+}));
+
+test("a recreate takes a snapshot first when the container is not as recorded", () => {
+  for (const changed of [false, true]) withFixture((f) => {
+    contained(f, "1.1.0");
+    if (changed) remake(f, { image: "ghcr.io/corebunch/instatic:1.2.0" });
+    const result = action(f, ["recreate", "--domain", domain]);
+    expect(result.reply, result.stderr).toMatchObject({ ok: true });
+    const snapshots = join(f.state, "snapshots");
+    expect(existsSync(snapshots) ? readdirSync(snapshots) : []).toEqual(changed ? [expect.stringMatching(/^pre-recreate-1\.1\.0-/)] : []);
+    if (changed) expect(rows(join(snapshots, readdirSync(snapshots)[0]!, "data", "instatic.db"))).toEqual(["committed in WAL"]);
+  });
+});
+
+test("repair sets up mail that failed after an update, also when the version before it had none", () => withFixture((f) => {
+  serve(f);
+  writeFileSync(f.meta, JSON.stringify({ ...recorded(f), mailPort: 525, mailConnected: undefined }));
+  expect(action(f, ["update", "--domain", domain, "--tag", "1.2.0"], { FAIL_MAIL: "1" }).reply.ok).toBe(true);
+  expect(recorded(f).mailPort).toBeUndefined();
+  runIn(f, "instatic.retryMail(options);");
+  expect(recorded(f)).toMatchObject({ mailPort: 525, mailConnected: true });
 }));
 
 test("a version without a server of its own stays in Docker until it is updated or recreated", () => withFixture((f) => {
@@ -533,7 +593,10 @@ test("a site whose rollback failed is not moved, and starts as its container alo
   expect(action(f, UPDATE, { FAIL_RUN: "1", FAIL_SECOND_STOP: "1" }).reply.error).toContain("could not be stopped");
   expect(ownUnit(f)).not.toBeNull();
   expect(queueMoves(f)).toBe("0");
+  // An older release would start that unit beside the container.
+  expect(moved(f)).toBe(domain);
   const result = action(f, ["start", "--domain", domain]);
   expect(result.reply, result.stderr).toMatchObject({ ok: true });
   expect([ownUnit(f), result.containers]).toEqual([null, { [site]: "running" }]);
+  expect(moved(f)).toBe("");
 }));
