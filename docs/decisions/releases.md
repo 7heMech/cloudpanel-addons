@@ -236,7 +236,7 @@ runs on it and that release's own `min`. Putting the installed release back is n
 refused.
 
 - `update` reads the range of the release it is about to install.
-- Releases 1.4.0 to 2.5.0 do not refuse, so the new binary they hand over to checks
+- Releases 1.4.0 to 2.5.1 do not refuse, so the new binary they hand over to checks
   its own `min` before it changes anything, and they roll back. Earlier ones cannot
   roll back, so nothing stops an update from them.
 - `install`, which `install.sh` runs, checks before the binary puts itself in
@@ -275,7 +275,7 @@ Addons page and the optional guides under `/addons/setup` (left out while root
 has Setup off). It recommends no addon.
 
 An older release cannot read all that a newer one saved, so `install` refuses to
-replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
+replace a newer one. Releases up to 2.5.1 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
 which checks what can go back and keeps the replaced binary for a rollback. Without
 `--version` the script does not compare, so while the latest release is 2.5.0 or
