@@ -1,8 +1,7 @@
 // What a site may still write where its storage is limited, for our own addons
 // that write as its user: nothing is begun that cannot fit, and an error says
 // that the storage is full. See docs/decisions/resource-limits.md#our-own-addons.
-import { realpathSync } from "node:fs";
-import { deviceOf, mountOf, quotaKernel, readMounts } from "./quota";
+import { deviceOf, homePlace, quotaKernel, readMounts } from "./quota";
 import { readUnixAccounts } from "./site-accounts";
 
 export type SiteRoom = (user: string) => number | null;
@@ -11,7 +10,7 @@ export type SiteRoom = (user: string) => number | null;
 export const siteRoom: SiteRoom = (user) => {
   try {
     const account = readUnixAccounts().get(user);
-    const mount = account && mountOf(realpathSync(account.home), readMounts());
+    const mount = account && homePlace(account.home, readMounts()).mount;
     const quota = mount && quotaKernel.get(deviceOf(mount), account.uid);
     return quota?.hard ? Math.max(0, quota.hard - quota.used) : null;
   } catch {

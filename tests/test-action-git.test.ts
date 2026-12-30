@@ -9,7 +9,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -406,7 +406,22 @@ test("a site without room for the new commit keeps the files it has, and the job
     expect((await run("20260918T140005Z-bbbbbb", 2_000_000)).error).toContain("it needs about 3 MB, and has 2 MB");
     expect((await run("20260918T140006Z-cccccc", 4_000_000)).code).toBe(0);
 
+    // A file with a second name elsewhere frees nothing when it is written anew.
+    linkSync(join(fx.siteDir, "big.bin"), join(fx.root, "kept.bin"));
+    writeFileSync(join(fx.work, "big.bin"), "y".repeat(3_000_000));
+    git(fx.work, "commit", "-q", "-a", "-m", "third commit");
+    git(fx.work, "push", "-q", fx.bare, "main");
+    expect((await run("20260918T140007Z-dddddd", 2_000_000)).error).toContain("it needs about 3 MB, and has 2 MB");
+    expect((await run("20260918T140008Z-eeeeee", 4_000_000)).code).toBe(0);
+
+    // Only what a full storage left behind is cleaned up, not what somebody could still get back.
+    writeFileSync(join(fx.siteDir, "index.php"), "<?php echo 'unsaved';\n");
+    git(fx.siteDir, "stash", "-q");
+    const dropped = git(fx.siteDir, "rev-parse", "stash@{0}").trim();
+    git(fx.siteDir, "stash", "drop", "-q");
     rmSync(fx.bare, { recursive: true });
+    expect((await run("20260918T140009Z-ffffff", 4_000_000)).error).toEndWith("check the URL, the branch and the deploy key");
+    expect(git(fx.siteDir, "cat-file", "-t", dropped).trim()).toBe("commit");
     expect((await run("20260918T140003Z-ffffff", 0)).error).toStartWith("could not fetch main from the remote: the site's storage is full");
     expect((await run("20260918T140004Z-aaaaaa", 4_000_000)).error).toEndWith("check the URL, the branch and the deploy key");
   } finally {

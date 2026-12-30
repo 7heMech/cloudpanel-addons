@@ -644,9 +644,12 @@ test("a downgrade below 2.1 waits until Resource Limits is disabled", async () =
 
 test("a downgrade to a release without storage limits waits until they are off", async () => {
   const { downgradeRefusal } = await import("../cli/update");
-  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], true)).toContain("switch them off under Resource Limits first");
-  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], false)).toBeNull();
-  expect(downgradeRefusal("2.6.1", "2.6.0", ["resource-limits"], true)).toBeNull();
+  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], () => true)).toContain("switch them off under Resource Limits first");
+  expect(downgradeRefusal("2.6.0", "2.5.0", ["resource-limits"], () => false)).toBeNull();
+  // Not asked for otherwise, so a damaged record of them cannot stop the update that repairs it.
+  const damaged = () => { throw new Error("storage.json is malformed"); };
+  expect(downgradeRefusal("2.6.1", "2.6.0", ["resource-limits"], damaged)).toBeNull();
+  expect(downgradeRefusal("2.6.0", "2.6.1", ["resource-limits"], damaged)).toBeNull();
 });
 
 test("a downgrade below 2.2 waits until the addons whose settings it cannot read are disabled", async () => {

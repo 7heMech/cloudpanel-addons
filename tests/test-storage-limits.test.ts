@@ -1,20 +1,21 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   applyStorage, bootStorage, checkStorage, confirmOver, mailStorage, resumeStorage, runCount, setStorage, storageKept, storageNeeds, storageUpkeep, storageView, withdrawStorage,
   type NearSite, type StorageOptions, type StorageSiteView,
 } from "../addons/resource-limits/storage";
+import { newSiteStorage } from "../addons/resource-limits/action";
 import { storageCard, storageCells } from "../addons/resource-limits/app/storage-view";
-import { countFiles, storageDisk, type StorageDisk, type StorageDiskOptions, walkTree } from "../addons/resource-limits/storage-disk";
+import { countFiles, storageDisk, type StorageDisk, type StorageDiskOptions, treeCommand, walkTree } from "../addons/resource-limits/storage-disk";
 import { nearSitesNotice } from "../addons/resource-limits/storage-mail";
 import {
   asWeLeftIt, DatabaseError, openDatabaseServer, toGive, toTake, type Connection, type DatabaseServer, type GrantRow, type TakenRights,
 } from "../addons/resource-limits/storage-mysql";
 import { GB, hardLimit, levelOf, limitsOf, roomIn, shareOf, telling, usedText, withheld, type Told } from "../addons/resource-limits/storage-rules";
-import { emptyQuotaFile, QuotaError, type DiskMount, type QuotaKernel, type UserQuota } from "../lib/quota";
+import { emptyQuotaFile, homePlace, QuotaError, type DiskMount, type QuotaKernel, type UserQuota } from "../lib/quota";
 import { NO_STORAGE } from "./fixtures/storage";
 import { acquireFileLock } from "../lib/file-lock";
 import { countedSites, databaseFiles, mysqlDataDir, mysqlFileName, readSitesOnDisk } from "../lib/site-storage";
@@ -117,6 +118,8 @@ let mysqlDown: string;
 /** Refuses what a user would lose or get back, by user. */
 let refuse: Record<string, DatabaseError>;
 let accounts: string[];
+/** Whether the pattern of a row that is gone matches another database. */
+let alsoMatches: boolean;
 let writers: { user: string; why: string }[];
 let kernelTakes: () => void;
 let connections: Connection[];
@@ -137,13 +140,14 @@ const kernel: QuotaKernel = {
   setUsed(device, uid, usage) { quotas.set(uid, { ...kernel.get(device, uid)!, ...usage }); },
 };
 const mount = (extra: Partial<DiskMount> = {}): DiskMount => ({ id: "0:0", source: "/dev/none", root: "/", target: root, type: "ext4", options: ["rw", "relatime"], ...extra });
-const disk = (extra: StorageDiskOptions = {}): StorageDiskOptions => ({ kernel, mounts: () => [mount()], home: at("home"), module: () => true, ...extra });
+const disk = (extra: StorageDiskOptions = {}): StorageDiskOptions => ({ kernel, mounts: () => [mount()], home: at("home"), module: () => true, rootUid: process.getuid!(), ...extra });
 
 const refused = (user: string) => { if (refuse[user]) throw refuse[user]; };
 const server: DatabaseServer = {
   free: async (database) => { asked++; refused(database); return free; },
   grants: async (_database, users) => { users.forEach(refused); return grants.filter(({ user }) => users.includes(user)).map((row) => ({ ...row, rights: [...row.rights] })); },
   exists: async (user) => accounts.includes(user),
+  shared: async () => alsoMatches,
   writers: async () => { refused("writers"); return writers; },
   async revoke({ user }, rights) {
     const saved = JSON.parse(readFileSync(at("state", "storage-rights.json"), "utf8")).taken as { user: string; taken: string[] }[];
@@ -208,6 +212,7 @@ beforeEach(() => {
   for (const dir of ["state", "systemd", "home/shop", "home/docs", "home/extra", "mysql/shopdb"]) mkdirSync(at(dir), { recursive: true, mode: 0o700 });
   now = Date.parse("2026-12-01T12:00:00Z");
   [commands, quotas, quotaState, free, asked, mysqlDown, refuse, connections, ended, mails] = [[], new Map(), "off", 0, 0, "", {}, [], [], 0];
+  alsoMatches = false;
   [accounts, writers, kernelTakes, opened] = [["shopuser", "reader"], [], () => {}, 0];
   walked = { "shop.example.com": 20 * MB, extra: 10 * MB, "docs.example.com": 5 * MB };
   grants = [{ pattern: "shopdb", user: "shopuser", host: "%", rights: [...RIGHTS] }, { pattern: "shopdb", user: "reader", host: "%", rights: ["SELECT"] }];
@@ -578,11 +583,11 @@ test("UPDATE comes back first, below 115%, and somebody's own choice is not wide
   uses(UID.shop, 94);
   await minute();
   expect([rightsOf("shopuser"), site().blocked]).toEqual([TAKEN, true]);
-  // Given CREATE by hand: that and nothing more is what it has afterwards.
-  grants[0]!.rights = ["CREATE", ...TAKEN];
+  // Without DELETE by hand: that and nothing more is what it has afterwards.
+  grants[0]!.rights = ["DROP", "SELECT", "UPDATE"];
   uses(UID.shop, 20);
   await minute();
-  expect(rightsOf("shopuser")).toEqual(["CREATE", ...TAKEN]);
+  expect(rightsOf("shopuser")).toEqual(["DROP", "SELECT", "UPDATE"]);
 });
 
 const rightsFile = () => at("state", "storage-rights.json");
@@ -656,6 +661,9 @@ test("only the states our own statements leave count as ours", () => {
   const states = [RIGHTS, TAKEN, ["DELETE", "DROP", "SELECT"], ["CREATE", ...TAKEN], ["CREATE", "DELETE", "DROP", "SELECT"], ["DELETE", "DROP"], [], [...RIGHTS, "TRIGGER"]];
   expect(states.map((rights) => asWeLeftIt(row(rights), record))).toEqual([true, true, true, false, false, false, false, false]);
   expect(toGive(row(TAKEN), record)).toEqual([...adds]);
+  // With a gift the rest comes too. Of a user with nothing left there is no telling a gift from another choice.
+  expect([toGive(row(["CREATE", ...TAKEN]), record), toGive(row(["DELETE", "SELECT", "TRIGGER"]), record)]).toEqual([["INSERT", "ALTER", "INDEX"], []]);
+  expect(toGive(row(["SELECT"]), { ...record, had: ["INSERT"], taken: ["INSERT"] })).toEqual([]);
   // Down from 120%: UPDATE is granted while the record still names it.
   const site = { domain: "shop.example.com", database: "shopdb" };
   expect(toTake(row(["DELETE", "DROP", "SELECT"]), [...adds], record, site)).toEqual({ grant: ["UPDATE"], record: { ...record, taken: [...adds] }, revoke: [] });
@@ -1027,7 +1035,7 @@ test("a site that writes while it is counted is counted again", async () => {
     return tree.name === "shop.example.com" ? new Map([[UID.shop, { used: names.length < 3 ? 50 * MB : 250 * MB, files: 3 }]])
       : tree.name === "docs.example.com" ? new Map([[UID.docs, { used: 5 * MB, files: 1 }]]) : new Map([[UID.shop, { used: MB, files: 1 }]]);
   });
-  expect(names).toEqual(["shop.example.com", "docs.example.com", "the rest of the disk", "shop.example.com", "the rest of the disk"]);
+  expect(names).toEqual(["shop.example.com", "docs.example.com", "the rest of the disk", "shop.example.com", "docs.example.com", "the rest of the disk"]);
   expect([quotas.get(UID.shop), quotas.get(UID.docs)]).toMatchObject([{ used: 251 * MB, files: 4 }, { used: 5 * MB, files: 1 }]);
 });
 
@@ -1037,7 +1045,7 @@ test("a tree is added up by owner, with a file of two names counted once", async
   mkdirSync(at("home", "shop", "left*out"));
   writeFileSync(at("home", "shop", "left*out", "big"), Buffer.alloc(3 * MB, 1));
   const uid = process.getuid!();
-  const total = await walkTree({ name: "", roots: [at("home", "shop"), at("none")], skip: [at("home", "shop", "left*out")] }, new Set([uid]), new Map());
+  const total = await walkTree({ name: "", disk: root, roots: [at("home", "shop"), at("none")], skip: [at("home", "shop", "left*out")] }, new Set([uid]), new Set());
   expect(total.get(uid)!.files).toBe(2);
   expect(total.get(uid)!.used).toBeGreaterThanOrEqual(MB);
   expect(total.get(uid)!.used).toBeLessThan(2 * MB);
@@ -1063,12 +1071,20 @@ test("files are counted once where extra users share or sit in the site's home, 
   expect(await counted(2)).toEqual(alone);
 });
 
+test("root walks the disk without what is mounted on it", () => {
+  const tree = { name: "", disk: "/", roots: ["/home/shop"], skip: ["/home/a*"] };
+  const walk = ["find", "./home/shop", "-xdev", "-path", "./home/a\\*", "-prune", "-o", "-printf", "%U %b %n %i %y\\n"];
+  expect(treeCommand(tree, true).join(" ")).toEndWith(`unshare --mount sh -c mount --bind "$1" /mnt && cd /mnt && shift && exec "$@" sh / ${walk.join(" ")}`);
+  expect(treeCommand(tree, false).join(" ")).not.toContain("unshare");
+  expect(treeCommand({ ...tree, disk: "/home", roots: ["/home"] }, false).join(" ")).toContain("find . -xdev -path ./a\\* ");
+});
+
 test("a tree that could only be read in part is no count", async () => {
   const bin = at("bin");
   mkdirSync(bin);
   const path = process.env.PATH;
   const find = (body: string) => { writeFileSync(join(bin, "find"), `#!/bin/sh\necho "5001 8 1 7 f"\n${body}`); chmodSync(join(bin, "find"), 0o755); };
-  const walked = () => walkTree({ name: "", roots: [at("home", "shop")], skip: [] }, new Set([5001]), new Map());
+  const walked = () => walkTree({ name: "", disk: root, roots: [at("home", "shop")], skip: [] }, new Set([5001]), new Set());
   process.env.PATH = `${bin}:${path}`;
   try {
     find(`echo "find: '/home/shop/gone': No such file or directory" >&2; exit 1`);
@@ -1152,11 +1168,193 @@ printf 'Db\\tUser\\tHost\\tSelect_priv\\tInsert_priv\\tCreate_tmp_table_priv\\ns
     await (await open()).end(7);
     fake(`echo "ERROR 1095 (HY000) at line 1: You are not owner of thread 7" >&2; exit 1`);
     await expect((await open()).end(7)).rejects.toThrow("not owner");
+    fake(`cat > ${at("sql")}; printf 'there\\n1\\n'`);
+    expect(await (await open()).shared("shop_db", "shop\\_%")).toBe(true);
+    expect(readFileSync(at("sql"), "utf8")).toContain(`LIKE CAST('shop\\\\_%' AS BINARY) AND SCHEMA_NAME <> 'shop_db'`);
     fake(`cat > ${at("sql")}`);
+    expect(await (await open()).shared("shop_db", "shop_db")).toBe(false);
     await (await open()).revoke({ pattern: "shop_db", user: "shopuser", host: "%", rights: [] }, ["INSERT"]);
     expect(readFileSync(at("sql"), "utf8")).toBe("SET SESSION lock_wait_timeout = 10;\nREVOKE INSERT ON `shop_db`.* FROM 'shopuser'@'%';\nFLUSH LOCAL ENGINE LOGS;");
   } finally {
     process.env.PATH = path;
   }
   await expect(openDatabaseServer(() => ({ ...NO, stdout: secret }))).rejects.toThrow("CloudPanel did not give its MySQL login");
+});
+
+// --- what a site's user can do about it -------------------------------------
+
+/** The extra user of the shop as an FTP user, whose home is a folder the shop can replace. */
+function ftpHome(): string {
+  // As CloudPanel makes it: not only root may change what is in it.
+  chmodSync(at("home", "shop"), 0o770);
+  const passwd = readFileSync(at("passwd"), "utf8").replace(at("home", "extra"), at("home", "shop", "ftp"));
+  writeFileSync(at("passwd"), passwd);
+  mkdirSync(at("home", "shop", "ftp"));
+  return at("home", "shop", "ftp");
+}
+
+for (const [what, replace] of [
+  ["a link to another disk", (home: string) => symlinkSync("/dev/shm", home)],
+  ["a link to itself", (home: string) => symlinkSync(home, home)],
+  ["a folder root cannot look into", () => chmodSync(at("home", "shop"), 0o020)],
+] as const) test(`an FTP user's home that became ${what} lifts no limit and stops no other site`, async () => {
+  docsDatabase(10);
+  const home = ftpHome();
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  const held = hard(UID.shop);
+  expect([rightsOf("shopuser"), held! > 0]).toEqual([TAKEN, true]);
+  rmSync(home, { recursive: true });
+  replace(home);
+  try {
+    uses(UID.docs, 102);
+    await minute();
+    expect([rightsOf("shopuser"), hard(UID.shop), site().limit]).toEqual([TAKEN, held, 100]);
+    expect(rightsOf("docsuser")).toEqual(TAKEN);
+    // It empties itself, and is let go as ever.
+    uses(UID.shop, 20);
+    await minute();
+    expect(rightsOf("shopuser")).toEqual(RIGHTS);
+    // Counting is no way out either.
+    await setStorage(false, [], limits, options());
+    await switchedOn();
+    expect(hard(UID.shop)).toBeGreaterThan(0);
+  } finally { chmodSync(at("home", "shop"), 0o770); }
+});
+
+test("a mount a site's user made does not move the site to another disk, and one of root's does", async () => {
+  await switchedOn();
+  const over = (extra: Partial<DiskMount>) => ({ disk: disk({ mounts: () => [mount(), mount({ id: "0:99", target: at("home", "shop"), ...extra })] }) });
+  await minute(1, over({ type: "fuse.sshfs", options: ["rw", `user_id=${UID.shop}`, "group_id=5001"] }));
+  expect([site().limit, hard(UID.shop)]).toEqual([100, 80]);
+  await minute(1, over({ type: "ext4" }));
+  expect(site()).toMatchObject({ limit: 0, problem: "its files are not on the disk that holds /home" });
+  expect(hard(UID.shop)).toBe(0);
+});
+
+test("a limit the kernel refuses for one user stops no other, and is said", async () => {
+  docsDatabase(10);
+  await switchedOn();
+  table(25);
+  uses(UID.docs, 30);
+  const refusing = { ...kernel, setHard: (device: string, uid: number, limit: { hard: number; soft: number }) => { if (uid === UID.shop) throw new QuotaError("a site's limit could not be set: error 34", 34); kernel.setHard(device, uid, limit); } };
+  uses(UID.docs, 102);
+  await minute(1, { disk: disk({ kernel: refusing }) });
+  expect(rightsOf("docsuser")).toEqual(TAKEN);
+  expect(hard(UID.extra)).toBe(55);
+  expect(problems()).toEqual(["shop: a site's limit could not be set: error 34"]);
+  await minute();
+  expect(problems()).toEqual([]);
+});
+
+test("a home is where what only root can change puts it", () => {
+  const me = process.getuid!();
+  const place = (home: string, extra: DiskMount[] = []) => homePlace(home, [mount(), ...extra], me).path;
+  const other = mount({ id: "0:99", target: at("home", "shop"), type: "fuse", options: ["rw", "user_id=5001"] });
+  mkdirSync(at("home", "shop", "web"));
+  // Root's own links count, and a home that is not there is where it would be.
+  symlinkSync("../home/shop/", at("mysql", "moved"));
+  expect([place(at("mysql", "moved", "web")), place(at("home", "gone")), place(`${at("home")}/./docs/../shop`)]).toEqual([at("home", "shop", "web"), at("home", "gone"), at("home", "shop")]);
+  // Others can write from here on.
+  chmodSync(at("home", "shop"), 0o770);
+  expect([place(at("home", "shop", "web")), place(at("mysql", "moved", "web"))]).toEqual([at("home", "shop"), at("home", "shop")]);
+  chmodSync(at("home", "shop"), 0o700);
+  // Nor is one looked into that a user has mounted something on.
+  expect(homePlace(at("home", "shop", "web"), [mount(), other], me)).toEqual({ path: at("home", "shop"), mount: mount() });
+  symlinkSync(at("home", "loop"), at("home", "loop"));
+  expect(() => place(at("home", "loop"))).toThrow("too many links");
+});
+
+// --- counting ---------------------------------------------------------------
+
+test("a home that two sites share is counted for both, also what the second writes only during the count", async () => {
+  quotaState = "on";
+  const found = storageDisk(() => NO, disk()) as StorageDisk;
+  const home = at("home", "shop");
+  let wrote = false;
+  await countFiles(found, [{ domain: "a.example.com", users: [{ uid: 6001, home }] }, { domain: "b.example.com", users: [{ uid: 6002, home }] }], () => {}, kernel, async (tree) => {
+    const total = new Map(tree.roots.includes(home) ? [[6001, { used: 10 * MB, files: 1 }] as const, ...wrote ? [[6002, { used: 80 * MB, files: 1 }] as const] : []] : []);
+    if (!wrote) quotas.get(6002)!.used += 80 * MB;
+    wrote = true;
+    return total;
+  });
+  expect([whole(quotas.get(6001)!.used), whole(quotas.get(6002)!.used)]).toEqual([10, 80]);
+});
+
+test("a file with two names that changes its folder between two rounds is counted all the same", async () => {
+  quotaState = "on";
+  const me = process.getuid!();
+  rmSync(at("mysql"), { recursive: true });
+  writeFileSync(at("home", "shop", "one"), Buffer.alloc(20 * MB, 1));
+  linkSync(at("home", "shop", "one"), at("home", "shop", "two"));
+  const found = storageDisk(() => NO, disk()) as StorageDisk;
+  let rounds = 0;
+  await countFiles(found, [{ domain: "shop.example.com", users: [{ uid: me, home: at("home", "shop") }] }, { domain: "docs.example.com", users: [{ uid: UID.docs, home: at("home", "docs") }] }], () => {}, kernel, async (tree, ...rest) => {
+    const total = await walkTree(tree, ...rest);
+    if (tree.name === "the rest of the disk" && !rounds++) {
+      for (const name of ["one", "two"]) renameSync(at("home", "shop", name), at("home", "docs", name));
+      quotas.get(me)!.used += 200 * MB;
+    }
+    return total;
+  });
+  expect(whole(quotas.get(me)!.used)).toBe(20);
+});
+
+test("a count the disk may not have yet does not hold", async () => {
+  await setStorage(true, [], limits, options());
+  const run = options().run!;
+  await runCount(lastJob(), () => limits, options({ run: (command, args) => command === "sync" ? { ...NO, stderr: "sync: Input/output error" } : run(command, args) }));
+  expect(savedState()).toMatchObject({ counted: false, stage: "off", failure: expect.stringContaining("Input/output error") });
+});
+
+// --- rights and the switch ---------------------------------------------------
+
+test("a right given to a blocked user keeps none of the others away for good", async () => {
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  grants[0]!.rights = [...TAKEN, "REFERENCES"].sort();
+  uses(UID.shop, 101);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(["DELETE", "DROP", "REFERENCES", "SELECT"]);
+  uses(UID.shop, 20);
+  await minute();
+  expect([rightsOf("shopuser"), site().blocked]).toEqual([[...RIGHTS, "REFERENCES"].sort(), false]);
+});
+
+test("limits that a failed disabling left off go on with the next repair, and only while the addon is on", async () => {
+  await switchedOn();
+  await withdrawStorage(options());
+  rmSync(at("enabled.conf"));
+  expect(await storageUpkeep(options())).toBeNull();
+  writeFileSync(at("enabled.conf"), "");
+  expect(await storageUpkeep(options())).toBe("storage limits are being switched on again");
+  await count();
+  expect([storageView(options()).stage, hard(UID.shop)]).toEqual(["on", 80]);
+});
+
+test("the storage a new site gets is that of its category, while limits are on", async () => {
+  const policyFile = at("policy.json");
+  const category = { id: "lite", name: "Lite", description: "", profile: { pm: "ondemand" }, storage: 2 };
+  writeFileSync(policyFile, JSON.stringify({ version: 1, categories: [category], defaultCategoryId: "lite", assignments: {}, knownSiteIds: [] }), { mode: 0o600 });
+  const gets = () => newSiteStorage({ paths: { policyFile, rootUid: process.getuid!() }, storage: options() });
+  expect(gets()).toBe(0);
+  await switchedOn();
+  expect(gets()).toBe(2 * GB);
+  writeFileSync(policyFile, "damaged");
+  expect(gets()).toBe(0);
+});
+
+test("a user we took everything from, whose pattern a new database matches, is given it back", async () => {
+  grants[1]!.rights = ["INSERT"];
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  expect(grants.map(({ user }) => user)).toEqual(["shopuser"]);
+  alsoMatches = true;
+  docsDatabase(10);
+  await minute();
+  expect(rightsOf("reader")).toEqual(["INSERT"]);
+  expect(site().open).toContain("reader has rights that also reach another database");
 });

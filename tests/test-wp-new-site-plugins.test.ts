@@ -503,7 +503,9 @@ test("a plugin that does not fit into the site's storage is not unpacked, and th
   expect(commands.some((command) => command.stdinBytes)).toBe(false);
   // What counts is what it unpacks to, which a small zip does not show.
   const small = zip([{ name: "a/a.php", data: "x".repeat(8 * 1024 * 1024) }]);
-  expect(unpackedBytes(small)).toBe(8 * 1024 * 1024);
+  expect(unpackedBytes(small)).toBe(8 * 1024 * 1024 + 4096);
+  // Each folder takes a block, once, whether or not the zip names it.
+  expect(unpackedBytes(zip([{ name: "a/" , data: "" }, { name: "a/b/c/one.php", data: "x" }, { name: "a/b/two.php", data: "x" }]))).toBe(5 * 4096);
 });
 
 test("a site that existed before the plugins were chosen is left alone", async () => {

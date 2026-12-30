@@ -379,7 +379,9 @@ An open connection keeps the rights it was opened with, in both directions.
 After a change, a connection of these users that has been idle for 30 seconds is
 closed, and the others when a later check finds them idle. One that is never
 idle is closed after ten checks. Switching off has no check after it, so it
-closes them within five seconds.
+closes them within five seconds. When MySQL refuses that, the limits still go
+off with a line in the log, and a connection from before keeps the rights it has
+until it ends.
 
 The check fails open. While MySQL does not answer, a folder cannot be read, the
 kernel does not tell a user's use or quotas are off, nothing new is blocked and
@@ -390,7 +392,16 @@ five minutes. What failed is tried again every five minutes, a count every half
 hour, and all but a count at the next check after a repair. A site without a
 limit never waits for any of this: what it lost comes back.
 
-An error about one site stops no other. Sites that get rights back come first,
+Which disk a site's files are on is read only from what root alone can change: a
+home is followed from `/` through root's own folders and links, up to the first
+folder that others can write, and looked up in the kernel's list of mounts. A
+FUSE mount that a user made is left out of that list, and the home itself is
+never looked into. So a site that puts a link, a closed folder or a mount where
+an FTP user's home or its own was changes nothing. Where the disk cannot be
+told, its limits and rights stay as they are.
+
+An error about one site stops no other. A limit the kernel refuses for one user
+is said by name, and the rest are set. Sites that get rights back come first,
 and the message names the ones MySQL refused. Only a server that does not answer
 at all, or takes too long twice, ends the round.
 
@@ -439,10 +450,14 @@ only a file the kernel read and found damaged is replaced.
 Counting walks the whole disk once, as a background job in the shared job store
 with idle I/O and the lowest CPU priority: 19 seconds for 250,000 files on
 staging. Nobody is held meanwhile. Each home is walked once, also where one lies
-in another or is reached through a second mount, and a file with several names
-counts once wherever they are. A walk that could not read a part is no count.
-The kernel counts too while it walks, and for a site that wrote more than 64 MB
-or 1% its homes and the rest of the disk are walked again. A count that is
+in another or two sites share it, and a file with several names counts once
+wherever they are. The walk sees the disk through a mount of its own, on `/mnt`
+in a private mount namespace, without anything that is mounted on the disk. So a
+site cannot hide files under a mount or hold the walk up with one, and a second
+mount of the disk counts nothing twice. A walk that could not read a part is no
+count. The kernel counts too while it walks, and when a site wrote more than
+64 MB or 1%, all is walked again, as it can have written or moved files
+anywhere, three times at most. The count holds only once the disk has it. A count that is
 interrupted, also by a reboot, is started again by the check once the job store
 gives the old one up, about six minutes later.
 
@@ -454,14 +469,15 @@ gives the old one up, about six minutes later.
   switch stays off.
 - Only the users of sites get a limit, and never one below uid 1000, `clp`, or a
   uid that two sites or two accounts share. A site whose own user is such a one,
-  or whose home is on another disk, has no limit. Root ignores limits. A limit that somebody else had
+  or one of whose users has a home on another disk, has no limit. Root ignores limits. A limit that somebody else had
   set is put back when ours goes.
 
 Switching off, disabling the addon and so uninstalling take everything back:
 first the database rights, so that nothing else was changed when MySQL does not
 answer, then the limits, the mount option, the file and the units. While a
 database user cannot get its rights back the limits stay on, and so does the
-addon; the others get theirs. An update to a release without storage limits
+addon; the others get theirs. When the addon could not be disabled after the
+limits were off, the next repair switches them on again. An update to a release without storage limits
 waits until they are off.
 
 ### MySQL's master password
@@ -493,11 +509,15 @@ for when that file is lost or damaged. With nothing taken the file stays, empty,
 until the limits are off, so that a missing one is always a lost one. MySQL's own change is flushed too before
 it counts as made, as CloudPanel lets MySQL write a commit up to a second later.
 
-A right is given back only while the user has a set our own statements can have
-left: everything, everything less what we took, or that with UPDATE again. With
-any other set somebody changed the user, and nothing is given back over it.
+A right is given back only while the user still has all we left it. A right that
+somebody gave a blocked user meanwhile stays, and the others come back beside
+it; one that we took and somebody gave back is taken again at the next look at
+the site. Where one we left is missing, somebody changed the user on purpose, and
+nothing is given back over it. That also goes for a user we left nothing, whose
+new rights cannot be told from another choice.
 MySQL drops the row of a user that has no right left, so one that lost its only
-rights is told from one that was removed by whether its account is still there.
+rights is told from one that was removed by whether its account is still there,
+and whether its row would reach another database is asked anew.
 CloudPanel writes a user anew when somebody edits it: with all its rights, they
 are taken again and the old set still holds; with others, those are what counts.
 
@@ -514,12 +534,14 @@ check, for at most a minute.
 
 What an addon writes as a site's user meets the same limit. Stager's promote and
 Git Deploy's checkout measure first, and refuse with nothing changed when the
-site has no room. That covers an Instatic site that keeps its files in its own
+site has no room. A clone is refused when it would fill the storage of the
+category for new sites, which it joins while it is still being copied. That covers an Instatic site that keeps its files in its own
 home, where the import can still outgrow the estimate; it then names the full
 storage. WordPress Tools does so before it unpacks a plugin, also CloudPanel's
 Varnish one. A fetch
-that ran into the limit is cleaned up, as Git leaves the part it got behind and
-would keep the site full. Any other write that fails while the site has no room
+that ran into the limit is cleaned up with `git prune`, as Git leaves the part it
+got behind and would keep the site full. After any other failure nothing is
+pruned, as that also deletes commits nothing points to any more. Any other write that fails while the site has no room
 says that its storage is full. Instatic's snapshots and Stager's database dumps
 are root's own files and count towards no site. CloudPanel's own backups in a
 site's home do.

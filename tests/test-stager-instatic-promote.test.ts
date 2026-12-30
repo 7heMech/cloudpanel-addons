@@ -110,7 +110,7 @@ async function instance(onExport: Reply, onImport: Reply = (response) => respons
 }
 
 /** `room`: what the live site, with its instance in its home, may still write; both instances then take 3 MB. */
-async function promote(staging: { port: string }, live: { port: string }, room?: number) {
+async function promote(staging: { port: string }, live: { port: string }, room?: number, roomThen = room) {
   const bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "clp-addons"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -152,7 +152,9 @@ async function promote(staging: { port: string }, live: { port: string }, room?:
     const room = ${JSON.stringify(room ?? null)};
     if (room !== null) {
       const rooms = { ...await import("./lib/site-room.ts") }, disks = { ...await import("./lib/disk-space.ts") };
-      const siteRoom = (user) => user === "app" ? room : null;
+      // Asked for the first time before the copy, and again when the import failed.
+      let asked = 0;
+      const siteRoom = (user) => user !== "app" ? null : asked++ ? ${JSON.stringify(roomThen ?? null)} : room;
       mock.module("./lib/site-room.ts", () => ({ ...rooms, siteRoom, failureOf: (message, user) => rooms.failureOf(message, user, siteRoom) }));
       mock.module("./lib/disk-space.ts", () => ({ ...disks, diskUse: (path) => path.includes("/instatic/") && !path.startsWith("/home") ? 3e6 : 0, diskShortage: (needs) => disks.diskShortage(needs, undefined, siteRoom) }));
     }
@@ -174,11 +176,11 @@ describe("promoting an Instatic site", () => {
   };
   const short = (bytes: Buffer): Reply => (response) => { response.end(bytes.subarray(0, -100)); };
 
-  async function run(onStaging: Reply, onLive: Reply, onImport?: Reply, room?: number) {
+  async function run(onStaging: Reply, onLive: Reply, onImport?: Reply, room?: number, roomThen?: number) {
     const staging = await instance(onStaging);
     const live = await instance(onLive, onImport);
     try {
-      return { ...await promote(staging, live, room), imports: live.imports };
+      return { ...await promote(staging, live, room, roomThen), imports: live.imports };
     } finally {
       staging.close();
       live.close();
@@ -233,7 +235,9 @@ describe("promoting an Instatic site", () => {
     expect(refused).toMatchObject({ state: "failed", error: "not enough storage left for the site: it needs about 6 MB, and has 5 MB, so delete files it does not need or raise its limit in Resource Limits; nothing was changed", imports: [] });
     rmSync(join(root, "bin"), { recursive: true });
     rmSync(join(root, "panel.db"));
-    const full = await run(whole(stagingZip), whole(liveZip), (response) => { response.writeHead(500).end("could not write"); }, 0);
-    expect(full.error).toStartWith("the site's storage is full");
+    const full = await run(whole(stagingZip), whole(liveZip), (response) => { response.writeHead(500).end("could not write"); }, 5_000_000_000, 0);
+    expect(full.imports).toHaveLength(1);
+    expect(full.error).toStartWith(`${TARGET} refused the import (HTTP 500): could not write: the site's storage is full`);
+    expect(full.error).toEndWith(`; ${full.backup} is its content from just before`);
   });
 });

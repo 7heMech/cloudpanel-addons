@@ -1,7 +1,8 @@
 // Linux disk quotas, asked for with quotactl(2) itself: CloudPanel servers do
 // not have the `quota` package, whose services would also act on their own.
 import { dlopen, FFIType, ptr, read } from "bun:ffi";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const USER = 0;
 const QFMT_VFS_V1 = 4;
@@ -138,6 +139,54 @@ export function mountOf(path: string, mounts: DiskMount[]): DiskMount | null {
     if (inside && (!best || mount.target.length >= best.target.length)) best = mount;
   }
   return best;
+}
+
+/** One a user made without root, over a folder of their own. It says nothing of where a site's files are, and can hang or refuse whoever looks into it. */
+const madeByUser = ({ type, options }: DiskMount) => type.startsWith("fuse") && options.some((option) => /^user_id=[1-9]/.test(option));
+
+export interface HomePlace { path: string; mount: DiskMount }
+
+/**
+ * Where a home is, going only by what root alone can change: a link counts
+ * where root's folder has it, and the way ends at the first folder that others
+ * can write. An FTP user's home, which its site can replace, is so where the
+ * site's own home is. That folder itself is never looked into.
+ */
+export function homePlace(home: string, mounts: DiskMount[], rootUid = 0): HomePlace {
+  const users = new Set(mounts.filter(madeByUser).map(({ target }) => target));
+  const roots = (uid: number) => uid === 0 || uid === rootUid;
+  const only = (path: string, next: string) => {
+    if (users.has(path)) return false;
+    try {
+      const folder = lstatSync(path);
+      if (!roots(folder.uid)) return false;
+      // In a sticky folder, such as /tmp, nobody else can replace what is root's.
+      return !(folder.mode & 0o022) || (Boolean(folder.mode & 0o1000) && !users.has(next) && roots(lstatSync(next).uid));
+    } catch { return false; }
+  };
+  let path = "/";
+  let links = 0;
+  const names = home.split("/");
+  while (names.length) {
+    const name = names.shift()!;
+    if (!name || name === ".") continue;
+    if (name === "..") { path = dirname(path); continue; }
+    const next = join(path, name);
+    if (!only(path, next)) break;
+    let link: string;
+    try { link = readlinkSync(next); } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "EINVAL" && code !== "ENOENT") throw error;
+      path = next;
+      continue;
+    }
+    if (++links > 40) throw new Error(`${home} is behind too many links`);
+    if (link.startsWith("/")) path = "/";
+    names.unshift(...link.split("/"));
+  }
+  const mount = mountOf(path, mounts.filter((each) => !madeByUser(each)));
+  if (!mount) throw new Error(`the disk of ${home} could not be found`);
+  return { path, mount };
 }
 
 /** A node for the disk: its source can be a name that does not exist, such as /dev/root. */

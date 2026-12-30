@@ -32,7 +32,9 @@ before an update have none until you set one.
 - From 80% it is yellow, and the administrators get one email. It needs a sender
   under [Account emails](system-tweaks.md#account-emails).
 - At 100% it can save no new files. Its databases go on working.
-- At 110% its databases take no new rows. They can still be read and emptied.
+- At 110% its databases take no new rows, which ends below 105%. They can still be
+  read and emptied.
+- At 120% their rows cannot be changed either, until the site is below 115%.
   Where somebody gave a database user more rights than CloudPanel does, the page
   says that the site is not blocked, and why.
 

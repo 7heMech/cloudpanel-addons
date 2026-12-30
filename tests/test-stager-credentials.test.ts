@@ -61,6 +61,10 @@ function runAction(b: { paths: object; env: Record<string, string> }, argv: stri
       ...realCommon,
       readPanelIdentity: () => ({ primary: "panel.example.test", aliases: [] }),
     }));
+    if (process.env.NEW_SITE_STORAGE) {
+      const limits = { ...await import("./addons/resource-limits/action.ts") };
+      mock.module("./addons/resource-limits/action.ts", () => ({ ...limits, newSiteStorage: () => Number(process.env.NEW_SITE_STORAGE) }));
+    }
     const { runStagerAction } = await import("./addons/stager/action.ts");
     process.exit(await runStagerAction(${JSON.stringify(argv)}, { paths: ${JSON.stringify(b.paths)} }));
   `;
@@ -168,6 +172,17 @@ esac
     expect(refused.error).toEndWith("nothing was changed");
     expect(refused.curl).toEqual([]);
     expect(refused.left).toEqual([]);
+  });
+
+  test("a clone that would fill the storage new sites get stops before anything is made", () => {
+    const refused = failedRun((b) => {
+      mkdirSync(join(b.root, "instatic", SOURCE, "uploads"));
+      writeFileSync(join(b.root, "instatic", SOURCE, "uploads", "photo.jpg"), "photo");
+      b.env.NEW_SITE_STORAGE = "4096";
+    });
+    expect(refused.error).toStartWith("a new site gets too little storage for the copy (");
+    expect(refused.error).toEndWith("nothing was changed");
+    expect([refused.curl, refused.left]).toEqual([[], []]);
   });
 
   test("an Instatic version no new site can run is refused before anything is asked of the site", () => {

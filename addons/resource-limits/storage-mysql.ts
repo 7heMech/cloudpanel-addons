@@ -42,6 +42,8 @@ export interface DatabaseServer {
   grants(database: string, users: string[]): Promise<GrantRow[]>;
   /** Whether the account is there; its row in mysql.db goes with its last right. */
   exists(user: string, host: string): Promise<boolean>;
+  /** Whether a row with this pattern would also match another database than its own. */
+  shared(database: string, pattern: string): Promise<boolean>;
   /** Who can add data to a database now, and why. */
   writers(database: string, users: string[]): Promise<{ user: string; why: string }[]>;
   revoke(row: GrantRow, rights: Right[]): Promise<void>;
@@ -159,6 +161,9 @@ FROM mysql.db d JOIN mysql.user u ON u.User = d.User AND u.Host = d.Host WHERE d
     async exists(user, host) {
       return (await query(`SELECT 1 AS there FROM mysql.user WHERE User = ${list([user])} AND Host = '${quoted(host, HOST)}';`)).length > 0;
     },
+    async shared(database, pattern) {
+      return (await query(`SELECT 1 AS there FROM information_schema.SCHEMATA WHERE CAST(SCHEMA_NAME AS BINARY) LIKE CAST('${quoted(pattern, PATTERN).replaceAll("\\", "\\\\")}' AS BINARY) AND SCHEMA_NAME <> ${list([database])} LIMIT 1;`)).length > 0;
+    },
     async writers(database, users) {
       const names = users.filter(usableName);
       const told = new Map(users.filter((user) => !usableName(user)).map((user) => [user, "has a name that cannot be used here"]));
@@ -237,6 +242,10 @@ export function asWeLeftIt(row: GrantRow, { had, taken }: TakenRights): boolean 
   return [had, less(had, taken), less(had, less(taken, ["UPDATE"]))].some((rights) => [...rights].sort().join() === now);
 }
 
+/** Whether a row has all we left it: as we did, or with rights somebody gave it since. With nothing left there is no telling a gift from another choice. */
+const keepsOurs = (row: GrantRow, record: TakenRights) =>
+  asWeLeftIt(row, record) || (!emptied(record) && !less(less(record.had, record.taken), row.rights).length);
+
 export interface Change {
   /** Given back first, while the old record still stands. */
   grant: Right[];
@@ -245,9 +254,9 @@ export interface Change {
   revoke: Right[];
 }
 
-/** How a row comes to go without `wanted`, and nothing else of ours. Someone's change meanwhile starts it anew, so that is what comes back. */
+/** How a row comes to go without `wanted`, and nothing else of ours. What somebody gave it meanwhile it keeps; another change starts it anew, so that is what comes back. */
 export function toTake(row: GrantRow, wanted: Right[], before: TakenRights | undefined, site: { domain: string; database: string }): Change {
-  const ours: Pick<TakenRights, "had" | "taken"> = before && asWeLeftIt(row, before) ? before : { had: row.rights, taken: [] };
+  const ours: Pick<TakenRights, "had" | "taken"> = before && keepsOurs(row, before) ? { had: [...new Set([...before.had, ...row.rights])].sort(), taken: before.taken } : { had: row.rights, taken: [] };
   const revoke = wanted.filter((right) => row.rights.includes(right));
   const taken = wanted.filter((right) => ours.taken.includes(right) || revoke.includes(right));
   const { pattern, user, host } = row;
@@ -257,7 +266,7 @@ export function toTake(row: GrantRow, wanted: Right[], before: TakenRights | und
   };
 }
 
-/** What to give back to a row; nothing where somebody changed the user meanwhile. */
+/** What to give back to a row; nothing where somebody took more from the user, or chose its rights anew. */
 export function toGive(row: GrantRow | undefined, taken: TakenRights): Right[] {
-  return row && asWeLeftIt(row, taken) ? taken.taken.filter((right) => !row.rights.includes(right)) : [];
+  return row && keepsOurs(row, taken) ? taken.taken.filter((right) => !row.rights.includes(right)) : [];
 }

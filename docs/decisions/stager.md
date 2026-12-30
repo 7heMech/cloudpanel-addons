@@ -171,7 +171,8 @@ A clone or promote first measures what it is about to copy, with `du` as the
 source site's user, and stops when that would leave less than 5% of the disk, or
 less than 512 MiB, free: a full disk takes the database and every other site
 down. A promote also stops when the live site's own
-[storage](resource-limits.md#our-own-addons) has no room for the copy. The
+[storage](resource-limits.md#our-own-addons) has no room for the copy, and a
+clone when it would fill the storage that new sites get. The
 figures are estimates, and what cannot be measured refuses nothing.
 
 For PHP and static sites the new document root is assembled beside the live one

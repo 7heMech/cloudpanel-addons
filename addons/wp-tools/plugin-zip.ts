@@ -156,8 +156,16 @@ function readEntries(bytes: Uint8Array): Entry[] {
   return entries;
 }
 
-/** What the files of a zip take on disk once they are unpacked. */
-export const unpackedBytes = (bytes: Uint8Array): number => readEntries(bytes).reduce((sum, { size }) => sum + Math.ceil(size / 4096) * 4096, 0);
+/** What a zip takes on disk once it is unpacked, each of its folders too. */
+export function unpackedBytes(bytes: Uint8Array): number {
+  const folders = new Set<string>();
+  let blocks = 0;
+  for (const { name, size } of readEntries(bytes)) {
+    for (let end = name.lastIndexOf("/"); end > 0 && !folders.has(name.slice(0, end)); end = name.lastIndexOf("/", end - 1)) folders.add(name.slice(0, end));
+    blocks += Math.ceil(size / 4096);
+  }
+  return (blocks + folders.size) * 4096;
+}
 
 /** WordPress's own `_cleanup_header_comment`, on the first 8 KiB as `get_file_data` reads them. */
 function header(text: string, field: string): string {

@@ -36,6 +36,8 @@ import { databaseFiles, mysqlDataDir } from "../../lib/site-storage";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { serverRefusal } from "../instatic/app/tags";
+import { newSiteStorage } from "../resource-limits/action";
+import { usedText } from "../resource-limits/storage-rules";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
 
 export { learnVhostMapContent, renderVhostBodyResult, type VhostMapResult } from "../../lib/site-vhost";
@@ -1673,6 +1675,12 @@ function requireDiskSpace(ctx: { dir: string; step: string; failed: boolean }, n
   if (shortage) failJob(ctx, `${shortage}; nothing was changed`);
 }
 
+/** A clone joins the category for new sites, maybe while it is still being filled. */
+function requireNewSiteRoom(ctx: { dir: string; step: string; failed: boolean }, bytes: number): void {
+  const limit = newSiteStorage();
+  if (limit && bytes >= limit) failJob(ctx, `a new site gets too little storage for the copy (${usedText(bytes, limit)}), so raise that or choose another category for new sites in Resource Limits; nothing was changed`);
+}
+
 function unreadNote(unread: number, source: string): string {
   return `${unread} file(s) in ${source} could not be read as its site's user and were left out of the copy; the job log names them`;
 }
@@ -2118,11 +2126,13 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     setStep(ctx, "checking the disk space");
     if (ctx.srcType === "reverse-proxy") {
       const bytes = instaticUse(paths, ctx.srcUser, ctx.source);
+      requireNewSiteRoom(ctx, bytes);
       requireDiskSpace(ctx, [{ path: dir, bytes }, { path: "/home", bytes }]);
     } else {
       const mysqlDir = paths.mysqlDir ?? mysqlDataDir();
       const database = databaseUse(mysqlDir, ctx.srcDb);
       const files = diskUse(join(htdocsOf(ctx.srcUser), ctx.source), [], (command, args) => asSiteUser(ctx.srcUser, command, args));
+      requireNewSiteRoom(ctx, files + database);
       // The dump is compressed, and is there until it has been imported.
       requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
     }

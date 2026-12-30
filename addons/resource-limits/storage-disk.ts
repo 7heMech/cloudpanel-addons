@@ -1,11 +1,11 @@
 // Switches Linux quotas on for the disk that holds /home, without a reboot and
 // without a change to /etc/fstab, and counts what is there already. See
 // docs/decisions/resource-limits.md#quotas-without-fstab.
-import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { release } from "node:os";
 import { join, relative } from "node:path";
 import { requireSuccess, type CommandResult } from "../../lib/command";
-import { deviceOf, emptyQuotaFile, mountOf, QuotaError, quotaKernel, readMounts, type DiskMount, type QuotaKernel } from "../../lib/quota";
+import { deviceOf, emptyQuotaFile, homePlace, mountOf, QuotaError, quotaKernel, readMounts, type DiskMount, type HomePlace, type QuotaKernel } from "../../lib/quota";
 
 const FILE = "aquota.user";
 
@@ -16,13 +16,18 @@ export interface StorageDiskOptions {
   run?: (command: string, args: string[]) => CommandResult;
   /** Test-only: whether this kernel can keep quotas on ext4. */
   module?: () => boolean;
+  /** Test-only: whose folders count as root's. */
+  rootUid?: number;
 }
 
 export interface StorageDisk {
   /** Where the whole disk is mounted. */
   target: string;
   device: string;
+  /** Its number, as each of its mounts has it. */
+  id: string;
   mounts: DiskMount[];
+  rootUid?: number;
   state: "off" | "counting" | "on";
 }
 
@@ -49,7 +54,7 @@ export function storageDisk(run: (command: string, args: string[]) => CommandRes
   if (!["ext4", "ext3", "xfs"].includes(mount.type)) return { why: `They need ext4, or XFS mounted with user quotas. /home is on ${mount.type}.` };
   if (mount.options.includes("ro")) return { why: `${mount.target} is read-only.` };
   const device = deviceOf(mount);
-  const disk: StorageDisk = { target: mount.target, device, mounts, state: kernel.state(device) };
+  const disk: StorageDisk = { target: mount.target, device, id: mount.id, mounts, rootUid: options.rootUid, state: kernel.state(device) };
   if (disk.state === "on") return disk;
   if (mount.type === "xfs") return { why: `XFS has to be mounted with user quotas, and ${mount.target} is not: that takes uquota in /etc/fstab and a reboot.` };
   if (disk.state === "counting" || ours?.made === "file") return disk;
@@ -123,37 +128,48 @@ export interface Counted { used: number; files: number }
 export interface Tree {
   /** What the progress says. */
   name: string;
+  /** Where the whole disk is mounted. */
+  disk: string;
   roots: string[];
   /** Folders to leave out. */
   skip: string[];
 }
-/** Which tree counted a file with several names, by inode, so that no other does. */
-export type Linked = Map<string, Tree>;
-type Walk = (tree: Tree, uids: Set<number>, linked: Linked) => Promise<Map<number, Counted>>;
+type Walk = (tree: Tree, uids: Set<number>, linked: Set<string>) => Promise<Map<number, Counted>>;
 
 /** What `find` says of a file that went away, or of another disk that only its user may read. */
 const HARMLESS = /: (?:No such file or directory|Permission denied|Transport endpoint is not connected|Stale file handle)$/;
 
-/** Walks a tree last in line for the disk and the processor, and adds up what each of `uids` has there. */
+/**
+ * Mounts the disk once more, for this process alone and without what is mounted
+ * on it. So a mount hides no files of its disk, a FUSE one of a site's user
+ * cannot hold the walk up, and nothing is reached twice.
+ */
+const BARE = 'mount --bind "$1" /mnt && cd /mnt && shift && exec "$@"';
+
+/** The walk of a tree, last in line for the disk and the processor. Only root can mount. */
+export function treeCommand({ disk, roots, skip }: Tree, root = process.getuid!() === 0): string[] {
+  const below = (path: string) => `./${relative(disk, path)}`.replace(/^\.\/$/, ".");
+  const find = ["find", ...roots.map(below), "-xdev", ...skip.flatMap((path) => ["-path", below(path).replace(/[*?[\]\\]/g, "\\$&"), "-prune", "-o"]), "-printf", "%U %b %n %i %y\\n"];
+  return [
+    ...existsSync("/usr/bin/ionice") ? ["ionice", "-c", "3", "nice", "-n", "19"] : [],
+    ...root ? ["unshare", "--mount", "sh", "-c", BARE, "sh", disk] : [], ...find,
+  ];
+}
+
+/** Adds up what each of `uids` has in a tree. `linked` are the files with several names that were counted already. */
 export const walkTree: Walk = async (tree, uids, linked) => {
   const total = new Map<number, Counted>();
-  const roots = tree.roots.filter((root) => existsSync(root));
-  if (!roots.length) return total;
-  const skip = tree.skip.flatMap((path) => ["-path", path.replace(/[*?[\]\\]/g, "\\$&"), "-prune", "-o"]);
-  const find = ["find", ...roots, "-xdev", ...skip, "-printf", "%U %b %n %i %y\\n"];
-  const polite = existsSync("/usr/bin/ionice") ? ["ionice", "-c", "3", "nice", "-n", "19", ...find] : find;
-  const child = Bun.spawn(polite, { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C" } });
+  if (!tree.roots.length) return total;
+  const child = Bun.spawn(treeCommand(tree), { cwd: tree.disk, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C" } });
   let trouble = "";
   const complaints = lines(child.stderr, (line) => { if (!HARMLESS.test(line)) trouble ||= line; });
-  const seen = new Set<string>();
   await lines(child.stdout, (row) => {
     const [uid, blocks, links, inode, type] = row.split(" ");
     const owner = Number(uid);
     if (!uids.has(owner)) return;
     if (type !== "d" && Number(links) > 1) {
-      if (seen.has(inode!) || (linked.get(inode!) ?? tree) !== tree) return;
-      seen.add(inode!);
-      linked.set(inode!, tree);
+      if (linked.has(inode!)) return;
+      linked.add(inode!);
     }
     const sum = total.get(owner) ?? { used: 0, files: 0 };
     total.set(owner, { used: sum.used + Number(blocks) * 512, files: sum.files + 1 });
@@ -161,7 +177,7 @@ export const walkTree: Walk = async (tree, uids, linked) => {
   await complaints;
   const code = await child.exited;
   // Part of the files would pass for all of them.
-  if (code > 1 || child.signalCode || (code && trouble)) throw new Error(`the files under ${roots[0]} could not be counted${trouble ? `: ${trouble.replace(/^find: /, "").slice(0, 200)}` : ""}`);
+  if (code > 1 || child.signalCode || (code && trouble)) throw new Error(`the files under ${tree.roots[0]} could not be counted${trouble ? `: ${trouble.replace(/^find: /, "").slice(0, 200)}` : ""}`);
   return total;
 };
 
@@ -185,42 +201,39 @@ const ROUNDS = 3;
 /**
  * Counts every site's files and tells the kernel, which goes on from there.
  * Nobody may have a limit meanwhile. What a site writes while it is walked is
- * counted by the kernel too, so a site that wrote much is walked once more.
+ * counted by the kernel too, so when one wrote much all is walked once more: it
+ * can have written anywhere, and moved a file with several names to where
+ * another walk had been.
  */
 export async function countFiles(
   disk: StorageDisk, sites: { domain: string; users: { uid: number; home: string }[] }[],
   progress: (at: { completed: number; total: number; site: string }) => void, kernel: QuotaKernel = quotaKernel, walk: Walk = walkTree,
 ): Promise<void> {
-  const on = statSync(disk.target).dev;
-  const here = (path: string) => statSync(path, { throwIfNoEntry: false })?.dev === on;
-  // Another mount of this disk would count its files twice.
-  const again = disk.mounts.map(({ target }) => target).filter((target) => target !== disk.target && inside(target, disk.target) && here(target));
-  const homes = new Map(sites.map((site) => [site, site.users.filter(({ home }) => here(home)).map(({ home }) => onDisk(realpathSync(home), disk))]));
+  // One that cannot be found, or is on another disk, is left to the walk of the rest.
+  const homes = new Map(sites.map((site) => [site, site.users.flatMap(({ home }) => {
+    try { return onDisk(homePlace(home, disk.mounts, disk.rootUid), disk) ?? []; } catch { return []; }
+  })]));
   // An FTP user's home is a folder in the site's, so one walk finds the files of both.
   const outer = new Set<string>();
   for (const home of [...new Set([...homes.values()].flat())].sort((a, b) => a.length - b.length)) {
     if (![...outer].some((other) => inside(home, other))) outer.add(home);
   }
-  const trees = sites.map((site) => {
-    const roots = homes.get(site)!.filter((home) => outer.delete(home));
-    return { name: site.domain, uids: site.users.map(({ uid }) => uid), roots, skip: again.filter((target) => !roots.includes(target)) };
-  });
-  const elsewhere: Tree = { name: "the rest of the disk", roots: [disk.target], skip: [...trees.flatMap((tree) => tree.roots), ...again] };
-  const uids = new Set(trees.flatMap((tree) => tree.uids));
+  const homeTrees = sites.map((site): Tree => ({ name: site.domain, disk: disk.target, roots: homes.get(site)!.filter((home) => outer.delete(home)), skip: [] }));
+  const trees: Tree[] = [...homeTrees, { name: "the rest of the disk", disk: disk.target, roots: [disk.target], skip: homeTrees.flatMap((tree) => tree.roots) }];
+  const uids = new Set(sites.flatMap((site) => site.users.map(({ uid }) => uid)));
   const start = (each: Iterable<number>) => { for (const uid of each) kernel.setUsed(disk.device, uid, START); };
-  const found = new Map<Tree, Map<number, Counted>>();
-  const linked: Linked = new Map();
   start(uids);
   let open = uids;
-  let left: Tree[] = [...trees, elsewhere];
   for (let round = 0; open.size && round < ROUNDS; round++) {
-    for (const [index, tree] of left.entries()) {
-      progress({ completed: index, total: left.length, site: tree.name });
-      found.set(tree, await walk(tree, uids, linked));
+    const found: Map<number, Counted>[] = [];
+    const linked = new Set<string>();
+    for (const [index, tree] of trees.entries()) {
+      progress({ completed: index, total: trees.length, site: tree.name });
+      found.push(await walk(tree, uids, linked));
     }
     const moved = new Set<number>();
     for (const uid of open) {
-      const all = [...found.values()].map((tree) => tree.get(uid));
+      const all = found.map((each) => each.get(uid));
       const sum = { used: all.reduce((total, each) => total + (each?.used ?? 0), 0), files: all.reduce((total, each) => total + (each?.files ?? 0), 0) };
       const now = kernel.get(disk.device, uid);
       if (!now) throw new Error("quotas were switched off while the files were counted");
@@ -231,18 +244,14 @@ export async function countFiles(
       } else kernel.setUsed(disk.device, uid, sum);
     }
     open = moved;
-    // It can have written anywhere, also in another site's home.
-    left = [...trees.filter((tree) => tree.uids.some((uid) => moved.has(uid)) || [...moved].some((uid) => found.get(tree)!.has(uid))), elsewhere];
   }
 }
 
 const inside = (path: string, folder: string) => path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
-/** The path of a home below the mount of the whole disk, where it is reached through a mount of a part of it. */
-function onDisk(home: string, disk: StorageDisk): string {
-  const mount = mountOf(home, disk.mounts);
-  if (!mount || mount.target === disk.target) return home;
-  const path = join(disk.target, mount.root, relative(mount.target, home));
-  const [seen, same] = [path, home].map((each) => statSync(each, { throwIfNoEntry: false }));
-  return seen && same && seen.dev === same.dev && seen.ino === same.ino ? path : home;
-}
+/** The path of a home below the mount of the whole disk, where it is reached through a mount of a part of it; null on another disk. */
+const onDisk = ({ path, mount }: HomePlace, disk: StorageDisk): string | null =>
+  mount.id === disk.id ? join(disk.target, mount.root, relative(mount.target, path)) : null;
+
+/** Whether a home is on this disk, by nothing its site can change. Throws when that cannot be told. */
+export const holdsHome = (disk: StorageDisk, home: string): boolean => homePlace(home, disk.mounts, disk.rootUid).mount.id === disk.id;

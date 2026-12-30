@@ -39,7 +39,7 @@ import { standInDomains } from "../../lib/stand-ins";
 import { emitJob, jobIdArgument, watchJob } from "../../lib/job-store";
 import { fatal } from "../../lib/log";
 import {
-  applyStorage, bootStorage, checkStorage, confirmOver, countJobsDir, mailStorage, readCountJob, resumeStorage, runCount, setStorage, storageView, withdrawStorage,
+  applyStorage, bootStorage, checkStorage, confirmOver, countJobsDir, mailStorage, readCountJob, resumeStorage, runCount, setStorage, storageOn, storageView, withdrawStorage,
   type StorageLimits, type StorageOptions, type StorageView,
 } from "./storage";
 import { mailNearSites } from "./storage-mail";
@@ -716,6 +716,16 @@ export function newSiteCategory(paths: Partial<ResourceLimitsActionPaths> = {}):
   const { policyFile, rootUid } = { ...DEFAULT_RESOURCE_LIMITS_ACTION_PATHS, ...paths };
   const policy = readPolicy(policyFile, rootUid);
   return policy.categories.find((category) => category.id === policy.defaultCategoryId)?.name ?? null;
+}
+
+/** The storage a new site is held to, in bytes; 0 for no limit, or when that cannot be told. */
+export function newSiteStorage(options: Pick<ResourceLimitsActionOptions, "paths" | "storage"> = {}): number {
+  const { policyFile, rootUid } = pathsFor(options);
+  try {
+    if (!storageOn(options.storage)) return 0;
+    const policy = readPolicy(policyFile, rootUid);
+    return (policy.categories.find((category) => category.id === policy.defaultCategoryId)?.storage ?? 0) * GB;
+  } catch { return 0; }
 }
 
 function writePolicy(path: string, policy: Policy, expectedUid: number): void {

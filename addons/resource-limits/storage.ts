@@ -5,7 +5,7 @@
  * is well over. See docs/decisions/resource-limits.md#storage-limits.
  */
 import { createHash } from "node:crypto";
-import { existsSync, rmSync, statSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { failAction } from "../../lib/action";
 import type { ActionNeeded } from "../../lib/addon-definition";
@@ -25,7 +25,7 @@ import { readUnixAccounts } from "../../lib/site-accounts";
 import { databaseFiles, mysqlDataDir, readSitesOnDisk, STORAGE_STATE_FILE, type SiteOnDisk } from "../../lib/site-storage";
 import { daemonReload } from "../../lib/systemd";
 import { OWNER_ONLY, readTrustedJsonFile, regularText } from "../../lib/trusted-file";
-import { countFiles, plannedChange, storageDisk, switchOff, switchOn, walkTree, type DiskChange, type StorageDisk, type StorageDiskOptions } from "./storage-disk";
+import { countFiles, holdsHome, plannedChange, storageDisk, switchOff, switchOn, walkTree, type DiskChange, type StorageDisk, type StorageDiskOptions } from "./storage-disk";
 import {
   asWeLeftIt, DatabaseError, emptied, openDatabaseServer, sameUser, toGive, toTake, usableRow, type DatabaseServer, type GrantRow, type TakenRights,
 } from "./storage-mysql";
@@ -165,7 +165,7 @@ interface State {
   sites: Record<string, SiteRecord>;
   /** By uid: who has a limit from us, and what there was before. */
   limits: Record<string, { name: string; hard: number; was: { hard: number; soft: number } }>;
-  problems: Partial<Record<"disk" | "count" | "mysql" | "sites" | "refused" | "open", Problem>>;
+  problems: Partial<Record<"disk" | "count" | "limits" | "mysql" | "sites" | "refused" | "open", Problem>>;
   /** What the rights file has, for when that one is lost. */
   taken?: TakenRights[];
   /** Connections from before a change, which keep the rights they were opened with, with the checks each has waited. `changed` are users whose connections nobody has looked at yet. */
@@ -303,20 +303,22 @@ function heldTo({ record: { limit, files, databases, unsure, exact }, raw, big }
 
 function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: StorageLimits, taken: TakenRights[]): Measured[] {
   const dataDir = ctx.options.dataDir ?? mysqlDataDir(ctx.run);
-  const dev = disk ? statSync(disk.target, { throwIfNoEntry: false })?.dev : undefined;
   const before = state.sites;
   const unread: string[] = [];
   const sites = sitesOf(ctx);
   const names = createHash("sha256").update(sites.flatMap(({ databases }) => databases.map(({ name }) => name)).join()).digest("hex").slice(0, 16);
   const all = sites.map((site): Measured => {
     const { free = 0, asked = 0, askedStamp = "", exact, held, open, told, databases: last = null, raw: lastRaw = 0 } = before[site.domain] ?? {};
-    const elsewhere = dev !== undefined && site.users.some((user) => (statSync(user.home, { throwIfNoEntry: false })?.dev ?? dev) !== dev);
+    let elsewhere = false;
+    let lost = "";
+    try { elsewhere = disk !== null && !site.users.every(({ home }) => holdsHome(disk, home)); }
+    catch (error) { lost = `it could not be told which disk its files are on: ${errorMessage(error)}`; }
     // Its files cannot be told from others or are not here, so it has no limit rather than one that is never settled.
     const uncountable = site.problem || (elsewhere ? "its files are not on the disk that holds /home" : "");
-    let problem = uncountable;
+    let problem = uncountable || lost;
     let files: number | null = null;
     const used = new Map<number, number>();
-    if (!uncountable && disk && state.counted) {
+    if (!problem && disk && state.counted) {
       for (const { uid } of site.users) {
         const quota = ctx.kernel.get(disk.device, uid);
         if (quota) used.set(uid, quota.used);
@@ -387,6 +389,7 @@ function setLimits(ctx: Context, state: State, disk: StorageDisk, all: Measured[
       else if (room !== null) wanted.set(String(user.uid), { name: user.name, hard: hardLimit(used.get(user.uid)!, room) });
     }
   }
+  const refused = refusals(ctx, disk.device);
   const saved = JSON.stringify(state.limits);
   for (const [uid, { name }] of wanted) {
     if (state.limits[uid]) continue;
@@ -398,21 +401,32 @@ function setLimits(ctx: Context, state: State, disk: StorageDisk, all: Measured[
     const next = wanted.get(uid);
     if (!next) {
       if (unknown.has(uid)) continue;
-      ctx.kernel.setHard(disk.device, Number(uid), limit.was);
-      delete state.limits[uid];
+      if (refused.set(uid, limit.name, limit.was)) delete state.limits[uid];
     } else if (ctx.kernel.get(disk.device, Number(uid))?.hard !== next.hard) {
-      ctx.kernel.setHard(disk.device, Number(uid), { hard: next.hard, soft: 0 });
-      state.limits[uid] = { ...limit, ...next };
+      if (refused.set(uid, next.name, { hard: next.hard, soft: 0 })) state.limits[uid] = { ...limit, ...next };
     }
   }
+  note(ctx, state, "limits", refused.said());
 }
 
-/** Nobody is held, while the count is made or for good. */
-function lift(ctx: Context, state: State, device: string): void {
-  for (const [uid, { was }] of Object.entries(state.limits)) {
-    ctx.kernel.setHard(device, Number(uid), was);
-    delete state.limits[uid];
-  }
+/** Sets limits, one the kernel refuses stopping no other. */
+function refusals(ctx: Context, device: string) {
+  const names: string[] = [];
+  let why = "";
+  return {
+    set(uid: string, name: string, limit: { hard: number; soft: number }): boolean {
+      try { ctx.kernel.setHard(device, Number(uid), limit); return true; }
+      catch (error) { names.push(name); why ||= errorMessage(error); return false; }
+    },
+    said: () => names.length ? `${some(names)}: ${why}` : "",
+  };
+}
+
+/** Nobody is held, while the count is made or for good. Returns who still is, and why. */
+function lift(ctx: Context, state: State, device: string): string {
+  const refused = refusals(ctx, device);
+  for (const [uid, { name, was }] of Object.entries(state.limits)) if (refused.set(uid, name, was)) delete state.limits[uid];
+  return refused.said();
 }
 
 // --- Database users --------------------------------------------------------
@@ -584,7 +598,8 @@ async function takeFrom(ctx: Context, server: DatabaseServer, taken: TakenRights
 /** The row of a user we took everything from, which MySQL has dropped. Undefined for one that is gone, or that somebody else took more from. */
 async function emptyRow(server: DatabaseServer, record: TakenRights): Promise<GrantRow | undefined> {
   const { pattern, user, host } = record;
-  return emptied(record) && await server.exists(user, host) ? { pattern, user, host, rights: [] } : undefined;
+  if (!emptied(record) || !await server.exists(user, host)) return undefined;
+  return { pattern, user, host, rights: [], ...await server.shared(record.database, pattern) ? { shared: true } : {} };
 }
 
 /** Gives back what one user lost, and forgets it only then. */
@@ -691,7 +706,7 @@ function countFailed(ctx: Context, state: State, error: unknown): void {
 async function check(ctx: Context, state: State, limits: StorageLimits, databases: boolean): Promise<Measured[]> {
   const disk = holdDisk(ctx, state);
   // Limits from before belong to a count that no longer holds.
-  if (disk && !state.counted) lift(ctx, state, disk.device);
+  if (disk && !state.counted) note(ctx, state, "limits", lift(ctx, state, disk.device));
   recount(ctx, state, disk);
   const taken = state.taken = readRights(ctx, state);
   const all = measure(ctx, state, disk, limits, taken);
@@ -837,14 +852,15 @@ export async function runCount(id: string, limits: () => StorageLimits, options?
         applyUnits(ctx, state);
         switchOn(found, state.disk, ctx.run, first, ctx.options.disk);
         found.state = "on";
-        lift(ctx, state, found.device);
+        const still = lift(ctx, state, found.device);
         writeState(ctx, state);
+        if (still) failAction(still);
         return { ...found, count: state.disk.made === "file" };
       });
       if (disk.count) {
         await countFiles(disk, sitesOf(ctx), progress, ctx.kernel, ctx.options.walk);
         // The state may be on another disk, and must not have the count before this one does.
-        ctx.run("sync", ["-f", disk.target]);
+        requireSuccess(ctx.run("sync", ["-f", disk.target]), "the count could not be saved");
       }
       ctx.now = (options?.now ?? Date.now)();
       await underLock(ctx, 60, async () => {
@@ -937,7 +953,8 @@ async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "
   stopCount(ctx);
   const disk = storageDisk(ctx.run, ctx.options.disk, state.disk);
   if (!("why" in disk) && state.disk && disk.target === state.disk.target) {
-    if (disk.state === "on") lift(ctx, state, disk.device);
+    const still = disk.state === "on" ? lift(ctx, state, disk.device) : "";
+    if (still) throw new Error(still);
     switchOff(disk, state.disk, ctx.run, ctx.kernel);
   }
   const next = { ...emptyState(), ...leave };
@@ -991,6 +1008,9 @@ export function storageKept(options?: StorageOptions): "used" | "resume" | null 
   return state.stage !== "off" || savedRights(ctx, state).taken.length ? "used" : state.resume ? "resume" : null;
 }
 
+/** Whether sites are held to their limits now. */
+export const storageOn = (options?: StorageOptions): boolean => readState(context(options)).stage === "on";
+
 /** After the addon is enabled again: counted anew, as nobody counted meanwhile. */
 export async function resumeStorage(options?: StorageOptions): Promise<void> {
   const ctx = context(options);
@@ -1000,7 +1020,7 @@ export async function resumeStorage(options?: StorageOptions): Promise<void> {
   });
 }
 
-/** Repair's part: the units, and rights left behind by a crash. */
+/** Repair's part: the units, rights left behind by a crash, and limits that a disabling which then failed switched off. */
 export async function storageUpkeep(options?: StorageOptions): Promise<string | null> {
   const ctx = context(options);
   pruneJobs({ addon: "resource-limits", jobsDir: ctx.paths.jobsDir, retentionDays: JOB_DAYS, stuckMessage: "the count stopped without a result" });
@@ -1012,8 +1032,13 @@ export async function storageUpkeep(options?: StorageOptions): Promise<string | 
         await undo(ctx, state, state.resume ? { resume: true } : {});
         return "database rights given back";
       }
-      if (state.stage === "off") removeRights(ctx);
-      else {
+      if (state.stage === "off") {
+        removeRights(ctx);
+        if (state.resume && existsSync(ctx.paths.enabledConfig)) {
+          start(ctx, state);
+          return "storage limits are being switched on again";
+        }
+      } else {
         if (healed) writeRights(ctx, taken);
         // Whoever repairs has put right what stood in the way, so the next check tries everything at once.
         for (const key of ["mysqlTried", "diskTried", "refused"] as const) delete state[key];
