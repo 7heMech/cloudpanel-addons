@@ -503,6 +503,10 @@ the MySQL, Redis and OOM drop-ins it leaves, so nothing could change or remove
 them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
 disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
+A downgrade below 2.6, its pre-releases not included, is refused while an Instatic
+site runs without Docker or is on its way there, also with Instatic disabled:
+those releases would start a container beside the site's own server, on the same
+data. Records that cannot be read refuse it too.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`

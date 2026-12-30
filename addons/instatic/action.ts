@@ -40,9 +40,10 @@ import {
   writePrivateNoFollow, type InstanceStorage, type InstaticActionOptions, type InstaticActionPaths, type SnapshotSources,
 } from "./instance";
 import {
-  containerExists, containerName, containerState, containerStatuses, removeContainer, startInstance, stopContainer,
+  containerDiffers, containerExists, containerName, containerState, containerStatuses, removeContainer, startInstance, stopContainer,
 } from "./docker";
 import { installSite, removeSite, siteLogs, siteRestarts, siteState, siteStates, startSite, unitRuns, type SiteRun } from "./systemd";
+import { MAIL_PORT } from "./mail-bridge";
 import { readSockets, socketAddress } from "./proc-net";
 import { ensureRelease } from "./release";
 import { dockerLeftover, keepDocker, removeDocker } from "./docker-leftover";
@@ -357,6 +358,8 @@ export function keepMailBridge(paths: InstaticActionPaths = pathsFor()): void {
  * Once per instance: the first time its Instatic has mail tables, an empty
  * mail setup gets the bridge as its connector. A connector the admin later
  * removes stays removed, and a restored database brings its own setup.
+ * `mailPort` in the record says that no connector is left at a container's
+ * port; repair tries again without it.
  */
 function connectMail(domain: string, storage: SnapshotSources, metaFile: string, paths: InstaticActionPaths, restored = false): void {
   keepMailBridge(paths);
@@ -366,11 +369,29 @@ function connectMail(domain: string, storage: SnapshotSources, metaFile: string,
   const seeds = recorded.mailConnected !== true && !restored;
   try {
     const result = seedRelayConnector(siteUserOf(domain, paths) ?? "", join(storage.dataDir, "instatic.db"), seeds ? `noreply@${domain}` : "", paths.actionBinary);
-    if (result === "no-mail" || !seeds) return;
     if (result === "seeded") diagnostic(`[instatic] email sends through smtp-relay as noreply@${domain}\n`);
-    writeMetaFile(metaFile, JSON.stringify({ ...recorded, mailConnected: true }, null, 2) + "\n");
+    writeMetaFile(metaFile, JSON.stringify({ ...recorded, ...(seeds && result !== "no-mail" ? { mailConnected: true } : {}), mailPort: MAIL_PORT }, null, 2) + "\n");
   } catch (error) {
     diagnostic(`[instatic] WARN: could not set up email for ${domain}: ${errorMessage(error)}\n`);
+  }
+}
+
+/** For repair: the mail setup of sites where it failed. It only writes to the site's database, so the site runs on. */
+export function retryMail(options?: InstaticActionOptions): void {
+  const paths = pathsFor(options);
+  const panel = panelSiteDomains(paths);
+  for (const domain of instanceDomains(paths, "systemd")) {
+    const meta = join(instanceDir(domain, paths), "meta.json");
+    if (!panel.domains.has(domain) || readMeta("mailPort", meta) === String(MAIL_PORT) || existsSync(changeFile(domain, paths))) continue;
+    const lock = tryAcquireFileLockSync(join(paths.lockDir, `${domain}.lock`));
+    if (!lock) continue;
+    try {
+      connectMail(domain, homeStorage(domain, paths), meta, paths);
+    } catch (error) {
+      diagnostic(`[instatic] WARN: ${domain}: ${errorMessage(error)}\n`);
+    } finally {
+      lock.release();
+    }
   }
 }
 
@@ -1173,11 +1194,13 @@ interface Replacement {
   tag?: string;
   /** Whether a site stopped on purpose is stopped again once its replacement was checked. */
   leaveStopped: boolean;
+  /** Called right before the site is taken down. */
+  stopping?: () => void;
 }
 
 /** Runs the site anew, at another version or off Docker, and goes back to what it was when that does not serve. */
 async function replaceInstance(
-  { domain, tag: wanted, leaveStopped }: Replacement,
+  { domain, tag: wanted, leaveStopped, stopping }: Replacement,
   paths: InstaticActionPaths,
   step: (text: string) => void = (text) => diagnostic(`[instatic] ${text}\n`),
 ): Promise<void> {
@@ -1224,6 +1247,7 @@ async function replaceInstance(
   let stopped = false;
   try {
     saveChange(domain, change, "stopping", paths);
+    stopping?.();
     pauseSupervision(domain, paths.systemdDir);
     paused = true;
     before.stop();
@@ -1296,9 +1320,10 @@ function moveFailed(domain: string, paths: InstaticActionPaths): boolean {
   return listJobIds(paths.jobsDir).some((id) => {
     const dir = jobDir(paths.jobsDir, id);
     if (jobGet(dir, "domain") !== domain || jobKind(dir) !== "move" || jobGet(dir, "state") !== "failed") return false;
-    // One a reboot ended while it waited for its turn.
-    if (!jobGet(dir, "startedAt")) return false;
-    return jobGet(dir, "untouched") !== "yes" || !findOlderThan(join(dir, "state"), 60 * 60 * 1000, 23);
+    const started = jobGet(dir, "startedAt") !== "";
+    // One a reboot ended while it waited for its turn, not one systemd refused to run.
+    if (!started && !jobGet(dir, "error").startsWith("could not start")) return false;
+    return started && jobGet(dir, "untouched") !== "yes" || !findOlderThan(join(dir, "state"), 60 * 60 * 1000, 23);
   });
 }
 
@@ -1321,6 +1346,18 @@ export function queueMoves(options?: InstaticActionOptions): number {
         return jobGet(dir, "domain") === domain && isActiveJobState(jobGet(dir, "state"));
       });
       if (busy) continue;
+      // A Docker that does not answer throws, and no job is made that could only fail.
+      const name = containerName(domain);
+      if (containerExists(name)) {
+        const status = containerStatuses([name]).get(name);
+        if (!status) failAction(`Docker does not say what ${name} is`);
+        if (containerDiffers(domain, status, paths)) continue;
+      }
+      // This try takes the place of the last one, so a site that never can move keeps one record.
+      for (const id of listJobIds(paths.jobsDir)) {
+        const dir = jobDir(paths.jobsDir, id);
+        if (jobGet(dir, "domain") === domain && jobKind(dir) === "move" && jobGet(dir, "state") === "failed") rmSync(dir, { recursive: true, force: true });
+      }
       queueJob({
         addon: "instatic",
         jobsDir: paths.jobsDir,
@@ -1397,21 +1434,19 @@ async function runReplaceJob(jDir: string, kind: "update" | "move", paths: Insta
   const domain = jobGet(jDir, "domain");
   const tag = validateTag(jobGet(jDir, "tag"));
   const transcript = startJobTranscript(join(jDir, "log"));
+  jobSet(jDir, "untouched", "yes");
   markJobRunning(jDir);
   const step = (text: string) => setStep(jDir, text);
   try {
     requireQueuedInstance(jDir, domain, paths);
-    if (kind === "move") {
-      // By an update or a recreate while this waited.
-      if (runtimeOf(domain, paths) === "systemd") {
-        step("runs without Docker");
-        markJobDone(jDir);
-        return emitActionOk({ domain, status: siteState(domain) });
-      }
-      try { await ensureRelease(tag, paths, step); }
-      catch (error) { jobSet(jDir, "untouched", "yes"); throw error; }
+    // By an update or a recreate while this waited.
+    if (kind === "move" && runtimeOf(domain, paths) === "systemd") {
+      step("runs without Docker");
+      markJobDone(jDir);
+      return emitActionOk({ domain, status: siteState(domain) });
     }
-    await replaceInstance({ domain, tag: kind === "update" ? tag : undefined, leaveStopped: true }, paths, step);
+    const stopping = () => jobSet(jDir, "untouched", "no");
+    await replaceInstance({ domain, tag: kind === "update" ? tag : undefined, leaveStopped: true, stopping }, paths, step);
     step(kind === "update" ? `updated to ${tag}` : "runs without Docker");
     markJobDone(jDir);
   } catch (error) {
@@ -1868,6 +1903,11 @@ function cmdList(paths: InstaticActionPaths, owned: "all" | Set<string> = "all")
   const inDocker = ({ meta }: { meta: (key: string) => string }) => meta("runtime") !== "systemd";
   const statuses = containerStatuses(found.filter(inDocker).map(({ domain }) => containerName(domain)));
   const states = siteStates(found.filter((entry) => !inDocker(entry)).map(({ domain }) => domain));
+  const differs = (domain: string) => {
+    const status = statuses.get(containerName(domain));
+    try { return status !== undefined && containerDiffers(domain, status, paths); }
+    catch { return false; }
+  };
   const instances: Array<Record<string, unknown>> = [];
   for (const entry of found) {
     const { domain, meta } = entry;
@@ -1882,6 +1922,7 @@ function cmdList(paths: InstaticActionPaths, owned: "all" | Set<string> = "all")
       port,
       tag: meta("tag"),
       docker,
+      ...(docker && differs(domain) ? { differs: true } : {}),
       siteUser: meta("siteUser"),
       createdAt: meta("createdAt"),
       state: docker ? shownState(domain, state, paths) : state,

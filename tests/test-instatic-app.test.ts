@@ -57,6 +57,13 @@ describe("Instatic dashboard replies", () => {
   });
 });
 
+test("a site whose container is not as recorded says that it stays in Docker", () => {
+  const site: InstanceView = { domain: "pages.example.com", port: 39000, tag: "1.1.0", siteUser: "pages", createdAt: "", state: "running", docker: true };
+  const available = { tags: ["1.1.0"], latest: "1.1.0", source: "releases" as const };
+  expect(instaticView([{ ...site, differs: true }], available, [])).toContain(", stays in Docker: container changed</td>");
+  expect(instaticView([site], available, [])).not.toContain("container changed");
+});
+
 describe("the New site page", () => {
   test("reads only the version list, so it cannot fail on a port lookup", async () => {
     const list = spyOn(instaticService, "listInstances");

@@ -26,6 +26,8 @@ export interface InstanceView {
   tag: string;
   /** Still in a container an earlier release made. */
   docker?: boolean;
+  /** That container is not what the site's record says, so the site is not moved. */
+  differs?: boolean;
   siteUser: string;
   createdAt: string;
   state: string;

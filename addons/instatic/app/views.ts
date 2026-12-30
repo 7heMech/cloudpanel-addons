@@ -131,13 +131,14 @@ export function dashboardView(
         ...failedMove ? [{ job: failedMove, what: "Move off Docker failed" }] : [],
       ];
       const noMail = i.mail === false && i.state !== "absent" && !missing;
+      const differs = i.differs && !missing;
       const mailNote = `can't send mail until ${behind ? "updated" : "recreated"}`;
       const badge = running ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span>`
         : missing ? '<span class="badge state-absent" title="Its CloudPanel site was deleted">Deleted</span>'
         : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>`;
       const step = running ? rowText(running.step, i.domain) : "";
       const state = running ? `${badge}${step && `: ${esc(step)}`}`
-        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}`;
+        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}${differs ? ", stays in Docker: container changed" : ""}`;
 
       // What the row opens. While a job holds the site, root refuses anything that changes it.
       const link = (path: string, label: string) => `<li><a href="https://${domain}${path}" target="_blank" rel="noreferrer noopener">${label}</a></li>`;
@@ -159,7 +160,8 @@ export function dashboardView(
         running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${
         failed.map(({ job, what }) => `<div class="alert">${logLink(job, job.error ? `${what}: ${rowText(job.error, i.domain)}` : what)}</div>`).join("")}${
         noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}${
-        i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
+        differs ? `<p class="instatic-state">Its container's version or directories are not the recorded ones, so it stays in Docker. Recreate uses the recorded ones.</p>`
+        : i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
 
       const tone = missing || failed.length ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", noMail ? "no-mail" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");

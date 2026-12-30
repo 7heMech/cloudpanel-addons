@@ -117,17 +117,28 @@ function withPinnedDirs<T>(domain: string, storage: SnapshotSources, dirs: Bound
   }
 }
 
-/** Whether Docker looks up exactly these two paths when it starts `name`. */
-function binds(name: string, wanted: Pick<SnapshotSources, "dataDir" | "uploadsDir">): boolean {
-  let mounts: Array<{ Type?: unknown; Source?: unknown; Destination?: unknown }> = [];
+/** Whether `mounts`, as Docker prints them, look up exactly these two paths at a start. */
+function bindsOnly(mounts: string, wanted: Pick<SnapshotSources, "dataDir" | "uploadsDir">): boolean {
+  let listed: Array<{ Type?: unknown; Source?: unknown; Destination?: unknown }> = [];
   try {
-    const listed: unknown = JSON.parse(runCommand("docker", ["inspect", "-f", "{{json .Mounts}}", name]).stdout);
-    if (Array.isArray(listed)) mounts = listed;
+    const parsed: unknown = JSON.parse(mounts);
+    if (Array.isArray(parsed)) listed = parsed;
   } catch {}
   return ([["/app/data", wanted.dataDir], ["/app/uploads", wanted.uploadsDir]] as const).every(([target, source]) => {
-    const bound = mounts.filter((mount) => mount.Destination === target);
+    const bound = listed.filter((mount) => mount.Destination === target);
     return bound.length === 1 && bound[0]!.Type === "bind" && bound[0]!.Source === source;
   });
+}
+
+function binds(name: string, wanted: Pick<SnapshotSources, "dataDir" | "uploadsDir">): boolean {
+  return bindsOnly(runCommand("docker", ["inspect", "-f", "{{json .Mounts}}", name]).stdout, wanted);
+}
+
+/** Whether a container runs another image or other directories than its site's record says, as one remade by hand. */
+export function containerDiffers(domain: string, { image, mounts }: ContainerStatus, paths: InstaticActionPaths): boolean {
+  const storage = instanceStorage(domain, paths);
+  return image !== `${REGISTRY_IMAGE}:${readMeta("tag", storage.metaFile!)}`
+    || !bindsOnly(mounts, pinnedDirs(domain, paths)) && !bindsOnly(mounts, storage);
 }
 
 /** The directories the running container `name` has; null once it has ended. */
@@ -345,14 +356,22 @@ export function containerState(name: string): string {
   return result.stdout.replace(/\s/g, "") || "absent";
 }
 
-/** Each container's state, and whether it is on the mail network, which one started before that existed is not. */
-export function containerStatuses(names: string[]): Map<string, { state: string; mail: boolean }> {
+interface ContainerStatus {
+  state: string;
+  /** Whether it is on the mail network, which one started before that existed is not. */
+  mail: boolean;
+  image: string;
+  /** As Docker's JSON. */
+  mounts: string;
+}
+
+export function containerStatuses(names: string[]): Map<string, ContainerStatus> {
   if (!names.length) return new Map();
   // Docker prints the containers it has and fails for the rest, which are then absent.
-  const result = runCommand("docker", ["inspect", "--type", "container", "-f", `{{.Name}} {{.State.Status}} {{if index .NetworkSettings.Networks "${MAIL_NETWORK}"}}mail{{end}}`, ...names]);
+  const result = runCommand("docker", ["inspect", "--type", "container", "-f", `{{.Name}} {{.State.Status}} {{if index .NetworkSettings.Networks "${MAIL_NETWORK}"}}mail{{end}} {{.Config.Image}} {{json .Mounts}}`, ...names]);
   return new Map(result.stdout.split("\n").flatMap((line) => {
-    const [name = "", state = "", mail = ""] = line.trim().split(/\s+/);
-    return name && state ? [[name.replace(/^\//, ""), { state, mail: mail === "mail" }] as const] : [];
+    const [name = "", state = "", mail = "", image = "", ...mounts] = line.split(" ");
+    return name && state ? [[name.replace(/^\//, ""), { state, mail: mail === "mail", image, mounts: mounts.join(" ") }] as const] : [];
   }));
 }
 

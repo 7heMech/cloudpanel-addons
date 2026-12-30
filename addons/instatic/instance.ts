@@ -312,6 +312,30 @@ export function instanceDomains(paths: InstaticActionPaths, runtime?: Runtime): 
     isRegularFile(join(paths.dataBaseDir, domain, "meta.json")) && (!runtime || runtimeOf(domain, paths) === runtime));
 }
 
+/**
+ * The sites that run without Docker, or are on their way there. Throws when a
+ * record cannot be read: what depends on this must not take that for none.
+ */
+export function movedSites(paths: InstaticActionPaths = pathsFor()): string[] {
+  const unlessMissing = <T>(read: () => T, missing: T): T => {
+    try { return read(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return missing;
+      throw error;
+    }
+  };
+  return unlessMissing(() => readdirSync(paths.dataBaseDir, { withFileTypes: true }), [])
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
+    .map((entry) => entry.name)
+    .filter((domain) => {
+      const read = (file: string) => unlessMissing(() => readFileSync(join(paths.dataBaseDir, domain, file), "utf8"), null);
+      if (read("change.json") !== null) return true;
+      const meta = read("meta.json");
+      return meta !== null && (JSON.parse(meta) as { runtime?: unknown }).runtime === "systemd";
+    })
+    .sort();
+}
+
 /** Writes a file only root can read into a directory the site user may be able to change. */
 export function writePrivateNoFollow(file: string, content: string): void {
   assertSafePath(file);

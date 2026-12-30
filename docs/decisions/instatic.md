@@ -168,9 +168,14 @@ and enabling the addon queue a move for each one whose version has a server:
 - It is a recreate: when the new unit does not pass the health check, the
   container is started again. The container is removed only after the check.
 - A failed move is named on the site's row and not tried again while its job
-  record is kept, since each try takes the site down. One that failed at the
-  download took nothing down and is tried again after a day, and one a reboot ended
-  while it waited is tried again at once.
+  record is kept, since each try takes the site down. One that failed before that,
+  as at the download or for want of disk space, is tried again after a day, and one
+  a reboot ended while it waited is tried again at once. The new try's job record
+  replaces the failed one. While Docker does not answer, no move is queued.
+- A container with another image, or other data or uploads directories, than the
+  site's record gives was made by hand. It is not moved, since the recorded ones
+  could be older data, and the site's row says so. A recreate or an update asked
+  for still uses the record.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place
@@ -274,7 +279,8 @@ when the mail setup was already there, so a connector the admin removes is not
 added again. An Instatic without mail tables is tried again at the next
 update. A restore from backup brings its own mail setup. In both, a
 connector for `smtp-relay:2525`, from when the site was in Docker, gets the new
-port.
+port. The record then keeps `mailPort`. Without it, as when the database was locked,
+repair tries the setup again, which changes only the database and not what runs.
 
 `MAIL_ALLOW_PRIVATE_HOSTS` also lets an Instatic admin point a connector at
 other private addresses: the server's own services, and the rest of the server's

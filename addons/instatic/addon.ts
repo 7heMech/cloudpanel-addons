@@ -1,5 +1,5 @@
 import { handle } from "./app/index";
-import { dropLeftContainers, keepMailBridge, pruneInstaticJobs, queueMoves, runInstaticAction, settleSites, sweepUnfinishedCopies } from "./action";
+import { dropLeftContainers, keepMailBridge, pruneInstaticJobs, queueMoves, retryMail, runInstaticAction, settleSites, sweepUnfinishedCopies } from "./action";
 import { runInstaticSupervisor, superviseInstances } from "./docker";
 import { pathsFor } from "./instance";
 import { runInstaticMailSetup } from "./mail-setup";
@@ -49,6 +49,7 @@ export const INSTATIC_ADDON = defineAddon({
       const { removed, stuck } = pruneInstaticJobs();
       keepMailBridge();
       const settled = await settleSites();
+      retryMail();
       const migrated = superviseInstances();
       const swept = sweepUnfinishedCopies();
       const moving = queueMoves();

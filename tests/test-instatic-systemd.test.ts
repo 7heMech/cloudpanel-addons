@@ -235,6 +235,67 @@ test("a move a reboot ended before its turn is queued again, and one another com
   expect([waiting.get("state"), transitions(result.calls.slice(seen))]).toEqual(["done", []]);
 }));
 
+test("a move refused before the site was touched is tried again a day later, in place of its failed record", () => {
+  for (const legacy of [false, true]) {
+    const f = fixture(legacy);
+    f.db.close();
+    try {
+      contained(f, "1.1.0");
+      expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
+      expect(queueMoves(f)).toBe("1");
+      const seen = action(f, ["status", "--domain", domain]).calls.length;
+      const [job] = jobs(f);
+      // Docker does not answer, or older storage has no room to be copied.
+      const result = action(f, ["run", "--job", job!.id], legacy ? { DISK_FREE: "1000" } : { DOCKER_DOWN: "1" });
+      expect([result.reply.ok, job!.get("state"), transitions(result.calls.slice(seen))]).toEqual([false, "failed", []]);
+      expect(queueMoves(f)).toBe("0");
+      const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
+      utimesSync(join(f.paths.jobsDir, job!.id, "state"), yesterday, yesterday);
+      expect(queueMoves(f)).toBe("1");
+      expect(jobs(f).map((entry) => entry.get("state"))).toEqual(["queued"]);
+    } finally { f.cleanup(); }
+  }
+});
+
+test("a move systemd refuses to start waits a day too, and none is queued while Docker does not answer", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  expect(runIn(f, "console.log(String(instatic.queueMoves(options)));", { DOCKER_DOWN: "1" }).stdout).toBe("0");
+  expect(jobs(f)).toEqual([]);
+  expect(runIn(f, "console.log(String(instatic.queueMoves(options)));", { FAIL_SYSTEMD_RUN: "1" }).stdout).toBe("0");
+  expect(queueMoves(f)).toBe("0");
+  expect(jobs(f).map((job) => job.get("state"))).toEqual(["failed"]);
+}));
+
+test("a container with another image or other directories than its record stays in Docker, and the list says so", () => {
+  for (const [changed, differs] of [[{}, false], [{ image: "ghcr.io/corebunch/instatic:1.2.0" }, true], [{ data: "/srv/custom-data" }, true], [{ uploads: "/srv/media" }, true]] as const) withFixture((f) => {
+    contained(f, "1.1.0");
+    const file = join(f.root, "containers.json.details");
+    const details = JSON.parse(readFileSync(file, "utf8"));
+    writeFileSync(file, JSON.stringify({ ...details, [site]: { ...details[site], ...changed } }));
+    expect(action(f, ["list"]).reply.data.instances[0].differs).toBe(differs ? true : undefined);
+    expect(queueMoves(f)).toBe(differs ? "0" : "1");
+  });
+});
+
+test("repair sets up mail that failed in the move, and leaves the site running and one with mail alone", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  expect(queueMoves(f)).toBe("1");
+  const moved = action(f, ["run", "--job", jobs(f)[0]!.id], { FAIL_MAIL: "1" });
+  expect(moved.reply.ok).toBe(true);
+  expect(recorded(f).mailPort).toBeUndefined();
+  let seen = moved.calls.length;
+  const retry = (env: Record<string, string> = {}) => {
+    const { calls } = runIn(f, "instatic.retryMail(options);", env);
+    const made = calls.slice(seen);
+    seen = calls.length;
+    return [made.filter((call) => call[0] === "runuser").length, transitions(made)];
+  };
+  expect(retry({ FAIL_MAIL: "1" })).toEqual([1, []]);
+  expect(retry()).toEqual([1, []]);
+  expect(recorded(f)).toMatchObject({ mailPort: 525, mailConnected: true });
+  expect(retry()).toEqual([0, []]);
+}));
+
 test("a version without a server of its own stays in Docker until it is updated or recreated", () => withFixture((f) => {
   contained(f, "0.0.18");
   expect(queueMoves(f)).toBe("0");

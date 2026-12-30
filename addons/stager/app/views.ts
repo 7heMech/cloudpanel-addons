@@ -316,7 +316,7 @@ export function newCloneView(source: SiteSummary | null, sites: SiteSummary[], e
           </div>
         </div>
         <div class="hint">Used by the local clone job to export the source's content, then removed after authentication.
-          The clone gets its own owner, secret key, and container.</div>
+          The clone gets its own owner and secret key.</div>
       </div>`
     : "";
 

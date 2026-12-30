@@ -104,8 +104,9 @@ if (command === 'chown') process.exit(0);
 if (command === 'curl') { console.log((args.at(-1).endsWith('/health') ? undefined : process.env.HTTP_CODE) ?? '200'); process.exit(0); }
 if (command === 'ss') { if (process.env.PORT_TAKEN) console.log('LISTEN 0 512 127.0.0.1:39000'); process.exit(0); }
 if (command === 'ufw') process.exit(0);
+if (command === 'systemd-run' && process.env.FAIL_SYSTEMD_RUN) process.exit(1);
 if (command === 'journalctl') { console.log('what the server said'); process.exit(0); }
-if (command === 'runuser') { console.log('seeded'); process.exit(0); }
+if (command === 'runuser') { if (process.env.FAIL_MAIL) { console.error('database is locked'); process.exit(1); } console.log('seeded'); process.exit(0); }
 if (command === 'df') { console.log('size avail source target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /dev/sda1 /'); process.exit(0); }
 // A mount is a link in place of the empty directory it hides, and the inode it is of: a real one follows no path.
 const pinFile = process.env.TEST_CALLS + '.pins';
@@ -245,17 +246,20 @@ if (command === 'docker') {
     of(name).pid = process.env.CRASH_AT_START ? 0 : Number(pid);
     state[name] = 'running';
   };
+  const mounts = (name) => JSON.stringify(['data', 'uploads'].map((dir) => ({ Type: 'bind', Source: of(name)[dir], Destination: '/app/' + dir })));
   if (args[0] === 'ps') { console.log(Object.keys(state).join('\\n')); process.exit(0); }
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('{{.Name}}'))) {
     const names = args.slice(args.indexOf('-f') + 2);
-    const last = (name) => args.some((arg) => arg.includes('RestartPolicy')) ? of(name).policy : 'mail';
+    // The image its record names, unless a test gave it another.
+    const image = (name) => of(name).image ?? 'ghcr.io/corebunch/instatic:' + JSON.parse(readFileSync(join(process.env.TEST_HOME, '..', 'state', name.slice('instatic-'.length), 'meta.json'), 'utf8')).tag;
+    const last = (name) => args.some((arg) => arg.includes('RestartPolicy')) ? of(name).policy : 'mail ' + image(name) + ' ' + mounts(name);
     for (const name of names) if (name in state) console.log('/' + name + ' ' + state[name] + ' ' + last(name));
     process.exit(names.every((name) => name in state) ? 0 : 1);
   }
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('RestartPolicy'))) { console.log(state[args.at(-1)] + ' ' + of(args.at(-1)).policy); process.exit(0); }
   if (args[0] === 'inspect' && args.includes('{{.State.Pid}}')) { console.log(String(state[args.at(-1)] === 'running' ? of(args.at(-1)).pid || 0 : 0)); process.exit(0); }
   if (args[0] === 'inspect' && args.includes('{{json .Mounts}}')) {
-    console.log(JSON.stringify(['data', 'uploads'].map((dir) => ({ Type: 'bind', Source: of(args.at(-1))[dir], Destination: '/app/' + dir }))));
+    console.log(mounts(args.at(-1)));
     process.exit(0);
   }
   if (args[0] === 'inspect') { console.log(state[args.at(-1)] ?? 'absent'); process.exit(0); }

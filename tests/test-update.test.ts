@@ -650,6 +650,41 @@ test("a downgrade below 2.2 waits until the addons whose settings it cannot read
   expect(downgradeRefusal("2.1.3", "2.2.0", ["dns"])).toBeNull();
 });
 
+test("a downgrade to a release that knows no Instatic site without Docker is refused while there is one, also with the addon off", async () => {
+  const { downgradeRefusal } = await import("../cli/update");
+  const { DEFAULT_INSTATIC_ACTION_PATHS: paths } = await import("../addons/instatic/instance");
+  const installed = paths.dataBaseDir;
+  const state = paths.dataBaseDir = join(lockDir, "instatic");
+  const record = (domain: string, text: string, file = "meta.json") => {
+    nodeFs.mkdirSync(join(state, domain), { recursive: true });
+    nodeFs.writeFileSync(join(state, domain, file), text);
+  };
+  try {
+    // No Instatic here, or only sites still in Docker.
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
+    record("docker.example.com", "{}");
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
+    record("b.example.com", JSON.stringify({ runtime: "systemd" }));
+    // Its move is under way.
+    record("a.example.com", "{}");
+    record("a.example.com", "{}", "change.json");
+    for (const [current, target] of [["2.6.0", "2.5.1"], ["2.6.0-rc.1", "2.5.1"], ["2.6.1", "2.5.0"], ["2.7.0", "2.5.2-rc.1"], ["2.5.1", "2.5.0"], ["0.0.0-dev", "2.5.1"]] as const) {
+      expect(downgradeRefusal(current, target, [])).toContain("moved off Docker: a.example.com, b.example.com; stay on 2.6.0 or later, or delete these sites");
+    }
+    for (const target of ["2.6.0-rc.1", "2.6.0", "2.7.0"]) expect(downgradeRefusal("2.6.1", target, [])).toBeNull();
+    hasInstalledAddon = false;
+    await expect(cmdUpdate(["--version=v1.2.2"])).rejects.toThrow("a.example.com, b.example.com");
+    expect(calls).not.toContain("fetchRelease");
+    // A record that cannot be read is not taken for a site in Docker.
+    record("b.example.com", "{");
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toContain("could not be read");
+    expect(downgradeRefusal("2.6.0", "2.6.0-rc.1", [])).toBeNull();
+  } finally {
+    paths.dataBaseDir = installed;
+    nodeFs.rmSync(state, { recursive: true, force: true });
+  }
+});
+
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {
   artifactsAvailable = true;
 
