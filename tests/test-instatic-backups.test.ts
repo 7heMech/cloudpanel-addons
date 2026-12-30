@@ -629,7 +629,7 @@ for (const verb of ["start", "restart"]) for (const [what, env, error] of [
     expect(result.calls.some((call) => call[1] === "start")).toBe(!env.FAIL_MOUNT);
     expect(result.containers).toEqual(!error ? { [`instatic-${domain}`]: "running" } : { [`instatic-${domain}`]: env.FAIL_MOUNT ? "created" : "exited" });
     if (!error) {
-      const [pid] = readdirSync(f.paths.procDir).sort((a, b) => Number(b) - Number(a));
+      const [pid] = readdirSync(f.paths.procDir).filter((name) => /^\d+$/.test(name)).sort((a, b) => Number(b) - Number(a));
       expect(realpathSync(join(f.paths.procDir, pid!, "root", "app", "uploads"))).toBe(f.storage.uploadsDir);
     }
     // Nothing of the site stays mounted.
