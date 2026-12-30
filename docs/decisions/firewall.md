@@ -689,7 +689,8 @@ that 8443 follows Panel access going to Open.
 Root computes a digested review on preview and re-verifies on confirmation:
 
 - **Closing ports.** Compares reachability before and after across `sshd`
-  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, listening `proftpd` and
+  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, a second sshd's
+  included but no port a session forwards beside them, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
   root. TCP 8443 closing behind Panel access does not count. Unreadable
