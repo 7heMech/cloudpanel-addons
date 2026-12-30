@@ -276,8 +276,7 @@ test("fails clearly when docker membership cannot be removed", () => {
 function requiredUnitsProbe(options: {
   unit?: string;
   active?: boolean;
-  dockerUnitLoaded?: boolean;
-  downloadOk?: boolean;
+  unitLoaded?: boolean;
   installOk?: boolean;
   enableOk?: boolean;
   restartOk?: boolean;
@@ -288,7 +287,7 @@ function requiredUnitsProbe(options: {
   const script = `
     import { ensureRequiredUnits } from "./cli/provision.ts";
     const options = ${JSON.stringify(options)};
-    const spec = { name: "instatic", configFile: "", stateDir: "", targets: [], requiresUnits: [options.unit ?? "docker"] };
+    const spec = { name: "instatic", configFile: "", stateDir: "", targets: [], requiresUnits: [options.unit ?? "postfix"] };
     const calls = [];
     let modulesInstalled = options.modulesInstalled ?? true;
     const runner = {
@@ -299,10 +298,8 @@ function requiredUnitsProbe(options: {
           return { ok: options.active ?? false, out: options.active ? "active" : "inactive" };
         }
         if (command === "systemctl" && args[0] === "show") {
-          return { ok: true, out: options.dockerUnitLoaded ?? false ? "loaded" : "not-found" };
+          return { ok: true, out: options.unitLoaded ?? false ? "loaded" : "not-found" };
         }
-        if (command === "curl") return { ok: options.downloadOk ?? true, out: options.downloadOk === false ? "could not resolve host" : "" };
-        if (command === "sh") return { ok: options.installOk ?? true, out: options.installOk === false ? "get-docker.sh exited 1" : "" };
         if (command === "dpkg-query") return { ok: modulesInstalled, out: modulesInstalled ? "install ok installed" : "" };
         if (command === "postconf" && args[0] === "-A") return { ok: true, out: options.cyrusClient === false ? "" : "cyrus" };
         if (command === "postconf" && args[0] === "-h") return { ok: true, out: options.saslType ?? "cyrus" };
@@ -323,62 +320,14 @@ function requiredUnitsProbe(options: {
       }));
     }
   `;
-  // ensureRequiredUnits logs through the real lib/log.ts (unmocked here, to
-  // exercise the genuine Docker-provisioning code path), so stdout carries
+  // ensureRequiredUnits logs through the real lib/log.ts, so stdout carries
   // those step/ok lines ahead of the JSON result; only the last line is it.
   const output = execFileSync(process.execPath, ["-e", script], { cwd: REPO, encoding: "utf8" });
   return JSON.parse(output.trim().split("\n").pop() ?? "");
 }
 
-test("a required unit already active needs no Docker provisioning", () => {
-  const result = requiredUnitsProbe({ active: true });
-
-  expect(result.ok).toBe(true);
-  expect(result.calls).toEqual([{ command: "systemctl", args: ["is-active", "docker"] }]);
-});
-
-test("installs Docker via get.docker.com when its unit is not loaded, then starts it", () => {
-  const result = requiredUnitsProbe({ active: false, dockerUnitLoaded: false });
-
-  expect(result.ok).toBe(true);
-  expect(result.calls).toContainEqual({ command: "systemctl", args: ["show", "docker", "--property=LoadState", "--value"] });
-  expect(result.calls.some(({ command, args }) =>
-    command === "curl" && args.includes("https://get.docker.com"))).toBe(true);
-  expect(result.calls.some(({ command }) => command === "sh")).toBe(true);
-  expect(result.calls).toContainEqual({ command: "systemctl", args: ["enable", "--now", "docker"] });
-});
-
-test("starts Docker without reinstalling when its unit is already loaded (an orphaned CLI is not enough to skip provisioning)", () => {
-  const result = requiredUnitsProbe({ active: false, dockerUnitLoaded: true });
-
-  expect(result.ok).toBe(true);
-  expect(result.calls.some(({ command }) => command === "curl" || command === "sh")).toBe(false);
-  expect(result.calls).toContainEqual({ command: "systemctl", args: ["enable", "--now", "docker"] });
-});
-
-test("fails clearly when the Docker installer cannot be downloaded", () => {
-  const result = requiredUnitsProbe({ active: false, dockerUnitLoaded: false, downloadOk: false });
-
-  expect(result.ok).toBe(false);
-  expect(result.error).toBe("could not download Docker: could not resolve host");
-});
-
-test("fails clearly when the Docker installer itself fails", () => {
-  const result = requiredUnitsProbe({ active: false, dockerUnitLoaded: false, installOk: false });
-
-  expect(result.ok).toBe(false);
-  expect(result.error).toBe("Docker installation failed: get-docker.sh exited 1");
-});
-
-test("fails clearly when Docker still is not active after installing it", () => {
-  const result = requiredUnitsProbe({ active: false, dockerUnitLoaded: true, enableOk: false });
-
-  expect(result.ok).toBe(false);
-  expect(result.error).toBe("docker is not active; installing it did not bring the service up");
-});
-
 test("a fresh Postfix install restarts after binding to loopback", () => {
-  const result = requiredUnitsProbe({ unit: "postfix", active: false, dockerUnitLoaded: false });
+  const result = requiredUnitsProbe({ unit: "postfix", active: false, unitLoaded: false });
   expect(result.ok).toBe(true);
   const commands = result.calls.map(({ command, args }) => `${command} ${args.join(" ")}`);
   expect(commands).toContain("env DEBIAN_FRONTEND=noninteractive apt-get install -y postfix libsasl2-modules");
@@ -387,7 +336,7 @@ test("a fresh Postfix install restarts after binding to loopback", () => {
 });
 
 test.each([true, false])("existing Postfix (active %p) gets missing SASL modules without changing its listener", (active) => {
-  const result = requiredUnitsProbe({ unit: "postfix", active, dockerUnitLoaded: true, modulesInstalled: false });
+  const result = requiredUnitsProbe({ unit: "postfix", active, unitLoaded: true, modulesInstalled: false });
   expect(result.ok).toBe(true);
   expect(result.calls).toContainEqual({ command: "env", args: ["DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "libsasl2-modules"] });
   expect(result.calls).not.toContainEqual({ command: "postconf", args: ["-e", "inet_interfaces=loopback-only"] });
@@ -403,7 +352,7 @@ test("active Postfix with SASL ready needs no install", () => {
 });
 
 test("inactive Postfix with SASL ready starts without reinstalling", () => {
-  const result = requiredUnitsProbe({ unit: "postfix", active: false, dockerUnitLoaded: true });
+  const result = requiredUnitsProbe({ unit: "postfix", active: false, unitLoaded: true });
   expect(result.ok).toBe(true);
   expect(result.calls.some(({ command }) => command === "env")).toBe(false);
   expect(result.calls).toContainEqual({ command: "systemctl", args: ["enable", "--now", "postfix"] });
@@ -428,13 +377,13 @@ test("missing SASL modules report an installation error", () => {
 });
 
 test("a failed Postfix restart aborts provisioning", () => {
-  const result = requiredUnitsProbe({ unit: "postfix", active: false, dockerUnitLoaded: false, restartOk: false });
+  const result = requiredUnitsProbe({ unit: "postfix", active: false, unitLoaded: false, restartOk: false });
   expect(result.ok).toBe(false);
   expect(result.error).toBe("Postfix could not be restarted on the loopback interface");
   expect(result.calls).not.toContainEqual({ command: "systemctl", args: ["enable", "--now", "postfix"] });
 });
 
-test("a non-docker required unit still fails fast with no provisioning attempt", () => {
+test("a required unit other than Postfix fails fast with no provisioning attempt", () => {
   const result = requiredUnitsProbe({ unit: "postgresql", active: false });
 
   expect(result.ok).toBe(false);

@@ -26,7 +26,7 @@ reported, not automatically repaired.
 
 ## Privileged actions
 
-The web manager has no sudo or Docker access. Privileged requests go to the
+The web manager has no sudo access, and none to Docker where a server has it. Privileged requests go to the
 root gateway on `/run/clp-addons/auth.sock`, which is available only to root and
 the `clp-addons` group. In production the gateway also checks that the peer is
 the `clp-addons` account running the root-owned installed binary.

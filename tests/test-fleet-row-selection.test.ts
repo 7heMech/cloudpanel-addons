@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { BASE_CLIENT_JS, FLEET_ROW_SELECTION_JS, SITE_TABLE_JS, tableHeadHtml, THEME_INIT_JS } from "../lib/app-ui";
+import APP_UI_JS from "../lib/assets/app-ui.client.js" with { type: "text" };
 
 /** The selection alone, on a page that leaves the address alone; `picked()` is the count it hands to the script that draws it. */
 const SELECTION_JS = `const CLP_MOUNT = CLP_ROOT;\nlet count = null; const picked = () => count; function paintPicking(chosen) { count = chosen; }\n${FLEET_ROW_SELECTION_JS}`;
@@ -413,4 +414,17 @@ test("the rows of a list whose address has a search are held back until the page
   };
   expect(["?find=a", "?many&show=live", "?sort=-domain", "", "?finder=1", "?domain=show.test"].map(held)).toEqual([true, true, true, false, false, false]);
   expect(BASE_CLIENT_JS).toContain("classList.toggle('is-finding', false)");
+});
+
+test("Back opens the section in the address, also where only popstate fires", () => {
+  const start = APP_UI_JS.indexOf("window.addEventListener('hashchange'");
+  const end = APP_UI_JS.indexOf("document.addEventListener('click'", start);
+  const heard: Record<string, () => void> = {};
+  const opened: unknown[] = [];
+  const root = {};
+  new Function("CLP_ROOT", "window", "initSectionShells", "flashTarget", "clpPickSection", APP_UI_JS.slice(start, end))(
+    root, { addEventListener: (type: string, handler: () => void) => { heard[type] = handler; }, matchMedia: () => ({ addEventListener() {} }) },
+    (at: unknown) => { opened.push(at); }, () => {}, () => {});
+  heard.popstate!();
+  expect(opened).toEqual([root]);
 });
