@@ -372,10 +372,12 @@ missing permissions. Such an error carries `TOKEN_LACKS`, by which a page knows
 it. For half an hour after the link was pressed, `cfAfterTokenEdit` has every
 token read anew each time the page is back in view, through the manager's
 `cloudflare-check`, which also drops what Cloudflare refused before the edit. The
-page's own check follows the first time, and later only when that read differs
-from the one before or a token cannot read itself, so what was added counts
-without another click, also when it took several visits. Reads run one at a time,
-ten seconds apart, and wait for the next return while a window is open. A link
+page's own check follows until its result was shown for what that read said, and
+each time while a token cannot read itself, so what was added counts without
+another click, also when it took several visits or a check failed. It says
+nothing when it succeeds, and never draws over an open window, picked rows or a
+form's field that differs from its saved value (`cfInUse`): it is then due at the
+next return. A search box keeps its text and holds nothing back. A link
 names its check, one of `TOKEN_CHECKS`; no text of a caller becomes code. In a
 redirect's window it does nothing while something typed there is not saved.
 

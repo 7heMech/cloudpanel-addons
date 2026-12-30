@@ -1194,6 +1194,35 @@ describe("keeping it and turning it off", () => {
     expect((await panelGateView(options)).drift).toEqual([own, access]);
   });
 
+  test("a page opened while Cloudflare stops answering part way keeps what was saved, for Setup too, until it answers", async () => {
+    const b = box();
+    await turnOn(b);
+    const { policies } = b.cf.tokens.get(TOKEN)!;
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
+    await repairPanelGate(b.options);
+    const saved = readGateState(b.options);
+    b.cf.tokens.get(TOKEN)!.policies = policies;
+    // Every request from the nth on fails, so each read in turn is the first without an answer.
+    let failed = true;
+    let most = 0;
+    for (; failed; most++) {
+      failed = false;
+      let left = most;
+      const fetch: typeof b.cf.fetch = async (...args) => {
+        if (left-- > 0) return b.cf.fetch(...args);
+        failed = true;
+        throw new TypeError("fetch failed");
+      };
+      const view = await panelGateView({ ...b.options, fetch });
+      if (failed) {
+        expect(readGateState(b.options)).toEqual(saved);
+        expect(view.editUrl).toBe(saved.lacking.editUrl);
+      }
+    }
+    expect(most).toBeGreaterThan(6);
+    expect(panelGateActionNeeded(b.options)).toEqual([]);
+  });
+
   test("a page still asking about the token writes nothing over an Access turned off meanwhile", async () => {
     const b = box();
     await turnOn(b);

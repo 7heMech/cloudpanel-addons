@@ -79,9 +79,9 @@ export function cloudflareAccessDetailsHtml(id: string, access: AccessView, stat
  * A link holds only that name, in an attribute, so no caller's text becomes code.
  */
 const TOKEN_CHECKS = {
-  dns: "dnsPost('/api/check', {})",
-  redirects: "redirPost('/api/check', {})",
-  firewall: "fwTokenEdited()",
+  dns: "dnsTokenCheck()",
+  redirects: "redirTokenCheck()",
+  firewall: "fwTokenCheck()",
 } as const;
 export type TokenCheck = keyof typeof TOKEN_CHECKS;
 
@@ -176,43 +176,49 @@ export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): s
 export const CLOUDFLARE_TOKEN_EDIT_JS = `
 var CF_TOKEN_CHECKS = { ${Object.entries(TOKEN_CHECKS).map(([name, code]) => `${name}: function () { return ${code}; }`).join(", ")} };
 
-// Cloudflare opens in another tab. For half an hour, each time this one is back in view every token is read
-// anew, which also drops what Cloudflare refused it before; the page checks the first time, and then only
-// if that read says something new. One read at a time, ten seconds apart, and none under an open window,
-// which the page's check could close. Only the last link pressed counts.
-var cfTokenEdit = null;
-var cfTokenRunning = false, cfTokenAgain = false, cfTokenNext = 0, cfTokenTimer;
+// Cloudflare opens in another tab. Each time this one is back in view every token is read anew, which also
+// drops what Cloudflare refused it before; the page's own check follows until one was shown for that read.
+// A check has the root it draws, read, which asks the server, and paint, which draws the reply. It never
+// draws over what the person is in the middle of: it is then left for the next return. Only the last link
+// pressed counts, for half an hour, as a token that cannot read itself has the page checked at each return.
+var cfTokenEdit = null, cfTokenRunning = false;
 function cfAfterTokenEdit(check) {
-  cfTokenEdit = { check: check, until: Date.now() + 1800000, read: '' };
+  cfTokenEdit = { check: check, until: Date.now() + 1800000, shown: '' };
   document.addEventListener('visibilitychange', cfTokenBack);
 }
-function cfTokenBack() {
-  if (document.visibilityState !== 'visible') return;
-  if (Date.now() > cfTokenEdit.until) return document.removeEventListener('visibilitychange', cfTokenBack);
-  if (cfTokenRunning) { cfTokenAgain = true; return; }
-  clearTimeout(cfTokenTimer);
-  if (Date.now() < cfTokenNext) { cfTokenTimer = setTimeout(cfTokenBack, cfTokenNext - Date.now()); return; }
-  if (!CLP_ROOT.querySelector('dialog[open]')) return cfTokenRead(cfTokenEdit);
+// An open window, a change on its way, a picked row, or a form's field that is not as it was saved.
+function cfInUse() {
+  if (CLP_ROOT.querySelector('dialog[open], [data-clp-held]')) return true;
+  return Array.from(CLP_ROOT.querySelectorAll('form :is(input, select, textarea):not([data-keep]), .site-checkbox, .pick-list input')).some(function (field) {
+    if (field.closest('dialog')) return false;
+    if (field.options) return field.selectedIndex !== Math.max(0, Array.from(field.options).findIndex(function (option) { return option.defaultSelected; }));
+    return field.type === 'checkbox' || field.type === 'radio' ? field.checked !== field.defaultChecked : field.value !== field.defaultValue;
+  });
 }
-async function cfTokenRead(edit) {
+async function cfTokenBack() {
+  var edit = cfTokenEdit;
+  if (document.visibilityState !== 'visible' || cfTokenRunning) return;
+  if (Date.now() > edit.until) return document.removeEventListener('visibilitychange', cfTokenBack);
+  if (cfInUse()) return;
   cfTokenRunning = true;
   try {
-    var reply;
-    busy(true);
-    try { reply = await sendJson('/addons/api/cloudflare/check'); }
-    catch (error) { return notify('Could not check Cloudflare: ' + error.message, 'error'); }
-    finally { busy(false); }
-    var connections = reply.data.connections;
+    var connections = (await sendJson('/addons/api/cloudflare/check')).data.connections;
     var read = JSON.stringify(connections);
-    // Of a token that cannot read itself, only the page's own check shows what was added.
     var hidden = connections.some(function (each) { return each.active && (!each.access || each.access.reach === null); });
-    var changed = read !== edit.read;
-    edit.read = read;
-    if (changed || hidden) await edit.check();
+    if (read === edit.shown && !hidden || cfInUse()) return;
+    var check = edit.check(), root = CLP_ROOT.getElementById(check.root), before = root.firstElementChild, reply;
+    busy(true);
+    try { reply = await check.read(); }
+    finally { busy(false); }
+    // Drawn anew meanwhile, by a change this reply may not have.
+    if (cfInUse() || root.firstElementChild !== before) return;
+    check.paint(reply);
+    if (reply.failure) throw reply.failure;
+    edit.shown = read;
+  } catch (error) {
+    notify('Could not check Cloudflare: ' + error.message, 'error');
   } finally {
     cfTokenRunning = false;
-    cfTokenNext = Date.now() + 10000;
-    if (cfTokenAgain) { cfTokenAgain = false; cfTokenBack(); }
   }
 }
 `;

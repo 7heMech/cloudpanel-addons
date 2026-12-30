@@ -21,6 +21,18 @@ function redirPost(path, body, from) {
   });
 }
 
+/** What `cfAfterTokenEdit` runs. */
+function redirTokenCheck() {
+  return {
+    root: 'redir-root',
+    read: function () { return sendJson('/api/check', {}); },
+    paint: function (reply) {
+      repaintView(CLP_ROOT.getElementById('redir-root'), reply.html);
+      redirState = reply.data;
+    },
+  };
+}
+
 function redirShowReview(review, notice) {
   redirReviewToken = review.token || '';
   CLP_ROOT.getElementById('redir-review-heading').textContent = review.title;

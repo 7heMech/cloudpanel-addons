@@ -49,6 +49,18 @@ function dnsPost(path, body, from) {
   });
 }
 
+/** What `cfAfterTokenEdit` runs. */
+function dnsTokenCheck() {
+  return {
+    root: 'dns-root',
+    read: function () { return sendJson('/api/check', {}); },
+    paint: function (reply) {
+      repaintView(CLP_ROOT.getElementById('dns-root'), reply.html);
+      dnsState = reply.data;
+    },
+  };
+}
+
 // --- profiles ---------------------------------------------------------------
 
 function dnsTtlLabel(ttl) {

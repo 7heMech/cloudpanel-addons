@@ -538,7 +538,8 @@ edits it, and stands for every read that failed for want of a permission it
 names; of a token that cannot read its own permissions, the reads that failed
 name the rest. While it is set, opening the page asks Cloudflare for that token's
 permissions again and, once they changed or while such a read is listed, runs the
-whole check again. One just added so clears its notice at once, and what it hid
+whole check again, whose result is saved only if Cloudflare answered all of it.
+One just added so clears its notice at once, and what it hid
 shows at once. Verified in Docker by
 `tests/integration/integration-panel-gate.ts`.
 

@@ -244,23 +244,21 @@ test("the Connect Cloudflare dialog leads to a new token, and folds that guide w
   expect(shown({ label: "Agency", access: null })).toEqual([true, false, "Save"]);
 });
 
-/** A page whose person leaves for Cloudflare and comes back, on a clock of its own. */
+/** A page whose person leaves for Cloudflare and comes back. */
 function tokenEditPage() {
   const listeners = new Set<() => unknown>();
-  const timers = new Map<number, { at: number; run: () => unknown }>();
+  const root = { firstElementChild: {} };
   const page = {
-    calls: [] as string[], now: 0, listeners, timers, dialog: null as object | null, held: "no", reach: "All zones" as string | null,
-    answer: async (): Promise<void> => {},
-    show: async (state: string) => {
-      document.visibilityState = state;
-      await Promise.all([...listeners].map((listener) => listener()));
-    },
-    back: async () => { await page.show("hidden"); await page.show("visible"); },
-    pass: async (ms: number) => {
-      page.now += ms;
-      for (const [id, timer] of [...timers]) if (timer.at <= page.now) { timers.delete(id); await timer.run(); }
-    },
-    after: (_check: () => void): void => {},
+    calls: [] as string[], now: 0, listeners, root, open: false, fields: [] as object[], held: "no", reach: "All zones" as string | null,
+    tokens: async (): Promise<void> => {}, server: async (): Promise<object> => ({}),
+    back: async () => { for (const state of ["hidden", "visible"]) { document.visibilityState = state; await Promise.all([...listeners].map((listener) => listener())); } },
+    /** What is a page's own check. */
+    check: (name = "check") => () => ({
+      root: "root",
+      read: () => { page.calls.push(name); return page.server(); },
+      paint: () => { root.firstElementChild = {}; page.calls.push("painted"); },
+    }),
+    after: (_check: () => object): void => {},
   };
   const document = {
     visibilityState: "visible",
@@ -268,82 +266,101 @@ function tokenEditPage() {
     removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
   };
   const sendJson = async () => {
-    page.calls.push("read");
-    await page.answer();
+    page.calls.push("tokens");
+    await page.tokens();
     return { data: { connections: [{ active: true, access: { reach: page.reach, rows: [{ held: page.held }] } }] } };
   };
-  let timerId = 0;
-  page.after = new Function("CLP_ROOT", "document", "sendJson", "notify", "busy", "Date", "setTimeout", "clearTimeout", `${CLOUDFLARE_TOKEN_EDIT_JS}\nreturn cfAfterTokenEdit;`)(
-    { querySelector: () => page.dialog }, document, sendJson, (message: string) => { page.calls.push(message); }, () => {},
-    { now: () => page.now },
-    (run: () => unknown, ms: number) => { timers.set(++timerId, { at: page.now + ms, run }); return timerId; },
-    (id: number) => { timers.delete(id); },
+  page.after = new Function("CLP_ROOT", "document", "sendJson", "notify", "busy", "Date", `${CLOUDFLARE_TOKEN_EDIT_JS}\nreturn cfAfterTokenEdit;`)(
+    { querySelector: () => page.open ? {} : null, querySelectorAll: () => page.fields, getElementById: () => root },
+    document, sendJson, (message: string) => { page.calls.push(message); }, () => {}, { now: () => page.now },
   );
   return page;
 }
 
-test("coming back from editing a token has every token read anew, and then the last pressed link's check", async () => {
+test("coming back from editing a token has every token read anew, then runs the last pressed link's check, and says nothing", async () => {
   const page = tokenEditPage();
-  page.after(() => { page.calls.push("first link"); });
-  page.after(() => { page.calls.push("last link"); });
-  await page.show("hidden");
-  expect(page.calls).toEqual([]);
-  await page.show("visible");
-  expect(page.calls).toEqual(["read", "last link"]);
-  expect(page.listeners.size).toBe(1);
-
-  page.answer = async () => { throw new Error("no answer"); };
-  page.after(() => { page.calls.push("checked anyway"); });
-  await page.pass(60_000);
+  page.after(page.check("first link"));
+  page.after(page.check("last link"));
   await page.back();
-  expect(page.calls.slice(2)).toEqual(["read", "Could not check Cloudflare: no answer"]);
-});
-
-test("a token saved only on a later visit to Cloudflare still counts on coming back", async () => {
-  const page = tokenEditPage();
-  page.after(() => { page.calls.push("check"); });
+  expect(page.calls).toEqual(["tokens", "last link", "painted"]);
+  // Again for the permission's name: nothing new, so the page is left alone.
   await page.back();
-  await page.pass(60_000);
-  // Back for the permission's name: nothing new, so the page is left alone.
-  await page.back();
-  expect(page.calls).toEqual(["read", "check", "read"]);
-  await page.pass(60_000);
+  expect(page.calls.splice(0)).toEqual(["tokens", "last link", "painted", "tokens"]);
   page.held = "yes";
   await page.back();
-  expect(page.calls.slice(3)).toEqual(["read", "check"]);
+  expect(page.calls.splice(0)).toEqual(["tokens", "last link", "painted"]);
   // What a token that cannot read itself was given shows only in the page's own check.
   page.reach = null;
-  for (let time = 0; time < 2; time++) { await page.pass(60_000); await page.back(); }
-  expect(page.calls.slice(5)).toEqual(["read", "check", "read", "check"]);
+  for (let time = 0; time < 2; time++) await page.back();
+  expect(page.calls.splice(0)).toEqual(["tokens", "last link", "painted", "tokens", "last link", "painted"]);
+  page.now += 31 * 60_000;
+  await page.back();
+  expect(page.calls).toEqual([]);
+  expect(page.listeners.size).toBe(0);
 });
 
-test("switching windows often reads the tokens one at a time, ten seconds apart, and not for ever", async () => {
+test("switching windows often has one check at a time", async () => {
   const page = tokenEditPage();
   let done = () => {};
-  page.answer = () => new Promise<void>((resolve) => { done = resolve; });
-  page.after(() => { page.calls.push("check"); });
+  page.tokens = () => new Promise<void>((resolve) => { done = resolve; });
+  page.after(page.check());
   const first = page.back();
   for (let time = 0; time < 20; time++) await page.back();
-  expect(page.calls).toEqual(["read"]);
-  page.answer = async () => {};
   done();
   await first;
-  for (let time = 0; time < 20; time++) await page.back();
-  expect(page.calls).toEqual(["read", "check"]);
-  expect(page.timers.size).toBe(1);
-  await page.pass(10_000);
-  expect(page.calls).toEqual(["read", "check", "read"]);
-  // No return, no read; and none under a window that is open, which the page's check would repaint.
-  await page.pass(60_000);
-  page.dialog = {};
+  expect(page.calls).toEqual(["tokens", "check", "painted"]);
+});
+
+test("a check that failed runs again at the next return, though the tokens read the same", async () => {
+  const page = tokenEditPage();
+  page.after(page.check());
+  page.tokens = async () => { throw new Error("no answer"); };
   await page.back();
-  expect(page.calls).toHaveLength(3);
-  expect(page.timers.size).toBe(0);
-  page.dialog = null;
-  await page.pass(30 * 60_000);
+  page.tokens = async () => {};
+  page.server = async () => { throw new Error("busy"); };
   await page.back();
-  expect(page.calls).toHaveLength(3);
-  expect(page.listeners.size).toBe(0);
+  // Firewall still draws what it could read.
+  page.server = async () => ({ failure: new Error("edge busy") });
+  await page.back();
+  page.server = async () => ({});
+  await page.back();
+  await page.back();
+  expect(page.calls).toEqual([
+    "tokens", "Could not check Cloudflare: no answer", "tokens", "check", "Could not check Cloudflare: busy",
+    "tokens", "check", "painted", "Could not check Cloudflare: edge busy", "tokens", "check", "painted", "tokens",
+  ]);
+});
+
+test("coming back draws nothing over what the person is in the middle of, and the check runs at the next return", async () => {
+  const field = (over: object) => ({ type: "text", value: "a", defaultValue: "a", closest: () => null, ...over });
+  const select = (selectedIndex: number, saved: number) => field({ type: "select-one", selectedIndex, options: [0, 1].map((index) => ({ defaultSelected: index === saved })) });
+  const box = (checked: boolean, defaultChecked: boolean) => field({ type: "checkbox", checked, defaultChecked });
+  const typed = field({ value: "typed" });
+  const page = tokenEditPage();
+  page.after(page.check());
+  for (const changed of [typed, select(0, 1), select(1, -1), box(true, false), box(false, true)]) {
+    page.fields = [changed];
+    await page.back();
+  }
+  page.fields = [];
+  page.open = true;
+  await page.back();
+  expect(page.calls).toEqual([]);
+
+  // Typed or opened, or the page drawn by another change, while the server was still answering.
+  page.open = false;
+  for (const meanwhile of [() => { page.fields = [typed]; }, () => { page.open = true; }, () => { page.root.firstElementChild = {}; }]) {
+    page.server = async () => { meanwhile(); return {}; };
+    await page.back();
+    expect(page.calls.splice(0)).toEqual(["tokens", "check"]);
+    page.fields = [];
+    page.open = false;
+  }
+  page.server = async () => ({});
+  // As saved, a select none of whose options is marked, and what a closed window was left with hold nothing back.
+  page.fields = [field({}), select(1, 1), select(0, -1), box(true, true), field({ value: "typed", closest: () => ({}) })];
+  await page.back();
+  expect(page.calls).toEqual(["tokens", "check", "painted"]);
 });
 
 test("that check drops what Cloudflare refused the token before", async () => {

@@ -639,7 +639,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
         ${headerActions}
       </div>
       ${migrationBanner}
-      <form id="fw-edge-form" onsubmit="fwSaveEdgeForm(event)">
+      <form id="fw-edge-form" autocomplete="off" onsubmit="fwSaveEdgeForm(event)">
         <div class="form-grid fw-edge-grid">
           <div class="form-field">
             <label for="fw-edge-ssl">SSL/TLS mode</label>

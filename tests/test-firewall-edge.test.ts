@@ -2780,28 +2780,29 @@ test("coming back from Edit token checks the zones and reads Panel access anew, 
   let refuse = false;
   const card = { hasAttribute: () => true, querySelector: () => null };
   const elements: Record<string, object> = { "panel-gate-card": card, "clp-content": {} };
-  const page = new Function("call", "sendJson", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document",
-    `function paintFleetSelection() {}\n${source}\nreturn { loadPanelGate, fwTokenEdited };`)(
+  const page = new Function("call", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document",
+    `function paintFleetSelection() {}\n${source}\nreturn { loadPanelGate, fwTokenCheck };`)(
     async (path: string) => {
       calls.push(path);
       if (refuse && path === "/api/edge/check") throw new Error("busy");
-      return { html: "<div></div>", data: {} };
+      return { html: "<div></div>", data: { notice: "Checked." } };
     },
-    async () => ({}), () => {}, () => {}, () => {}, () => {},
+    (message: string) => { calls.push(message); }, () => {}, () => { calls.push("painted"); },
     { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null, querySelectorAll: () => [] },
     { readyState: "loading", addEventListener() {} },
-  ) as { loadPanelGate: () => Promise<void>; fwTokenEdited: () => Promise<void> };
+  ) as { loadPanelGate: () => Promise<void>; fwTokenCheck: () => { read: () => Promise<{ failure: Error | null }>; paint: (reply: object) => void } };
   await page.loadPanelGate();
   // Read a moment ago, so a repaint alone asks nothing of Cloudflare.
   calls.length = 0;
   await page.loadPanelGate();
   expect(calls).toEqual([]);
   for (refuse of [false, true]) {
-    calls.length = 0;
-    await page.fwTokenEdited();
+    const check = page.fwTokenCheck();
+    const reply = await check.read();
+    expect(reply.failure?.message).toBe(refuse ? "busy" : undefined);
+    expect(calls.splice(0)).toEqual(["/api/edge/check", "/api/sites"]);
+    check.paint(reply);
     await Bun.sleep(0);
-    expect(calls.filter((path) => path === "/api/edge/check")).toHaveLength(1);
-    expect(calls.filter((path) => path === "/api/sites")).toHaveLength(1);
-    expect(calls.filter((path) => path.startsWith("/api/panel-gate"))).toHaveLength(1);
+    expect(calls.splice(0)).toEqual(["painted", "/api/panel-gate"]);
   }
 });

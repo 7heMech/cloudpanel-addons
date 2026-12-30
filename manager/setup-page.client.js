@@ -332,7 +332,20 @@ async function setupRefresh(body, fresh, from) {
   if (!root) return;
   const ticket = ++clpSetupRefreshTicket;
   const data = await setupApi(body, fresh);
-  if (ticket !== clpSetupRefreshTicket) return data;
+  if (ticket === clpSetupRefreshTicket) setupDraw(root, data, body, from);
+  return data;
+}
+
+/** What `cfAfterTokenEdit` runs. */
+function setupTokenCheck() {
+  return {
+    root: 'setup-page-root',
+    read: function () { return setupApi(null, true); },
+    paint: function (data) { setupDraw(CLP_ROOT.getElementById('setup-page-root'), data); },
+  };
+}
+
+function setupDraw(root, data, body, from) {
   const before = setupSnapshotDom();
   const active = CLP_ROOT.activeElement;
   const focused = active && root.contains(active) ? active : from;
@@ -348,7 +361,6 @@ async function setupRefresh(body, fresh, from) {
   });
   if (body && body.start) setupShowStarted(body.start);
   setupKeepFocus(root, place, body);
-  return data;
 }
 
 function setupRandomLabel() {
@@ -593,7 +605,7 @@ async function setupHandleClick(event) {
   }
   const token = event.target.closest && event.target.closest('[data-setup-token]');
   if (token) {
-    cfAfterTokenEdit(function () { return setupRefresh(null, true).catch(function (error) { notify(error.message, 'error'); }); });
+    cfAfterTokenEdit(setupTokenCheck);
     return;
   }
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');

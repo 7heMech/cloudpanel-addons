@@ -284,13 +284,23 @@ function fwEditCloudflare(id) {
   if (filled) openDialog('fw-cf-connection-dialog');
 }
 
-/** After a token was edited at Cloudflare and read again: the zones, and what Panel access needs of it, are read anew too. */
-async function fwTokenEdited() {
-  forgetPanelGate();
-  const seq = repaintSeq;
-  await fwCheckEdge();
-  // A check that failed left the page as it was.
-  if (seq === repaintSeq) await repaint();
+/** What `cfAfterTokenEdit` runs: the zones, and what Panel access needs of the token. */
+function fwTokenCheck() {
+  return {
+    root: 'clp-content',
+    read: async function () {
+      let failure = null;
+      try { await fwPost('/api/edge/check', {}); } catch (error) { failure = error; }
+      const state = await readState();
+      if (!state.ok) throw new Error(state.error);
+      return { html: state.html, failure: failure };
+    },
+    paint: function (reply) {
+      forgetPanelGate();
+      repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
+      loadPending();
+    },
+  };
 }
 
 async function fwSaveCloudflare(event) {

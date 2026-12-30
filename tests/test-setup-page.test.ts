@@ -23,7 +23,7 @@ function open(first: SetupView) {
   root.innerHTML = setupPanelHtml(first);
   const notices: string[] = [];
   const posted: unknown[] = [];
-  const tokenChecks: (() => Promise<unknown>)[] = [];
+  const tokenChecks: (() => { read: () => Promise<object>; paint: (data: object) => void })[] = [];
   let answer = first;
   const listeners: Record<string, (() => void)[]> = {};
   const globals = {
@@ -32,7 +32,7 @@ function open(first: SetupView) {
     location: { hash: "", pathname: "/addons/setup", search: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
     navigator: {}, history: { replaceState() {} }, localStorage: { setItem() {} }, CSS: { escape: (value: string) => value },
     csrf: () => "tok", clpGuide: { badge() {} },
-    cfAfterTokenEdit: (check: () => Promise<unknown>) => { tokenChecks.push(check); },
+    cfAfterTokenEdit: (check: (typeof tokenChecks)[number]) => { tokenChecks.push(check); },
     notify: (message: string) => { notices.push(message); }, announce: () => {},
     repaintView: (holder: El, html: string) => { holder.innerHTML = html; },
     fetch: async (_url: string, init: { body?: string }) => {
@@ -174,6 +174,8 @@ test("Edit token on Setup draws the page again once the token was read anew", as
   await tab.click("[data-setup-token]", view());
   expect(tab.tokenChecks).toHaveLength(1);
   expect(tab.root.querySelector("[data-setup-token]")).not.toBeNull();
-  await tab.tokenChecks[0]!();
+  const check = tab.tokenChecks[0]!();
+  check.paint(await check.read());
   expect(tab.root.querySelector("[data-setup-token]")).toBeNull();
+  expect(tab.notices).toEqual([]);
 });

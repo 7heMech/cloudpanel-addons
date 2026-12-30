@@ -1238,8 +1238,8 @@ async function gateLacking(state: GateState, { connection, api }: { connection: 
   return missing.length ? { text: lacksText(connection.label, missing), editUrl: tokenEditUrl(owner) } : undefined;
 }
 
-/** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. */
-async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<Pick<GateState, "lacking"> & { drift: string[]; synced: boolean }> {
+/** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. `unread`: some of it Cloudflare did not say. */
+async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<Pick<GateState, "lacking"> & { drift: string[]; synced: boolean; unread?: boolean }> {
   const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
   if (!("api" in reached)) {
     return { drift: [reached.lacks
@@ -1249,13 +1249,20 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
   const { api } = reached;
   const drift: string[] = [];
   let synced = false;
+  let unread = false;
+  const unanswered = (what: string, error: unknown) => {
+    const why = errorMessage(error);
+    // A permission it lacks is an answer.
+    if (!why.includes(TOKEN_LACKS)) unread = true;
+    drift.push(`${what} could not be read: ${why}`);
+  };
   let lacking: GateState["lacking"];
   try { lacking = await gateLacking(state, reached); }
-  catch (error) { drift.push(`The token's permissions could not be read: ${errorMessage(error)}`); }
+  catch (error) { unanswered("The token's permissions", error); }
   try {
     const auth = await api.hostnameAuth(state.zoneId!, state.hostname!);
     if (auth?.certId !== state.certId || auth?.enabled !== true) drift.push(`Cloudflare no longer presents the origin-pull certificate for ${state.hostname}, so the panel does not answer there.`);
-  } catch (error) { drift.push(`Origin pulls could not be read: ${errorMessage(error)}`); }
+  } catch (error) { unanswered("Origin pulls", error); }
   try {
     const app = state.appId ? await api.accessApp(state.accountId!, state.appId) : null;
     if (!app) drift.push(`The Access application for ${state.hostname} is missing, so Cloudflare asks no one to sign in.`);
@@ -1271,7 +1278,7 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
         synced = true;
       }
     }
-  } catch (error) { drift.push(`Cloudflare Access could not be read: ${errorMessage(error)}`); }
+  } catch (error) { unanswered("Cloudflare Access", error); }
   try {
     const acmeDomain = `${state.hostname}${ACME_PATH}`;
     const app = state.acmeAppId ? await api.accessApp(state.accountId!, state.acmeAppId) : null;
@@ -1279,11 +1286,11 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
     if (!app || app.domain !== acmeDomain || !app.policies.includes(state.acmePolicyId ?? "") || policy?.decision !== "bypass") {
       drift.push(`The Access application that lets Let's Encrypt reach ${acmeDomain} is missing or changed, so ${state.hostname}'s certificate cannot renew.`);
     }
-  } catch (error) { drift.push(`Cloudflare Access could not be read: ${errorMessage(error)}`); }
+  } catch (error) { unanswered("Cloudflare Access", error); }
   // What could not be read for want of a permission is said once, by the permission's name.
   const named = (line: string) => lacking && line.includes(TOKEN_LACKS)
     && (lacking.text.includes(NO_ACTIVE_TOKEN) || GATE_PERMISSIONS.some((name) => line.includes(`${TOKEN_LACKS}${PERMISSIONS[name].label}`) && lacking.text.includes(PERMISSIONS[name].label)));
-  return { drift: [...new Set(drift)].filter((line) => !named(line)), synced, lacking };
+  return { drift: [...new Set(drift)].filter((line) => !named(line)), synced, unread, lacking };
 }
 
 const NGINX_FAILURE = "Panel access's Nginx edits could not be put back";
@@ -1327,11 +1334,15 @@ export function panelGateUsesCloudflare(options: GateOptions = {}): boolean {
   return levelOf(state) === "access" || Boolean(state.leftover);
 }
 
-/** Under Cloudflare Access, `state`: the policy's emails and the drift the page shows, unless the level changed meanwhile. */
-async function syncAccess(paths: GatePaths, state: GateState, options: GateOptions): Promise<string | null> {
+/**
+ * Under Cloudflare Access, `state`: the policy's emails and the drift the page shows, unless the level changed
+ * meanwhile. With `opened`, for a page, what Cloudflare said last stands when it does not answer all of it now.
+ */
+async function syncAccess(paths: GatePaths, state: GateState, options: GateOptions, opened = false): Promise<string | null> {
   let found: Awaited<ReturnType<typeof cloudflareDrift>>;
   try { found = await cloudflareDrift(paths, state, options); }
-  catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false }; }
+  catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false, unread: true }; }
+  if (opened && found.unread) return null;
   return withGateLock(paths, async () => {
     const current = readGate(paths);
     const changed = levelOf(current) !== "access"
@@ -1488,7 +1499,7 @@ async function relackedSummary(paths: GatePaths, options: GateOptions): Promise<
       // Nothing to write, and no reason to wait for a change that holds the lock.
       const changed = jsonHash(lacking ?? null) !== jsonHash(state.lacking ?? null);
       // Of a token that cannot read its own permissions, only what Cloudflare refuses shows whether one was added.
-      if (changed || state.drift?.some((line) => line.includes(TOKEN_LACKS))) await syncAccess(paths, state, options);
+      if (changed || state.drift?.some((line) => line.includes(TOKEN_LACKS))) await syncAccess(paths, state, options, true);
     }
   } catch { /* the last look stands */ }
   return panelGateSummary(options);
