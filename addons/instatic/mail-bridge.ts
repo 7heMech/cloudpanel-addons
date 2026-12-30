@@ -1,6 +1,7 @@
 /**
- * Instatic containers reach the server's Postfix through a listener on the
- * gateway of their own Docker network. See "Email" in docs/decisions/instatic.md.
+ * Instatic sites reach the server's Postfix through a listener on a loopback
+ * address, and the ones still in Docker through one on the gateway of their own
+ * network. See "Email" in docs/decisions/instatic.md.
  */
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { isIP } from "node:net";
@@ -10,9 +11,14 @@ import { commandOutput, runCommand, type CommandResult } from "../../lib/command
 import { CLI_BIN, SYSTEMD_DIR } from "../../lib/paths";
 
 export const MAIL_NETWORK = "clp-instatic";
-export const MAIL_PORT = 2525;
-/** The name a container's SMTP connector uses for the listener. */
+/** One only root can listen on: a site would hand its mail, password resets included, to any account that has the port while the bridge is off. */
+export const MAIL_PORT = 525;
+/** Where containers find it, on their network's gateway. */
+export const CONTAINER_MAIL_PORT = 2525;
+/** The name a site's SMTP connector uses for the listener. */
 export const MAIL_HOST = "smtp-relay";
+/** A loopback address of its own, so nothing on 127.0.0.1 is in the way. */
+export const MAIL_ADDRESS = "127.0.0.25";
 const SOCKET_UNIT = "clp-addons-instatic-mail.socket";
 const SERVICE_UNIT = "clp-addons-instatic-mail@.service";
 
@@ -22,6 +28,8 @@ const systemRun: Run = (command, args) => runCommand(command, args, 30_000);
 export interface MailBridgeOptions {
   run?: Run;
   systemdDir?: string;
+  /** Whether a site still runs in Docker and needs the network. */
+  containers?: boolean;
 }
 
 /** The network's gateway address, or null while the network does not exist. */
@@ -52,22 +60,21 @@ export function ensureMailNetwork(run: Run = systemRun): string {
   return gateway;
 }
 
-export function mailUnits(gateway: string): { socket: string; service: string } {
+export function mailUnits(gateway: string | null): { socket: string; service: string } {
   return {
     socket: `[Unit]
-Description=CloudPanel Addons mail from Instatic containers
-After=docker.service
+Description=CloudPanel Addons mail from Instatic sites
 
 [Socket]
-ListenStream=${gateway}:${MAIL_PORT}
-FreeBind=yes
+ListenStream=${MAIL_ADDRESS}:${MAIL_PORT}
+${gateway ? `ListenStream=${gateway}:${CONTAINER_MAIL_PORT}\n` : ""}FreeBind=yes
 Accept=yes
 
 [Install]
 WantedBy=sockets.target
 `,
     service: `[Unit]
-Description=CloudPanel Addons mail from an Instatic container
+Description=CloudPanel Addons mail from an Instatic site
 
 [Service]
 ExecStart=${CLI_BIN} instatic-mail
@@ -80,21 +87,26 @@ RuntimeMaxSec=600
   };
 }
 
+/** Whether the listener is set up, which it is not while the addon is off or has no site. */
+export function hasMailBridge(dir = SYSTEMD_DIR): boolean {
+  return existsSync(join(dir, SOCKET_UNIT));
+}
+
 function ufwActive(run: Run): boolean {
   return /^Status: active/m.test(run("ufw", ["status"]).stdout);
 }
 
 function ufwRule(gateway: string): string[] {
-  return ["in", "on", MAIL_NETWORK, "to", gateway, "port", String(MAIL_PORT), "proto", "tcp"];
+  return ["in", "on", MAIL_NETWORK, "to", gateway, "port", String(CONTAINER_MAIL_PORT), "proto", "tcp"];
 }
 
 /** ufw drops what containers send to the host unless a rule lets it in; CloudPanel's Firewall page rebuilds ufw without it. */
-export function syncMailFirewall(run: Run = systemRun): string | null {
-  const gateway = mailGateway(run);
+export function syncMailFirewall(run: Run = systemRun, dir = SYSTEMD_DIR): string | null {
+  const gateway = listenedGateway(join(dir, SOCKET_UNIT));
   if (!gateway || !ufwActive(run)) return null;
   const result = run("ufw", ["allow", ...ufwRule(gateway), "comment", "clp-addons instatic mail"]);
   if (!result.ok) throw new Error(`ufw refused the Instatic mail rule: ${commandOutput(result)}`);
-  return /^Rule(s)? added/m.test(result.stdout) ? `ufw lets containers reach ${gateway}:${MAIL_PORT} again` : null;
+  return /^Rule(s)? added/m.test(result.stdout) ? `ufw lets containers reach ${gateway}:${CONTAINER_MAIL_PORT} again` : null;
 }
 
 export function writeUnit(path: string, body: string): boolean {
@@ -103,27 +115,29 @@ export function writeUnit(path: string, body: string): boolean {
   return true;
 }
 
-function listenedAddress(socketFile: string): string | null {
+/** The containers' address the listener has besides its own. */
+function listenedGateway(socketFile: string): string | null {
   if (!existsSync(socketFile)) return null;
-  return /^ListenStream=([\d.]+):\d+$/m.exec(readFileSync(socketFile, "utf8"))?.[1] ?? null;
+  return [...readFileSync(socketFile, "utf8").matchAll(/^ListenStream=([\d.]+):\d+$/gm)].map((match) => match[1]!).find((address) => address !== MAIL_ADDRESS) ?? null;
 }
 
-/** The network, the listener on its gateway and the firewall rule. Returns the gateway. */
-export function ensureMailBridge(options: MailBridgeOptions = {}): string {
+/** The listener and, with `containers`, their network and firewall rule. Returns the network's gateway. */
+export function ensureMailBridge(options: MailBridgeOptions = {}): string | null {
   const run = options.run ?? systemRun;
   const dir = options.systemdDir ?? SYSTEMD_DIR;
-  const gateway = ensureMailNetwork(run);
+  const gateway = options.containers ? ensureMailNetwork(run) : null;
   const socketFile = join(dir, SOCKET_UNIT);
-  const previous = listenedAddress(socketFile);
+  const existed = existsSync(socketFile);
+  const previous = listenedGateway(socketFile);
   if (previous && previous !== gateway && ufwActive(run)) run("ufw", ["delete", "allow", ...ufwRule(previous)]);
   const units = mailUnits(gateway);
   const changed = [writeUnit(socketFile, units.socket), writeUnit(join(dir, SERVICE_UNIT), units.service)].some(Boolean);
   if (changed) run("systemctl", ["daemon-reload"]);
   const enabled = run("systemctl", ["enable", "--now", SOCKET_UNIT]);
   if (!enabled.ok) throw new Error(`systemd could not start ${SOCKET_UNIT}: ${commandOutput(enabled)}`);
-  // A socket already listening keeps its old address until it starts again.
-  if (changed && previous) run("systemctl", ["restart", SOCKET_UNIT]);
-  syncMailFirewall(run);
+  // A socket already listening keeps its old addresses until it starts again.
+  if (changed && existed) run("systemctl", ["restart", SOCKET_UNIT]);
+  syncMailFirewall(run, dir);
   return gateway;
 }
 
@@ -132,48 +146,11 @@ export function withdrawMailBridge(options: MailBridgeOptions = {}): void {
   const run = options.run ?? systemRun;
   const dir = options.systemdDir ?? SYSTEMD_DIR;
   const socketFile = join(dir, SOCKET_UNIT);
-  const previous = listenedAddress(socketFile);
-  if (!previous) return;
+  if (!existsSync(socketFile)) return;
+  const previous = listenedGateway(socketFile);
   run("systemctl", ["disable", "--now", SOCKET_UNIT]);
   rmSync(socketFile, { force: true });
   rmSync(join(dir, SERVICE_UNIT), { force: true });
   run("systemctl", ["daemon-reload"]);
-  if (ufwActive(run)) run("ufw", ["delete", "allow", ...ufwRule(previous)]);
-}
-
-const SEED_SCRIPT = `
-import { Database } from "bun:sqlite";
-const db = new Database(String(process.env.DATABASE_URL ?? "sqlite:/app/data/instatic.db").replace(/^sqlite:/, ""));
-db.exec("PRAGMA busy_timeout = 10000");
-const tables = db.query("select name from sqlite_master where type = 'table' and name in ('mail_connectors', 'mail_settings')").all();
-if (tables.length < 2) { console.log("no-mail"); process.exit(0); }
-if (db.query("select 1 from mail_connectors limit 1").get() || db.query("select 1 from mail_settings limit 1").get()) { console.log("configured"); process.exit(0); }
-const id = crypto.randomUUID();
-const now = new Date().toISOString();
-db.transaction(() => {
-  db.run("insert into mail_connectors (id, kind, label, config_json, created_at, updated_at) values (?, 'smtp', 'SMTP Relay', ?, ?, ?)",
-    [id, JSON.stringify({ host: process.env.CLP_MAIL_HOST, port: Number(process.env.CLP_MAIL_PORT), username: "" }), now, now]);
-  db.run("insert into mail_settings (id, default_connector_id, from_address, from_name, reply_to, updated_at) values ('default', ?, ?, '', '', ?)",
-    [id, process.env.CLP_MAIL_FROM, now]);
-})();
-console.log("seeded");
-`;
-
-export type SeedResult = "seeded" | "configured" | "no-mail";
-
-/**
- * Inside the running container, as its site user: makes the bridge Instatic's
- * default connector, sending as noreply@<domain>, unless its mail is already
- * set up. An Instatic without mail tables answers "no-mail".
- */
-export function seedRelayConnector(container: string, domain: string, run: Run = systemRun): SeedResult {
-  const result = run("docker", [
-    "exec", "-e", `CLP_MAIL_HOST=${MAIL_HOST}`, "-e", `CLP_MAIL_PORT=${MAIL_PORT}`, "-e", `CLP_MAIL_FROM=noreply@${domain}`,
-    container, "bun", "-e", SEED_SCRIPT,
-  ]);
-  const said = result.stdout.trim().split("\n").at(-1) ?? "";
-  if (!result.ok || !["seeded", "configured", "no-mail"].includes(said)) {
-    throw new Error(commandOutput(result) || "the container did not answer");
-  }
-  return said as SeedResult;
+  if (previous && ufwActive(run)) run("ufw", ["delete", "allow", ...ufwRule(previous)]);
 }

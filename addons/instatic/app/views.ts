@@ -14,7 +14,7 @@ import { copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
 import { MAIL_HOST, MAIL_PORT } from "../mail-bridge";
-import { isNewerThan, type AvailableTags } from "./tags";
+import { FIRST_SERVER_TAG, isNewerThan, serverRefusal, type AvailableTags } from "./tags";
 
 import STYLE from "./views.css" with { type: "text" };
 
@@ -24,7 +24,7 @@ export { CLIENT_JS };
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: `${JOB_WATCH_JS}\n${SITE_TABLE_JS}\n${CLIENT_JS}` });
 
-/** A running container is healthy, unlike a running job, which is busy. */
+/** A running site is healthy, unlike a running job, which is busy. */
 function stateClass(state: string): string {
   return ({ running: "tone-ok", exited: "tone-warn", created: "tone-warn", paused: "tone-warn" } as Record<string, string>)[state] ?? "tone-bad";
 }
@@ -49,14 +49,12 @@ export function pendingCreations(jobs: InstaticJobView[], instances: InstanceVie
     .sort((a, b) => compareAscii(b.createdAt, a.createdAt));
 }
 
-const RUNNING_LABELS = { create: "Creating", update: "Updating", snapshot: "Taking snapshot", delete: "Deleting" };
+const RUNNING_LABELS = { create: "Creating", update: "Updating", snapshot: "Taking snapshot", delete: "Deleting", move: "Moving off Docker" };
 const RUNNING_STEPS: [RegExp, string][] = [
-  [/^pulling \S+:(\S+)$/, "downloading $1"],
-  [/^starting \S+ on \S+$/, "starting the site"],
   [/^creating CloudPanel reverse-proxy site/, "creating the CloudPanel site"],
 ];
 
-/** A job's step or error for its site's own row, without the image, container and site names. */
+/** A job's step or error for its site's own row, without the site's name. */
 function rowText(text: string, domain: string): string {
   return RUNNING_STEPS.reduce((line, [from, to]) => line.replace(from, to), text.replace(` for ${domain}`, ""));
 }
@@ -70,9 +68,16 @@ const MAIL_HINT = `<p class="hint mail-hint">Instatic sends mail through this se
   SMTP connector once, when it is created, updated or recreated. To add one yourself: host <span class="mono">${MAIL_HOST}</span>, port
   <span class="mono">${MAIL_PORT}</span>, no login.</p>`;
 
+const DOCKER_NOTICE = `<div class="notice is-quiet docker-notice"><span>Nothing on this server uses Docker any more.</span>
+  <button class="text-btn is-danger" type="button" onclick="removeDocker()">Remove Docker</button>
+  <button class="text-btn" type="button" onclick="keepDocker()">Keep it</button></div>`;
+
 export interface InstaticDashboardOptions {
   canWrite?: boolean;
   canCreate?: boolean;
+  admin?: boolean;
+  /** Nothing uses the Docker earlier releases installed, and the administrator has not chosen to keep it. */
+  dockerUnused?: boolean;
   /** Deleting also removes the CloudPanel site, so it follows create. */
   canDelete?: boolean;
 }
@@ -118,10 +123,12 @@ export function dashboardView(
       const failedArchive = (job?.kind === "snapshot" || job?.kind === "delete") && job.state === "failed" ? job : null;
       // A failed update leaves the instance on its old version.
       const version = newestVersions.get(i.domain);
+      const failedMove = i.docker && version?.kind === "move" && version.state === "failed" ? version : null;
       const failedUpdate = version?.kind === "update" && version.state === "failed" && version.tag !== i.tag ? version : null;
       const failed = [
         ...failedArchive ? [{ job: failedArchive, what: failedArchive.kind === "delete" ? "Delete failed" : "Snapshot failed" }] : [],
         ...failedUpdate ? [{ job: failedUpdate, what: `Update to ${failedUpdate.tag} failed` }] : [],
+        ...failedMove ? [{ job: failedMove, what: "Move off Docker failed" }] : [],
       ];
       const noMail = i.mail === false && i.state !== "absent" && !missing;
       const mailNote = `can't send mail until ${behind ? "updated" : "recreated"}`;
@@ -143,7 +150,7 @@ export function dashboardView(
           i.state === "running" ? button(`askStop('${d}')`, "Stop", "Offline until you start it again") : button(`act('${d}','start')`, "Start"),
           button(`act('${d}','restart')`, "Restart", "Offline for a few seconds"),
           button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"),
-          button(`act('${d}','recreate')`, "Recreate", `Rebuilds ${esc(i.tag)} and keeps its data`),
+          button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`),
         ],
         button(`showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs"),
         ...canWrite && canDelete && !running ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
@@ -151,7 +158,8 @@ export function dashboardView(
       const window = `<p class="instatic-state">${badge}, version ${esc(i.tag)}</p>${
         running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${
         failed.map(({ job, what }) => `<div class="alert">${logLink(job, job.error ? `${what}: ${rowText(job.error, i.domain)}` : what)}</div>`).join("")}${
-        noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}<ul class="action-list">${actions}</ul>`;
+        noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}${
+        i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
 
       const tone = missing || failed.length ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", noMail ? "no-mail" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");
@@ -168,14 +176,14 @@ export function dashboardView(
   // a policy if something tells the operator a release happened.
   const versionNotice =
     available.source === "fallback"
-      ? `<div class="notice">Can't reach ghcr.io, so updates cannot be checked or installed.</div>`
+      ? `<div class="notice">Can't reach GitHub, so updates cannot be checked or installed.</div>`
       : available.source === "cache"
-        ? `<div class="notice">ghcr.io is unreachable right now; version information is from the
+        ? `<div class="notice">GitHub is unreachable right now; version information is from the
            last successful check and may be out of date.</div>`
         : "";
   const updatesCount = outdated > 0 ? `<span class="new-for">${plural(outdated, "update")} available</span>` : "";
 
-  return `<div class="page-heading"><div><h1>Instatic CMS</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">New site</a></div>` : ""}</div>${versionNotice}
+  return `<div class="page-heading"><div><h1>Instatic CMS</h1></div>${canCreate ? `<div class="actions"><a class="btn btn-primary" href="${BASE}/new">New site</a></div>` : ""}</div>${versionNotice}${options.dockerUnused ? DOCKER_NOTICE : ""}
 
 <div class="card lines" id="instatic-sites"${working ? " data-working" : ""}>
   ${
@@ -252,11 +260,11 @@ export function jobView(job: InstaticJobView, logText: string): string {
   const kind = job.kind ?? "create";
   const update = kind === "update";
   const archives = kind === "snapshot" || kind === "delete";
-  const heading = { create: "New Instatic site", update: "Update", snapshot: "Snapshot", delete: "Delete" }[kind];
+  const heading = { create: "New Instatic site", update: "Update", snapshot: "Snapshot", delete: "Delete", move: "Move off Docker" }[kind];
   const certificateWarning = done && job.certificate === "failed"
     ? `<div class="notice job-alert">No certificate yet. Point DNS at this server, then issue one under <a href="/site/${encodeURIComponent(job.domain)}/certificates">SSL/TLS</a>.</div>`
     : "";
-  const links = archives ? "" : done && update
+  const links = archives ? "" : done && kind !== "create"
     ? `<div class="actions job-links"><a class="btn" href="https://${esc(job.domain)}" target="_blank" rel="noreferrer noopener">Visit site</a></div>`
     : done
     ? `<div class="actions job-links">
@@ -301,9 +309,9 @@ export function newInstanceView(available: AvailableTags, fromNewSite = false): 
   ).join("");
 
   const notice =
-    available.source === "registry"
+    available.source === "releases"
       ? ""
-      : `<div class="notice">Could not reach ghcr.io${
+      : `<div class="notice">Could not reach GitHub${
           available.source === "cache" ? " right now, so this list is from the last successful check" : ""
         }. ${
           available.source === "fallback"

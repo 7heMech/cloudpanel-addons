@@ -173,7 +173,7 @@ test("makeSnapshot does not dereference symlinks or archive symlinked host files
 // a defensible policy if the dashboard says when a release happened. It did
 // not: the registry listing was fetched for the New Site page only, and the
 // update dialog was a free-text box, so learning about 0.0.19 meant going to
-// look at ghcr.io.
+// look at GitHub.
 describe("version awareness", () => {
   for (const [newer, older, expected] of [
     ["0.0.19", "0.0.18", true],
@@ -190,10 +190,10 @@ describe("version awareness", () => {
   }
 
   const instance = (tag: string): InstanceView => ({
-    domain: "demo.example.com", port: 39000, tag, container: "instatic-demo.example.com",
+    domain: "demo.example.com", port: 39000, tag,
     siteUser: "addon-demoexam-abc123", createdAt: "2026-01-01T00:00:00Z", state: "running",
   });
-  const live = (latest: string) => ({ tags: [latest], source: "registry" as const, latest });
+  const live = (latest: string) => ({ tags: [latest], source: "releases" as const, latest });
 
   test("an out-of-date instance is badged, counted and offered Update", () => {
     const html = dashboardView([instance("0.0.17")], live("0.0.18"));
@@ -224,7 +224,7 @@ describe("version awareness", () => {
   test("the offline fallback never claims an update", () => {
     const html = dashboardView([instance("0.0.17")], { tags: ["0.0.18"], source: "fallback", latest: null });
     expect(html).not.toInclude("update available: ");
-    expect(html).toInclude("Can't reach ghcr.io");
+    expect(html).toInclude("Can't reach GitHub");
     expect(html).not.toInclude("askUpdate(");
     expect(html).not.toInclude("(latest)");
     expect(newInstanceView({ tags: ["0.0.18"], source: "fallback", latest: null })).not.toInclude("(latest)");
@@ -241,7 +241,7 @@ describe("version awareness", () => {
 
   test("creations still under way, or failed with nothing to show, sit at the top", () => {
     const job = (domain: string, state: InstaticJobView["state"], createdAt = "2026-09-10T09:30:00Z"): InstaticJobView => ({
-      id: `20260910T093000Z-${domain.length}${state}`.slice(0, 22), domain, port: 39001, tag: "0.0.18", tls: false, state, step: "pulling", createdAt,
+      id: `20260910T093000Z-${domain.length}${state}`.slice(0, 22), domain, port: 39001, tag: "0.0.18", tls: false, state, step: "downloading", createdAt,
     });
     const pending = pendingCreations([
       job("new.example.com", "running"),
@@ -268,8 +268,8 @@ describe("version awareness", () => {
       step: "", createdAt: "2026-07-24T10:00:00Z", ...over,
     });
     const html = dashboardView([instance("0.0.18")], live("0.0.18"), [
-      job("new.example.com", { step: "pulling ghcr.io/corebunch/instatic:0.0.19" }),
-      job("next.example.com", { step: "starting instatic-next.example.com on 127.0.0.1:39011" }),
+      job("new.example.com", { step: "downloading 0.0.19" }),
+      job("next.example.com", { step: "starting the site" }),
       job("broken.example.com", { state: "failed", error: "health check failed for broken.example.com" }),
       job("demo.example.com", { id: "u", kind: "update", state: "failed" }),
       job("demo.example.com", { id: "s", kind: "snapshot", state: "failed", createdAt: "2026-07-24T11:00:00Z" }),
@@ -346,7 +346,7 @@ test("archiving an instance is not a rolling window", () => {
 
 describe("the TLS certificate option", () => {
   test("the New Site page offers it", () => {
-    const html = newInstanceView({ tags: ["0.0.18"], source: "registry", latest: "0.0.18" });
+    const html = newInstanceView({ tags: ["0.0.18"], source: "releases", latest: "0.0.18" });
     expect(html).toInclude('<input type="checkbox" id="tls"');
     expect(html).toInclude("Request a Let's Encrypt certificate");
     // An uppercase hostname is lowercased, not refused by a pattern before that.

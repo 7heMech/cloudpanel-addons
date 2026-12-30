@@ -14,7 +14,7 @@ import { isSiteMissing, jobsView, jobView } from "../addons/stager/app/views";
 import type { JobView } from "../addons/stager/app/service";
 
 const SNAP_TIME = "2026-09-09T10:00:00Z";
-const TAGS = { tags: ["0.0.18"], source: "registry" as const, latest: "0.0.18" };
+const TAGS = { tags: ["0.0.18"], source: "releases" as const, latest: "0.0.18" };
 
 const JOB: JobView = {
   id: "20260909T100000Z-112233",
@@ -44,7 +44,6 @@ const INSTANCE: InstanceView = {
   domain: "inst.example.com",
   port: 39001,
   tag: "0.0.18",
-  container: "instatic-inst.example.com",
   siteUser: "inst_user",
   createdAt: "2026-09-09T09:00:00Z",
   state: "running",

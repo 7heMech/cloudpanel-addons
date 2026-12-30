@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { instaticSiteAt, smtpSession, type Envelope } from "../addons/instatic/mail";
-import { ensureMailBridge, mailUnits, seedRelayConnector, withdrawMailBridge } from "../addons/instatic/mail-bridge";
+import { connectionIsOpen, connectionOwner, instaticSiteAt, instaticSiteBehind, smtpSession, type Envelope } from "../addons/instatic/mail";
+import { ensureMailBridge, mailUnits, withdrawMailBridge } from "../addons/instatic/mail-bridge";
+import { seedConnector, seedRelayConnector } from "../addons/instatic/mail-setup";
 import { DEFAULT_INSTATIC_ACTION_PATHS } from "../addons/instatic/action";
 import { deliverAsSite } from "../addons/smtp/submit";
+import { sockets } from "../addons/instatic/proc-net";
 import type { CommandResult } from "../lib/command";
 
 const dirs: string[] = [];
@@ -108,6 +110,65 @@ test("only a container on the mail network with an instance record is a site", (
   expect(instaticSiteAt("172.30.0.2", run, paths)).toContain("no CloudPanel site user for blog.example.com");
 });
 
+// 127.0.0.1:40000 and 40001 to the bridge from uids 1234 and 33, and 40002 to another service.
+const TCP = `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 1900007F:020D 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 11 1 0 100 0 0 10 0
+   1: 0100007F:9C40 1900007F:020D 01 00000000:00000000 00:00000000 00000000  1234        0 12 1 0 20 4 30 10 -1
+   2: 0100007F:9C41 1900007F:020D 01 00000000:00000000 00:00000000 00000000    33        0 13 1 0 20 4 30 10 -1
+   3: 0100007F:9C42 0100007F:0CEA 01 00000000:00000000 00:00000000 00000000  1234        0 14 1 0 20 4 30 10 -1
+   4: 0100007F:9C43 1900007F:020D 06 00000000:00000000 03:00001000 00000000     0        0 0 3 0
+   5: 1900007F:020D 0100007F:9C40 01 00000000:00000000 00:00000000 00000000     0        0 22 1 0 20 4 30 10 -1
+   6: 1900007F:020D 0100007F:9C41 01 00000000:00000000 00:00000000 00000000     0        0 23 1 0 20 4 30 10 -1
+`;
+
+test("the account behind a connection is the one the kernel has for its other end, only while it is open", () => {
+  expect(connectionOwner(sockets(TCP), "127.0.0.1", 40000)).toEqual({ uid: 1234, open: 1 });
+  expect(connectionOwner(sockets(TCP), "127.0.0.1", 40001)).toEqual({ uid: 33, open: 1 });
+  for (const port of [40002, 40003, 40004]) expect(connectionOwner(sockets(TCP), "127.0.0.1", port)).toBeNull();
+  // The other end is the listener's own only while that is the socket it was handed.
+  expect(connectionIsOpen(sockets(TCP), "127.0.0.1", 40000, "socket:[22]")).toBe(true);
+  expect(connectionIsOpen(sockets(TCP), "127.0.0.1", 40000, "socket:[21]")).toBe(false);
+  expect(connectionIsOpen(sockets(TCP), "127.0.0.1", 40001, "socket:[22]")).toBe(false);
+});
+
+test("a refusal is final, except of an account with too many connections", async () => {
+  expect((await converse(["QUIT\r\n"], undefined, "no site")).lines[0]).toBe("554 5.7.1 no site");
+  expect((await converse(["QUIT\r\n"], undefined, "421 4.7.0 too many")).lines[0]).toBe("421 4.7.0 too many");
+});
+
+test("a connection on this server is a site's only when its account has an Instatic site out of Docker", () => {
+  const dir = scratch();
+  const paths = { ...DEFAULT_INSTATIC_ACTION_PATHS, dataBaseDir: join(dir, "state"), panelDb: join(dir, "panel.db"), procDir: join(dir, "proc") };
+  mkdirSync(join(paths.procDir, "net"), { recursive: true });
+  writeFileSync(join(paths.procDir, "net", "tcp"), TCP);
+  const panel = new Database(paths.panelDb);
+  panel.run("CREATE TABLE site (domain_name TEXT, user TEXT)");
+  panel.run("INSERT INTO site VALUES ('blog.example.com', 'example-blog'), ('shop.example.com', 'example-shop')");
+  panel.close();
+  const run = (_: string, args: string[]): CommandResult => ({ ok: true, stdout: args.join(" ") === "-nu 1234" ? "example-blog\n" : "", stderr: "" });
+  const stdin = join(paths.procDir, "self", "fd", "0");
+  mkdirSync(join(stdin, ".."), { recursive: true });
+  const behind = (port: number, socket = port === 40000 ? 22 : 23) => {
+    rmSync(stdin, { force: true });
+    symlinkSync(`socket:[${socket}]`, stdin);
+    return instaticSiteBehind("127.0.0.1", port, run, paths);
+  };
+  expect(behind(40000)).toBe("example-blog has no Instatic site");
+  mkdirSync(join(paths.dataBaseDir, "blog.example.com"), { recursive: true });
+  const meta = join(paths.dataBaseDir, "blog.example.com", "meta.json");
+  writeFileSync(meta, JSON.stringify({ domain: "blog.example.com" }));
+  expect(behind(40000)).toBe("example-blog has no Instatic site");
+  writeFileSync(meta, JSON.stringify({ domain: "blog.example.com", runtime: "systemd" }));
+  expect(behind(40000)).toEqual({ domain: "blog.example.com", user: "example-blog", uid: 1234 });
+  expect(behind(40001)).toBe("uid 33 is not a site's account");
+  expect(behind(40003)).toBe("the connection has no account behind it");
+  // A connection given up at once, whose port another site's has now.
+  expect(behind(40000, 21)).toBe("the connection has no account behind it");
+  const more = Array.from({ length: 8 }, (_, i) => `   9: 0100007F:${(41000 + i).toString(16).toUpperCase()} 1900007F:020D 01 00000000:00000000 00:00000000 00000000  1234        0 ${50 + i} 1 0\n`).join("");
+  writeFileSync(join(paths.procDir, "net", "tcp"), TCP + more);
+  expect(behind(40000)).toBe("421 4.7.0 uid 1234 has 9 connections open");
+});
+
 function stubs(dir: string): { runuser: string; sendmail: string; log: string } {
   const log = join(dir, "log");
   const runuser = join(dir, "runuser");
@@ -166,10 +227,26 @@ function fakeDocker(gateway: string | null) {
   return { run, calls, setGateway: (value: string) => { network = value; }, setBridge: (value: string) => { bridge = value; } };
 }
 
-test("the bridge creates the network, listens on its gateway and lets it through ufw", () => {
+test("without a site in Docker the bridge is one loopback listener, and asks neither Docker nor ufw for anything", () => {
+  const systemdDir = scratch();
+  const docker = fakeDocker("172.30.0.1");
+  expect(ensureMailBridge({ run: docker.run, systemdDir })).toBeNull();
+  const socket = readFileSync(join(systemdDir, "clp-addons-instatic-mail.socket"), "utf8");
+  expect(socket.match(/^ListenStream=.*$/gm)).toEqual(["ListenStream=127.0.0.25:525"]);
+  expect(docker.calls).toEqual(["systemctl daemon-reload", "systemctl enable --now clp-addons-instatic-mail.socket"]);
+  // The last site in Docker left: its listener and rule go too.
+  ensureMailBridge({ run: docker.run, systemdDir, containers: true });
+  docker.calls.length = 0;
+  ensureMailBridge({ run: docker.run, systemdDir });
+  expect(docker.calls).toContain("ufw delete allow in on clp-instatic to 172.30.0.1 port 2525 proto tcp");
+  expect(docker.calls).toContain("systemctl restart clp-addons-instatic-mail.socket");
+  expect(docker.calls.some((call) => call.startsWith("docker"))).toBe(false);
+});
+
+test("for a site in Docker the bridge creates the network, listens on its gateway too and lets it through ufw", () => {
   const systemdDir = scratch();
   const docker = fakeDocker(null);
-  expect(ensureMailBridge({ run: docker.run, systemdDir })).toBe("172.30.0.1");
+  expect(ensureMailBridge({ run: docker.run, systemdDir, containers: true })).toBe("172.30.0.1");
   expect(readFileSync(join(systemdDir, "clp-addons-instatic-mail.socket"), "utf8")).toBe(mailUnits("172.30.0.1").socket);
   expect(readFileSync(join(systemdDir, "clp-addons-instatic-mail.socket"), "utf8")).toContain("ListenStream=172.30.0.1:2525\n");
   expect(docker.calls).toContain("docker network create --driver bridge --label clp-addon=instatic --opt com.docker.network.bridge.name=clp-instatic --opt com.docker.network.bridge.enable_icc=false clp-instatic");
@@ -178,16 +255,16 @@ test("the bridge creates the network, listens on its gateway and lets it through
 
   // Unchanged: no reload; a new gateway moves the listener and the rule.
   docker.calls.length = 0;
-  ensureMailBridge({ run: docker.run, systemdDir });
+  ensureMailBridge({ run: docker.run, systemdDir, containers: true });
   expect(docker.calls).not.toContain("systemctl daemon-reload");
   docker.setGateway("172.31.0.1");
   docker.calls.length = 0;
-  ensureMailBridge({ run: docker.run, systemdDir });
+  ensureMailBridge({ run: docker.run, systemdDir, containers: true });
   expect(docker.calls).toContain("ufw delete allow in on clp-instatic to 172.30.0.1 port 2525 proto tcp");
   expect(docker.calls).toContain("systemctl restart clp-addons-instatic-mail.socket");
 
   docker.setBridge("br-0123456789ab");
-  expect(() => ensureMailBridge({ run: docker.run, systemdDir })).toThrow("was not made by clp-addons (its bridge is br-0123456789ab)");
+  expect(() => ensureMailBridge({ run: docker.run, systemdDir, containers: true })).toThrow("was not made by clp-addons (its bridge is br-0123456789ab)");
 
   docker.calls.length = 0;
   withdrawMailBridge({ run: docker.run, systemdDir });
@@ -204,31 +281,44 @@ test("an empty Instatic mail setup gets the bridge as its default connector, onc
     create table mail_settings (id text primary key, default_connector_id text, from_address text not null default '',
     from_name text not null default '', reply_to text not null default '', updated_at text not null);`);
   db.close();
-  // docker exec, run here against the scratch database.
-  const exec = (_: string, args: string[]): CommandResult => {
-    const env: Record<string, string> = { ...process.env as Record<string, string>, DATABASE_URL: `sqlite:${file}` };
-    for (let i = 0; i < args.length; i++) if (args[i] === "-e") { const [key, value] = args[++i]!.split("="); env[key!] = value!; }
-    expect(args.slice(-4, -2)).toEqual(["instatic-blog.example.com", "bun"]);
-    const result = Bun.spawnSync([process.execPath, "-e", args.at(-1)!], { env, stdout: "pipe", stderr: "pipe" });
-    return { ok: result.success, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
-  };
-  expect(seedRelayConnector("instatic-blog.example.com", "blog.example.com", exec)).toBe("seeded");
-  expect(seedRelayConnector("instatic-blog.example.com", "blog.example.com", exec)).toBe("configured");
+  expect(seedConnector(file, "noreply@blog.example.com")).toBe("seeded");
+  expect(seedConnector(file, "noreply@blog.example.com")).toBe("configured");
   const check = new Database(file);
   const connector = check.query("select id, kind, config_json, secret_ciphertext from mail_connectors").get() as Record<string, unknown>;
-  expect(connector).toMatchObject({ kind: "smtp", config_json: '{"host":"smtp-relay","port":2525,"username":""}', secret_ciphertext: null });
+  expect(connector).toMatchObject({ kind: "smtp", config_json: '{"host":"smtp-relay","port":525,"username":""}', secret_ciphertext: null });
   expect(check.query("select default_connector_id, from_address from mail_settings").get())
     .toEqual({ default_connector_id: connector.id, from_address: "noreply@blog.example.com" });
   check.close();
 
+  // One a container used gets the new port, and nothing else is touched or added.
+  const used = new Database(file);
+  used.run(`UPDATE mail_connectors SET config_json = '{"host":"smtp-relay","port":2525,"username":""}'`);
+  used.run(`INSERT INTO mail_connectors VALUES ('own', 'smtp', 'Mine', '{"host":"mail.example.net","port":2525}', NULL, NULL, '', ''), ('bad', 'smtp', 'Bad', 'x', NULL, NULL, '', '')`);
+  used.close();
+  expect(seedConnector(file, "")).toBe("configured");
+  const moved = new Database(file);
+  expect(moved.query("SELECT config_json AS c FROM mail_connectors ORDER BY rowid").all())
+    .toEqual([{ c: '{"host":"smtp-relay","port":525,"username":""}' }, { c: '{"host":"mail.example.net","port":2525}' }, { c: "x" }]);
+  moved.run("DELETE FROM mail_connectors");
+  moved.run("DELETE FROM mail_settings");
+  expect(seedConnector(file, "")).toBe("configured");
+  expect(moved.query("SELECT 1 FROM mail_connectors").all()).toEqual([]);
+  moved.close();
+
   // An Instatic from before email has no mail tables.
   const older = join(dir, "older.db");
-  new Database(older).close();
-  expect(seedRelayConnector("instatic-blog.example.com", "blog.example.com", (command, args) => {
-    const env: Record<string, string> = { ...process.env as Record<string, string>, DATABASE_URL: `sqlite:${older}` };
-    const result = Bun.spawnSync([process.execPath, "-e", args.at(-1)!], { env, stdout: "pipe", stderr: "pipe" });
-    return { ok: result.success, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
-  })).toBe("no-mail");
-  expect(() => seedRelayConnector("instatic-blog.example.com", "blog.example.com", () => ({ ok: false, stdout: "", stderr: "No such container" })))
-    .toThrow("No such container");
+  new Database(older, { create: true }).run("CREATE TABLE content (body TEXT)");
+  expect(seedConnector(older, "noreply@blog.example.com")).toBe("no-mail");
+});
+
+test("root has the site user open the database, and never opens it itself", () => {
+  const calls: string[][] = [];
+  const seed = (stdout: string, ok = true) => seedRelayConnector("example-blog", "/home/example-blog/x.db", "noreply@blog.example.com", "/usr/local/bin/clp-addons", (command, args) => {
+    calls.push([command, ...args]);
+    return { ok, stdout, stderr: ok ? "" : "unable to open database file" };
+  });
+  expect(seed("seeded\n")).toBe("seeded");
+  expect(calls).toEqual([["runuser", "-u", "example-blog", "--", "/usr/local/bin/clp-addons", "instatic-mail-setup", "/home/example-blog/x.db", "noreply@blog.example.com"]]);
+  expect(() => seed("", false)).toThrow("unable to open database file");
+  expect(() => seed("something else")).toThrow();
 });

@@ -10,7 +10,8 @@ import { dirname, join } from "node:path";
 import {
   extractRecoveryMember, homeStorage, makeNativeBackup, makeSnapshot, nativeBackupPath, parseInstaticAction, stageRecoveryArchive,
 } from "../addons/instatic/action";
-import { action, domain, fixture, installCommands, key, place, rows, supervised, transitions } from "./instatic-site";
+import { FIRST_SERVER_TAG } from "../addons/instatic/app/tags";
+import { action, domain, fixture, installCommands, key, ownUnit, place, rows, supervised, transitions } from "./instatic-site";
 
 function extract(archive: string, root: string): string {
   const out = mkdtempSync(join(root, "extracted-"));
@@ -127,13 +128,8 @@ test("recreate migrates stopped legacy data and keeps metadata at its original p
     expect(JSON.parse(readFileSync(f.meta, "utf8")).storage).toBe("site-home");
     expect(existsSync(f.storage.dataDir)).toBe(false);
     expect(existsSync(f.storage.envFile)).toBe(false);
-    const created = result.calls.find((call) => call[0] === "docker" && call[1] === "create")!;
-    // Root's own paths, where the site's directories are only while the container starts.
-    const pins = join(f.paths.pinDir, domain);
-    expect(created).toContain(`type=bind,source=${pins}/data,target=/app/data`);
-    expect(created).toContain(`type=bind,source=${pins}/uploads,target=/app/uploads`);
-    expect(statSync(pins).mode & 0o777).toBe(0o700);
-    for (const dir of ["data", "uploads"]) expect(readdirSync(join(pins, dir))).toEqual([]);
+    expect(ownUnit(f)).toContain(`\nReadWritePaths=${storage.dataDir} ${storage.uploadsDir}\n`);
+    expect(result.containers).toEqual({});
     // By its open descriptor, so no link put in its place is followed.
     expect(result.calls).toContainEqual(["chown", "root:1500", expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/)]);
     expect(statSync(storage.envFile).mode & 0o777).toBe(0o600);
@@ -161,13 +157,13 @@ test("failed update rolls back the database, uploads and metadata in the site ho
   const f = fixture();
   try {
     f.db.close();
-    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"], { FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
     expect(result.reply.ok).toBe(false);
     expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
     expect(readFileSync(join(f.storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
     expect(JSON.parse(readFileSync(f.meta, "utf8")).tag).toBe("0.0.18");
     expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
-    // Files copied back by root must be writable by the container's site UID.
+    // Files copied back by root must be writable by the site user.
     const lastChown = result.calls.findLastIndex((call) => call[0] === "chown" && call[1] === "-hR");
     const start = result.calls.findLastIndex((call) => call[0] === "docker" && call[1] === "start");
     expect(lastChown).toBeGreaterThan(0);
@@ -179,7 +175,7 @@ test("an update copies the uploads while the site serves, and goes back to them 
   const f = fixture();
   try {
     f.db.close();
-    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { WRITE_AT_STOP: "late media", FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"], { WRITE_AT_STOP: "late media", FAIL_RUN: "1", FAIL_RUN_UPLOADS: "1" });
     expect(result.reply.ok).toBe(false);
     expect(JSON.parse(readFileSync(join(f.root, "calls.jsonl.copied"), "utf8"))).toEqual([["photo.txt"]]);
     const [snapshot] = readdirSync(join(f.state, "snapshots"));
@@ -199,10 +195,10 @@ test("an update or snapshot the disk has no room for is refused before the site 
   try {
     f.db.close();
     // 5% of this disk is 5 GB.
-    for (const argv of [["update", "--domain", domain, "--tag", "1.0.0"], ["snapshot", "--domain", domain]]) {
+    for (const argv of [["update", "--domain", domain, "--tag", "1.1.0"], ["snapshot", "--domain", domain]]) {
       const result = action(f, argv, { DISK_FREE: "5000001000" });
       expect(result.reply.error).toContain("not enough disk space");
-      expect(result.calls.some((call) => call[0] === "docker" && ["pull", "stop"].includes(call[1]!))).toBe(false);
+      expect(result.calls.some((call) => call[0] === "docker" && call[1] === "stop")).toBe(false);
       expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
       expect(readdirSync(dirname(f.meta)).filter((name) => name.startsWith(".snapshot-"))).toEqual([]);
     }
@@ -216,9 +212,9 @@ test("an update whose uploads became a link before the site stopped ends there, 
     f.db.close();
     const victim = join(f.root, "victim");
     mkdirSync(victim);
-    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { SWAP_UPLOADS: "stop:link", VICTIM_DIR: victim });
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"], { SWAP_UPLOADS: "stop:link", VICTIM_DIR: victim });
     expect(result.reply).toMatchObject({ ok: false, error: expect.stringContaining("refusing symlinked storage path") });
-    expect(result.calls.some((call) => call[0] === "docker" && call[1] === "rename")).toBe(false);
+    expect(ownUnit(f)).toBeNull();
     expect(readdirSync(join(f.state, "snapshots"))).toEqual([]);
     expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
   } finally { f.cleanup(); }
@@ -233,12 +229,13 @@ test("an update leaves a stopped instance stopped, and starts any other", () => 
       const { containers } = installCommands(f);
       if (crashing) action(f, ["start", "--domain", domain]);
       writeFileSync(containers, JSON.stringify({ [`instatic-${domain}`]: before }));
-      const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"]);
+      const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"]);
       expect(supervised(f)).toBe(after === "running");
-      expect(result.reply, result.stderr).toMatchObject({ ok: true, data: { newTag: "1.0.0", status: after } });
-      expect(result.containers).toEqual({ [`instatic-${domain}`]: after });
-      expect(result.stderr.includes("was stopped before the update, so it is stopped again at 1.0.0")).toBe(after === "exited");
-      expect(JSON.parse(readFileSync(f.meta, "utf8")).tag).toBe("1.0.0");
+      expect(result.reply, result.stderr).toMatchObject({ ok: true, data: { newTag: "1.1.0", status: after } });
+      expect(result.containers).toEqual({});
+      expect(action(f, ["status", "--domain", domain]).reply.data.state).toBe(after);
+      expect(result.stderr.includes("was stopped before, so it is stopped again at 1.1.0")).toBe(after === "exited");
+      expect(JSON.parse(readFileSync(f.meta, "utf8")).tag).toBe("1.1.0");
     } finally { f.cleanup(); }
   }
 });
@@ -248,7 +245,7 @@ test("the list asks Docker once for every instance", () => {
   try {
     for (const other of ["b.example.com", "gone.example.com"]) {
       mkdirSync(join(f.paths.dataBaseDir, other));
-      writeFileSync(join(f.paths.dataBaseDir, other, "meta.json"), JSON.stringify({ domain: other, port: 39001, tag: "1.0.0", createdAt: "2026-01-01" }));
+      writeFileSync(join(f.paths.dataBaseDir, other, "meta.json"), JSON.stringify({ domain: other, port: 39001, tag: "1.1.0", createdAt: "2026-01-01" }));
     }
     const { containers } = installCommands(f);
     writeFileSync(containers, JSON.stringify({ [`instatic-${domain}`]: "running", "instatic-b.example.com": "exited" }));
@@ -256,18 +253,18 @@ test("the list asks Docker once for every instance", () => {
     const instances = result.reply.data.instances as Record<string, unknown>[];
     expect(Object.fromEntries(instances.map((entry) => [entry.domain, [entry.state, entry.mail, entry.port, entry.tag]]))).toEqual({
       [domain]: ["running", true, 39000, "0.0.18"],
-      "b.example.com": ["exited", true, 39001, "1.0.0"],
-      "gone.example.com": ["absent", false, 39001, "1.0.0"],
+      "b.example.com": ["exited", true, 39001, "1.1.0"],
+      "gone.example.com": ["absent", false, 39001, "1.1.0"],
     });
     expect(result.calls.filter((call) => call[1] === "inspect")).toHaveLength(1);
   } finally { f.cleanup(); }
 });
 
-test("an update whose new container was never made brings the previous one back", () => {
+test("an update whose server does not start brings the previous container back", () => {
   const f = fixture();
   try {
     f.db.close();
-    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"], { FAIL_CREATE: "1.0.0" });
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"], { FAIL_SYSTEMCTL: "start" });
     expect(result.reply.ok).toBe(false);
     expect(result.reply.error).toContain("previous instance preserved");
     expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
@@ -287,12 +284,12 @@ test("restore rebuilds missing metadata and key from the clean backup instead of
     writeFileSync(`${f.dbFile}-shm`, "stale SHM");
     const result = action(f, ["recreate", "--domain", domain, "--from-backup"]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
-    expect(transitions(result.calls)).toEqual(["stop site", "rename site site-prev", "create", "start site", "unit enable", "rm site-prev"]);
+    expect(transitions(result.calls)).toEqual(["update --restart no site", "stop site", "unit start", "rm -f site", "unit enable"]);
     expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
     expect(readFileSync(f.storage.envFile, "utf8")).toContain(key.trim());
     expect(existsSync(`${f.dbFile}-wal`)).toBe(false);
     expect(existsSync(`${f.dbFile}-shm`)).toBe(false);
-    expect(JSON.parse(readFileSync(f.meta, "utf8"))).toMatchObject({ domain, tag: "0.0.18", port: 39000, storage: "site-home", siteCreatedByAddon: false });
+    expect(JSON.parse(readFileSync(f.meta, "utf8"))).toMatchObject({ domain, tag: FIRST_SERVER_TAG, port: 39000, runtime: "systemd", storage: "site-home", siteCreatedByAddon: false });
     expect(readFileSync(join(f.storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
     expect(existsSync(result.reply.data.previousData)).toBe(true);
     expect(existsSync(join(result.reply.data.previousData, "uploads"))).toBe(false);
@@ -313,7 +310,7 @@ test("ordinary recreate does not restore last night's data or generate a replace
     expect(result.reply.ok).toBe(false);
     expect(result.reply.error).toContain("missing encryption key");
     expect(existsSync(f.storage.envFile)).toBe(false);
-    expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
+    expect(action(f, ["status", "--domain", domain]).reply.data.state).toBe("running");
   } finally { f.cleanup(); }
 });
 
@@ -344,7 +341,7 @@ test("failed stop aborts migration without creating replacement storage", () => 
     expect(result.reply.ok).toBe(false);
     expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
     expect(existsSync(homeStorage(domain, f.paths).dataDir)).toBe(false);
-    expect(result.calls.some((call) => call[0] === "docker" && call[1] === "create")).toBe(false);
+    expect(ownUnit(f)).toBeNull();
   } finally { f.cleanup(); }
 });
 
@@ -368,13 +365,14 @@ for (const verb of ["create", "run"]) test(`${verb} provisions the site-home lay
     if (verb === "run") {
       const dir = join(f.paths.jobsDir, job);
       mkdirSync(dir, { recursive: true });
-      for (const [field, value] of Object.entries({ state: "queued", domain, port: "39000", tag: "0.0.18", tls: "no" })) writeFileSync(join(dir, field), value);
+      for (const [field, value] of Object.entries({ state: "queued", domain, port: "39000", tag: "1.1.0", tls: "no" })) writeFileSync(join(dir, field), value);
     }
-    const result = action(f, verb === "run" ? [verb, "--job", job] : [verb, "--domain", domain, "--port", "39000", "--tag", "1.0.0"]);
+    const result = action(f, verb === "run" ? [verb, "--job", job] : [verb, "--domain", domain, "--port", "39000", "--tag", "1.1.0"]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
     expect(rows(f.dbFile)).toEqual(["created"]);
-    expect(transitions(result.calls)).toEqual(["create", "start site", "unit enable"]);
-    expect(JSON.parse(readFileSync(f.meta, "utf8")).storage).toBe("site-home");
+    expect(transitions(result.calls)).toEqual(["unit start", "unit enable"]);
+    expect(JSON.parse(readFileSync(f.meta, "utf8"))).toMatchObject({ runtime: "systemd", storage: "site-home", mailConnected: true });
+    expect(readFileSync(f.storage.envFile, "utf8")).toMatch(/^INSTATIC_SECRET_KEY=[A-Za-z0-9+/]{43}=\n$/);
     expect(existsSync(join(f.state, "data"))).toBe(false);
     expect(existsSync(nativeBackupPath(domain, f.paths))).toBe(true);
     expect(statSync(f.storage.envFile).mode & 0o777).toBe(0o600);
@@ -503,7 +501,8 @@ test("a restored site-home archive recovers on a fresh instance with a different
     expect(readFileSync(storage.envFile, "utf8")).toContain(key.trim());
     expect(readFileSync(join(storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
     expect(JSON.parse(readFileSync(f.meta, "utf8"))).toMatchObject({ siteUser: "restored-user", storage: "site-home" });
-    expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
+    expect(ownUnit(f)).toContain("\nUser=restored-user\n");
+    expect(supervised(f)).toBe(true);
   } finally { f.cleanup(); }
 });
 
@@ -536,7 +535,7 @@ test("Docker reads the key from root's own directory, never from the site home, 
     const f = fixture();
     try {
       f.db.close();
-      const result = action(f, ["recreate", "--domain", domain], env);
+      const result = action(f, ["start", "--domain", domain], env);
       expect(result.reply.ok, result.stderr).toBe(!env.FAIL_CREATE);
       const given = envFileGiven(f, result.calls);
       expect(given.path).toStartWith(`${f.state}/.run-env-`);
@@ -550,45 +549,38 @@ test("Docker reads the key from root's own directory, never from the site home, 
   }
 });
 
-test("the mail bridge is ready before the storage is checked, so nothing slow runs between the check and the container", () => {
+test("a container's mail bridge is ready before its storage is checked, so nothing slow runs between the check and its start", () => {
   const f = fixture();
   try {
     f.db.close();
-    const result = action(f, ["recreate", "--domain", domain]);
+    const result = action(f, ["start", "--domain", domain]);
     expect(result.reply, result.stderr).toMatchObject({ ok: true });
     const bridge = result.calls.findLastIndex((call) => call.includes("clp-addons-instatic-mail.socket") || call[0] === "ufw" || call[1] === "network");
     const checked = result.calls.findIndex((call) => call[0] === "chown");
     expect(bridge).toBeGreaterThan(-1);
     expect(bridge).toBeLessThan(checked);
-    expect(result.calls.slice(checked).filter((call) => call[0] !== "curl").map((call) => call.slice(0, 2).join(" "))).toEqual([
-      "chown -hR", "chown root:1500", "docker create", "docker inspect", "umount --lazy", "umount --lazy",
+    expect(result.calls.slice(checked).map((call) => call.slice(0, 2).join(" "))).toEqual([
+      "chown -hR", "chown root:1500", "docker create", "docker inspect", "docker stop", "docker rm", "docker rename", "umount --lazy", "umount --lazy",
       "mount --no-canonicalize", "mount --no-canonicalize", "docker start", "umount --lazy", "umount --lazy", "docker inspect",
-      "docker exec", "docker rm", "systemctl daemon-reload", "systemctl enable",
+      "systemctl daemon-reload", "systemctl enable",
     ]);
     expect(result.calls.some((call) => call.includes("-v") || call[1] === "run")).toBe(false);
   } finally { f.cleanup(); }
 });
 
-for (const how of ["link", "directory"]) test(`a ${how} put in place of uploads before the start leaves the container unstarted and removed`, () => {
+for (const how of ["link", "directory"]) test(`a ${how} put in place of uploads before the start leaves the container unstarted`, () => {
   const f = fixture();
   try {
     f.db.close();
-    const victim = join(f.root, "victim");
-    mkdirSync(victim);
-    const commands = installCommands(f);
-    writeFileSync(commands.containers, "{}");
-    rmSync(f.state, { recursive: true });
-    for (const path of [f.storage.dataDir, f.storage.uploadsDir, f.storage.envFile]) rmSync(path, { recursive: true });
-    const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.0.0"], { SWAP_UPLOADS: `create:${how}`, VICTIM_DIR: victim });
+    const result = action(f, ["start", "--domain", domain], { SWAP_UPLOADS: `create:${how}`, VICTIM_DIR: place(f, "victim") });
     expect(result.reply.ok).toBe(false);
     expect(result.reply.error).toContain(how === "link" ? "a link or file stands where a directory belongs" : "was replaced while");
     expect(result.calls.some((call) => call[0] === "docker" && call[1] === "start")).toBe(false);
-    expect(result.calls).toContainEqual(["docker", "rm", "-f", `instatic-${domain}`]);
-    expect(result.containers).toEqual({});
+    expect(result.containers).toEqual({ [`instatic-${domain}`]: "created" });
   } finally { f.cleanup(); }
 });
 
-test("a creation that fails on a link still removes the site and everything it wrote, and gives its own reason", () => {
+test("a creation that fails still removes the site and everything it wrote, and gives its own reason", () => {
   for (const env of [{}, { FAIL_SITE_DELETE: "1" }] as Record<string, string>[]) {
     const f = fixture();
     try {
@@ -600,91 +592,42 @@ test("a creation that fails on a link still removes the site and everything it w
       panel.close();
       rmSync(f.state, { recursive: true });
       f.paths.clpctl = join(commands.bin, "clpctl");
-      const victim = place(f, "victim");
-      writeFileSync(join(victim, "index.html"), "another site's file");
-      const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.0.0"], { SWAP_UPLOADS: "create:link", VICTIM_DIR: victim, ...env });
+      const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.1.0"], { FAIL_RUN: "1", ...env });
       expect(result.reply.ok).toBe(false);
-      expect(result.reply.error).toMatch(/^failed to start container instatic-example\.com: refusing \S+uploads: a link or file stands/);
+      expect(result.reply.error).toMatch(/^systemctl start clp-instatic@example\.com\.service failed: /);
       expect(result.calls).toContainEqual(["clpctl", "site:delete", `--domainName=${domain}`, "--force"]);
+      // Its processes are gone before CloudPanel deletes their account.
+      expect(result.calls.findIndex((call) => call[1] === "disable")).toBeLessThan(result.calls.findIndex((call) => call[1] === "site:delete"));
       expect(result.reply.error.includes(`; CloudPanel could not delete ${domain}`)).toBe(env.FAIL_SITE_DELETE === "1");
       const home = join(f.paths.homeDir, "example");
       expect(existsSync(f.state)).toBe(false);
       expect(existsSync(join(home, "instatic", domain, ".instatic.env"))).toBe(false);
       expect(existsSync(join(home, "instatic", domain, "data"))).toBe(false);
       expect(existsSync(join(home, "htdocs", domain, "uploads"))).toBe(false);
-      expect(readFileSync(join(victim, "index.html"), "utf8")).toBe("another site's file");
-      expect(result.containers).toEqual({});
+      expect(ownUnit(f)).toBeNull();
       expect(supervised(f)).toBe(false);
     } finally { f.cleanup(); }
   }
 });
 
-// What each leaves: the previous container under its own name, on data as it was.
-for (const [what, legacy, argv] of [
-  ["recreate", false, ["recreate"]],
-  ["update", false, ["update", "--tag", "1.0.0"]],
-  ["restore", false, ["recreate", "--from-backup"]],
-  ["legacy migration", true, ["recreate"]],
-  ["legacy update", true, ["update", "--tag", "1.0.0"]],
-] as const) test(`a ${what} that fails on a link puts the previous container back`, () => {
-  const f = fixture(legacy);
-  try {
-    if (!legacy) makeNativeBackup(domain, f.paths);
-    f.db.run("INSERT INTO content VALUES ('newer live data')");
-    f.db.close();
-    const meta = readFileSync(f.meta, "utf8");
-    const result = action(f, [...argv, "--domain", domain], { SWAP_UPLOADS: "create:link", VICTIM_DIR: place(f, "victim") });
-    expect(result.reply.ok).toBe(false);
-    expect(result.reply.error).toMatch(/^refusing \S+uploads: a link or file stands/);
-    const done = transitions(result.calls);
-    expect(done.slice(0, 5)).toEqual(["stop site", "rename site site-prev", "create", "rm -f site", "rename site-prev site"]);
-    expect(rows(f.dbFile)).toEqual(["committed in WAL", "newer live data"]);
-    expect(readFileSync(f.storage.envFile, "utf8")).toContain(key.trim());
-    expect(readFileSync(f.meta, "utf8")).toBe(meta);
-    if (legacy) {
-      // The link is in the storage the migration made, not in the one the old container has.
-      const { uploadsDir, dataDir, envFile } = homeStorage(domain, f.paths);
-      for (const path of [uploadsDir, dataDir, envFile]) expect(existsSync(path)).toBe(false);
-      expect(readFileSync(join(f.storage.uploadsDir, "photo.txt"), "utf8")).toBe("original media");
-      expect(result.reply.error).toContain("previous instance preserved");
-      expect(done.slice(5)).toEqual(["update --restart no site", "start site", "unit enable"]);
-      expect(result.containers).toEqual({ [`instatic-${domain}`]: "running" });
-    } else {
-      // Its own storage has the link, so it is not started, by this or by systemd.
-      expect(result.reply.error).toMatch(/(recovery|rollback) failed: refusing /);
-      expect(done).not.toContain("start site");
-      expect(done.at(-1)).not.toBe("unit enable");
-      expect(result.containers).toEqual({ [`instatic-${domain}`]: "exited" });
-    }
-  } finally { f.cleanup(); }
-});
-
 // Docker looks the bound paths up when the container starts. A swap at that
 // moment, undone at once, would pass every check of the path in the site home.
-for (const verb of ["start", "restart", "create"]) for (const [what, env, error] of [
+for (const verb of ["start", "restart"]) for (const [what, env, error] of [
   ["gives the container the checked directory whatever the site user swaps meanwhile", { SWAP_UPLOADS: "start:link" }, ""],
   ["stops a container that came up with another directory all the same", { BLIND_DOCKER: "yes" }, "started with a directory that is not its site's, so it was stopped"],
-  ["starts nothing when the directories cannot be mounted", { FAIL_MOUNT: "1" }, verb === "create" ? "failed to start container" : `docker ${verb} failed`],
+  ["starts nothing when the directories cannot be mounted", { FAIL_MOUNT: "1" }, `example.com could not be ${verb}ed: command failed: mount`],
 ] as [string, Record<string, string>, string][]) test(`${verb} ${what}`, () => {
   const f = fixture();
   try {
     f.db.close();
     const victim = join(f.root, "victim");
     mkdirSync(victim);
-    const commands = installCommands(f);
-    let argv = [verb, "--domain", domain];
-    if (verb === "create") {
-      writeFileSync(commands.containers, "{}");
-      rmSync(f.state, { recursive: true });
-      for (const path of [f.storage.dataDir, f.storage.uploadsDir, f.storage.envFile]) rmSync(path, { recursive: true });
-      argv = [...argv, "--port", "39000", "--tag", "1.0.0"];
-    }
-    const result = action(f, argv, { ...env, VICTIM_DIR: victim, ...(env.BLIND_DOCKER ? { BLIND_DOCKER: victim } : {}) });
+    const result = action(f, [verb, "--domain", domain], { ...env, VICTIM_DIR: victim, ...(env.BLIND_DOCKER ? { BLIND_DOCKER: victim } : {}) });
     expect(result.reply.ok, result.stderr).toBe(!error);
     if (error) expect(result.reply.error).toContain(error);
     expect(result.calls.some((call) => call[1] === "kill")).toBe(Boolean(env.BLIND_DOCKER));
     expect(result.calls.some((call) => call[1] === "start")).toBe(!env.FAIL_MOUNT);
-    expect(result.containers).toEqual(!error ? { [`instatic-${domain}`]: "running" } : verb === "create" ? {} : { [`instatic-${domain}`]: env.FAIL_MOUNT ? "created" : "exited" });
+    expect(result.containers).toEqual(!error ? { [`instatic-${domain}`]: "running" } : { [`instatic-${domain}`]: env.FAIL_MOUNT ? "created" : "exited" });
     if (!error) {
       const [pid] = readdirSync(f.paths.procDir).sort((a, b) => Number(b) - Number(a));
       expect(realpathSync(join(f.paths.procDir, pid!, "root", "app", "uploads"))).toBe(f.storage.uploadsDir);
@@ -719,7 +662,7 @@ test("a site made for an instance gets a password that was never an argument, an
       panel.close();
       rmSync(f.state, { recursive: true });
       f.paths.clpctl = join(commands.bin, "clpctl");
-      const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.0.0"], env);
+      const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.1.0"], env);
       expect(result.reply.ok, result.stderr).toBe(!env.FAIL_CHPASSWD);
       const added = result.calls.findIndex((call) => call[1] === "site:add:reverse-proxy");
       expect(result.calls[added + 1]).toEqual(["chpasswd"]);
