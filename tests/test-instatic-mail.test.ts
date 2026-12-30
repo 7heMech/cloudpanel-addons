@@ -241,6 +241,9 @@ test("without a site in Docker the bridge is one loopback listener, and asks nei
   expect(docker.calls).toContain("ufw delete allow in on clp-instatic to 172.30.0.1 port 2525 proto tcp");
   expect(docker.calls).toContain("systemctl restart clp-addons-instatic-mail.socket");
   expect(docker.calls.some((call) => call.startsWith("docker"))).toBe(false);
+  // A listener that does not come back is not taken for one that did.
+  const refused = (command: string, args: string[]): CommandResult => args[0] === "restart" ? { ok: false, stdout: "", stderr: "Address already in use" } : docker.run(command, args);
+  expect(() => ensureMailBridge({ run: refused, systemdDir, containers: true })).toThrow("could not restart clp-addons-instatic-mail.socket: Address already in use");
 });
 
 test("for a site in Docker the bridge creates the network, listens on its gateway too and lets it through ufw", () => {

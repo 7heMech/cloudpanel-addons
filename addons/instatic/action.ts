@@ -42,7 +42,7 @@ import {
 import {
   containerExists, containerName, containerState, containerStatuses, removeContainer, startInstance, stopContainer,
 } from "./docker";
-import { installSite, removeSite, siteLogs, siteRestarts, siteState, siteStates, startSite, type SiteRun } from "./systemd";
+import { installSite, removeSite, siteLogs, siteRestarts, siteState, siteStates, startSite, unitRuns, type SiteRun } from "./systemd";
 import { readSockets, socketAddress } from "./proc-net";
 import { ensureRelease } from "./release";
 import { dockerLeftover, keepDocker, removeDocker } from "./docker-leftover";
@@ -436,8 +436,11 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
  * its record says. See "Replacement and rollback" in docs/decisions/instatic.md.
  */
 interface Change {
-  /** `changing` from when the data may differ, `starting` once it is the new version's, `serving` once that passed its check. */
-  phase: "stopping" | "changing" | "starting" | "serving" | "undoing";
+  /**
+   * `changing` from when the data may differ, `starting` once it is the new version's, `serving` once that passed its
+   * check. Going back, `undoing` until the data is as it was, and `restored` from then on.
+   */
+  phase: "stopping" | "changing" | "starting" | "serving" | "undoing" | "restored";
   /** What the instance's record becomes. */
   record: Record<string, unknown>;
   wasRunning: boolean;
@@ -471,14 +474,18 @@ const previousData = (stage: string) => ({ dataDir: join(stage, "previous", "dat
 /** Puts back the data and what ran before. Returns what could not be. */
 async function undoChange(domain: string, change: Change, before: PreviousRun, storage: InstanceStorage, paths: InstaticActionPaths): Promise<string[]> {
   const { tag } = changedRun(change);
-  const changed = change.phase !== "stopping";
+  const changed = change.phase !== "stopping" && change.phase !== "restored";
   // Disabled, not only stopped: a reboot must not start it on data that is half back.
   const [stuck] = await rollback([() => endSupervision(domain, paths.systemdDir)]);
   if (stuck) return [`${tag} could not be stopped: ${stuck}`];
+  // The way back must not end for want of a note on it.
+  const note = (phase: Change["phase"]) => {
+    try { saveChange(domain, change, phase, paths); }
+    catch (error) { diagnostic(`[instatic] WARN: ${errorMessage(error)}\n`); }
+  };
   const problems = await rollback([
     changed && (() => {
-      try { saveChange(domain, change, "undoing", paths); }
-      catch (error) { diagnostic(`[instatic] WARN: ${errorMessage(error)}\n`); }
+      note("undoing");
       if (change.migrates) return discardStorage(homeStorage(domain, paths));
       if (change.stage) {
         checkStorage(storage, false);
@@ -490,6 +497,8 @@ async function undoChange(domain: string, change: Change, before: PreviousRun, s
       enforceOwnership(storage, resolveOwner(domain, paths));
     }),
   ]);
+  // From here the site takes changes again, which putting the data back once more would lose.
+  if (changed && !problems.length) note("restored");
   // On data that did not come back, the old version could do more harm than a stopped site.
   if (!problems.length) problems.push(...await rollback([() => before.restore(change.wasRunning)]));
   if (problems.length) endFailedSupervision(domain, paths);
@@ -554,6 +563,10 @@ async function settleChange(domain: string, paths: InstaticActionPaths): Promise
   const run = changedRun(change);
   diagnostic(`[instatic] the change of ${domain} to ${run.tag} was interrupted; finishing it\n`);
   let serves = change.phase === "serving";
+  if (change.phase === "starting" && change.snapshot && !change.migrates && !unitRuns(domain, run.tag, paths)) {
+    // Killed before it was installed: nothing touched the data but what ran before, also since a reboot.
+    change.phase = "stopping";
+  }
   if (change.phase === "starting") {
     const [problem] = await rollback([async () => {
       if (siteState(domain) !== "running") await startSite(domain, run, homeStorage(domain, paths), paths);
@@ -566,7 +579,8 @@ async function settleChange(domain: string, paths: InstaticActionPaths): Promise
     initialNativeBackup(domain, paths);
     return true;
   }
-  const storage = instanceStorage(domain, paths);
+  // A restore's is the site's home, also with no record yet to say so.
+  const storage = change.stage ? homeStorage(domain, paths) : instanceStorage(domain, paths);
   const before = previousRun(domain, storage, paths);
   before.stop();
   const problems = await undoChange(domain, change, before, storage, paths);
@@ -578,17 +592,18 @@ async function settleChange(domain: string, paths: InstaticActionPaths): Promise
 }
 
 /**
- * For repair: finishes what killed jobs left, starts the sites that should run
- * and do not, and stops starting those CloudPanel no longer has. A site being
+ * For repair: finishes what killed jobs left, has the sites that run or should
+ * both run and start after a reboot, and lets go of those CloudPanel no longer has. A site being
  * worked on is left to that operation. Returns how many it changed.
  */
 export async function settleSites(options?: InstaticActionOptions): Promise<number> {
   const paths = pathsFor(options);
   const panel = panelSiteDomains(paths);
   if (!panel.readable) return 0;
-  const idle = (domain: string) => isSupervised(domain, paths.systemdDir) && siteState(domain) === "exited";
+  // Stopped on purpose is neither.
+  const uneven = (domain: string) => isSupervised(domain, paths.systemdDir) === (siteState(domain) === "exited");
   const wants = (domain: string) => existsSync(changeFile(domain, paths))
-    || runtimeOf(domain, paths) === "systemd" && (panel.domains.has(domain) ? idle(domain) : isSupervised(domain, paths.systemdDir));
+    || runtimeOf(domain, paths) === "systemd" && (panel.domains.has(domain) ? uneven(domain) : isSupervised(domain, paths.systemdDir));
   let settled = 0;
   // A restore onto a new server has no instance record yet.
   for (const domain of listInstanceDirs(paths.dataBaseDir).filter(wants)) {
@@ -596,7 +611,7 @@ export async function settleSites(options?: InstaticActionOptions): Promise<numb
     if (!lock) continue;
     try {
       if (!panel.domains.has(domain)) endSupervision(domain, paths.systemdDir);
-      else if (!(await settleChange(domain, paths)) && idle(domain)) superviseInstance(domain, paths.systemdDir);
+      else if (!(await settleChange(domain, paths)) && uneven(domain)) superviseInstance(domain, paths.systemdDir);
       settled++;
     } catch (error) {
       diagnostic(`[instatic] WARN: ${domain}: ${errorMessage(error)}\n`);

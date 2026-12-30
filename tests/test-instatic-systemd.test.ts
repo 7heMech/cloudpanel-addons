@@ -327,6 +327,75 @@ for (const from of ["Docker", "its own unit"]) {
   }));
 }
 
+/** Runs `argv` in a process killed as it saves that its change is in `phase`, or once it has. */
+function killedIn(f: Fixture, argv: string[], phase: string, env: Record<string, string> = {}): void {
+  const result = runIn(f, `
+    const files = await import("./lib/atomic-write.ts");
+    const { writeFileAtomic } = files;
+    mock.module("./lib/atomic-write.ts", () => ({ ...files, writeFileAtomic: (path, body, how) => {
+      writeFileAtomic(path, body, how);
+      if (path.endsWith("change.json") && JSON.parse(body).phase === "${phase}") process.kill(process.pid, "SIGKILL");
+    } }));
+    await instatic.runInstaticAction(${JSON.stringify(argv)}, options);`, env);
+  expect(result.code).toBeNull();
+  expect(JSON.parse(readFileSync(join(f.state, "change.json"), "utf8")).phase).toBe(phase);
+}
+
+test("what a site is sent once a rollback has it back survives the repair of that rollback", () => withFixture((f) => {
+  serve(f);
+  killedIn(f, UPDATE, "restored", { FAIL_RUN: "1" });
+  expect(rows(f.dbFile)).toEqual(["committed in WAL"]);
+  write(f, "written since");
+  expect(repair(f).stdout).toBe("1");
+  expect(rows(f.dbFile)).toEqual(["committed in WAL", "written since"]);
+  expect([recorded(f).tag, running(f), supervised(f), left(f)]).toEqual(["1.1.0", "running", true, []]);
+}));
+
+test("an update killed before its version was installed is not taken for done, and loses nothing written since", () => withFixture((f) => {
+  serve(f);
+  killedIn(f, UPDATE, "starting");
+  // A reboot starts what is installed: the version from before.
+  writeFileSync(join(f.paths.systemdDir, "active.json"), JSON.stringify([`clp-instatic@${domain}.service`]));
+  write(f, "written since");
+  expect(repair(f).stdout).toBe("1");
+  expect(recorded(f).tag).toBe("1.1.0");
+  expect(ownUnit(f)).toContain("/1.1.0/instatic-server\n");
+  expect(rows(f.dbFile)).toEqual(["committed in WAL", "written since"]);
+  expect([running(f), left(f)]).toEqual(["running", []]);
+}));
+
+test("systemd reads the unit again before it starts, also one a killed job wrote", () => withFixture((f) => {
+  serve(f);
+  interrupted(f, UPDATE, "before:systemctl daemon-reload");
+  const seen = action(f, ["status", "--domain", domain]).calls.length;
+  expect(recorded(f).tag).toBe("1.1.0");
+  const result = repair(f);
+  expect(result.stdout).toBe("1");
+  const calls = result.calls.slice(seen).filter((call) => call[0] === "systemctl").map((call) => call[1]);
+  expect(calls.indexOf("daemon-reload")).toBeGreaterThanOrEqual(0);
+  expect(calls.indexOf("daemon-reload")).toBeLessThan(calls.indexOf("start"));
+  expect(recorded(f).tag).toBe("1.2.0");
+}));
+
+test("a restore onto a new server that is killed puts back what was in the site's home", () => withFixture((f) => {
+  serve(f);
+  expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
+  write(f, "newer");
+  expect(action(f, ["stop", "--domain", domain]).reply.ok).toBe(true);
+  rmSync(f.meta);
+  interrupted(f, ["recreate", "--domain", domain, "--from-backup"], "before:systemctl start");
+  repair(f, { HTTP_CODE: "000", UNIT_RESTARTS: "3" });
+  expect(rows(f.dbFile)).toEqual(["committed in WAL", "newer"]);
+  expect(existsSync(join(f.state, "data"))).toBe(false);
+}));
+
+test("repair enables a site that runs and would not come back after a reboot", () => withFixture((f) => {
+  serve(f);
+  rmSync(join(f.paths.systemdDir, "multi-user.target.wants", `clp-instatic@${domain}.service`));
+  expect([repair(f).stdout, supervised(f), running(f)]).toEqual(["1", true, "running"]);
+  expect(repair(f).stdout).toBe("0");
+}));
+
 test("two updates within one second each keep their own snapshot", () => withFixture((f) => {
   serve(f);
   const again = (tag: string) => `await instatic.runInstaticAction(["update", "--domain", "${domain}", "--tag", "${tag}"], options);`;

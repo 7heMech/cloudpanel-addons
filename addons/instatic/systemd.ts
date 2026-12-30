@@ -3,7 +3,7 @@
  * user, with nothing of the server writable but the site's data and uploads.
  * See "Running a site" in docs/decisions/instatic.md.
  */
-import { existsSync, fchmodSync, rmSync } from "node:fs";
+import { existsSync, fchmodSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { ActionCommandFailure, failAction } from "../../lib/action";
 import { runCommand } from "../../lib/command";
@@ -140,11 +140,19 @@ export function installSite(domain: string, run: SiteRun, storage: SnapshotSourc
   writeFileAtomic(hostsFile(paths), `127.0.0.1 localhost\n::1 localhost\n${MAIL_ADDRESS} ${MAIL_HOST}\n`, { mode: 0o644 });
   writeFileAtomic(envFile(domain, paths), environment, { mode: 0o600 });
   const supervised = isSupervised(domain, paths.systemdDir);
-  if (writeUnit(unitFile(domain, paths), siteUnit(domain, user, run.tag, storage, paths))) {
-    systemctl("daemon-reload");
+  const written = writeUnit(unitFile(domain, paths), siteUnit(domain, user, run.tag, storage, paths));
+  // Also for one a killed job wrote, which systemd has not read.
+  systemctl("daemon-reload");
+  if (written) {
     // It was enabled by the containers' template, which this file now stands in for.
     if (supervised) systemctl("reenable", supervisorUnit(domain));
   }
+}
+
+/** Whether version `tag` is what the site's own unit starts. */
+export function unitRuns(domain: string, tag: string, paths: InstaticActionPaths): boolean {
+  const file = unitFile(domain, paths);
+  return existsSync(file) && readFileSync(file, "utf8").includes(`\nExecStart=${join(releasePath(tag, paths), SERVER)}\n`);
 }
 
 /** Starts the site at `run`. What ran it before has to be stopped, and its port free. */

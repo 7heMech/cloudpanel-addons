@@ -331,8 +331,8 @@ Repair and enabling the addon take Docker's restart policy from containers of an
 earlier release and enable the units of those that run, without stopping them. They
 also start a container's enabled unit that an interrupted operation left stopped. A
 site whose lock is held is left to the operation holding it. Repair also starts a
-site whose unit is enabled and stopped, and disables the unit of one that
-CloudPanel no longer has.
+site whose unit is enabled and stopped, enables the unit of one that runs without
+it, and disables that of one CloudPanel no longer has.
 Sites survive a reboot while the addon is off. `self-uninstall` refuses while an
 operation holds a site's lock, since that operation would enable the unit again at
 its end. It leaves the sites' own units, their environments and
@@ -379,7 +379,8 @@ what is under way from before the site is stopped until all is done, and how to
 undo it. Repair and the next command that changes the site finish it first. A new
 version that was started and passes the check stays, so nothing written since is
 lost; anything else is rolled back. A rollback disables the unit before it touches
-the data, so a reboot starts nothing on data that is half back. A rollback that
+the data, so a reboot starts nothing on data that is half back, and it puts the data
+back once: what a site is sent after that stays. A rollback that
 fails is not tried again: what is left is an operator's to see to, and such a site
 is not moved off Docker by itself.
 

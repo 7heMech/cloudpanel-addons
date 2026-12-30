@@ -176,6 +176,10 @@ esac
       writeFileSync(join(b.root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: "0.0.18" }));
       const refused = runAction(b, ["clone", "--source", SOURCE, "--target", TARGET, "--port", "39501", "--email", "admin@example.test"]);
       expect(refused).toContain(`${SOURCE} runs Instatic 0.0.18, which new sites cannot run; update it first`);
+      // Nor is it offered: the page asks for a sign-in for whatever the list has.
+      expect(JSON.parse(runAction(b, ["sites"])).data.sites).toEqual([]);
+      writeFileSync(join(b.root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: FIRST_SERVER_TAG }));
+      expect(JSON.parse(runAction(b, ["sites"])).data.sites).toHaveLength(1);
       expect(existsSync(join(b.root, "curl.log"))).toBe(false);
     } finally {
       rmSync(b.root, { recursive: true, force: true });

@@ -136,7 +136,10 @@ export function ensureMailBridge(options: MailBridgeOptions = {}): string | null
   const enabled = run("systemctl", ["enable", "--now", SOCKET_UNIT]);
   if (!enabled.ok) throw new Error(`systemd could not start ${SOCKET_UNIT}: ${commandOutput(enabled)}`);
   // A socket already listening keeps its old addresses until it starts again.
-  if (changed && existed) run("systemctl", ["restart", SOCKET_UNIT]);
+  if (changed && existed) {
+    const restarted = run("systemctl", ["restart", SOCKET_UNIT]);
+    if (!restarted.ok) throw new Error(`systemd could not restart ${SOCKET_UNIT}: ${commandOutput(restarted)}`);
+  }
   syncMailFirewall(run, dir);
   return gateway;
 }

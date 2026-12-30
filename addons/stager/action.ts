@@ -1777,7 +1777,10 @@ function cmdSites(paths: StagerActionPaths): void {
     const domain = typeof row.domain_name === "string" ? row.domain_name : "";
     const type = typeof row.type === "string" ? row.type : "";
     if (!domain) continue;
-    if (type === "reverse-proxy" && !instaticBackendOf(paths, domain)) continue;
+    if (type === "reverse-proxy") {
+      const backend = instaticBackendOf(paths, domain);
+      if (!backend || serverRefusal(backend.tag)) continue;
+    }
     sites.push({
       domain,
       siteType: type,
