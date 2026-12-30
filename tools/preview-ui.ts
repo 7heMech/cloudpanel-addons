@@ -3510,7 +3510,7 @@ const server = Bun.serve({
     if (path === "/addons/update") {
       const jobState = state && ["running", "queued", "failed"].includes(state) ? state : null;
       // ?changes: a release whose addons have notes, so the page lists what changed.
-      const [current, latest] = url.searchParams.has("changes") ? ["2.5.0", "2.5.1"] : ["0.9.3", "0.9.4"];
+      const [current, latest] = url.searchParams.has("changes") ? ["2.5.0", "2.6.0"] : ["0.9.3", "0.9.4"];
       return themedPage(updatePage(url.searchParams.has("offline") ? null : {
         current, latest: url.searchParams.has("current") ? current : latest, hasUpdate: !url.searchParams.has("current"),
         ...(urgentUpdate && !url.searchParams.has("current") ? { urgent: true } : {}),
