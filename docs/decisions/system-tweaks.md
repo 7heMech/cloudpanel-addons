@@ -594,7 +594,10 @@ were told or installed, and once of an urgent one whatever its number, as a fix
 can follow a release that was held back again. Pre-releases are left out, also
 on a server that follows them. What was out before the emails or this switch
 were on is not told, as the header shows it, unless it is marked urgent later.
-The email cannot say what is new, since only the new version knows that.
+The email cannot say what is new, since only the new version knows that. While
+CloudPanel's accounts cannot be read it waits, as an administrator may have been
+disabled since. Settings saved without this switch read as on, or as off when
+the other four are off.
 
 The switch keeps the rules of the others: off needs step-up and a last email,
 because without it an intruder could keep a security fix from being noticed.

@@ -605,6 +605,33 @@ test("a release that is out when its switch goes on is not told, with CloudPanel
   expect(b.subjects().map((line) => line.split(" of ")[0]).sort()).toEqual(["anna@example.com: New version 2.8.0", "leo@example.com: New version 2.8.0"]);
 });
 
+test("an administrator disabled just before CloudPanel's accounts became unreadable is not told of a release", () => {
+  const b = box();
+  b.look();
+  b.db.exec("UPDATE user SET status = 0 WHERE id = 2");
+  b.db.exec("ALTER TABLE user RENAME TO other");
+  b.out("2.7.0");
+  b.look();
+  expect(b.subjects()).toEqual([]);
+  b.db.exec("ALTER TABLE other RENAME TO user");
+  b.look();
+  b.look();
+  expect(b.subjects().filter((line) => line.includes("New version"))).toEqual(["anna@example.com: New version 2.7.0 of the addons on panel.example.com"]);
+});
+
+test("settings from before the emails about new versions keep them off only with every other email off", () => {
+  const read = (accountMail: Record<string, unknown>) => {
+    const settings: { accountMail: AccountMailSettings } = structuredClone(ACCOUNT_MAIL_TWEAK.defaults);
+    ACCOUNT_MAIL_TWEAK.read({ accountMail }, settings);
+    return settings.accountMail.updates;
+  };
+  const off = { password: false, twoFactor: false, admins: false, signIns: false, from: "security@example.com" };
+  expect(read(off)).toBe(false);
+  expect(read({ ...off, updates: true })).toBe(true);
+  expect(read({ ...off, signIns: true })).toBe(true);
+  expect(read({ from: "security@example.com" })).toBe(true);
+});
+
 test("a new release is told to administrators only, one email each, and not to an address somebody left", () => {
   const b = box();
   b.look();

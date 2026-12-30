@@ -267,12 +267,13 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
   return notices;
 }
 
-/** The email about a new release, once there is somebody to tell. The first look only remembers, as does one without `wanted`. */
+/** The email about a new release, once there is somebody to tell. The first look only remembers, as does one without `wanted`. While the accounts cannot be read, who is still an administrator is not known, so it waits. */
 function lookForRelease(ctx: Context, state: State, wanted: boolean): Notice[] {
   const tell = wanted && state.releases !== undefined;
   let known = state.releases ?? [];
   if (!known.some(({ version }) => version === ctx.version)) known = withRelease(known, { version: ctx.version, urgent: false });
   state.releases = known;
+  if (tell && state.unreadable) return [];
   const release = untoldRelease(readSavedAnswer(ctx.paths.updateAnswer, ctx.paths.rootUid), ctx.version, known);
   const to = administrators(state.known ?? {}, ctx.now).filter(({ former }) => !former);
   if (!release || (tell && !to.length)) return [];
@@ -517,6 +518,8 @@ export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: Accoun
   read(stored, settings) {
     const own = (stored.accountMail ?? {}) as Record<string, unknown>;
     for (const key of ACCOUNT_MAIL_SWITCHES) if (typeof own[key] === "boolean") settings.accountMail[key] = own[key];
+    // Saved before there were emails about new versions: with every other one off, they stay off too.
+    if (typeof own.updates !== "boolean") settings.accountMail.updates = ACCOUNT_MAIL_SWITCHES.some((key) => key !== "updates" && settings.accountMail[key]);
     try { settings.accountMail.from = own.from ? smtpAddress(own.from) : ""; } catch { /* never set up */ }
   },
   state: ({ options, settings }) => ({ accountMail: accountMailState(settings.accountMail, options.accountMail) }),
