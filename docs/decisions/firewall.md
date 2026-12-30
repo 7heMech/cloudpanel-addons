@@ -613,21 +613,33 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
 - **Repair** keeps the unit current, running and connected without calling
   Cloudflare's API, an unfinished one's too while the unit is there. It holds the
   operation lock, as set-up and removal do. The tunnel may be the only way in, so
-  it restarts a running one only when that is sure to help:
-  - connected, and TCP 7844 opens: for a changed unit, or a `cloudflared` upgraded
-    under it (`/proc/<pid>/exe` is a deleted file), since the package restarts
-    nothing. A new unit that fails where the one before worked is taken back, and
-    `refused` in the state keeps it from being tried again.
+  it restarts a running one only when a new start should connect:
+  - connected, and both TCP 7844 opens and `https://api.cftunnel.com` answers: for
+    a changed unit, or a `cloudflared` upgraded under it (`/proc/<pid>/exe` is a
+    deleted file), since the package restarts nothing. From 2026.12.1 `cloudflared`
+    can fetch its certificates and server names from that host first, and repeats a
+    failed fetch without ever trying the edge. Cloudflare turns this on per account
+    through a DNS record, so repair always asks for the host rather than guess.
+    While either is out of reach the card and Setup say what the update waits for.
   - not connected at two looks 10 seconds apart, though TCP 7844 opens: UDP has
     stopped, and a process that ever connected over QUIC stays with it. The unit then
     says `TUNNEL_TRANSPORT_PROTOCOL=http2`, as UDP that failed once may do so again.
     That has no way back to UDP, so a unit that is not connecting loses the line.
+    The startup host is not asked for: there is no connection left to lose.
+  - A new unit that fails where the one before worked is taken back. Once that one
+    runs, `refused` in the state keeps the new one from replacing it while it is
+    connected; if it fails too, the network may be to blame and nothing is refused.
+    An outage can end between the two starts, so each time the old unit loses its
+    connection the refused one gets one try over TCP before the old one is started.
+  - `previous` in the state holds the unit before until the new one has connected.
+    One that replaced a unit still connecting, and does not connect though TCP 7844
+    opens, gives way to it once. If that fails too, the new one stays.
 
   While TCP 7844 does not open the internet connection is taken to be down and
-  nothing is restarted; nor is a unit still connecting, which systemd starts again
-  each minute. systemd calls the unit active only once it has connected, so no
-  restart repeats without a connection in between. Whatever cannot be read leaves the
-  tunnel alone. `/ready` says whether it is connected, on the port `ss` shows for its
+  nothing is restarted; nor, otherwise, is a unit still connecting, which systemd
+  starts again each minute. systemd calls the unit active only once it has connected,
+  so no restart repeats without a connection in between. Whatever cannot be read
+  leaves the tunnel alone. `/ready` says whether it is connected, on the port `ss` shows for its
   process: `cloudflared` picks a free one, where a fixed one could be held by any
   local user and keep it from starting.
 - **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no

@@ -174,7 +174,7 @@ works through a tunnel that ends at port 8443, as the one set up here does.
 - a custom domain for CloudPanel, in a Cloudflare zone;
 - a Cloudflare connection whose token holds **Cloudflare Tunnel: Edit** and
   **DNS: Edit** besides **API Tokens: Read**;
-- outgoing port 7844 open, at least for TCP;
+- outgoing port 7844 open, at least for TCP, and HTTPS to `api.cftunnel.com`;
 - if `cloudflared` is already installed, version 2026.10.2 or later.
 
 **Set up** shows what changes first: `cloudflared` from Cloudflare's package
@@ -187,7 +187,8 @@ tunnel running, as it may be your only way in, but repair no longer looks after 
 The tunnel uses UDP, or TCP by itself where UDP is blocked. Every 15 minutes repair
 starts it again if it has lost its connection while the server's own still works, or
 if `cloudflared` was upgraded; the panel is then away for a few seconds, or about
-half a minute where UDP is blocked.
+half a minute where UDP is blocked. A connected tunnel keeps its old version while
+`api.cftunnel.com` or TCP port 7844 cannot be reached, and the card says so.
 
 ## Hetzner Cloud Firewall
 

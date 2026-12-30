@@ -37,6 +37,8 @@ const MIN_CLOUDFLARED = [2026, 10, 2];
 /** Where `cloudflared` connects to, over UDP (QUIC) or TCP. */
 const EDGE_HOSTS = ["region1.v2.argotunnel.com", "region2.v2.argotunnel.com"];
 const EDGE_PORT = 7844;
+/** From 2026.12.1 `cloudflared` can need data from here first, and until it has it, it only asks again. Cloudflare decides per account. */
+const STARTUP_URL = "https://api.cftunnel.com";
 /** What the gateway leaves the change in all, less a margin. */
 const BUDGET_MS = 215_000;
 /** Kept of that for everything after the package is installed. */
@@ -115,8 +117,12 @@ interface TunnelState {
   records: SavedRecord[];
   /** The domain points at the tunnel; without it a set-up or a removal stopped part way. */
   ready?: boolean;
-  /** A unit that did not connect here where the one before it had, so repair does not try it again. */
+  /** A unit that did not connect here where the one before it did, so repair keeps that one while it is connected. */
   refused?: string;
+  /** The unit before this one, until this one has connected. */
+  previous?: string;
+  /** What cannot be reached, while a connected tunnel waits for it to run a new version. */
+  waitsFor?: string;
 }
 
 const pathsOf = (options: TunnelOptions): TunnelPaths => ({ ...DEFAULT_TUNNEL_PATHS, ...options.paths });
@@ -650,32 +656,45 @@ function runsDeletedFile(pid: string, paths: TunnelPaths): boolean {
   try { return readlinkSync(join(paths.proc, pid, "exe")).endsWith(" (deleted)"); } catch { return false; }
 }
 
+/** Whether `cloudflared` can fetch what an account may need before it connects; any answer but a server error will do. */
+async function startupAnswers(options: TunnelOptions): Promise<boolean> {
+  try { return (await (options.fetch ?? fetch)(`${STARTUP_URL}/v1/bootstrap`, { redirect: "manual", signal: AbortSignal.timeout(5_000) })).status < 500; }
+  catch { return false; }
+}
+
 /**
  * Repair: the unit as this version writes it, running, as the installed
  * `cloudflared`, and connected. It asks Cloudflare's API nothing, and works
  * while Firewall's other parts fail. The caller holds the operation lock, as
  * setting the tunnel up and removing it do.
  *
- * It may be the only way in, so a running one is restarted only when that is
- * sure to help: while it is connected and TCP to Cloudflare opens, or once it
- * has lost its connection though TCP opens. `cloudflared` never leaves QUIC
- * once that has worked, so the second starts it over TCP. TCP alone has no way
- * back, so a unit that does not connect gets both again. A new unit that fails
- * where the one before worked is taken back. One still connecting is left to
- * itself, and so is every state that cannot be read.
+ * It may be the only way in, so a connected one is restarted only while a new
+ * start can reach all it may need, and one that has lost its connection only
+ * while TCP to Cloudflare opens. `cloudflared` never leaves QUIC once that has
+ * worked, so the second starts it over TCP. TCP alone has no way back, so a
+ * unit that does not connect gets both again. A new unit that fails where the
+ * one before worked is taken back, and gets one more try, over TCP, each time
+ * that one loses its connection. One still connecting is left to itself, unless
+ * it replaced another unit and has never connected; so is every state that
+ * cannot be read.
  */
 export async function keepPanelTunnel(options: TunnelOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   const run = options.run ?? systemRun;
-  const state = readTunnel(paths);
+  let state = readTunnel(paths);
   // An unfinished one with its unit in place may be what the domain points at, so it is kept too.
-  if (!state?.ready && !(state && existsSync(paths.unitFile))) return null;
+  if (!state || !(state.ready || existsSync(paths.unitFile))) return null;
   const binary = binaryOf(paths);
   if (!binary) throw new Error("Cloudflare Tunnel: cloudflared is not installed any more; install the cloudflared package again");
   if (!existsSync(paths.tokenFile)) throw new Error("Cloudflare Tunnel: its token is gone; remove the tunnel under Panel access and set it up again");
   const shown = run("systemctl", ["show", PANEL_TUNNEL_UNIT, "-p", "ActiveState,MainPID"]).stdout;
   const now = /^ActiveState=(\S+)$/m.exec(shown)?.[1];
   if (!now) return null;
+  const save = (changes: Pick<TunnelState, "refused" | "previous" | "waitsFor">) => {
+    const next = { ...state!, ...changes };
+    if (JSON.stringify(next) !== JSON.stringify(state)) saveTunnel(paths, next);
+    state = next;
+  };
   const pid = /^MainPID=(\d+)$/m.exec(shown)?.[1] ?? "0";
   // systemd calls it active once it has been connected.
   const up = now === "active";
@@ -687,23 +706,47 @@ export async function keepPanelTunnel(options: TunnelOptions = {}): Promise<stri
     lost = await connected(pid, options) === false;
   }
   const have = existsSync(paths.unitFile) ? readFileSync(paths.unitFile, "utf8") : "";
-  const refused = have !== "" && state.refused === unitText(paths, binary);
-  const unit = refused ? have : unitText(paths, binary, up && (lost || have.includes(OVER_TCP)));
+  const current = unitText(paths, binary);
+  const overTcp = unitText(paths, binary, true);
+  const isCurrent = have === current || have === overTcp;
+  if (up) save({ previous: undefined, refused: isCurrent ? undefined : state.refused });
+  const refused = have !== "" && state.refused === current;
+  let unit = lost ? overTcp : refused ? have : up && have.includes(OVER_TCP) ? overTcp : current;
+  const { previous } = state;
+  const back = !up && have === unit && previous !== undefined && previous !== have && await reaches();
+  if (back) unit = previous;
   const stopped = now === "inactive" || now === "failed";
   const outdated = up && runsDeletedFile(pid, paths) && versionOf(binary, run) !== null;
-  if (have === unit && !lost && !stopped && !outdated) return null;
-  if (up && !lost && !(ready && await reaches())) return null;
+  if (have === unit && !lost && !stopped && !outdated) {
+    save({ waitsFor: undefined });
+    return null;
+  }
+  if (up && !lost) {
+    if (!ready) return null;
+    const waitsFor = !await reaches() ? `Cloudflare on TCP port ${EDGE_PORT}` : !await startupAnswers(options) ? STARTUP_URL : undefined;
+    save({ waitsFor });
+    if (waitsFor) return null;
+  }
+  const replaces = have !== "" && have !== unit && !isCurrent;
+  // Saved first, so a repair cut off half way still knows it.
+  if (replaces) save({ previous: previous ?? have });
   const write = (text: string) => writeFileAtomic(paths.unitFile, text, { mode: 0o644, createParent: true });
   if (have !== unit) write(unit);
   try { startConnector(run); }
   catch (error) {
-    if (!ready || have === unit) throw new Error(`Cloudflare Tunnel: ${errorMessage(error)}`);
+    if (!back && !(up && replaces)) throw new Error(`Cloudflare Tunnel: ${errorMessage(error)}`);
     write(have);
-    saveTunnel(paths, { ...state, refused: unitText(paths, binary) });
-    startConnector(run);
+    if (back) save({ previous: undefined });
+    try { startConnector(run); }
+    catch { throw new Error(`Cloudflare Tunnel: neither its new unit nor the one before connects: ${errorMessage(error)}`); }
+    if (back) return "Cloudflare Tunnel: started again";
+    // Only now: had the one before failed too, the connection may be to blame.
+    save({ refused: current, previous: undefined });
     throw new Error(`Cloudflare Tunnel: its new unit did not work, so the one before runs again: ${errorMessage(error)}`);
   }
-  return `Cloudflare Tunnel: started again${lost ? " over TCP, as it had lost its connection" : ""}`;
+  save({ refused: unit === current || unit === overTcp ? undefined : current, previous: undefined, waitsFor: undefined });
+  if (back) return "Cloudflare Tunnel: started again with the unit it had before";
+  return `Cloudflare Tunnel: started again${unit === overTcp && lost ? " over TCP, as it had lost its connection" : ""}`;
 }
 
 /** After a change to the provider's firewall, which can end the tunnel's UDP: looks at it soon, not at the next repair. */
@@ -754,6 +797,7 @@ export function panelTunnelSummary(options: TunnelOptions = {}): PanelTunnelView
     problems: [
       ...custom !== hostname ? [`CloudPanel's custom domain is ${custom ? `now ${custom}` : "gone"}, and the tunnel still serves ${hostname}. Remove it, then set it up again.`] : [],
       ...old ? [old] : [],
+      ...state.waitsFor ? [`The tunnel keeps its old version until this server can reach ${state.waitsFor}.`] : [],
     ],
   };
 }
