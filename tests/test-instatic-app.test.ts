@@ -9,10 +9,10 @@ afterEach(() => mock.restore());
 
 describe("Instatic dashboard replies", () => {
   const instances: InstanceView[] = [{
-    domain: "pages.example.com", port: 39000, tag: "0.0.19", container: "preview", siteUser: "pages",
+    domain: "pages.example.com", port: 39000, tag: "0.0.19", siteUser: "pages",
     createdAt: "", state: "running",
   }];
-  const available = { tags: ["0.0.19"], latest: "0.0.19", source: "registry" as const };
+  const available = { tags: ["0.0.19"], latest: "0.0.19", source: "releases" as const };
 
   for (const verb of ["start", "stop", "restart", "recreate", "update", "delete"]) {
     test(`${verb} returns the same dashboard as GET`, async () => {
@@ -62,7 +62,7 @@ describe("the New site page", () => {
     const list = spyOn(instaticService, "listInstances");
     const strict = spyOn(instaticService, "listInstancesOrThrow");
     const snapshot = spyOn(instaticService, "snapshot");
-    spyOn(tags, "listAvailableTags").mockResolvedValue({ tags: ["0.0.19"], latest: "0.0.19", source: "registry" });
+    spyOn(tags, "listAvailableTags").mockResolvedValue({ tags: ["0.0.19"], latest: "0.0.19", source: "releases" });
     const response = await instaticHandle(request("/new"), "/new", undefined, undefined, ADMIN_AUTH);
     expect(response.status).toBe(200);
     expect(await response.text()).not.toContain('id="port"');
@@ -70,7 +70,7 @@ describe("the New site page", () => {
   });
 });
 
-describe("an unreachable registry", () => {
+describe("an unreachable GitHub", () => {
   test("is asked once a minute, not once a page", async () => {
     tags.resetTagCache();
     let calls = 0;
@@ -91,8 +91,8 @@ describe("an unreachable registry", () => {
 });
 
 describe("updates as jobs", () => {
-  const instance: InstanceView = { domain: "pages.example.com", port: 39000, tag: "0.0.18", container: "c", siteUser: "pages", createdAt: "", state: "running" };
-  const available = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "registry" as const };
+  const instance: InstanceView = { domain: "pages.example.com", port: 39000, tag: "0.0.18", siteUser: "pages", createdAt: "", state: "running" };
+  const available = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "releases" as const };
   const job = {
     id: "20261025T120000Z-ab12cd", kind: "update" as const, domain: "pages.example.com", port: 39000, tag: "0.0.19", fromTag: "0.0.18",
     tls: false, state: "running" as const, step: "waiting for health check", createdAt: "2026-10-25T12:00:00Z",
@@ -131,8 +131,8 @@ describe("updates as jobs", () => {
 });
 
 describe("snapshots and deletions as jobs", () => {
-  const instance: InstanceView = { domain: "pages.example.com", port: 39000, tag: "0.0.18", container: "c", siteUser: "pages", createdAt: "", state: "running" };
-  const available = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "registry" as const };
+  const instance: InstanceView = { domain: "pages.example.com", port: 39000, tag: "0.0.18", siteUser: "pages", createdAt: "", state: "running" };
+  const available = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "releases" as const };
   const job = (kind: "snapshot" | "delete" | "update", state: "running" | "failed" | "done", createdAt = "2026-10-25T12:00:00Z") => ({
     id: `20261025T120000Z-${kind}`, kind, domain: "pages.example.com", port: 39000, tag: kind === "update" ? "0.0.19" : "0.0.18", tls: false, state, step: "working", createdAt,
   });

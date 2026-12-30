@@ -123,12 +123,12 @@ import { SCHEDULE_ERROR, validUpdateSchedule, type UpdateSchedule } from "../add
 import type { LockState } from "../lib/root-locks";
 import { MEMORY_PROFILES, memoryPlan, type MemoryProfile, type MemorySettings } from "../addons/resource-limits/memory";
 
-const versions: AvailableTags = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "registry" };
+const versions: AvailableTags = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "releases" };
 const instances: InstanceView[] = [
   { domain: "pages.example.com", port: 39000, tag: "0.0.19", state: "running" },
   { domain: "docs.example.com", port: 39001, tag: "0.0.18", state: "running" },
   { domain: "preview.example.com", port: 39002, tag: "0.0.18", state: "exited" },
-].map((i) => ({ ...i, container: i.domain, siteUser: i.domain.split(".")[0]!, createdAt: "2026-09-10T09:30:00Z", panelSite: true, mail: i.tag !== "0.0.18" }));
+].map((i) => ({ ...i, siteUser: i.domain.split(".")[0]!, createdAt: "2026-09-10T09:30:00Z", panelSite: true, mail: i.tag !== "0.0.18" }));
 const sites: SiteSummary[] = [
   { domain: "www.example.com", siteType: "php", siteUser: "example", phpVersion: "8.2", application: "WordPress", databases: 1 },
   { domain: "static.example.com", siteType: "static", siteUser: "static", phpVersion: "", application: "Static HTML", databases: 0 },
@@ -873,7 +873,7 @@ const instaticFailedSnapshot: InstaticJobView = {
 const instaticArchiveLog = "[instatic] copying and compressing the site's data";
 const instaticArchivePath = (kind: "snapshot" | "delete", domain: string) =>
   `/var/${kind === "delete" ? `backups/clp-addons/instatic/${domain}-deleted` : `lib/clp-addons/instatic/${domain}/snapshots/snapshot`}-20260910093000.tar.gz`;
-const instaticLogs = "[instatic] creating CloudPanel reverse-proxy site for blog.example.com\n[instatic] preparing instance storage\n[instatic] pulling ghcr.io/corebunch/instatic:0.0.19\n[instatic] starting instatic-blog.example.com on 127.0.0.1:39003\n[instatic] waiting for health check\n[instatic] requesting a Let's Encrypt certificate for blog.example.com\n[instatic] instance created successfully";
+const instaticLogs = "[instatic] creating CloudPanel reverse-proxy site for blog.example.com\n[instatic] preparing instance storage\n[instatic] downloading 0.0.19\n[instatic] starting the site\n[instatic] waiting for health check\n[instatic] requesting a Let's Encrypt certificate for blog.example.com\n[instatic] instance created successfully";
 const cloudflareSites = [
   { domain: "www.example.com", enabled: true },
   { domain: "static.example.com", enabled: false },
@@ -2672,7 +2672,7 @@ let previewJobNumber = 0;
 const STILL_JOB = "20260910T093000Z-abc123";
 
 /**
- * ?offline is a box that cannot reach ghcr.io; the fleet shows a creation in
+ * ?offline is a box that cannot reach GitHub; the fleet shows a creation in
  * progress, a failed one, and an instance whose CloudPanel site was deleted.
  */
 let previewAccessPolicy: AccessPolicy = {
@@ -2798,7 +2798,7 @@ function instaticDashboard(url?: URL): string {
   const readOnly = url?.searchParams.get("access") === "read";
   const available: AvailableTags = offline ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions;
   const jobs: InstaticJobView[] = [
-    { ...instaticCreationJob, id: "preview-instatic-job", domain: "blog.example.com", state: "running", step: "pulling ghcr.io/corebunch/instatic:0.0.19" },
+    { ...instaticCreationJob, id: "preview-instatic-job", domain: "blog.example.com", state: "running", step: "downloading 0.0.19" },
     { ...instaticCreationJob, id: "preview-instatic-failed", domain: "news.example.com", state: "failed", step: "", error: "health check failed for news.example.com" },
     // ?updates: one site updating now and one whose update was rolled back.
     ...url?.searchParams.has("updates") ? [
@@ -2811,13 +2811,19 @@ function instaticDashboard(url?: URL): string {
       instaticFailedSnapshot,
       { ...instaticCreationJob, kind: "delete" as const, id: "preview-delete", domain: "old.example.com", state: "running" as const, step: "archiving instance data before deletion" },
     ] : [],
+    // ?moving: a site leaving Docker, and one that could not.
+    ...url?.searchParams.has("moving") ? [
+      { ...instaticCreationJob, kind: "move" as const, id: "preview-move", domain: "docs.example.com", tag: "0.0.18", state: "running" as const, step: "waiting for health check" },
+      { ...instaticCreationJob, kind: "move" as const, id: "preview-move-failed", domain: "preview.example.com", tag: "0.0.18", state: "failed" as const, step: "", error: "health check failed for preview.example.com at 0.0.18; previous instance preserved" },
+    ] : [],
     ...instaticArchiveJobs,
   ];
   return dashboardView(
-    [...instances, { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
+    [...instances.map((i) => url?.searchParams.has("moving") && i.tag === "0.0.18" ? { ...i, docker: true } : i), { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
     available,
     jobs,
-    readOnly ? { canWrite: false, canCreate: false } : {},
+    // ?docker: what earlier releases installed, with nothing left in it.
+    readOnly ? { canWrite: false, canCreate: false } : { dockerUnused: url?.searchParams.has("docker") },
   );
 }
 
@@ -3701,7 +3707,7 @@ const server = Bun.serve({
       html = onDomReady(firewallLayout("Firewall", firewallDashboardView(firewallPreviewState(url), previewLock(url)), { notice, admin: true }),
         url.searchParams.get("dialog") === "cloudflare" ? 'fwEditCloudflare("")' : "");
     } else if (path === "/addons/instatic/") {
-      const openers: Record<string, string> = { site: "openInstatic(CLP_ROOT.querySelector('tr[data-domain=\"docs.example.com\"] .line-open'))", update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')" };
+      const openers: Record<string, string> = { site: "openInstatic(CLP_ROOT.querySelector('tr[data-domain=\"docs.example.com\"] .line-open'))", update: "askUpdate('docs.example.com','0.0.18')", delete: "askDelete('old.example.com')", stop: "askStop('pages.example.com')", docker: "removeDocker()" };
       html = onDomReady(instaticLayout("Instatic CMS", empty ? dashboardView([], versions) : instaticDashboard(url), { notice, admin: isAdmin }), openers[url.searchParams.get("dialog") ?? ""] ?? "");
     } else if (path === "/addons/instatic/new") {
       html = instaticLayout("New Instatic site", newInstanceView(url.searchParams.has("offline") ? { tags: ["0.0.18"], latest: null, source: "fallback" } : versions, url.searchParams.get("from") === "new-site"), { notice, admin: isAdmin });

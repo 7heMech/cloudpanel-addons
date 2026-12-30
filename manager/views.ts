@@ -59,7 +59,7 @@ function liveManagerJob(job: ManagerJobView | null): ManagerJobView | null {
 
 /**
  * The log is behind a summary rather than gone: enabling an addon that has to
- * install Docker spends minutes on one step, and what it is doing is in the
+ * install Postfix can spend minutes on one step, and what it is doing is in the
  * log. Closed by default, because the state and the step are what a card has
  * room for.
  */

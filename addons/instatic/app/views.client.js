@@ -63,7 +63,7 @@ function paintWorking(reply) {
 async function showLogs(domain, port) {
   document.getElementById('logs-title').textContent = 'Logs of ' + domain;
   document.getElementById('logs-port-info').textContent = port
-    ? 'The container answers on 127.0.0.1:' + port + '.'
+    ? 'Instatic answers on 127.0.0.1:' + port + '.'
     : '';
   const pre = document.getElementById('logs-body');
   pre.textContent = '';
@@ -87,6 +87,31 @@ async function askStop(domain) {
   });
   if (agreed) act(domain, 'stop');
 }
+
+async function settleDocker(remove) {
+  busy(true);
+  try {
+    const reply = await sendJson('/api/docker', { remove: remove });
+    if (reply.html) repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
+    notify(remove ? 'Docker removed.' : 'Docker stays.', 'ok');
+  } catch (e) {
+    notify(e.message, 'error');
+  } finally {
+    busy(false);
+  }
+}
+
+async function removeDocker() {
+  const agreed = await confirmAction({
+    title: 'Remove Docker?',
+    text: 'Its packages go. Its settings in /etc/docker and what is in /var/lib/docker stay.',
+    confirmLabel: 'Remove Docker',
+    danger: true,
+  });
+  if (agreed) settleDocker(true);
+}
+
+function keepDocker() { settleDocker(false); }
 
 function versionNewer(a, b) {
   const x = a.split('.').map(Number);
@@ -144,7 +169,7 @@ async function bulkInstatic(verb, tag) {
     title: (verb === 'update' ? 'Update ' : 'Restart ') + plural(domains.length, 'site') + '?',
     text: verb === 'update'
       ? 'Each site is snapshotted, moved to ' + tag + ' and checked; one that fails its check goes back to its previous version.'
-      : 'Each site is unavailable for a few seconds while its container restarts.',
+      : 'Each site is unavailable for a few seconds while it restarts.',
     details: domains,
     confirmLabel: verb === 'update' ? 'Update' : 'Restart',
   });
@@ -191,7 +216,7 @@ function watchDashboard() {
 async function askDelete(domain) {
   const agreed = await confirmAction({
     title: 'Delete ' + domain + '?',
-    text: 'This removes the container and the instance data, and the CloudPanel site if this addon created it. '
+    text: 'This removes the site\'s data, and the CloudPanel site if this addon created it. '
       + 'A final archive is written to /var/backups/clp-addons/instatic first.',
     typed: domain,
     confirmLabel: 'Delete',

@@ -289,8 +289,8 @@ test("enable says what the addon changes before changing anything, once, and doe
   expect(run.error).toBeUndefined();
   expect(run.said).toEqual(ADDONS.maintenance!.enabling!.map((line) => [line, 0]));
 
-  const docker = toggle([{ verb: "enable", addon: "instatic" }]);
-  expect(docker.said[0]).toEqual([expect.stringContaining("Docker is not installed."), 0]);
+  const postfix = toggle([{ verb: "enable", addon: "smtp" }]);
+  expect(postfix.said[0]).toEqual([expect.stringContaining("Postfix is not installed."), 0]);
 });
 
 test("disable says what stays before taking anything away, and only when there is something to disable", () => {
@@ -524,8 +524,8 @@ test("disabling leaves the addon's state directory and removes only its config",
 test("the manager unit written by a toggle orders it after what the enabled set needs", () => {
   const unit = (enabled: string[]) =>
     readFileSync(join(toggle([{ verb: "enable", addon: "stager" }], { enabled }).root, "systemd", "clp-addons.service"), "utf8");
-  expect(unit(["instatic"])).toMatch(/^After=.* docker\.service$/m);
-  expect(unit(["maintenance"])).not.toContain("docker.service");
+  expect(unit(["smtp"])).toMatch(/^After=.* postfix\.service$/m);
+  expect(unit(["maintenance"])).not.toContain("postfix.service");
 });
 
 test("a spoiled unit file is rewritten even though its text still matches", () => {
