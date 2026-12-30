@@ -128,14 +128,16 @@ then says from what to what the address changed.
 
 - **To say it yourself**, choose **Edit** and enter the address, or the DDNS
   hostname your router keeps up to date. What you enter always wins. The hostname
-  must not be one DNS writes or only its wildcard answers, and Cloudflare's proxy
-  must be off for it.
+  must not be one DNS writes, nor lead to one by a wildcard or `CNAME`, and
+  Cloudflare's proxy must be off for it.
 - **A DDNS client that writes the same records** as DNS is not needed any more. If
   you keep it, DNS leaves the new address it wrote. An address that is not this
   server's is put back within 15 minutes while Automatic is on.
-- **Through a Cloudflare Tunnel**, a site shows **Waits for review** and keeps its
-  records until you click it and choose **Review changes**. To leave it on the tunnel,
-  set its HTTP role to **DNS-only**.
+- **Through a Cloudflare Tunnel**, a site shows **Waits for review**, and nothing
+  changes until you click it and choose **Review changes**. To leave it on the
+  tunnel, give it a `CNAME` to the tunnel of its own in Cloudflare and set its HTTP
+  role to **DNS-only**. A wildcard `CNAME` is not enough for a site with a Mail role:
+  its mail records end the wildcard for it, and for a site above it.
 - **Through a VPN** on the server the address seen outside is the VPN's, so DNS does
   not use it. Enter the address or a DDNS hostname.
 - **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If

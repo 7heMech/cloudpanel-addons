@@ -407,8 +407,8 @@ export interface DiffOptions {
   zoneRecords?: RecordWrite[];
   /** Claims of other sites in the same zone, so planned wildcard updates supersede stale published wildcards. */
   zoneClaims?: Claim[];
-  /** Addresses of this server that took another's place, for a published SPF that still names the old one. */
-  moves?: { from: string; to: string }[];
+  /** Addresses of this server that took another's place, for a published SPF at `name` that still names the old one. */
+  moves?: { name: string; from: string; to: string }[];
   /** Pre-indexed view of `published` records in `rendered.zone`, reused across sites in one pass. */
   publishedIndex?: ZoneRecordIndex<DnsRecord>;
   /** Pre-indexed sibling layer for `zoneRecords`, avoiding O(N^2) per-site array copies during fleet planning. */
@@ -512,7 +512,7 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
         if (current.type === "TXT" && isSpf(current.content)) existing.push(current.content);
       }
     }
-    const moved = existing.map((value) => movedSpf(value, record.content, options.moves));
+    const moved = existing.map((value) => movedSpf(value, record.content, options.moves?.filter(({ name }) => name === record.name)));
     const merged = mergeSpf(record.content, moved);
     if (!merged.ok) {
       diff.problems.push(`${record.name}: ${merged.problem}`);

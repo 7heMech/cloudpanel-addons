@@ -314,8 +314,8 @@ function home(options: Pick<LookOptions, "interfaces" | "kernel"> = {}) {
     asked: 0,
     onLook: () => {},
     hosts: {} as Record<string, string[] | null>,
-    async act<T = DnsReply>(verb: string, body?: unknown): Promise<T> {
-      return await executeDnsAction([verb], {
+    async act<T = DnsReply>(verb: string, body?: unknown, args: string[] = []): Promise<T> {
+      return await executeDnsAction([verb, ...args], {
         paths: {
           configFile: join(dir, "dns.conf"), stateDir: join(dir, "state"), smtpConfig: join(dir, "smtp.json"),
           lockFile: join(dir, "dns.lock"), panelDb: join(dir, "db.sq3"), rootUid: process.getuid!(), clpctl: "/bin/false",
@@ -560,11 +560,11 @@ describe("a server at home", () => {
       const reply = await env.pass();
       expect(cnames(env)).toEqual([`shop.example.com ${TUNNEL}`]);
       expect(env.writes()).toBe(writes);
-      expect(siteStatus(view(reply, "shop.example.com"), true)).toMatchObject({ label: "Waits for review", hint: "Takes shop.example.com off its Cloudflare Tunnel" });
-      expect(view(reply, "shop.example.com").plan!.tunneled).toBe(true);
+      expect(siteStatus(view(reply, "shop.example.com"), true)).toMatchObject({ label: "Waits for review", hint: "Takes shop.example.com off the Cloudflare Tunnel" });
+      expect(view(reply, "shop.example.com").plan!.tunneled).toEqual(["shop.example.com"]);
       expect(siteStatus(view(reply, "example.com"), true).label).toBe("In sync");
       const review = await env.act("assign", { domains: ["shop.example.com"], profileId: "web" });
-      expect(review.review!.text).toContain("1 site leaves its Cloudflare Tunnel, listed first.");
+      expect(review.review!.text).toContain("It takes shop.example.com off the Cloudflare Tunnel.");
       expect(review.review!.text).not.toContain("DMARC");
       await env.confirm(review);
       expect(cnames(env)).toEqual([]);
@@ -580,7 +580,77 @@ describe("a server at home", () => {
       const reply = await env.pass();
       expect(env.writes()).toBe(writes);
       for (const domain of ["example.com", "shop.example.com"]) expect(siteStatus(view(reply, domain), true).label).toBe("Waits for review");
-      expect(view(reply, "shop.example.com").plan!.changes[0]!.warning).toBe("Takes shop.example.com off its Cloudflare Tunnel");
+      expect(view(reply, "shop.example.com").plan!.changes[0]!.warning).toBe("Takes shop.example.com off the Cloudflare Tunnel");
+    });
+
+    /** `shop` is served by a wildcard to the tunnel and in sync, with no HTTP role of its own. */
+    async function onWildcard() {
+      const env = home();
+      env.sites = [site(2, "shop.example.com")];
+      env.cf.record("example.com", { type: "CNAME", name: "*.example.com", content: TUNNEL, proxied: true });
+      await env.act("save-connection", { token: TOKEN });
+      await env.act("save-profile", { name: "Own mail", role: "mail", records: [
+        { type: "MX", name: "{domain}", content: "mail.example.net", proxied: false, ttl: 1, priority: 10, apexOnly: false }] });
+      await env.pass();
+      await env.pass();
+      await env.act("set-automatic", { automatic: true });
+      const published = () => env.cf.recordsOf("example.com").map((record) => `${record.type} ${record.name}`).sort();
+      const forSite = (verb: string, domain: string, body?: unknown) => env.act(verb, body, [`--domain=${domain}`]);
+      return { env, published, forSite };
+    }
+
+    test("a new site with mail only does not take itself or a site above it off a wildcard's", async () => {
+      const { env, published, forSite } = await onWildcard();
+      await env.act("set-default", { mailProfileId: "own-mail" });
+      env.sites.push(site(3, "new.example.com"), site(4, "blog.shop.example.com"));
+      const reply = await env.pass();
+      expect(published()).toEqual(["CNAME *.example.com"]);
+      expect(siteStatus(view(reply, "new.example.com"), true).hint).toBe("Takes new.example.com off the Cloudflare Tunnel");
+      expect(view(reply, "blog.shop.example.com").plan!.tunneled!.sort()).toEqual(["blog.shop.example.com", "shop.example.com"]);
+      await expect(forSite("site-sync", "blog.shop.example.com")).rejects.toThrow("review blog.shop.example.com on the DNS page first");
+      await env.pass();
+      expect(published()).toEqual(["CNAME *.example.com"]);
+      // Its review names the site above it, though that one is not reviewed.
+      const review = await env.act("assign", { domains: ["blog.shop.example.com"], mailProfileId: "own-mail" });
+      expect(review.review!.text).toMatch(/It takes (?=.*\bblog\.shop\.example\.com)(?=.*(?<!\.)\bshop\.example\.com).* off the Cloudflare Tunnel\./);
+      await env.confirm(review);
+      expect(published()).toEqual(["CNAME *.example.com", "MX blog.shop.example.com"]);
+    });
+
+    test("a verification TXT that would end a wildcard's is refused, and gives the site no address", async () => {
+      const { env, published, forSite } = await onWildcard();
+      await env.act("set-default", { httpProfileId: "web" });
+      env.sites.push(site(3, "new.example.com"));
+      expect(siteStatus(view(await env.pass(), "new.example.com"), true).label).toBe("Waits for review");
+      const txt = { name: "_check.new.example.com", content: "token=abc" };
+      await expect(forSite("site-txt-add", "new.example.com", txt)).rejects.toThrow("That would take new.example.com off the Cloudflare Tunnel");
+      expect(published()).toEqual(["CNAME *.example.com"]);
+    });
+
+    test("the panel's hostname waits too, and Change reviews it", async () => {
+      const { env, published } = await onWildcard();
+      const review = await env.act("set-panel-host", { name: "panel.example.com" });
+      expect(review.review!.text).toContain("It takes panel.example.com off the Cloudflare Tunnel.");
+      await env.confirm(review);
+      const panel = env.cf.recordsOf("example.com").findIndex((record) => record.name === "panel.example.com");
+      env.cf.recordsOf("example.com").splice(panel, 1);
+      const reply = await env.pass();
+      expect(published()).toEqual(["CNAME *.example.com"]);
+      expect(reply.panelHost!.plan!.tunneled).toEqual(["panel.example.com"]);
+      expect(dashboardContent(reply)).toContain("Choose Change to review it.");
+      await env.confirm(await env.act("set-panel-host", { name: "panel.example.com" }));
+      expect(published()).toEqual(["A panel.example.com", "CNAME *.example.com"]);
+    });
+
+    test("a site in sync beside a tunnel asks for nothing", async () => {
+      const { env } = await onWildcard();
+      env.cf.record("example.com", { type: "MX", name: "shop.example.com", content: "mail.example.net", priority: 10 });
+      await env.confirm(await env.act("assign", { domains: ["shop.example.com"], mailProfileId: "own-mail" }));
+      const writes = env.writes();
+      const reply = await env.pass();
+      expect(siteStatus(view(reply, "shop.example.com"), true).label).toBe("In sync");
+      expect(view(reply, "shop.example.com").plan!.tunneled).toBeUndefined();
+      expect(env.writes()).toBe(writes);
     });
 
     test("a new site at its name waits as well, and asks for no certificate", async () => {
@@ -591,8 +661,8 @@ describe("a server at home", () => {
       env.sites.push(site(3, "new.example.com"));
       const reply = await env.pass();
       expect(cnames(env)).toEqual([`new.example.com ${TUNNEL}`]);
-      expect(siteStatus(view(reply, "new.example.com"), true).hint).toBe("Takes new.example.com off its Cloudflare Tunnel");
-      expect(readiness(view(reply, "new.example.com").plan!)).toEqual({ ready: false, reason: "It is behind a Cloudflare Tunnel, and its DNS changes wait for review" });
+      expect(siteStatus(view(reply, "new.example.com"), true).hint).toBe("Takes new.example.com off the Cloudflare Tunnel");
+      expect(readiness(view(reply, "new.example.com").plan!)).toEqual({ ready: false, reason: "Its DNS changes would end a Cloudflare Tunnel's record, and wait for review" });
     });
   });
 
@@ -641,8 +711,8 @@ describe("a server at home", () => {
     const save = (ipv4: string) => env.act("save-server", { ipv4, ipv6: "" });
     await expect(save(HOST)).rejects.toThrow(`${HOST} could not be looked up`);
     env.hosts["example.com"] = env.hosts["shop.example.com"] = [OLD];
-    await expect(save("example.com")).rejects.toThrow("DNS writes example.com itself");
-    await expect(save("shop.example.com")).rejects.toThrow("DNS writes shop.example.com itself");
+    await expect(save("example.com")).rejects.toThrow("DNS writes the address example.com leads to");
+    await expect(save("shop.example.com")).rejects.toThrow("DNS writes the address shop.example.com leads to");
     for (const mistyped of ["203.0.113", "203.0.113.300", "2001:db8::1", "not a name"]) await expect(save(mistyped)).rejects.toThrow("The IPv4 address");
     expect((await env.act("list")).server).toMatchObject({ ipv4: "", detected: { ipv4: OLD } });
     expect((await env.act("list")).server.ddns).toBeUndefined();
@@ -654,18 +724,25 @@ describe("a server at home", () => {
     await env.running();
     env.hosts["home.example.com"] = env.hosts["www.example.com"] = [OLD];
     const save = (ipv4: string) => env.act("save-server", { ipv4, ipv6: "" });
-    await expect(save("home.example.com")).rejects.toThrow("DNS writes home.example.com itself");
+    await expect(save("home.example.com")).rejects.toThrow("DNS writes the address home.example.com leads to");
     env.cf.record("example.com", { type: "A", name: "home.example.com", content: OLD, proxied: false });
     await env.confirm(await env.act("save-server", { ipv4: "home.example.com", ipv6: "" }));
     expect((await env.act("list")).server.ddns).toBe("home.example.com");
     // Its record gone, the wildcard answers in its place, with what DNS wrote.
     env.cf.recordsOf("example.com").splice(env.cf.recordsOf("example.com").findIndex((record) => record.name === "home.example.com"), 1);
-    expect((await env.pass()).server.look).toMatchObject({ ipv4: OLD, failed: expect.stringContaining("DNS writes home.example.com itself") });
+    expect((await env.pass()).server.look).toMatchObject({ ipv4: OLD, failed: expect.stringContaining("DNS writes the address home.example.com leads to") });
+    // A CNAME leads to what DNS writes too, also over another name.
+    env.hosts["ddns.example.com"] = [OLD];
+    env.cf.record("example.com", { type: "CNAME", name: "ddns.example.com", content: "Alias.example.com", proxied: false });
+    const alias = env.cf.record("example.com", { type: "CNAME", name: "alias.example.com", content: "shop.example.com", proxied: false });
+    await expect(save("ddns.example.com")).rejects.toThrow("DNS writes the address ddns.example.com leads to");
+    alias.content = "client.example.net";
+    expect((await save("ddns.example.com")).review!.blocked).toBe(false);
     await env.act("set-automatic", { automatic: false });
     await env.act("save-profile", { name: "With www", role: "http", records: [
       { type: "A", name: "www.{domain}", content: "{ipv4}", proxied: false, ttl: 1, priority: null, apexOnly: false }] });
     await env.act("assign", { domains: ["example.com"], profileId: "with-www" });
-    await expect(save("www.example.com")).rejects.toThrow("DNS writes www.example.com itself");
+    await expect(save("www.example.com")).rejects.toThrow("DNS writes the address www.example.com leads to");
   });
 
   test("a check still looking when DNS is disabled does not save what it found", async () => {
@@ -745,14 +822,35 @@ describe("a server at home", () => {
 
     test("gives up the first address too when a second change comes before DNS could write", async () => {
       const { env, spf } = await mailing();
-      await env.act("set-automatic", { automatic: false });
-      for (const outside of [NEW, "192.0.2.77"]) {
-        env.outside = outside;
-        await env.pass();
-        await env.pass();
-      }
-      await env.confirm(await env.act("set-automatic", { automatic: true }));
+      const { id } = env.cf.recordsOf("example.com").find((record) => record.type === "TXT")!;
+      env.outside = NEW;
+      await env.pass();
+      env.cf.failOn = (method, path) => method !== "GET" && path.includes(String(id));
+      await env.pass();
+      expect(env.cf.failOn).toBeNull();
+      expect(env.a()).toEqual(both(NEW));
+      expect(spf()).toContain(OLD);
+      env.outside = "192.0.2.77";
+      await env.pass();
+      expect(spf()).toContain(OLD);
+      await env.pass();
       expect(spf()).toContain("v=spf1 include:_spf.example.net ip4:192.0.2.77 ~all");
+    });
+
+    test("leaves the old address once it has moved, in an edit made later and in another zone, as another server may have it now", async () => {
+      const { env, spf } = await mailing();
+      env.outside = NEW;
+      await env.pass();
+      await env.pass();
+      env.now += 50 * 24 * 60 * MINUTE;
+      env.cf.recordsOf("example.com").find((record) => record.type === "TXT")!.content = `"v=spf1 ip4:${OLD} mx ~all"`;
+      await env.pass();
+      expect(spf()).toContain(`v=spf1 ip4:${OLD} mx ip4:${NEW} ~all`);
+      env.cf.zone("example.org", [...env.cf.accounts.keys()][0]!);
+      env.cf.record("example.org", { type: "TXT", name: "example.org", content: `"v=spf1 ip4:${OLD} ~all"` });
+      env.sites.push(site(3, "example.org"));
+      await env.confirm(await env.act("assign", { domains: ["example.org"], httpProfileId: "web", mailProfileId: "own-mail" }));
+      expect(String(env.cf.recordsOf("example.org").find((record) => record.type === "TXT")!.content)).toContain(`v=spf1 ip4:${OLD} ip4:${NEW} ~all`);
     });
 
     test("keeps the old address when another is typed in, as mail may still leave from it", async () => {

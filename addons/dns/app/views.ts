@@ -104,7 +104,7 @@ export function siteStatus(site: SiteView, automatic: boolean): { label: string;
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
   const waits = plan.changes.filter((change) => change.waits);
   const waiting = waits.length;
-  if (waiting) return { label: "Waits for review", tone: "warn", hint: ((!plan.held || plan.tunneled) && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
+  if (waiting) return { label: "Waits for review", tone: "warn", hint: (plan.tunneled && `Takes ${plan.tunneled.join(", ")} off the Cloudflare Tunnel`) || (!plan.held && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone && plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };
   if (!plan.zone && pending) return { label: "Zone to create", tone: "warn", hint: "" };
@@ -437,7 +437,7 @@ function panelHostCard(state: DnsState): string {
       ${pending.length && !hasProblems ? `<ul class="dns-panel-host-changes">${pending.map((change) =>
         `<li><span class="badge dns-${esc(change.action)}">${esc(LOG_LABELS[change.action] ?? change.action)}</span> <strong>${esc(change.subject)}</strong> <span class="hint">${esc(change.detail)}</span></li>`).join("")}</ul>` : ""}
       ${extraProblems.length ? `<ul class="dns-panel-host-changes">${extraProblems.map((problem) => `<li class="tone-bad">${esc(problem)}</li>`).join("")}</ul>` : ""}
-      ${next ? `<p class="dns-panel-host-next">${next}</p>` : ""}`;
+      ${pending.some((change) => change.waits) ? '<p class="dns-panel-host-next">Choose Change to review it.</p>' : next ? `<p class="dns-panel-host-next">${next}</p>` : ""}`;
   }
   return `<div class="card" id="dns-panel-host"><div class="card-header"><div><h2>CloudPanel's domain</h2>
       <p class="hint">${hasCloudflare

@@ -652,12 +652,17 @@ class Action {
     return known;
   }
 
+  /** The zones the connections had when last read, longest first. */
+  private zoneNames(): string[] {
+    return this.files.status().connections.flatMap((connection) => connection.zoneNames ?? []).sort((a, b) => b.length - a.length);
+  }
+
   /** The names whose addresses DNS writes, or will once it is Automatic. */
   private writtenNames(policy: Policy): Set<string> {
     const web = ({ type }: { type: string }) => ["A", "AAAA", "CNAME"].includes(type);
     const names = new Set(Object.values(this.files.managed()).flatMap((entry) => entry.records.filter(web).map((record) => record.name)));
     if (policy.panelHost) names.add(policy.panelHost);
-    const zones = this.files.status().connections.flatMap((connection) => connection.zoneNames ?? []).sort((a, b) => b.length - a.length);
+    const zones = this.zoneNames();
     for (const domain of this.domainsOf(policy)) {
       const profile = composedProfile(policy, domain);
       if (!profile) continue;
@@ -668,17 +673,18 @@ class Action {
     return names;
   }
 
-  /** Resolves the DDNS hostname, unless DNS writes that name itself or its wildcard answers for it: it would then only read back its own address. */
+  /** Resolves the DDNS hostname, unless DNS writes the name, a wildcard that answers for it, or one its CNAME leads to: it would then only read back its own address. */
   private async followHost(policy: Policy, host: string, options = this.options.look): Promise<Awaited<ReturnType<typeof resolveHost>>> {
-    const names = this.writtenNames(policy);
-    let ownAddress: boolean | null = !names.has(host);
-    if (ownAddress && [...names].some((name) => name.startsWith("*.") && host.endsWith(name.slice(1)))) {
+    const written = this.writtenNames(policy);
+    const under = (name: string) => host === name || host.endsWith(`.${name}`);
+    let own: boolean | null = written.has(host);
+    if (!own && (this.zoneNames().some(under) || [...written].some((name) => name.startsWith("*.") && under(name.slice(2))))) {
       const run = this.run(policy);
       await run.discover();
-      ownAddress = await run.hasOwnAddress(host);
+      own = await run.leadsToOwn(host, written);
     }
-    if (ownAddress === null) return { failed: `${host} could not be told from the wildcard DNS writes` };
-    return ownAddress ? resolveHost(host, options) : { failed: `DNS writes ${host} itself; use the hostname your DDNS client keeps up to date` };
+    if (own === null) return { failed: `${host} could not be told from the names DNS writes` };
+    return own ? { failed: `DNS writes the address ${host} leads to; use the hostname your DDNS client keeps up to date` } : resolveHost(host, options);
   }
 
   /** Resolves a hostname as it is saved, so the review shows its address and one that leads nowhere is refused. */
@@ -1867,6 +1873,10 @@ class Action {
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
+      if (before?.tunneled) {
+        failAction(!delegated ? `That would take ${before.tunneled.join(", ")} off the Cloudflare Tunnel; review ${domain} on the DNS page first`
+          : before.tunneled.some((name) => name !== domain) ? ENDS_WILDCARD : "These DNS changes wait for an administrator's review");
+      }
       const delta = before && !before.problems.length ? run.plannedDelta(domain, allowRecordName) : { added: [] };
       // A Mail role alone ends its own site's wildcard address by design, and its plan says so.
       const ended = await this.wildcardEnds(run, domain, delta, policy, delegated, !assigned?.http ? [domain] : []);
@@ -2038,6 +2048,12 @@ class Action {
     ])];
     const names = run.uncoveredBy(domain, delta, candidates);
     if (!names.length) return { names: [], owners: [] };
+    // An address of its own in a tunnel's place would cut the site off.
+    const tunneled = run.tunneled(domain, names);
+    if (tunneled.length) {
+      failAction(delegated ? ENDS_WILDCARD
+        : `That would take ${tunneled.join(", ")} off the Cloudflare Tunnel; at your DNS provider, first give ${tunneled.length === 1 ? "it a CNAME" : "them CNAMEs"} to the tunnel`);
+    }
 
     const claimedByOther = (name: string) => panel.has(name)
       || sameZone.some((other) => other !== domain && webByDomain.get(other)!.includes(name));
@@ -2278,7 +2294,7 @@ class Action {
   /** Those of `domains` with changes that wait for a review of their own. */
   waitingForReview(policy: Policy, domains: string[]): string[] {
     const { plans } = this.files.status();
-    return policy.automatic ? domains.filter((domain) => policy.assignments[domain] && plans[domain]?.changes.some((change) => change.waits)) : [];
+    return policy.automatic ? domains.filter((domain) => (policy.assignments[domain] || domain === policy.panelHost) && plans[domain]?.changes.some((change) => change.waits)) : [];
   }
 
   private async tryRefresh(domains: string[] | "all"): Promise<void> {
@@ -2301,7 +2317,7 @@ class Action {
     });
     const changes = plans.reduce((count, plan) => count + plan.changes.filter((change) => change.action !== "note").length, 0);
     const turningOn = !before.automatic;
-    const tunneled = plans.filter((plan) => plan.tunneled);
+    const tunneled = [...new Set(plans.flatMap((plan) => plan.tunneled ?? []))];
     const weaker = plans.filter((plan) => plan.changes.some((change) => change.warning?.includes("DMARC")));
     const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.reply({
@@ -2315,7 +2331,7 @@ class Action {
             ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
             : ", and kept from then on"}. Records at names a profile does not write are left alone.${weaker.length
             ? ` DMARC gets weaker or leaves its host on ${weaker.length} site${weaker.length === 1 ? "" : "s"}, listed first.` : ""}${tunneled.length
-            ? ` ${tunneled.length === 1 ? "1 site leaves its" : `${tunneled.length} sites leave their`} Cloudflare Tunnel, listed first.` : ""}`,
+            ? ` It takes ${tunneled.join(", ")} off the Cloudflare Tunnel.` : ""}`,
         sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
         blocked,
         confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
@@ -2954,7 +2970,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const notice = next.automatic
       ? `DNS points ${name} at this server.`
       : `Saved ${name}. Turn on Automatic when you are ready for DNS to write the record.`;
-    return action.change(next, notice, [name]);
+    return action.change(next, notice, [name], undefined, action.waitingForReview(next, [name]));
   }
   if (verb === "add-domain") {
     const domain = hostname(body.domain, "The domain");

@@ -520,7 +520,7 @@ function dnsShowSite(domain) {
     html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
       zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
     if (plan.tunneled && dnsWaits(plan) && !plan.problems.length) {
-      html += '<div class="notice">This would take the site off its Cloudflare Tunnel. DNS leaves its records as they are until you review them.</div>';
+      html += '<div class="notice">This would take ' + escHtml(plan.tunneled.join(', ')) + ' off the Cloudflare Tunnel. DNS leaves this domain\'s records as they are until you review them.</div>';
     }
     else if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
