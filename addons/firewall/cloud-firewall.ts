@@ -464,22 +464,53 @@ export function sshMissing(ports: number[], others: Guard[]): number[] {
 
 // --- This server ------------------------------------------------------------
 
-/** The TCP ports sshd listens on: from `ss`, else from sshd's own configuration. */
+/**
+ * The ports SSH is configured to listen on: those of an active `ssh.socket`,
+ * as on Ubuntu 24.04, where `sshd -T` fails until the first login after a boot
+ * and does not know a port set on the socket. Otherwise sshd's own, where
+ * `ListenAddress` overrides `Port`. None when neither can be read.
+ */
+function configuredSshPorts(run: (command: string, args: string[]) => CommandResult): number[] {
+  const socket = run("systemctl", ["show", "ssh.socket", "-p", "ActiveState", "-p", "Listen"]);
+  const read = (text: string, line: RegExp) => [...new Set([...text.matchAll(line)].map((match) => Number(match[1])))];
+  if (socket.ok && /^ActiveState=active$/m.test(socket.stdout)) {
+    const ports = read(socket.stdout, /^Listen=\S*:(\d{1,5}) \(Stream\)$/gm);
+    if (ports.length) return ports;
+  }
+  const config = run("sshd", ["-T"]);
+  if (!config.ok) return [];
+  const listed = (line: RegExp) => read(config.stdout, line);
+  const addresses = listed(/^listenaddress \S*:(\d{1,5})(?:\s.*)?$/gm);
+  return addresses.length ? addresses : listed(/^port (\d{1,5})$/gm);
+}
+
+/**
+ * The TCP ports sshd listens on: those `ss` shows as sshd's, or as systemd's
+ * for a socket-activated one; the configured ones when it shows none. A port
+ * a user forwards with `ssh -R` is sshd's in `ss` too, so one that is not
+ * configured counts only where no configured one listens or where a server and
+ * not a session holds it, as with a second sshd, and never on loopback.
+ */
 export function sshPorts(run: (command: string, args: string[]) => CommandResult = (command, args) => runCommand(command, args, 10_000)): number[] {
+  const configured = configuredSshPorts(run);
   const ports = new Set<number>();
+  const others = new Map<number, string[]>();
   const ss = run("ss", ["-Htlnp"]);
-  if (ss.ok) {
-    for (const line of ss.stdout.split("\n")) {
-      if (!/\("sshd",pid=/.test(line)) continue;
-      const port = Number(/:(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "")?.[1]);
-      if (port > 0 && port < 65536) ports.add(port);
-    }
+  for (const line of ss.ok ? ss.stdout.split("\n") : []) {
+    const [, address = "", digits] = /^(.*):(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "") ?? [];
+    const port = Number(digits);
+    const own = /\("sshd",pid=/.test(line);
+    if (!(port > 0 && port < 65536) || (!own && !/\("systemd",pid=/.test(line))) continue;
+    if (configured.includes(port)) ports.add(port);
+    else if (own && !/^(127\.|\[::1\]|\[::ffff:127\.)/.test(address)) others.set(port, [...others.get(port) ?? [], ...[...line.matchAll(/\("sshd",pid=(\d+)/g)].map((match) => match[1]!)]);
   }
-  if (!ports.size) {
-    const config = run("sshd", ["-T"]);
-    if (config.ok) for (const match of config.stdout.matchAll(/^port (\d{1,5})$/gm)) ports.add(Number(match[1]));
+  if (ports.size && others.size) {
+    // OpenSSH titles a server "sshd: … [listener] …", and a session after its user.
+    const listed = run("ps", ["-C", "sshd", "-o", "pid=,args="]);
+    const servers = new Set([...(listed.ok ? listed.stdout : "").matchAll(/^\s*(\d+) sshd: .*\[listener\]/gm)].map((match) => match[1]!));
+    for (const [port, pids] of others) if (pids.some((pid) => servers.has(pid))) ports.add(port);
   }
-  return [...ports].sort((a, b) => a - b);
+  return (ports.size ? [...ports] : others.size ? [...others.keys()] : configured).sort((a, b) => a - b);
 }
 
 /** sshd's ports, or 22 when neither ss nor its configuration names one, so a closing SSH is never missed. */
