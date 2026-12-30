@@ -33,6 +33,7 @@ import { at, existsNoFollow, removeNoFollow } from "../../lib/no-follow";
 import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
+import { serverRefusal } from "../instatic/app/tags";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
 
 export { learnVhostMapContent, renderVhostBodyResult, type VhostMapResult } from "../../lib/site-vhost";
@@ -370,6 +371,11 @@ function typeIsClonable(type: string): boolean {
 
 function instaticMeta(paths: StagerActionPaths, domain: string, field: string): string {
   return readFlatJsonField(join(paths.instaticDataDir, domain, "meta.json"), field);
+}
+
+/** The copy is a new instance, and those run only versions with a server of their own. */
+function requireClonableInstatic(domain: string, backend: InstaticBackend): void {
+  if (serverRefusal(backend.tag)) failAction(`${domain} runs Instatic ${backend.tag}, which new sites cannot run; update it first`);
 }
 
 function instaticBackendOf(paths: StagerActionPaths, domain: string): InstaticBackend | null {
@@ -1771,7 +1777,10 @@ function cmdSites(paths: StagerActionPaths): void {
     const domain = typeof row.domain_name === "string" ? row.domain_name : "";
     const type = typeof row.type === "string" ? row.type : "";
     if (!domain) continue;
-    if (type === "reverse-proxy" && !instaticBackendOf(paths, domain)) continue;
+    if (type === "reverse-proxy") {
+      const backend = instaticBackendOf(paths, domain);
+      if (!backend || serverRefusal(backend.tag)) continue;
+    }
     sites.push({
       domain,
       siteType: type,
@@ -1799,7 +1808,9 @@ function cmdDescribe(paths: StagerActionPaths, domain: string): void {
 
   let instatic = false;
   if (type === "reverse-proxy") {
-    if (!instaticBackendOf(paths, domain)) failAction(`${domain} cannot be cloned: ${instaticReject || "its backend is not an Instatic instance this box manages"}`);
+    const backend = instaticBackendOf(paths, domain);
+    if (!backend) failAction(`${domain} cannot be cloned: ${instaticReject || "its backend is not an Instatic instance this box manages"}`);
+    requireClonableInstatic(domain, backend);
     instatic = true;
   }
   let php = "";
@@ -1856,6 +1867,7 @@ function cmdClone(action: ParsedStagerAction, paths: StagerActionPaths, releaseL
     if (!instaticWrite) failAction(INSTATIC_WRITE_REQUIRED);
     backend = instaticBackendOf(paths, source);
     if (!backend) failAction(`${source} cannot be cloned: ${instaticReject || "its backend is not an Instatic instance this box manages"}`);
+    requireClonableInstatic(source, backend);
     if (!port) failAction("cloning an Instatic site needs --port for the clone's own instance");
     if (!email) failAction("cloning an Instatic site needs --email for the source instance's admin account");
     ({ password, mfa } = readCloneCredentials());

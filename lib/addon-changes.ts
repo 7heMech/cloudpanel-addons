@@ -8,10 +8,6 @@ import { serviceInstalled } from "./systemd";
 
 /** Each unit `ensureRequiredUnits` can install, and what installing it does. */
 const INSTALLS: Record<string, { name: string; how: string }> = {
-  docker: {
-    name: "Docker",
-    how: "Docker is not installed. Its own installer, from get.docker.com, adds Docker's package repository and installs Docker Engine, which takes a few minutes.",
-  },
   postfix: {
     name: "Postfix",
     how: "Postfix is not installed. It is installed from this server's package sources and accepts mail only from the server itself.",
@@ -21,7 +17,7 @@ const INSTALLS: Record<string, { name: string; how: string }> = {
 export interface EnableNotice {
   /** Empty for an addon that changes nothing until it is set up, which is enabled without asking. */
   lines: string[];
-  /** What gets installed, such as "Docker", for the button. */
+  /** What gets installed, such as "Postfix", for the button. */
   installs: string;
 }
 

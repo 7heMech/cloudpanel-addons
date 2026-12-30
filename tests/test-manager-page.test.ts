@@ -171,7 +171,7 @@ describe("acting on a card", () => {
     await tab.press("disable", "instatic");
     expect(tab.asked).toHaveLength(1);
     expect(tab.asked[0]).toMatchObject({ title: "Disable Instatic CMS?", confirmLabel: "Disable", danger: true, details: disableLines(ADDONS.instatic!) });
-    expect(tab.asked[0]!.details.join(" ")).toContain("Docker stays installed");
+    expect(tab.asked[0]!.details.join(" ")).toContain("nightly recovery backups stop");
     expect(tab.posted).toEqual([{ path: "/api/addons/disable", addons: ["instatic"] }]);
   });
 
@@ -196,9 +196,8 @@ describe("acting on a card", () => {
     expect(tab.asked).toHaveLength(1);
     const { title, details, confirmLabel } = tab.asked[0]!;
     expect(title).toBe("Enable System Tweaks, Instatic CMS, and 2 more?");
-    expect(confirmLabel).toBe("Install Docker and Postfix and enable");
+    expect(confirmLabel).toBe("Install Postfix and enable");
     expect([...new Set(details.map((line) => line.split(":")[0]))].sort()).toEqual(["Instatic CMS", "SMTP Relay", "System Tweaks"]);
-    expect(details.join(" ")).toContain("get.docker.com");
     expect(details.find((line) => line.includes("clp-addons unlock system-tweaks"))).toStartWith("System Tweaks: ");
     expect(tab.posted).toHaveLength(1);
   });
@@ -218,7 +217,7 @@ describe("acting on a card", () => {
 
   test("a job for several shows how far each is, and the page is drawn anew once, when it has ended", async () => {
     const before = await listed(true);
-    const error = "docker is not active";
+    const error = "postfix is not active";
     const ended = jobOf("enable", ["maintenance", "stager"], { state: "partial", error: `Stager: ${error}` });
     Object.assign(ended.addons![0]!, { state: "done" });
     Object.assign(ended.addons![1]!, { state: "failed", error, enabled: false });

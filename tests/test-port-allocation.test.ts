@@ -2,7 +2,7 @@
 // CLI only rewrites every fifteen minutes, and each was compensating only for
 // its own creates inside that window. An instance made from the Instatic
 // dashboard was invisible to the Stager, both sides offered the same number, and
-// the clone died on `docker run` failing to bind it -- reported as "failed to
+// the clone died on Instatic failing to bind it -- reported as "failed to
 // start container", with nothing naming the port.
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +36,7 @@ describe("the next free port", () => {
   });
 
   // Without the caller's own ports, two creates in one window are handed the
-  // same number and the second dies on docker failing to bind it.
+  // same number and the second dies on failing to bind it.
   test("skips a port handed out since the snapshot", () => {
     expect(getNextAvailablePort(snap([39000]), [39001])).toBe(39002);
     expect(getNextAvailablePort(snap([39000, 39001]), [39002, 39003])).toBe(39004);
@@ -91,7 +91,7 @@ describe("the two addons allocate against each other", () => {
     const handed = instaticSource();
     stub(stagerService, "listJobsOrThrow", async () => []);
     stub(instaticService, "listInstancesOrThrow", async () => [{
-      domain: "dash.example.com", port: 39000, tag: "latest", container: "instatic-dash", siteUser: "dash", createdAt: "", state: "running",
+      domain: "dash.example.com", port: 39000, tag: "latest", siteUser: "dash", createdAt: "", state: "running",
     }]);
     const res = await clone();
     expect(res.status).toBe(200);
@@ -120,7 +120,7 @@ describe("the two addons allocate against each other", () => {
     try {
       const bin = `${dir}/bin`;
       mkdirSync(bin);
-      // No container exists and nothing listens: only the other instance's record holds the port.
+      // Nothing listens: only the other instance's record holds the port.
       for (const command of ["docker", "ss"]) writeFileSync(`${bin}/${command}`, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       mkdirSync(`${dir}/data/other.test`, { recursive: true });
       writeFileSync(`${dir}/data/other.test/meta.json`, JSON.stringify({ domain: "other.test", port: 39997 }));
@@ -136,7 +136,7 @@ describe("the two addons allocate against each other", () => {
         mock.module("./lib/panel-identity.ts", () => ({ ...common, validateDomain: (value) => value }));
         const { runInstaticAction } = await import("./addons/instatic/action.ts");
         process.exit(await runInstaticAction(
-          ["create", "--domain", "mine.test", "--port", "39997", "--tag", "1.0.0", "--tls", "no"],
+          ["create", "--domain", "mine.test", "--port", "39997", "--tag", "1.1.0", "--tls", "no"],
           { paths: ${JSON.stringify(paths)} },
         ));
       `;
@@ -170,6 +170,7 @@ describe("a port an instance recorded", () => {
         lockDir: `${dir}/lock`, dataBaseDir: dir, backupDir: `${dir}/backups`, jobsDir: `${dir}/jobs`,
         actionBinary: `${dir}/clp-addons`, panelDb: `${dir}/panel.db`,
         clpctl: `${dir}/clpctl`, panelIdentityFile: `${dir}/identity`, homeDir: `${dir}/home`, systemdDir: `${dir}/systemd`, pinDir: `${dir}/pins`, procDir: "/proc",
+        releaseDir: `${dir}/releases`, cacheDir: `${dir}/cache`,
       }) ?? "FREE";
     } finally {
       rmSync(dir, { recursive: true, force: true });

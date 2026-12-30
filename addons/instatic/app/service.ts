@@ -3,10 +3,10 @@ import { createAddonAction, type ActionResult, type GatewayStream } from "../../
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
 export { type ActionResult };
 
-// create pulls an image and waits on a health check; recreate may snapshot and
-// migrate a legacy instance into its site home.
+// create downloads a version and waits on a health check; recreate may snapshot
+// and migrate a legacy instance into its site home.
 const callAction = createAddonAction("instatic", {
-  timeouts: { create: 300_000, update: 300_000, recreate: 300_000, delete: 180_000, snapshot: 120_000 },
+  timeouts: { create: 300_000, update: 300_000, recreate: 300_000, delete: 180_000, snapshot: 120_000, "remove-docker": 240_000 },
   defaultTimeout: 60_000,
   maxBuffer: 8 * 1024 * 1024,
 });
@@ -19,16 +19,17 @@ export function validateTag(t: unknown): string | null {
   return typeof t === "string" && TAG_RE.test(t) ? t : null;
 }
 
-/** A view of the action's meta.json files and container; the manager keeps no copy. */
+/** A view of the action's meta.json files and what runs; the manager keeps no copy. */
 export interface InstanceView {
   domain: string;
   port: number;
   tag: string;
-  container: string;
+  /** Still in a container an earlier release made. */
+  docker?: boolean;
   siteUser: string;
   createdAt: string;
   state: string;
-  /** Whether the container can reach the mail bridge; it cannot until recreated, if it predates it. */
+  /** Whether the site can reach the mail bridge; a container that predates it cannot. */
   mail?: boolean;
   panelSite?: boolean | null;
 }
@@ -42,7 +43,7 @@ export interface InstaticJobView {
   /** What came of the certificate; absent on records written before it was kept. */
   certificate?: "issued" | "failed" | "none";
   /** Absent on records written before updates were jobs, which are creations. */
-  kind?: "create" | "update" | "snapshot" | "delete";
+  kind?: "create" | "update" | "snapshot" | "delete" | "move";
   /** Where a finished snapshot or deletion put its archive. */
   archive?: string;
   fromTag?: string;
@@ -54,6 +55,10 @@ export interface InstaticJobView {
   error?: string;
   event?: string;
 }
+
+// Asking takes several commands, and a page repaints every few seconds while a job runs.
+const LEFTOVER_TTL_MS = 60_000;
+let leftover = { at: 0, state: "" };
 
 export const instaticService = {
   async snapshot(): Promise<{ snap: PanelSnapshot; ageSeconds: number }> {
@@ -85,7 +90,7 @@ export const instaticService = {
     tag: string,
     tls = false,
     isAsync = false
-  ): Promise<ActionResult<{ job?: string; domain?: string; port?: number; container?: string; siteUser?: string }>> {
+  ): Promise<ActionResult<{ job?: string; domain?: string; port?: number; siteUser?: string }>> {
     const existing = await this.listInstancesOrThrow();
     if (existing.some((i) => i.domain === domain)) {
       return { ok: false, error: `an instance for ${domain} already exists` };
@@ -101,7 +106,7 @@ export const instaticService = {
       "--tls", tls ? "yes" : "no",
     ];
     if (isAsync) args.push("--async");
-    return callAction<{ job?: string; domain?: string; port?: number; container?: string; siteUser?: string }>("create", args);
+    return callAction<{ job?: string; domain?: string; port?: number; siteUser?: string }>("create", args);
   },
 
   async getJob(id: string): Promise<ActionResult<{ job: InstaticJobView; log: string }>> {
@@ -125,11 +130,7 @@ export const instaticService = {
     return callAction<{ job?: string }>("update", ["--domain", domain, "--tag", tag, "--async"]);
   },
 
-  /**
-   * `recreate` rebuilds the container from the recorded tag: Docker bakes a
-   * container's configuration in at creation, so that is the only way to pick
-   * up a change such as the uid it runs as.
-   */
+  /** `recreate` makes the site's unit and settings anew at the recorded version, off Docker if it was in it. */
   async lifecycle(domain: string, verb: "start" | "stop" | "restart" | "recreate"): Promise<ActionResult> {
     return callAction(verb, ["--domain", domain]);
   },
@@ -140,6 +141,19 @@ export const instaticService = {
 
   async snapshotInstance(domain: string): Promise<ActionResult<{ job?: string }>> {
     return callAction<{ job?: string }>("snapshot", ["--domain", domain, "--async"]);
+  },
+
+  /** What is left of the Docker earlier releases installed. "" when it cannot be read, which offers nothing. */
+  async dockerLeftover(): Promise<string> {
+    if (Date.now() - leftover.at < LEFTOVER_TTL_MS) return leftover.state;
+    const res = await callAction<{ state: string }>("docker", []);
+    leftover = { at: Date.now(), state: res.ok ? res.data?.state ?? "" : "" };
+    return leftover.state;
+  },
+
+  async settleDocker(remove: boolean): Promise<ActionResult> {
+    leftover.at = 0;
+    return callAction(remove ? "remove-docker" : "keep-docker", []);
   },
 
   async getLogs(domain: string): Promise<ActionResult<{ logs: string }>> {
