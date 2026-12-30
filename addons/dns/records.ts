@@ -6,9 +6,11 @@
  * an address row owns that address type and any CNAME, a Mail profile's CNAME
  * owns the whole name, an HTTP profile's only the addresses and CNAME there, and
  * a TXT row owns only TXT of its own kind (SPF, DKIM or DMARC), so a
- * verification TXT beside an SPF record is never touched. A DMARC row only adds
- * a missing record, unless its profile replaces the DMARC a name has. Names no
- * row renders are never read for changes at all.
+ * verification TXT beside an SPF record is never touched. DKIM and DMARC rows
+ * also own a CNAME at their name, which delegates that same record; MX, SPF and
+ * other rows do not, since a CNAME there is what serves the website. A DMARC row
+ * only adds a missing record, unless its profile replaces the DMARC a name has.
+ * Names no row renders are never read for changes at all.
  */
 import { isIP } from "node:net";
 import {
@@ -284,7 +286,10 @@ export function renderProfile(profile: ComposedProfile, vars: SiteVars, skipName
   if (profile.replaceDmarc) rendered.replacesDmarcAt = [...mailDmarc].filter((name) => !rendered.doubleDmarcAt.includes(name));
   if (cnameNames !== null) {
     for (const name of cnameNames) {
-      if (rendered.claims.some((claim) => claim.name === name && claim.type !== "CNAME")) {
+      const own = rendered.records.find((record) => record.name === name && record.type === "CNAME")!;
+      const web = rendered.claims.every((claim) => claim.name !== name || claim.type !== "CNAME" || claim.web);
+      const shares = web && flattened(own, vars.zone);
+      if (rendered.claims.some((claim) => claim.name === name && claim.type !== "CNAME" && !(shares && !ownsCname(claim)))) {
         rendered.problems.push(`${name}: a CNAME cannot share its name with other records`);
       }
     }
@@ -339,12 +344,19 @@ export function recordsOwnedBy(
     || (anySelector && record.type === "TXT" && record.name.endsWith(`._domainkey.${domain}`) && txtKind(record.content) === "dkim"));
 }
 
+/** Whether a row owns a CNAME at its name: an address or CNAME takes its place, and DKIM or DMARC may be handed over by one. */
+const ownsCname = (claim: Claim): boolean => ADDRESS_TYPES.has(claim.type) || claim.type === "CNAME" || claim.kind === "dkim" || claim.kind === "dmarc";
+
+/** Whether Cloudflare answers for a CNAME with addresses, as it does for a proxied one and at the zone's own name, so other records there are still found. */
+const flattened = (cname: Pick<DnsRecord, "name" | "proxied">, zone: string): boolean => cname.proxied === true || cname.name === zone;
+
 /** Whether a published record is one of the records `claims` speak for. */
 export function claimedBy(record: Pick<DnsRecord, "name" | "type" | "content">, claims: Claim[]): boolean {
   return claims.some((claim) => {
     if (claim.name !== record.name) return false;
     if (claim.web) return WEB_TYPES.has(record.type) || PROTECTED.has(record.type);
-    if (claim.type === "CNAME" || record.type === "CNAME") return true;
+    if (record.type === "CNAME") return ownsCname(claim);
+    if (claim.type === "CNAME") return true;
     if (claim.type !== record.type) return false;
     if (claim.type !== "TXT") return true;
     return claim.kind !== "other" && claim.kind === txtKind(record.content);
@@ -425,6 +437,27 @@ const PROTECTED = new Set(["NS", "SOA"]);
 
 function syntheticTxt(name: string): RecordWrite {
   return { type: "TXT", name, content: "", proxied: false, ttl: 1, priority: null };
+}
+
+/**
+ * Why a name cannot hold both its CNAME, the HTTP profile's or one published
+ * that no row owns, and the other records there. Null where the provider keeps
+ * both, and where nothing is left to write.
+ */
+function cnameProblem(name: string, rendered: Rendered, wanted: RecordWrite[], published: DnsRecord[], claims: Claim[]): string | null {
+  if (!wanted.length) return null;
+  const foreign = published.filter((record) => !claimedBy(record, claims));
+  const own = claims.some((claim) => claim.web) ? wanted.find((record) => record.type === "CNAME") : undefined;
+  const cname = own ?? foreign.find((record) => record.type === "CNAME");
+  if (!cname || (!rendered.cnameStandsAlone && flattened(cname, rendered.zone))) return null;
+  const beside = [...new Set([...wanted, ...foreign].map((record) => record.type))].filter((type) => !WEB_TYPES.has(type) && !PROTECTED.has(type)).sort();
+  if (!beside.length) return null;
+  const there = (record: RecordWrite) => published.some((current) => current.type === record.type
+    && (record.type === "CNAME" || canonical(current.type, current.content) === canonical(record.type, record.content)));
+  if (wanted.every(there)) return null;
+  if (!own && isPublishedDmarc(cname as DnsRecord)) return `${name} has a CNAME to a hosted DMARC service, which cannot share its name with other records`;
+  const instead = rendered.cnameStandsAlone ? "use A and AAAA records there instead" : "proxy it, or use A and AAAA records there instead";
+  return `${name}: ${own ? "the HTTP profile's CNAME" : `the CNAME to ${cname.content}`} cannot share its name with ${beside.join(" and ")} records; ${instead}`;
 }
 
 /** What it takes to turn `published` into what `rendered` wants, without touching anything it does not claim. */
@@ -603,14 +636,10 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
     const name = claimedNames[i]!;
     if (waitingDkimSet?.has(name)) continue;
     const atName = publishedByName.get(name);
-    if (!atName) continue;
     const claimsAtName = claimsByName.get(name)!;
-    if (rendered.cnameStandsAlone && claimsAtName.some((claim) => claim.web)) {
-      const beside = new Set(atName.filter((record) => !claimedBy(record, claimsAtName)).map((record) => record.type));
-      if (beside.size) {
-        diff.problems.push(`${name} has ${[...beside].sort().join(" and ")} records, which cannot share its name with the HTTP profile's CNAME; use A and AAAA rows there instead`);
-      }
-    }
+    const crowded = cnameProblem(name, rendered, diff.wanted.filter((record) => record.name === name), atName ?? [], claimsAtName);
+    if (crowded) diff.problems.push(crowded);
+    if (!atName) continue;
     for (let j = 0; j < atName.length; j++) {
       const current = atName[j]!;
       const handedOff = current.type === "NS" && mayDelete(current);

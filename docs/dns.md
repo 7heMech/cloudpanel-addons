@@ -72,9 +72,10 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    unless another record at or below the subdomain blocks the wildcard. To keep
    a subdomain free of mail records, set its HTTP role to **Web** and its Mail
    role to **None**, and send its transactional mail as the apex domain in SMTP
-   Relay. An HTTP profile never deletes a name's MX, SPF or other TXT records; on
-   PowerDNS, which keeps a CNAME alone, a CNAME row at such a name shows a
-   problem instead.
+   Relay. A CNAME row in an HTTP profile leaves a name's MX and TXT records alone, and
+   a Mail profile leaves the CNAME a site is reached at, such as a tunnel's.
+   Where a name cannot hold both, on PowerDNS or for a subdomain's CNAME that is
+   not proxied, the site shows a problem and nothing is deleted.
 4. **Assign roles** under **Sites**, in a site's row or for the rows you click
    (HTTP, Mail, or both). A site you set to **DNS-only** and **None** is left
    alone until you give it a role. DNS starts in **Ask first**. **Check

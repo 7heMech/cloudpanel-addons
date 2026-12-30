@@ -227,9 +227,65 @@ describe("a CNAME row at a name that holds other records", () => {
 
   test("the HTTP profile's replaces addresses only, alone or beside a Mail profile", () => {
     const mail = profile([{ type: "MX", name: "{domain}", content: "mx.example.org", priority: 5 }], { role: "mail", mailcow: false });
+    const http = profile([{ ...cname[0]!, proxied: true }], { role: "http", mailcow: false });
     expect(ops(diffRecords(renderProfile(http, vars("example.com")), live()))).toEqual(["delete A www.example.com", "create CNAME www.example.com"]);
     expect(ops(diffRecords(renderProfile(composeProfiles(http, mail)!, vars("example.com")), live())))
       .toEqual(["delete A www.example.com", "create CNAME www.example.com", "create MX example.com"]);
+  });
+
+  test("where a CNAME hides what is beside it, the HTTP profile's stops with a problem", () => {
+    const diff = diffRecords(renderProfile(http, vars("example.com")), live());
+    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; proxy it, or use A and AAAA records there instead"]);
+    expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
+    // Both already there leaves nothing to write, so nothing to stop for.
+    expect(diffRecords(renderProfile(http, vars("example.com")), [published("CNAME", "www.example.com", "site.example.net"), ...live().slice(1)])).toMatchObject({ ops: [], problems: [] });
+  });
+
+  describe("a Mail profile beside the CNAME that serves the site", () => {
+    const mail = profile([
+      { type: "MX", name: "{domain}", content: "mx.example.org", priority: 5 }, { type: "TXT", name: "{domain}", content: "v=spf1 mx ~all" },
+    ], { role: "mail", mailcow: false });
+    const tunnel = (name: string, proxied: boolean) => published("CNAME", name, "abc.cfargotunnel.com", { proxied });
+    const at = (domain: string, record: CfRecord, rows = mail) => diffRecords(renderProfile(rows, vars(domain)), [record]);
+
+    test("one no row writes stays, at the main domain and where it is proxied", () => {
+      for (const [domain, proxied] of [["example.com", false], ["example.com", true], ["shop.example.com", true]] as const) {
+        const diff = at(domain, tunnel(domain, proxied));
+        expect(diff.problems).toEqual([]);
+        expect(ops(diff)).toEqual([`create MX ${domain}`, `create TXT ${domain}`]);
+      }
+    });
+
+    test("one that would hide the mail records stops the site, and stays", () => {
+      const diff = at("shop.example.com", tunnel("shop.example.com", false));
+      expect(diff.problems).toEqual(["shop.example.com: the CNAME to abc.cfargotunnel.com cannot share its name with MX and TXT records; proxy it, or use A and AAAA records there instead"]);
+      expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
+    });
+
+    test("PowerDNS stops with a problem, whether the CNAME is published or the HTTP profile's", () => {
+      const alone = { capabilities: { proxy: false, createZone: false, autoTtl: true, comments: false, cnameBesideOthers: false }, defaultTtl: 300 };
+      const web = profile([{ type: "CNAME", name: "{domain}", content: "site.example.net" }], { role: "http", mailcow: false });
+      for (const [rows, live] of [[mail, [tunnel("example.com", false)]], [composeProfiles(web, mail)!, []]] as const) {
+        const diff = diffRecords(normalizeRenderedForProvider(renderProfile(rows, vars("example.com")), alone), [...live]);
+        expect(diff.problems).toHaveLength(1);
+        expect(diff.problems[0]).toContain("cannot share its name with MX and TXT records; use A and AAAA records there instead");
+        expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
+      }
+    });
+
+    test("the two roles share a name where Cloudflare keeps both, and nowhere else", () => {
+      const web = (proxied: boolean) => profile([{ type: "CNAME", name: "{domain}", content: "abc.cfargotunnel.com", proxied }], { role: "http", mailcow: false });
+      expect(at("shop.example.com", tunnel("shop.example.com", true), composeProfiles(web(true), mail)!)).toMatchObject({ problems: [], ops: [{ action: "create" }, { action: "create" }] });
+      expect(renderProfile(composeProfiles(web(false), mail)!, vars("example.com")).problems).toEqual([]);
+      expect(renderProfile(composeProfiles(web(false), mail)!, vars("shop.example.com")).problems).toEqual(["shop.example.com: a CNAME cannot share its name with other records"]);
+    });
+
+    test("an address row, and a DKIM one, still take a CNAME's place", () => {
+      const address = profile([{ type: "A", name: "{domain}", content: "{ipv4}" }], { role: "http", mailcow: false });
+      expect(ops(at("example.com", tunnel("example.com", true), composeProfiles(address, mail)!))).toContain("delete CNAME example.com");
+      const dkim = profile([{ type: "TXT", name: "s1._domainkey.{domain}", content: "v=DKIM1; k=rsa; p=TUlJQklq" }], { role: "mail", mailcow: false });
+      expect(ops(at("example.com", published("CNAME", "s1._domainkey.example.com", "s1.dkim.example.net"), dkim))).toEqual(["delete CNAME s1._domainkey.example.com", "create TXT s1._domainkey.example.com"]);
+    });
   });
 
   test("a Mail profile's still owns the whole name", () => {
@@ -240,7 +296,7 @@ describe("a CNAME row at a name that holds other records", () => {
   test("where the provider keeps a CNAME alone, the site stops with a problem and deletes nothing it does not own", () => {
     const alone = { capabilities: { proxy: false, createZone: false, autoTtl: true, comments: false, cnameBesideOthers: false }, defaultTtl: 300 };
     const diff = diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live());
-    expect(diff.problems).toEqual(["www.example.com has MX and TXT records, which cannot share its name with the HTTP profile's CNAME; use A and AAAA rows there instead"]);
+    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; use A and AAAA records there instead"]);
     expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
     // With only addresses there, it goes ahead.
     expect(diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live().slice(0, 1)).problems).toEqual([]);

@@ -72,9 +72,9 @@ export class FakeCloudflare {
   accessPolicies = new Map<string, Record<string, unknown> & { id: string; account: string }>();
   /** Tunnels, with the ingress each was given. `connected` is what the fixture's cloudflared sets; a connected tunnel cannot be deleted. */
   tunnels = new Map<string, { id: string; account: string; name: string; connected: boolean; config: unknown }>();
-  /** Answer this request with a 500, once, to test what a failure leaves behind. */
-  /** Lets MX and TXT share a CNAME's name, as Cloudflare names only A, AAAA, CNAME and NS as what cannot. */
+  /** Lets MX and TXT share a CNAME's name; off, any record there is refused. */
   cnameBesideOthers = false;
+  /** Answer this request with a 500, once, to test what a failure leaves behind. */
   failOn: ((method: string, path: string) => boolean) | null = null;
   /** Carry this request out but answer 504, once, as a reply lost on the way back. */
   loseReplyOn: ((method: string, path: string) => boolean) | null = null;

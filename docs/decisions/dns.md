@@ -67,8 +67,8 @@ so new defaults never apply retroactively.
 HTTP profiles cannot enable Mailcow or reference `{mailcow.*}`. Whole-zone
 Cloudflare edge settings belong to
 [Firewall](firewall.md#cloudflare-edge-defaults). When both roles apply,
-`composeProfiles` concatenates their rows so duplicate records and CNAME and
-SPF collisions fail before writing.
+`composeProfiles` concatenates their rows so duplicate records, SPF collisions,
+and a CNAME that cannot share its name fail before writing.
 
 Record rows specify type, `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `SRV`, or `CAA`,
 plus name, content, proxy, TTL, priority for MX and SRV, and an `apex only`
@@ -107,14 +107,19 @@ Ownership comes from rendered names and record kinds, never record comments:
 
 - `A` and `AAAA` own their type plus any `CNAME` at that name; `MX`, `SRV`, and
   `CAA` own their type; `TXT` owns only `TXT` of its own kind, SPF or DKIM, and
-  DMARC as below. Generic `TXT` values are ensured without touching siblings
+  DMARC as below. A DKIM row also owns a `CNAME` at its name, which hands that
+  key to another host. No other mail row does: that `CNAME` is what serves the
+  website, such as a tunnel made by hand. Generic `TXT` values are ensured without touching siblings
   such as verification records.
 - A Mail profile's `CNAME` owns the whole name. An HTTP profile's owns only `A`,
-  `AAAA` and `CNAME` there, so a web role never deletes a name's MX, SPF or
-  verification records. Cloudflare names only address, `CNAME` and `NS` records
-  as what a `CNAME` cannot stand beside; if it refuses one all the same, the
-  addresses it was to replace are put back. PowerDNS keeps a `CNAME` alone
-  (`cnameBesideOthers`), so there the site stops with a problem instead.
+  `AAAA` and `CNAME` there, so that row never deletes a name's MX, SPF or
+  verification records.
+- A `CNAME` shares its name with mail records only where Cloudflare flattens it,
+  at the zone's own name or proxied, since elsewhere it hides them. For any
+  other, and on PowerDNS, which keeps a `CNAME` alone (`cnameBesideOthers`), the
+  site stops with a problem, unless both are published already. If Cloudflare
+  refuses a pair all the same, the addresses the `CNAME` was to replace are put
+  back.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose

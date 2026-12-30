@@ -151,6 +151,21 @@ describe("an HTTP profile leaves a name's mail alone", () => {
     expect(env.mail()).toEqual(MAIL);
   });
 
+  test("a Mail profile leaves the CNAME that serves the site, also one made by hand while Automatic is on", async () => {
+    const env = setup();
+    env.cf.cnameBesideOthers = true;
+    const serve = () => env.cf.record("example.com", { type: "CNAME", name: "example.com", content: "abc.cfargotunnel.com", proxied: true });
+    serve();
+    await env.connect();
+    await env.act("save-profile", { id: null, name: "Own mail", role: "mail", records: [{ ...row("MX", "{domain}", "mx.example.org"), priority: 10 }] });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: null, mailProfileId: "own-mail" });
+    const review = await env.act("set-automatic", { automatic: true });
+    expect(review.review!.sites.flatMap((plan) => plan.changes.map((change) => `${change.action} ${change.subject}`))).toEqual(["create MX example.com"]);
+    await env.act("confirm", { token: review.review!.token });
+    await env.act("check");
+    expect(env.records()).toEqual(expect.arrayContaining(["CNAME example.com abc.cfargotunnel.com proxied", "MX example.com mx.example.org"]));
+  });
+
   test("the default Web profile changes only addresses", async () => {
     const env = await webOnly([row("A", "{domain}", "{ipv4}", true)]);
     const review = await env.act("set-automatic", { automatic: true });
