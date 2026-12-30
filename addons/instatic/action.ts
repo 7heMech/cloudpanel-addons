@@ -2119,7 +2119,9 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
           if (INSTATIC_WRITE_VERBS.has(action.verb)) await settleChange(action.domain, paths);
           await dispatch(action, paths, owned);
         };
-        await (INSTATIC_WRITE_VERBS.has(action.verb) ? whileSitesMayMove(paths, act) : act());
+        // The panel gives up on these after a minute, and would not show why they wait.
+        const wait = LIFECYCLE_VERBS.has(action.verb) && action.verb !== "recreate" ? 45 : undefined;
+        await (INSTATIC_WRITE_VERBS.has(action.verb) ? whileSitesMayMove(paths, act, wait) : act());
       });
     }
     return 0;

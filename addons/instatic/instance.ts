@@ -325,13 +325,13 @@ const runtimeLock = (paths: InstaticActionPaths) => join(paths.lockDir, "instati
  * this start during any other update, which can still go back to such a release;
  * one from 2.5 does not know the lock here. An update's own steps do not wait.
  */
-export async function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + 300_000;
+export async function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>, waitSeconds = 300): Promise<T> {
+  const deadline = Date.now() + waitSeconds * 1000;
   while (!process.env[OPERATION_LOCK_ENV] && ["", "update"].includes(runningOperation(paths.lockDir) ?? "none")) {
     if (Date.now() >= deadline) failAction("clp-addons is being updated; nothing was changed, so try again when that has finished");
     await Bun.sleep(100);
   }
-  return withFileLock(runtimeLock(paths), 300, "an older clp-addons release is being installed", async () => {
+  return withFileLock(runtimeLock(paths), Math.max(1, Math.ceil((deadline - Date.now()) / 1000)), "an older clp-addons release is being installed", async () => {
     let program = "";
     try { program = readlinkSync(join(paths.procDir, "self", "exe")); } catch {}
     if (program.endsWith(" (deleted)")) failAction("clp-addons was replaced while this waited; nothing was changed, so try again");

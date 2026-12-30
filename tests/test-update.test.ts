@@ -743,6 +743,7 @@ test("a site change waits while any update runs, not for another operation, a de
     try {
       const waiting = change();
       expect(await soon(waiting)).toBe("waits");
+      await expect(whileSitesMayMove(instaticPaths, async () => "changed", 0.2)).rejects.toThrow("clp-addons is being updated; nothing was changed");
       process.env[OPERATION_LOCK_ENV] = "update";
       expect(await soon(change())).toBe("changed");
       delete process.env[OPERATION_LOCK_ENV];
