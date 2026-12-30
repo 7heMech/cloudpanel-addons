@@ -1537,3 +1537,65 @@ test("a check killed at any step still gives every right back", async () => {
   }
   expect(moments).toBeGreaterThan(12);
 }, 60_000);
+
+test("a uid that was handed on keeps its new site free of what the old one left, also once that one is deleted", async () => {
+  limits.set("docs.example.com", 100 * MB);
+  await switchedOn();
+  uses(UID.extra, 90);
+  await minute();
+  removeExtra();
+  await minute();
+  const db = new Database(at("panel.db"));
+  db.run("INSERT INTO ssh_user VALUES (2, 2, 'newcomer')");
+  writeFileSync(at("passwd"), `${readFileSync(at("passwd"), "utf8").trimEnd()}\nnewcomer:x:${UID.extra}:${UID.docs}::${at("home", "docs")}:/bin/bash\n`);
+  await minute();
+  expect(site("docs.example.com").files).toBe(5);
+  db.run("DELETE FROM site WHERE id = 1");
+  db.close();
+  await minute();
+  uses(UID.extra, 97);
+  await minute();
+  expect([site("docs.example.com").files, site("docs.example.com").level]).toEqual([12, "ok"]);
+});
+
+for (const [what, damage] of [
+  ["empty", () => writeFileSync(rightsFile(), "")],
+  ["cut short", () => writeFileSync(rightsFile(), readFileSync(rightsFile(), "utf8").slice(0, 40))],
+  ["null", () => writeFileSync(rightsFile(), "null")],
+  ["gone", () => rmSync(rightsFile())],
+] as const) test(`a record of taken rights that is ${what} is said with a way out that gives every right back, and other files stay held`, async () => {
+  docsDatabase(10);
+  await switchedOn();
+  uses(UID.shop, 92);
+  await minute();
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+  damage();
+  uses(UID.docs, 30);
+  mkdirSync(at("mysql/docsdb"), { recursive: true });
+  writeFileSync(at("mysql/docsdb/more.ibd"), Buffer.alloc(20 * MB, 1));
+  await minute();
+  // 100 less 30 in its databases.
+  expect([hard(UID.docs), site().blocked]).toEqual([70, true]);
+  await minute(5);
+  const { reason } = storageNeeds(options()).find((need) => need.reason.includes("storage-rights.json"))!;
+  expect(problems()).toEqual([reason]);
+  expect(reason).toContain("save the database users of shop.example.com again in CloudPanel");
+  for (const refused of [() => storageUpkeep(options()), () => setStorage(false, [], limits, options()), () => withdrawStorage(options())]) await expect(refused()).rejects.toThrow(reason);
+  expect(rightsOf("shopuser")).toEqual(TAKEN);
+
+  // What it says, to the letter: the command, and CloudPanel's own writing of the user.
+  const command = /run: (.+?\.json)\. Then/.exec(reason)![1]!;
+  expect(Bun.spawnSync(["sh", "-c", command]).exitCode).toBe(0);
+  grants[0]!.rights = [...RIGHTS];
+  const db = new Database(at("panel.db"));
+  db.run("UPDATE database_user SET updated_at = 'saved again' WHERE id = 1");
+  db.close();
+  await minute();
+  // Still full, so taken again, now with a record.
+  expect([rightsOf("shopuser"), problems()]).toEqual([TAKEN, []]);
+  uses(UID.shop, 20);
+  await minute();
+  expect([rightsOf("shopuser"), site().blocked]).toEqual([RIGHTS, false]);
+  await setStorage(false, [], limits, options());
+  expect(rightsOf("shopuser")).toEqual(RIGHTS);
+});

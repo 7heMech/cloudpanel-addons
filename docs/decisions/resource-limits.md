@@ -364,8 +364,8 @@ reports them: a database the panel does not have, tables in MySQL's system
 tablespace or in another `DATA DIRECTORY`, MySQL's temporary tables, undo and
 binary log, files moved out of the way of [the count](#quotas-without-fstab), and
 what grows between two checks. A server with `innodb_file_per_table` off keeps all
-tables where they do not count. What is not surely a site's own never counts
-against it and blocks nothing.
+tables where they do not count. What is known to be
+another's never counts against a site and blocks nothing.
 
 ### The check
 
@@ -532,7 +532,10 @@ and the page says that databases are only counted.
 What is taken from a user is written to `storage-rights.json` before it is
 taken, with every right the user had, and the disk has it before MySQL is asked,
 so neither a crash nor a power cut in between can lose it. It is forgotten only
-once MySQL has given it back. MySQL's own change is flushed too before
+once MySQL has given it back. When the record is damaged, or missing while a site is
+blocked, databases stay as they are and files are held all the same. The page, Setup,
+a repair and switching off then say how to start an empty record and to save the
+database users of the blocked sites again in CloudPanel. MySQL's own change is flushed too before
 it counts as made, as CloudPanel lets MySQL write a commit up to a second later.
 
 A right is given back only while the user still has all we left it. A right that
@@ -560,8 +563,9 @@ CloudPanel may leave the files of a user it removes, and Linux gives the uid to 
 next new user, also of another site. So the check remembers whose uid each was, and
 what a removed user left counts for its site until it is deleted. When somebody else
 gets the uid, only what was there before counts for the old site and only the rest for
-the new one, and the log says so. With the whole site gone, all under its uid counts
-for the next one. Users removed while the limits were off are not known.
+the new one, and the log says so, also once the old site is deleted. A site takes its
+files with it, so a new site or user that gets the uid of a deleted site starts with
+all that is there. Users removed while the limits were off are not known.
 
 ### Our own addons
 

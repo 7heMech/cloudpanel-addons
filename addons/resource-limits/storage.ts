@@ -165,7 +165,7 @@ interface State {
   sites: Record<string, SiteRecord>;
   /** By uid: who has a limit from us, and what there was before. */
   limits: Record<string, { name: string; hard: number; was: { hard: number; soft: number } }>;
-  problems: Partial<Record<"disk" | "count" | "limits" | "mysql" | "sites" | "refused" | "open", Problem>>;
+  problems: Partial<Record<"disk" | "count" | "limits" | "rights" | "mysql" | "sites" | "refused" | "open", Problem>>;
   /** By uid: every user a site has or had whose files are still there. */
   owners?: Record<string, Owner>;
   /** Connections from before a change, which keep the rights they were opened with, with the checks each has waited. `changed` are users whose connections nobody has looked at yet. */
@@ -234,11 +234,15 @@ const save = (file: string, value: unknown) => writeFileAtomic(file, `${JSON.str
 const writeState = (ctx: Context, state: State) => save(ctx.paths.stateFile, state);
 
 /** What was taken from database users. On the disk before it is taken, so no crash loses it. */
-function readRights(ctx: Context): TakenRights[] {
-  const saved = trusted(ctx, ctx.paths.rightsFile);
-  if (!saved) return [];
-  if (saved.version !== 1 || !Array.isArray(saved.taken)) throw new Error(`${ctx.paths.rightsFile} is malformed`);
-  return saved.taken as TakenRights[];
+function readRights(ctx: Context, state: State): TakenRights[] {
+  const file = ctx.paths.rightsFile;
+  const blocked = Object.keys(state.sites).filter((domain) => state.sites[domain]!.blocked);
+  try {
+    const saved = trusted(ctx, file);
+    if (!saved && !blocked.length) return [];
+    if (saved?.version === 1 && Array.isArray(saved.taken)) return saved.taken as TakenRights[];
+  } catch { /* said below */ }
+  throw new Error(`The record of the rights taken from database users is lost. As root, run: echo '{"version":1,"taken":[]}' | install -m 600 /dev/stdin ${file}. Then save the database users of ${blocked.join(", ") || "blocked sites"} again in CloudPanel, with all their rights`);
 }
 
 const writeRights = (ctx: Context, taken: TakenRights[]) => save(ctx.paths.rightsFile, { version: 1, taken });
@@ -305,8 +309,8 @@ function settleOwners(ctx: Context, state: State, disk: StorageDisk, sites: Site
   const users = new Map(sites.flatMap((site) => site.users.map(({ uid, name }) => [uid, { site: site.id, domain: site.domain, name, used: 0 }] as const)));
   const accounts = new Set([...readUnixAccounts(ctx.paths.passwd).values()].map(({ uid }) => uid));
   const there = new Set(sites.map(({ id }) => id));
-  // CloudPanel deletes a site's files with it, so what a new one with its uid has is its own.
-  for (const [uid, { site }] of Object.entries(owners)) if (!there.has(site)) delete owners[uid];
+  // CloudPanel deletes a site's files with it, so what a new one with its uid has is its own. What was told apart before then stays so.
+  for (const [uid, { site, mixed }] of Object.entries(owners)) if (!mixed && !there.has(site)) delete owners[uid];
   for (const uid of new Set([...users.keys(), ...Object.keys(owners).map(Number)])) {
     const used = ctx.kernel.get(disk.device, uid)?.used;
     if (used === undefined) continue;
@@ -322,7 +326,7 @@ function settleOwners(ctx: Context, state: State, disk: StorageDisk, sites: Site
   }
 }
 
-function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: StorageLimits, taken: TakenRights[]): Measured[] {
+function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: StorageLimits, taken: TakenRights[] | null): Measured[] {
   const dataDir = ctx.options.dataDir ?? mysqlDataDir(ctx.run);
   const before = state.sites;
   const unread: string[] = [];
@@ -384,9 +388,9 @@ function measure(ctx: Context, state: State, disk: StorageDisk | null, limits: S
       databases = last;
       problem ||= "the size of its databases could not be read";
     }
-    const without = [...new Set(taken.filter(({ domain }) => domain === site.domain).flatMap((each) => each.taken))];
+    const without = [...new Set((taken ?? []).filter(({ domain }) => domain === site.domain).flatMap((each) => each.taken))];
     const record: SiteRecord = {
-      files, databases, raw: raw ?? lastRaw, limit: uncountable ? 0 : limits.get(site.domain) ?? 0, level: "ok", blocked: without.length > 0, free, asked, askedStamp,
+      files, databases, raw: raw ?? lastRaw, limit: uncountable ? 0 : limits.get(site.domain) ?? 0, level: "ok", blocked: taken ? without.length > 0 : before[site.domain]?.blocked ?? false, free, asked, askedStamp,
       ...exact === undefined ? {} : { exact }, ...held ? { held } : {}, ...open ? { open } : {}, ...told ? { told } : {}, ...problem ? { problem } : {},
     };
     return { site, record, users, used, raw, stamp: stamps.join(" "), big, without, names, others: () => sites.flatMap((each) => each === site ? [] : each.databases.map(({ name }) => name)) };
@@ -744,7 +748,10 @@ async function check(ctx: Context, state: State, limits: StorageLimits, database
   // Limits from before belong to a count that no longer holds.
   if (disk && !state.counted) note(ctx, state, "limits", lift(ctx, state, disk.device));
   recount(ctx, state, disk);
-  const taken = readRights(ctx);
+  // Without it databases stay as they are, and files are held all the same.
+  let taken: TakenRights[] | null = null;
+  try { taken = readRights(ctx, state); note(ctx, state, "rights", ""); }
+  catch (error) { note(ctx, state, "rights", errorMessage(error)); }
   const all = measure(ctx, state, disk, limits, taken);
   const ask = new Set(all.filter((each) => toAsk(ctx, each)));
   settleLevels(all);
@@ -752,7 +759,7 @@ async function check(ctx: Context, state: State, limits: StorageLimits, database
   if (state.stage !== "on") { writeState(ctx, state); return all; }
   const holdFiles = () => { if (disk && state.counted) setLimits(ctx, state, disk, all); };
   holdFiles();
-  if (databases) {
+  if (databases && taken) {
     await holdDatabases(ctx, state, all, taken, ask);
     holdFiles();
   }
@@ -971,7 +978,7 @@ const ownJob = () => /--job (\S+)/.exec(process.argv.join(" "))?.[1];
 async function undo(ctx: Context, state: State, leave: Pick<State, "failure" | "resume"> = {}): Promise<void> {
   const disk = storageDisk(ctx.run, ctx.options.disk, state.disk);
   if ("why" in disk && disk.readOnly && state.disk) failAction(`${disk.why} Quotas can only be switched off once it can be written, so storage limits stay on.`);
-  const taken = readRights(ctx);
+  const taken = readRights(ctx, state);
   if (taken.length || state.older) {
     const changed = new Set(state.older?.changed);
     const domains = taken.map(({ domain }) => domain);
@@ -1037,7 +1044,7 @@ export async function withdrawStorage(options?: StorageOptions): Promise<void> {
   const ctx = context(options);
   await underLock(ctx, 60, async () => {
     const state = readState(ctx);
-    if (state.stage !== "off" || readRights(ctx).length) await undo(ctx, state, state.stage !== "off" || state.resume ? { resume: true } : {});
+    if (state.stage !== "off" || readRights(ctx, state).length) await undo(ctx, state, state.stage !== "off" || state.resume ? { resume: true } : {});
   });
 }
 
@@ -1045,7 +1052,7 @@ export async function withdrawStorage(options?: StorageOptions): Promise<void> {
 export function storageKept(options?: StorageOptions): "used" | "resume" | null {
   const ctx = context(options);
   const state = readState(ctx);
-  return state.stage !== "off" || readRights(ctx).length ? "used" : state.resume ? "resume" : null;
+  return state.stage !== "off" || readRights(ctx, state).length ? "used" : state.resume ? "resume" : null;
 }
 
 /** Whether sites are held to their limits now. */
@@ -1067,7 +1074,7 @@ export async function storageUpkeep(options?: StorageOptions): Promise<string | 
   try {
     return await underLock(ctx, 2, async () => {
       const state = readState(ctx);
-      if (state.stage === "off" && readRights(ctx).length) {
+      if (state.stage === "off" && readRights(ctx, state).length) {
         await undo(ctx, state, state.resume ? { resume: true } : {});
         return "database rights given back";
       }
@@ -1083,7 +1090,9 @@ export async function storageUpkeep(options?: StorageOptions): Promise<string | 
         for (const { open } of Object.values(state.sites)) if (open) open.at = 0;
         writeState(ctx, state);
       }
-      return applyUnits(ctx, state) ? "storage limits put right" : null;
+      const changed = applyUnits(ctx, state);
+      if (state.stage !== "off") readRights(ctx, state);
+      return changed ? "storage limits put right" : null;
     });
   } catch (error) {
     // The check that is running does the same, and the next repair the rest.
