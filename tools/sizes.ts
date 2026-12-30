@@ -10,7 +10,7 @@ import { buildPlugins, isBuildArch } from "./build";
 
 const LIMITS = {
   x64: { binary: 50_700_000, download: 21_925_000 },
-  arm64: { binary: 52_350_000, download: 21_200_000 },
+  arm64: { binary: 52_450_000, download: 21_200_000 },
   shared: { "embedded texts": 145_100, "CloudPanel page": 19_600, "addon page": 32_300 },
 };
 

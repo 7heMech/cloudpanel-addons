@@ -1001,7 +1001,8 @@ export class DnsRun {
     }
     const parent = zoneDmarc(resolved.ref.zone.name, state.records);
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
-    const losses = this.tunnelLosses(diff.ops, publishedIndex, state.records,
+    // A pass that only collects siblings does not use them.
+    const losses = out ? new Map<number, string[]>() : this.tunnelLosses(diff.ops, publishedIndex, state.records,
       diff.ops.filter((op) => WEB_TYPES.has(op.record.type)).map((op) => op.record.name));
     const off = [...losses.values()].flat();
     if (off.length) plan.tunneled = off;
