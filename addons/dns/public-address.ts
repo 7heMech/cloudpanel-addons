@@ -6,7 +6,7 @@
  * site's DNS. So an answer is believed only once a later look agrees, and a
  * look that finds nothing changes nothing.
  */
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { isIP } from "node:net";
 import {
   isPublicIpv4, NO_LOOK, publicAddresses, type Interfaces, type Kernel, type Look, type SavedLooks,
@@ -19,7 +19,7 @@ import { contains, parseCidr, readCloudflareRangesFrom } from "../firewall/cloud
 import { resolveAddresses } from "../firewall/resolve";
 
 /** Cloudflare's two resolvers, by address: IPv4 for certain, no name to look up, and a certificate that covers both. */
-const TRACES = ["https://1.1.1.1/cdn-cgi/trace", "https://1.0.0.1/cdn-cgi/trace"];
+const RESOLVERS = ["1.1.1.1", "1.0.0.1"];
 const TRACE_MS = 5_000;
 const MAX_TRACE_BYTES = 4 * 1024;
 
@@ -39,10 +39,10 @@ export interface LookOptions {
   panel?: string;
   kernel?: Kernel;
   fetch?: ApiFetch;
-  route?: () => Route | null;
+  route?: (destination: string) => Route | null;
   resolve?: (host: string) => Promise<string[]>;
-  /** Cloudflare's ranges, which are never this server's. */
-  cloudflare?: string[];
+  /** Cloudflare's ranges, which are never this server's; null when they cannot be read. */
+  cloudflare?: string[] | null;
 }
 
 /** What `answer` makes of `look`. A hostname the operator gave is believed the first time. */
@@ -59,23 +59,29 @@ export function settle(look: Look, answer: Answer, now: number, first: "believe"
 }
 
 /** Follows policy routing, which `/proc/net/route` does not show and a VPN uses. */
-function outgoingRoute(): Route | null {
+export function outgoingRoute(
+  destination: string, ask = (to: string) => runCommand("ip", ["-j", "-4", "route", "get", to], TRACE_MS).stdout, net = "/sys/class/net",
+): Route | null {
   try {
-    const [route] = JSON.parse(runCommand("ip", ["-j", "-4", "route", "get", "1.1.1.1"], TRACE_MS).stdout) as { dev?: unknown }[];
+    const [route] = JSON.parse(ask(destination)) as { dev?: unknown }[];
     const device = String(route?.dev ?? "");
     if (!/^[\w.@-]+$/.test(device)) return null;
-    // Ethernet, Wi-Fi, bridges and a container's own link are type 1; WireGuard, tun and PPP are not.
-    return { device, tunnel: readFileSync(`/sys/class/net/${device}/type`, "utf8").trim() !== "1" };
+    // Ethernet, Wi-Fi, bridges and a container's own link are type 1; WireGuard, tun and PPP are not. A VPN's TAP is, but has flags of its own.
+    return { device, tunnel: readFileSync(`${net}/${device}/type`, "utf8").trim() !== "1" || existsSync(`${net}/${device}/tun_flags`) };
   } catch {
     return null;
   }
 }
 
-function cloudflareRanges(): string[] {
-  try { return readCloudflareRangesFrom({ ranges: CLOUDFLARE_IPS_PATH, rootUid: 0, panelUid: null }, "").ranges; } catch { return []; }
+function cloudflareRanges(): string[] | null {
+  try { return readCloudflareRangesFrom({ ranges: CLOUDFLARE_IPS_PATH, rootUid: 0, panelUid: null }, "").ranges; } catch { return null; }
 }
 
-function isCloudflare(address: string, { cloudflare = cloudflareRanges() }: LookOptions): boolean {
+const NO_RANGES = "Cloudflare's address ranges could not be read";
+
+/** Null when the ranges cannot be read, so an address may be Cloudflare's. */
+function isCloudflare(address: string, { cloudflare = cloudflareRanges() }: LookOptions): boolean | null {
+  if (!cloudflare) return null;
   const own = parseCidr(address);
   return own !== null && cloudflare.some((raw) => { const range = parseCidr(raw); return range !== null && contains(range, own); });
 }
@@ -95,18 +101,22 @@ async function readTrace(url: string, ask: ApiFetch): Promise<Map<string, string
 }
 
 async function askOutside(options: LookOptions): Promise<Answer> {
-  const route = (options.route ?? outgoingRoute)();
-  if (!route) return { failed: "it has no IPv4 connection" };
-  if (route.tunnel) return { failed: `its traffic leaves through ${route.device}, as with a VPN`, misled: true };
-  for (const url of TRACES) {
-    const trace = await readTrace(url, options.fetch ?? fetch);
+  let connected = false;
+  for (const resolver of RESOLVERS) {
+    const route = (options.route ?? outgoingRoute)(resolver);
+    if (!route) continue;
+    connected = true;
+    if (route.tunnel) return { failed: `its traffic leaves through ${route.device}, as with a VPN`, misled: true };
+    const trace = await readTrace(`https://${resolver}/cdn-cgi/trace`, options.fetch ?? fetch);
     if (!trace) continue;
     if (["warp", "gateway"].some((key) => (trace.get(key) ?? "off") !== "off")) return { failed: "its traffic leaves through Cloudflare WARP", misled: true };
     const ipv4 = trace.get("ip")!;
-    if (!isPublicIpv4(ipv4) || isCloudflare(ipv4, options)) return { failed: "the address seen outside is not a public one of its own", misled: true };
+    const cloudflare = isCloudflare(ipv4, options);
+    if (cloudflare === null) return { failed: NO_RANGES };
+    if (!isPublicIpv4(ipv4) || cloudflare) return { failed: "the address seen outside is not a public one of its own", misled: true };
     return { ipv4 };
   }
-  return { failed: "Cloudflare could not be asked" };
+  return { failed: connected ? "Cloudflare could not be asked" : "it has no IPv4 connection" };
 }
 
 export async function resolveHost(host: string, options: LookOptions = {}): Promise<Answer> {
@@ -119,7 +129,9 @@ export async function resolveHost(host: string, options: LookOptions = {}): Prom
   const [ipv4] = found;
   if (!ipv4) return { failed: `${host} has no IPv4 address` };
   if (found.length > 1) return { failed: `${host} has ${found.length} IPv4 addresses` };
-  if (isCloudflare(ipv4, options)) return { failed: `${host} is proxied by Cloudflare, which hides its address; turn the proxy off for it` };
+  const cloudflare = isCloudflare(ipv4, options);
+  if (cloudflare === null) return { failed: NO_RANGES };
+  if (cloudflare) return { failed: `${host} is proxied by Cloudflare, which hides its address; turn the proxy off for it` };
   if (!isPublicIpv4(ipv4)) return { failed: `${host} resolves to ${ipv4}, which is not a public address` };
   return { ipv4 };
 }

@@ -58,8 +58,8 @@ export interface SavedLooks {
 
 export const NO_LOOK: Look = { ipv4: null, confirmedAt: null };
 
-/** Private, shared (RFC 6598), reserved and multicast IPv4; the ranges for documentation are left in, as nothing answers with one. */
-const NOT_PUBLIC = /^(?:0|10|127|22[4-9]|2[3-5]\d)\.|^(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168|192\.0\.0|198\.1[89])\./;
+/** Private, shared (RFC 6598), reserved and multicast IPv4, and 25.0.0.0/8, which VPNs such as Hamachi give out; the ranges for documentation are left in, as nothing answers with one. */
+const NOT_PUBLIC = /^(?:0|10|25|127|22[4-9]|2[3-5]\d)\.|^(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])|169\.254|172\.(?:1[6-9]|2\d|3[01])|192\.168|192\.0\.0|198\.1[89])\./;
 
 export function isPublicIpv4(address: string): boolean {
   return isIP(address) === 4 && !NOT_PUBLIC.test(address);
@@ -90,19 +90,23 @@ const PASSING = 0x01 | 0x08 | 0x20 | 0x40;
 /** Without an end, so set by hand. */
 const PERMANENT = 0x80;
 
+const rows = (text: string) => text.split("\n").map((line) => line.trim().split(/\s+/));
+
+/** The interfaces of the IPv4 default route, so not a container bridge's; a VPN leaves it in place beside its own. Null when it cannot be read. */
+function uplinksOf(kernel: Kernel): Set<string | undefined> | null {
+  try {
+    return new Set(rows(kernel.routes()).filter((row) => row[1] === "00000000" && row[7] === "00000000").map(([device]) => device));
+  } catch {
+    return null;
+  }
+}
+
 /** One of several IPv6 behind a router, the same as long as there is no better one; null when none is sure to last. */
 function chooseIpv6(own: string[], kernel: Kernel): Pick<Addresses, "ipv6" | "ipv6Any"> {
-  const rows = (text: string) => text.split("\n").map((line) => line.trim().split(/\s+/));
+  const uplinks = uplinksOf(kernel);
   let list: string[][];
-  let uplinks: Set<string | undefined>;
-  try {
-    list = rows(kernel.ipv6());
-    // The IPv4 default route: not a container bridge's, and a VPN leaves it in place beside its own.
-    uplinks = new Set(rows(kernel.routes()).filter((row) => row[1] === "00000000" && row[7] === "00000000").map(([device]) => device));
-  } catch {
-    return { ipv6: null, ipv6Any: own };
-  }
-  if (!uplinks.size) return { ipv6: null };
+  try { list = rows(kernel.ipv6()); } catch { return { ipv6: null, ipv6Any: own }; }
+  if (!uplinks) return { ipv6: null, ipv6Any: own };
   const lasting = list.flatMap(([hex = "", , , , flags = "", device]) => {
     const address = canonicalIp(hex.replace(/.{4}(?=.)/g, "$&:"));
     const state = Number.parseInt(flags, 16);
@@ -148,22 +152,23 @@ const settled = (look: Look): Pick<Addresses, "ipv4" | "unconfirmed"> => ({
   ...((look.next || look.failed) && { unconfirmed: { seen: look.next?.ipv4 ?? null } }),
 });
 
-function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look | undefined): Omit<Addresses, "ipv6"> {
+function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look | undefined, kernel: Kernel): Omit<Addresses, "ipv6"> {
   const own = publicAddresses("IPv4", interfaces);
   if (own.length === 1) return { ipv4: own[0]! };
   // One that no interface has is a VPN's or a proxy's.
   if (own.length) return { ipv4: panel && own.includes(panel) ? panel : null };
-  const routed = Object.values(interfaces).some((entries) => entries?.some((entry) => !entry.internal && entry.family === "IPv4"));
+  // Without a default route a private IPv4 is a container bridge's, as on a server with IPv6 only.
+  const routed = Object.values(interfaces).some((entries) => entries?.some((entry) => !entry.internal && entry.family === "IPv4")) && uplinksOf(kernel)?.size !== 0;
   const router = routed ? { behindRouter: true as const } : {};
   if (look?.ipv4) return { ...settled(look), ...router };
   const contradicted = look?.misled || (look?.next && look.next.ipv4 !== panel);
-  return { ipv4: contradicted ? null : panel, ...router };
+  return { ipv4: contradicted ? null : panel, ...router, ...(look?.failed && !contradicted && panel && { unconfirmed: { seen: null } }) };
 }
 
 export function detectAddresses(
   interfaces: Interfaces = networkInterfaces(), panel = readPanelPublicIp(), looks = readLooks(), kernel = KERNEL,
 ): Addresses {
-  const ipv4 = detectIpv4(interfaces, isPublicIpv4(panel) ? panel : null, looks.outside);
+  const ipv4 = detectIpv4(interfaces, isPublicIpv4(panel) ? panel : null, looks.outside, kernel);
   const ipv6 = publicAddresses("IPv6", interfaces);
   if (ipv6.length < 2) return { ...ipv4, ipv6: ipv6[0] ?? "" };
   return { ...ipv4, ...(ipv4.behindRouter ? chooseIpv6(ipv6, kernel) : { ipv6: null }) };

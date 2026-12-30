@@ -104,7 +104,12 @@ export interface LogEntry extends PlanLogEntry {
 }
 
 /** An address of this server that took another's place. */
-export interface AddressMove { from: string; to: string }
+export interface AddressMove {
+  from: string;
+  to: string;
+  /** The server gave `from` up, so an SPF record is to name `to` instead. */
+  gone: boolean;
+}
 
 export interface SitePlan {
   domain: string;
@@ -120,6 +125,8 @@ export interface SitePlan {
   zoneChoices: { zone: string; connectionId: string; zoneId: string; label: string }[];
   /** The names a certificate can be requested for once DNS is in place. */
   certificateNames: string[];
+  /** Its changes take a name off a Cloudflare Tunnel, so outside a review they all wait for one. */
+  tunneled?: true;
   /** A new site whose other changes wait for an administrator's review. */
   held?: true;
   /** The connection DNS would create this entry's zone through, while no connection reaches one. */
@@ -274,6 +281,8 @@ export interface ZoneDelta {
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
 /** The records that lead a visitor somewhere. */
 const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
+const isTunnel = (record: Pick<DnsRecord, "type" | "content">): boolean =>
+  record.type === "CNAME" && record.content.toLowerCase().endsWith(".cfargotunnel.com");
 
 /** The wildcard that gives `name` an address; one that only carries TXT or MX gives none. */
 function addressWildcard(name: string, zone: string, records: readonly { type: string; name: string }[]): string | null {
@@ -298,8 +307,8 @@ export class DnsRun {
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, Diff>();
   /** `_dmarc` names where a site's plan gives up DMARC nobody was shown, which wait for a review. */
-  private readonly unseenDmarc = new Map<string, Set<string>>();
-  /** The DMARC losses an administrator confirmed; null while their review is being planned. */
+  private readonly unseenLosses = new Map<string, Set<string>>();
+  /** The losses of DMARC or a tunnel an administrator confirmed; null while their review is being planned. */
   private confirmed: Set<string> | null;
   /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
   private readonly protectedNames = new Map<string, string[]>();
@@ -699,7 +708,8 @@ export class DnsRun {
     let held = this.heldIpv6.get(records);
     if (held === undefined) {
       const names = new Set(this.entries.map((site) => site.domain));
-      const published = new Set(records.filter((record) => record.type === "AAAA" && names.has(record.name.replace(/^(?:\*|www)\./, "")))
+      const published = new Set(records.filter((record) => record.type === "AAAA"
+        && (names.has(record.name) || names.has(record.name.replace(/^(?:\*|www)\./, ""))))
         .map((record) => canonical("AAAA", record.content)));
       held = [ipv6, ...ipv6Any!].find((address) => address && published.has(address)) ?? null;
       this.heldIpv6.set(records, held);
@@ -855,7 +865,7 @@ export class DnsRun {
       ...site.panel && { panel: true as const },
     };
     this.diffs.delete(site.domain);
-    this.unseenDmarc.delete(site.domain);
+    this.unseenLosses.delete(site.domain);
     this.protectedNames.delete(site.domain);
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
@@ -948,7 +958,7 @@ export class DnsRun {
       siblingLayer: ctx?.siblingLayer,
       zoneRecords: ctx?.zoneRecords,
       zoneClaims: ctx?.zoneClaims,
-      moves: this.context.moves,
+      moves: this.context.moves?.filter((move) => move.gone),
     });
     this.diffs.set(site.domain, diff);
     if (!site.panel) plan.dmarc = this.dmarcText(site.domain, resolved.ref.zone.name, publishedIndex, diff);
@@ -963,8 +973,13 @@ export class DnsRun {
     }
     const parent = zoneDmarc(resolved.ref.zone.name, state.records);
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
-    const unseen = new Set(diff.ops.filter((op, index) => this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
-    this.unseenDmarc.set(site.domain, unseen);
+    const leaving = site.panel ? [] : this.tunnelLosses(diff, resolved.ref.zone.name, state.records);
+    for (const index of leaving) changes[index] = { ...changes[index]!, warning: `Takes ${diff.ops[index]!.record.name} off its Cloudflare Tunnel` };
+    if (leaving.length) plan.tunneled = true;
+    // Any record at or below a name can end the tunnel's, so all of them wait with it.
+    const allWait = leaving.some((index) => this.isUnseenLoss(plan, changes[index]!, diff.ops[index]!.record.name));
+    const unseen = new Set(diff.ops.filter((op, index) => allWait || this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
+    this.unseenLosses.set(site.domain, unseen);
     for (const [index, op] of diff.ops.entries()) {
       const waits = (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
       plan.changes.push(waits ? { ...changes[index]!, waits: true } : changes[index]!);
@@ -1031,25 +1046,41 @@ export class DnsRun {
     const kept = new Set<string>();
     for (const name of [this.panelHost, this.context.panelDomain]) {
       if (name && published.some((record) =>
-        record.type === "CNAME" && record.name === name && record.content.toLowerCase().endsWith(".cfargotunnel.com"))) {
+        record.name === name && isTunnel(record))) {
         kept.add(name);
       }
     }
     return kept;
   }
 
+  /** The operations that take a name off a Cloudflare Tunnel, whether its own CNAME or a wildcard's leads there. */
+  private tunnelLosses(diff: Diff, zone: string, published: DnsRecord[]): number[] {
+    const tunnels = published.filter(isTunnel);
+    if (!tunnels.length) return [];
+    const wildcard = tunnels.some((record) => record.name.startsWith("*."));
+    return [...diff.ops.entries()].filter(([, { action, record, current }]) => {
+      if (diff.wanted.some((wanted) => wanted.name === record.name && isTunnel(wanted))) return false;
+      if (action !== "create") return isTunnel(current!);
+      return wildcard && WEB_TYPES.has(record.type) && Boolean(wildcardSource(record.name, zone, published)?.records.some(isTunnel));
+    }).map(([index]) => index);
+  }
+
   /**
    * While the last look did not confirm this server's IPv4, DNS puts it nowhere
-   * another address answers now, as a DDNS client may have been there first;
-   * and nowhere at all once the look saw another address.
+   * another address answers now, as a DDNS client may have been there first,
+   * and deletes no such address beside it or under a wildcard; and it puts it
+   * nowhere at all once the look saw another address.
    */
   private checkConfirmed(diff: Diff, published: DnsRecord[], zone: string, plan: SitePlan): void {
     const { ipv4, unconfirmed } = this.context.addresses;
     if (!ipv4 || !unconfirmed || plan.problems.length) return;
     const answering = (name: string): DnsRecord | undefined => published.find((record) => record.name === name && WEB_TYPES.has(record.type))
       ?? wildcardSource(name, zone, published)?.records.find((record) => WEB_TYPES.has(record.type));
+    // `203.0.113.1` is not in `203.0.113.10`.
+    const has = (record: RecordWrite | undefined) => record?.content.split(/[^\d.]+/).includes(ipv4) ?? false;
+    const settles = (name: string) => Boolean(diff.covered[name]) || diff.wanted.some((record) => record.type === "A" && record.name === name && has(record));
     for (const op of diff.ops) {
-      if (op.action === "delete" || !op.record.content.includes(ipv4) || op.current?.content.includes(ipv4)) continue;
+      if (op.action === "delete" ? op.record.type !== "A" || has(op.record) || !settles(op.record.name) : !has(op.record) || has(op.current)) continue;
       const now = op.record.type === "A" ? op.current ?? answering(op.record.name) : undefined;
       if (unconfirmed.seen) {
         plan.problems.push(`This server's IPv4 address seems to have changed from ${ipv4} to ${unconfirmed.seen}; DNS follows once another check finds it too`);
@@ -1093,13 +1124,13 @@ export class DnsRun {
     return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts), ...warning };
   }
 
-  /** Marks the DMARC losses in `plans`, which an administrator was shown and confirmed, as theirs to write. */
+  /** Marks the losses in `plans`, of DMARC or a tunnel, which an administrator was shown and confirmed, as theirs to write. */
   confirm(plans: SitePlan[]): void {
     this.confirmed = new Set(plans.flatMap((plan) => plan.changes.filter((change) => change.warning).map((change) => lossKey(plan.domain, change))));
   }
 
   /**
-   * Whether a change gives up DMARC that nobody confirmed. Where the record is
+   * Whether a change gives up DMARC or a tunnel and nobody confirmed it. Where a DMARC record is
    * tracked as DNS's own, a change to it is an edit to put back.
    */
   private isUnseenLoss(plan: SitePlan, change: Change, name: string): boolean {
@@ -1111,7 +1142,7 @@ export class DnsRun {
 
   /** The operations of a site's last plan that may be written now. */
   private writable(domain: string, published: readonly DnsRecord[]): RecordOp[] {
-    const unseen = this.unseenDmarc.get(domain);
+    const unseen = this.unseenLosses.get(domain);
     return this.diffs.get(domain)!.ops.filter((op) => (!this.held.has(domain) || pointsOwnName(domain, op, published)) && !unseen?.has(op.record.name));
   }
 
@@ -1211,6 +1242,16 @@ export class DnsRun {
       if (beforeCovered.some((host) => !afterCovered.has(host))) broken.push(domain);
     }
     return broken;
+  }
+
+  /** Whether `host` has an address of its own in its zone, not only a wildcard's; null when that cannot be read. Call after `discover`. */
+  async hasOwnAddress(host: string): Promise<boolean | null> {
+    const resolved = this.resolve(host);
+    if (resolved.kind !== "zone") return resolved.kind === "missing" ? true : null;
+    if (resolved.ref.zone.status !== "active") return true;
+    await this.loadZone(resolved.ref);
+    const state = this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id));
+    return state?.records && !state.error ? state.records.some((record) => record.name === host && (record.type === "A" || record.type === "CNAME")) : null;
   }
 
   /** Whether this run created the zone that `domain` resolves to. */
@@ -1544,7 +1585,7 @@ export class DnsRun {
       // One DNS is still to put back stays its own, so a write that failed is tried again rather than reviewed.
       const toPutBack = before.filter((record) => isPublishedDmarc(record) && diff.ops.some((op) => op.record.name === record.name) && !diff.matched.some((current) => current.name === record.name && isPublishedDmarc(current)));
       // Beside a loss that waits for a review, a record that matches is not DNS's own yet.
-      const unseen = this.unseenDmarc.get(plan.domain);
+      const unseen = this.unseenLosses.get(plan.domain);
       const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
       const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
       if (!records.length) continue;
@@ -1850,6 +1891,7 @@ export function readiness(plan: SitePlan | undefined): { ready: boolean; reason:
       zone: plan.zone.name, nameServers: plan.zone.nameServers,
     };
   }
+  if (plan.tunneled) return { ready: false, reason: "It is behind a Cloudflare Tunnel, and its DNS changes wait for review" };
   if (plan.changes.some((change) => change.action !== "note" && !change.waits)) return { ready: false, reason: "Some DNS changes have not been made yet" };
   if (plan.httpProfileId && !plan.certificateNames.includes(plan.domain)) return { ready: false, reason: "The HTTP role manages no address for this site" };
   return { ready: true, reason: "DNS is in place" };

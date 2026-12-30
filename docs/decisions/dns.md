@@ -170,6 +170,12 @@ the site's other records go on. Where `managed.json` tracks a DMARC record at
 the name it is DNS's own, and an edit to it is put back at once; nothing at a
 name is tracked anew while a loss there waits.
 
+A name whose own `CNAME`, or a wildcard's, leads to `*.cfargotunnel.com` is served
+through a Cloudflare Tunnel, and an address in its place would cut the site off. A
+change that takes it off carries a warning in the same way, and outside a review
+that showed it every record of that site waits, as one at or below the name can end
+the wildcard too. Meanwhile no certificate is requested.
+
 Cloudflare has no transaction. When a record cannot be created after a `CNAME` or
 `NS` in its way was deleted, or a `CNAME` after whatever was at its name, the
 deleted ones are created again and the site shows the error, and says so if that
@@ -268,25 +274,38 @@ hostname's first address is used at once, as the operator named its source and
 sees the address in the review. A look that fails keeps the last address, and
 never means there is none. These are never believed:
 
-- anything while the route out is not over an Ethernet-like interface, as with
-  WireGuard or `tun`, or the trace says WARP or Gateway: it is the VPN's address;
-- private, shared (`100.64.0.0/10`), reserved and Cloudflare's own addresses;
-- a hostname with several IPv4 addresses, proxied by Cloudflare, or that DNS
-  writes itself, which would only read back what DNS wrote.
+- anything while the route to the resolver asked is not over an Ethernet-like
+  interface, as with WireGuard, `tun` or `tap`, or the trace says WARP or Gateway:
+  it is the VPN's address;
+- private, shared (`100.64.0.0/10`), reserved and Cloudflare's own addresses, and
+  `25.0.0.0/8`, which Hamachi gives out. While CloudPanel's list of Cloudflare's
+  ranges cannot be read, the look fails;
+- a hostname with several IPv4 addresses, proxied by Cloudflare, or that DNS writes
+  itself or an assigned profile will, which would only read back what DNS wrote.
+  Where a wildcard DNS writes covers the hostname, the zone is read to see that it
+  has a record of its own.
 
 A VPN on the router, and a provider that shares one address among customers, cannot
 be told from here.
 
 **While the last look did not confirm the address**, a DDNS client may already have
-written the new one. DNS then stops a site where it would put the address in place
-of another one that answers now, and, once the look saw another address, where it
-would write it at all. Records that hold the old address are no difference, so an
+written the new one. The same goes for CloudPanel's address when the look failed. DNS
+then stops a site where it would put the address in place of another one that answers
+now, or delete another one because its own is there or in a wildcard, and, once the
+look saw another address, where it would write it at all. Records that hold the old address are no difference, so an
 ordinary change shows no problem. After the second look the records DNS wrote follow
 in Automatic, and in Ask first they show as waiting changes. Those a DDNS client
 moved already match. Any other foreign change is put back as always.
 
 A published SPF that names the old address and not yet the new one gets the new one
-in its place, or the old one, soon someone else's, would stay allowed to send.
+in its place, or the old one, soon someone else's, would stay allowed to send. That
+is only for an address the server gave up: one the same source, detection or one
+hostname, gave before and that is on no interface. Beside one typed in, such as a load
+balancer's, mail may still leave from the old one, so both stay. The last five are
+remembered, for a change that comes before DNS could write the one before it.
+
+Behind a router means that the interfaces have only private IPv4 and there is an IPv4
+default route: Docker's bridge on a server with IPv6 only is no router.
 
 A token limited to an address stops working when the address changes, just when
 DNS has to write. Behind a router the Connect Cloudflare dialogs of DNS, Redirects

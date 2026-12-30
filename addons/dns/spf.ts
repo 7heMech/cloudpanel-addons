@@ -99,7 +99,12 @@ function parse(record: string): ParsedSpf {
  * leave the old address, soon someone else's, allowed to send.
  */
 export function movedSpf(published: string, required: string, moves: readonly { from: string; to: string }[] = []): string {
-  const names = (record: string, address: string) => record.split(/\s+/).some((term) => /^\+?ip[46]:/i.test(term) && term.slice(term.indexOf(":") + 1).toLowerCase() === address);
+  const names = (record: string, address: string) => record.split(/\s+/).some((term) => {
+    const kind = isIP(address) === 4 ? "ip4" : "ip6";
+    const [, named, rest] = /^\+?(ip[46])(:.+)$/i.exec(term) ?? [];
+    if (named?.toLowerCase() !== kind) return false;
+    try { return addressKey(kind, rest!) === addressKey(kind, `:${address}`); } catch { return false; }
+  });
   let value = published;
   for (const { from, to } of moves) {
     if (!names(required, to) || names(value, to)) continue;

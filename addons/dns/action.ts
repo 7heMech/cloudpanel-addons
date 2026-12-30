@@ -28,7 +28,7 @@ import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } f
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
-import { detectAddresses, NO_LOOK, readLooks, serverAddresses, tokenAddresses, type Addresses, type Look, type SavedLooks } from "../../lib/addresses";
+import { detectAddresses, NO_LOOK, publicAddresses, readLooks, serverAddresses, tokenAddresses, type Addresses, type Look, type SavedLooks } from "../../lib/addresses";
 import { look, resolveHost, settle, type LookOptions } from "./public-address";
 import {
   createsZones, DnsRun, readiness, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
@@ -354,9 +354,21 @@ interface Status {
   createdZones?: Record<string, CreatedZoneRecord>;
   /** How the sites with no role compared with the profiles when last read. */
   fits?: Record<string, SiteFit>;
-  /** Each address the last check used, and the one before it. */
-  addresses?: Partial<Record<"ipv4" | "ipv6", { now: string; was?: string }>>;
+  addresses?: Partial<Record<"ipv4" | "ipv6", AddressHistory>>;
 }
+
+/** The address the last check used and the one before it. */
+interface AddressHistory {
+  now: string;
+  was?: string;
+  /** Where `now` comes from: typed in, detected, or a DDNS hostname. */
+  by: string;
+  /** What the same source gave before, newest first: the server's own addresses until they changed. */
+  earlier?: string[];
+}
+
+/** Enough changes for DNS to have missed while a provider could not be reached. */
+const EARLIER_ADDRESSES = 5;
 
 interface Pending {
   token: string;
@@ -604,7 +616,8 @@ class Action {
   }
 
   private saveLooks(looks: SavedLooks): void {
-    if (JSON.stringify(looks) !== JSON.stringify(this.files.looks())) this.files.saveLooks(looks);
+    // DNS was disabled during the look, which deletes the file.
+    if (existsSync(this.paths.configFile) && JSON.stringify(looks) !== JSON.stringify(this.files.looks())) this.files.saveLooks(looks);
     this.cachedAddresses = null;
   }
 
@@ -618,21 +631,54 @@ class Action {
       this.saveLooks(await look(policy.server, this.files.looks(), this.now, this.options.look,
         (host, options) => this.followHost(policy, host, options)));
     }
-    const used = this.addressesFor(policy);
     const status = this.files.status();
-    const known = { ...status.addresses };
-    for (const family of ["ipv4", "ipv6"] as const) {
-      const now = used[family];
-      if (now && known[family]?.now !== now) known[family] = { now, ...known[family] && { was: known[family].now } };
-    }
+    const known = this.addressHistory(policy, this.addressesFor(policy));
     if (JSON.stringify(known) !== JSON.stringify(status.addresses ?? {})) this.files.saveStatus({ ...status, addresses: known });
   }
 
-  /** Resolves the DDNS hostname, unless DNS writes that name itself: it would then only read back its own address. */
+  /** The saved history with the addresses in use now. */
+  private addressHistory({ server }: Policy, used: Addresses): NonNullable<Status["addresses"]> {
+    const known = { ...this.files.status().addresses };
+    for (const family of ["ipv4", "ipv6"] as const) {
+      const now = used[family];
+      const last = known[family];
+      const by = server[family] ? "typed" : (family === "ipv4" && server.ddns) || "detected";
+      if (!now || (last?.now === now && last.by === by)) continue;
+      const was = last?.now === now ? last.was : last?.now;
+      const earlier = last && last.by === by && by !== "typed"
+        ? [...new Set([last.now, ...last.earlier ?? []])].filter((address) => address !== now).slice(0, EARLIER_ADDRESSES) : [];
+      known[family] = { now, by, ...was && { was }, ...earlier.length && { earlier } };
+    }
+    return known;
+  }
+
+  /** The names whose addresses DNS writes, or will once it is Automatic. */
+  private writtenNames(policy: Policy): Set<string> {
+    const web = ({ type }: { type: string }) => ["A", "AAAA", "CNAME"].includes(type);
+    const names = new Set(Object.values(this.files.managed()).flatMap((entry) => entry.records.filter(web).map((record) => record.name)));
+    if (policy.panelHost) names.add(policy.panelHost);
+    const zones = this.files.status().connections.flatMap((connection) => connection.zoneNames ?? []).sort((a, b) => b.length - a.length);
+    for (const domain of this.domainsOf(policy)) {
+      const profile = composedProfile(policy, domain);
+      if (!profile) continue;
+      const zone = zones.find((name) => domain === name || domain.endsWith(`.${name}`)) ?? getDomain(domain, { allowPrivateDomains: false }) ?? domain;
+      const { claims } = renderProfile(profile, { domain, zone, ipv4: "", ipv6: "", mailcowHost: policy.mailcow.host, mailcowSelector: null, mailcowDkim: null });
+      for (const claim of claims) if (web(claim)) names.add(claim.name);
+    }
+    return names;
+  }
+
+  /** Resolves the DDNS hostname, unless DNS writes that name itself or its wildcard answers for it: it would then only read back its own address. */
   private async followHost(policy: Policy, host: string, options = this.options.look): Promise<Awaited<ReturnType<typeof resolveHost>>> {
-    const own = policy.panelHost === host || (policy.assignments[host]?.http && this.domainsOf(policy).includes(host))
-      || Object.values(this.files.managed()).some((entry) => entry.records.some((record) => record.name === host && ["A", "AAAA", "CNAME"].includes(record.type)));
-    return own ? { failed: `DNS writes ${host} itself; use the hostname your DDNS client keeps up to date` } : resolveHost(host, options);
+    const names = this.writtenNames(policy);
+    let ownAddress: boolean | null = !names.has(host);
+    if (ownAddress && [...names].some((name) => name.startsWith("*.") && host.endsWith(name.slice(1)))) {
+      const run = this.run(policy);
+      await run.discover();
+      ownAddress = await run.hasOwnAddress(host);
+    }
+    if (ownAddress === null) return { failed: `${host} could not be told from the wildcard DNS writes` };
+    return ownAddress ? resolveHost(host, options) : { failed: `DNS writes ${host} itself; use the hostname your DDNS client keeps up to date` };
   }
 
   /** Resolves a hostname as it is saved, so the review shows its address and one that leads nowhere is refused. */
@@ -645,12 +691,14 @@ class Action {
   }
 
   /** The addresses that took another's place, for a run to say so where it writes the new one. */
-  private moves(used: Addresses): AddressMove[] {
-    const known = this.files.status().addresses ?? {};
+  private moves(policy: Policy, used: Addresses): AddressMove[] {
+    const known = this.addressHistory(policy, used);
+    const { interfaces } = this.options.look ?? {};
+    const present = [...publicAddresses("IPv4", interfaces), ...publicAddresses("IPv6", interfaces)];
     return (["ipv4", "ipv6"] as const).flatMap((family) => {
       const to = used[family];
-      const from = known[family]?.now === to ? known[family]?.was : known[family]?.now;
-      return to && from ? [{ from, to }] : [];
+      const { was, earlier = [] } = known[family] ?? {};
+      return to ? [...new Set([...was ? [was] : [], ...earlier])].map((from) => ({ from, to, gone: earlier.includes(from) && !present.includes(from) })) : [];
     });
   }
 
@@ -681,7 +729,7 @@ class Action {
     const status = this.files.status();
     const addresses = this.addressesFor(policy);
     const run = new DnsRun({
-      policy, secrets, sites: this.sites(), addresses, moves: this.moves(addresses), fetch: this.options.fetch,
+      policy, secrets, sites: this.sites(), addresses, moves: this.moves(policy, addresses), fetch: this.options.fetch,
       backoff: status.backoff,
       panelProxied: overrides?.panelProxied ?? this.panelProxied(policy),
       panelOnly: overrides?.panelOnly,
@@ -953,11 +1001,6 @@ class Action {
 
   private cleanupManagedForPolicy(next: Policy, before?: Policy): void {
     const managed = this.files.managed();
-    const composed = (policy: Policy, domain: string) => {
-      const assigned = policy.assignments[domain];
-      const find = (id: string | null | undefined) => policy.profiles.find((profile) => profile.id === id) ?? null;
-      return composeProfiles(find(assigned?.http), find(assigned?.mail));
-    };
     let changed = false;
     let server: Parameters<typeof recordsOwnedBy>[4] | undefined;
     for (const domain of this.domainsOf(next)) {
@@ -971,7 +1014,7 @@ class Action {
       }
       const was = before?.assignments[domain];
       if (!was || (was.http === assigned.http && was.mail === assigned.mail)) continue;
-      const profile = composed(next, domain);
+      const profile = composedProfile(next, domain);
       if (!profile) continue;
       server ??= { ...this.addressesFor(next), mailcowHost: next.mailcow.host };
       const records = recordsOwnedBy(profile, domain, entry.zoneName, entry.records, server);
@@ -1161,7 +1204,7 @@ class Action {
       zones: [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort(),
       mailcow: { ...policy.mailcow, hasKey: Boolean(secrets.mailcowKey), linked: mailcowLinked, affectedSites: mailcowAffected },
       smtpRelays: smtpRelayAccounts(this.paths.smtpConfig, this.paths.rootUid),
-      server: { ...policy.server, detected: this.addresses(), look: policy.server.ddns ? looks.hosts?.[policy.server.ddns] : looks.outside },
+      server: { ...policy.server, detected: this.addresses(), look: policy.server.ddns ? looks.hosts?.[policy.server.ddns] : publicAddresses("IPv4", this.options.look?.interfaces).length ? undefined : looks.outside },
       tokenIps: tokenAddresses(this.addresses()),
       orphans: Object.entries(managed)
         .filter(([domain]) => !domains.has(domain) && !hidden.has(domain))
@@ -2258,6 +2301,8 @@ class Action {
     });
     const changes = plans.reduce((count, plan) => count + plan.changes.filter((change) => change.action !== "note").length, 0);
     const turningOn = !before.automatic;
+    const tunneled = plans.filter((plan) => plan.tunneled);
+    const weaker = plans.filter((plan) => plan.changes.some((change) => change.warning?.includes("DMARC")));
     const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.reply({
       notice,
@@ -2268,8 +2313,9 @@ class Action {
           ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
           : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
             ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
-            : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
-            ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
+            : ", and kept from then on"}. Records at names a profile does not write are left alone.${weaker.length
+            ? ` DMARC gets weaker or leaves its host on ${weaker.length} site${weaker.length === 1 ? "" : "s"}, listed first.` : ""}${tunneled.length
+            ? ` ${tunneled.length === 1 ? "1 site leaves its" : `${tunneled.length} sites leave their`} Cloudflare Tunnel, listed first.` : ""}`,
         sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
         blocked,
         confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
@@ -2736,6 +2782,12 @@ function providerLabelFor(policy: Policy): string {
   if (cf && !pdns) return PROVIDER_LABELS.cloudflare;
   if (pdns && !cf) return PROVIDER_LABELS.powerdns;
   return "your DNS provider";
+}
+
+function composedProfile(policy: Policy, domain: string): ReturnType<typeof composeProfiles> {
+  const assigned = policy.assignments[domain];
+  const find = (id: string | null | undefined) => policy.profiles.find((profile) => profile.id === id) ?? null;
+  return composeProfiles(find(assigned?.http), find(assigned?.mail));
 }
 
 function profileById(policy: Policy, id: unknown, role?: ProfileRole): Profile {
