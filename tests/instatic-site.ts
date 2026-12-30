@@ -1,8 +1,9 @@
 /**
  * An Instatic site in a temporary home, and stand-ins for the commands its
- * action runs. The stand-in Docker looks bound paths up when a container
- * starts, as Docker does; the stand-in systemctl only records what is enabled
- * and what was stopped.
+ * action runs. It is in Docker unless `serve` moved it. The stand-in Docker
+ * looks bound paths up when a container starts, as Docker does; the stand-in
+ * systemctl records what is enabled and started, and starting a site's own unit
+ * does to its data what the server would.
  */
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
@@ -10,10 +11,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DEFAULT_INSTATIC_ACTION_PATHS, instanceStorage } from "../addons/instatic/action";
+import { FIRST_SERVER_TAG } from "../addons/instatic/app/tags";
 
 const repo = join(import.meta.dir, "..");
 export const domain = "example.com";
 export const key = "INSTATIC_SECRET_KEY=the-original-encryption-key\n";
+
+/** Has account `uid` listen on the site's port. */
+export function listens(procDir: string, uid: number): void {
+  writeFileSync(join(procDir, "net", "tcp"), `   0: 0100007F:9858 00000000:0000 0A 00000000:00000000 00:00000000 00000000  ${uid}        0 11 1 0\n`);
+}
 
 export function fixture(legacy = false) {
   const root = mkdtempSync(join(tmpdir(), "instatic-backup-"));
@@ -22,7 +29,15 @@ export function fixture(legacy = false) {
     homeDir: join(root, "home"), dataBaseDir: join(root, "state"), backupDir: join(root, "deleted"),
     panelDb: join(root, "panel.db"), lockDir: join(root, "locks"), jobsDir: join(root, "jobs"),
     systemdDir: join(root, "systemd"), procDir: join(root, "proc"), pinDir: join(root, "pins"),
+    releaseDir: join(root, "releases"), cacheDir: join(root, "cache"),
   };
+  for (const tag of [FIRST_SERVER_TAG, "1.1.0", "1.2.0"]) {
+    mkdirSync(join(paths.releaseDir, tag, "dist"), { recursive: true });
+    writeFileSync(join(paths.releaseDir, tag, "instatic-server"), "");
+    writeFileSync(join(paths.releaseDir, tag, "dist", "index.html"), "");
+  }
+  mkdirSync(join(paths.procDir, "net"), { recursive: true });
+  listens(paths.procDir, 1500);
   const state = join(paths.dataBaseDir, domain);
   mkdirSync(state, { recursive: true });
   const panel = new Database(paths.panelDb);
@@ -79,10 +94,18 @@ import { basename, dirname, join } from 'node:path';
 const command = basename(process.argv[1]);
 const args = process.argv.slice(2);
 appendFileSync(process.env.TEST_CALLS, JSON.stringify([command, ...args]) + '\\n');
+// The job is killed as it runs this, before or after the command did its work.
+const [killWhen, killAt] = (process.env.KILL_JOB ?? '').split(':');
+const killJob = (when) => { if (killWhen === when && [command, ...args].join(' ').startsWith(killAt)) { process.kill(process.ppid, 'SIGKILL'); process.exit(1); } };
+killJob('before');
+process.on('exit', () => { if (killWhen === 'after') killJob('after'); });
 if (command === 'id') { console.log('1500'); process.exit(0); }
 if (command === 'chown') process.exit(0);
-if (command === 'curl') { console.log('200'); process.exit(0); }
-if (command === 'ss' || command === 'ufw') process.exit(0);
+if (command === 'curl') { console.log((args.at(-1).endsWith('/health') ? undefined : process.env.HTTP_CODE) ?? '200'); process.exit(0); }
+if (command === 'ss') { if (process.env.PORT_TAKEN) console.log('LISTEN 0 512 127.0.0.1:39000'); process.exit(0); }
+if (command === 'ufw') process.exit(0);
+if (command === 'journalctl') { console.log('what the server said'); process.exit(0); }
+if (command === 'runuser') { console.log('seeded'); process.exit(0); }
 if (command === 'df') { console.log('size avail source target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /dev/sda1 /'); process.exit(0); }
 // A mount is a link in place of the empty directory it hides, and the inode it is of: a real one follows no path.
 const pinFile = process.env.TEST_CALLS + '.pins';
@@ -101,17 +124,86 @@ if (command === 'umount') {
   mkdirSync(args.at(-1));
   process.exit(0);
 }
+// The site user replacing uploads: by a link to another site's directory, or by another directory.
+const homeUploads = () => {
+  const panel = new Database(process.env.TEST_PANEL_DB, { readonly: true });
+  return join(process.env.TEST_HOME, panel.query('SELECT user FROM site').get().user, 'htdocs', 'example.com', 'uploads');
+};
+const swapUploads = (how) => {
+  const uploads = homeUploads();
+  renameSync(uploads, uploads + '.own');
+  if (how === 'link') symlinkSync(process.env.VICTIM_DIR, uploads);
+  else mkdirSync(uploads);
+};
+/** What the site's visitors do until it is down, and what was already copied by then. */
+const whileStopping = () => {
+  if (process.env.SWAP_UPLOADS?.startsWith('stop:')) swapUploads(process.env.SWAP_UPLOADS.slice(5));
+  if (!process.env.WRITE_AT_STOP) return;
+  const site = join(process.env.TEST_HOME, '..', 'state', 'example.com');
+  const copies = readdirSync(site).filter((name) => name.startsWith('.snapshot-')).map((name) => readdirSync(join(site, name, 'payload', 'uploads')));
+  writeFileSync(process.env.TEST_CALLS + '.copied', JSON.stringify(copies));
+  writeFileSync(join(homeUploads(), 'late.txt'), process.env.WRITE_AT_STOP);
+  rmSync(join(homeUploads(), 'photo.txt'));
+};
+const serveData = (dbFile, uploads, fails) => {
+  const db = new Database(dbFile);
+  if (!db.query("SELECT name FROM sqlite_master WHERE name='content'").get()) {
+    db.run('CREATE TABLE content (body TEXT)'); db.run("INSERT INTO content VALUES ('created')");
+  }
+  if (fails) {
+    db.run("UPDATE content SET body='bad migration'");
+    if (process.env.FAIL_RUN_UPLOADS) writeFileSync(join(uploads, 'photo.txt'), 'bad media');
+  }
+  db.close();
+};
 if (command === 'systemctl') {
   if (process.env.FAIL_SYSTEMCTL === args[0]) { console.error('systemd says no'); process.exit(1); }
-  const [unit] = args.filter((arg) => arg.startsWith('clp-instatic@'));
-  const wants = join(process.env.TEST_SYSTEMD, 'multi-user.target.wants');
-  if (unit && !existsSync(join(process.env.TEST_SYSTEMD, 'clp-instatic@.service'))) { console.error('Unit ' + unit + ' not found.'); process.exit(5); }
-  if (unit && args[0] === 'enable') { mkdirSync(wants, { recursive: true }); rmSync(join(wants, unit), { force: true }); symlinkSync('../clp-instatic@.service', join(wants, unit)); }
-  if (args[0] === 'disable') for (const name of args.filter((arg) => arg.startsWith('clp-instatic@'))) rmSync(join(wants, name), { force: true });
-  const stopped = join(process.env.TEST_SYSTEMD, 'stopped');
-  if (unit && args[0] === 'stop') writeFileSync(stopped, '');
-  if (unit && args[0] === 'enable') rmSync(stopped, { force: true });
-  if (args[0] === 'is-active') { const up = existsSync(join(wants, unit)) && !existsSync(stopped); console.log(up ? 'active' : 'inactive'); process.exit(up ? 0 : 3); }
+  if (process.env.FAIL_SECOND_STOP && ['stop', 'disable'].includes(args[0]) && existsSync(process.env.TEST_CALLS + '.tried')) {
+    if (args[0] === 'disable') rmSync(join(process.env.TEST_SYSTEMD, 'multi-user.target.wants', args.at(-1)), { force: true });
+    console.error('still running');
+    process.exit(1);
+  }
+  const dir = process.env.TEST_SYSTEMD;
+  const units = args.filter((arg) => arg.startsWith('clp-instatic@'));
+  const [unit] = units;
+  const own = (name) => existsSync(join(dir, name));
+  const wants = join(dir, 'multi-user.target.wants');
+  const activeFile = join(dir, 'active.json');
+  const active = existsSync(activeFile) ? JSON.parse(readFileSync(activeFile, 'utf8')) : [];
+  const setActive = (name, on) => {
+    const next = [...active.filter((entry) => entry !== name), ...(on ? [name] : [])];
+    active.splice(0, active.length, ...next);
+    writeFileSync(activeFile, JSON.stringify(active));
+  };
+  if (unit && !own(unit) && !existsSync(join(dir, 'clp-instatic@.service'))) { console.error('Unit ' + unit + ' not found.'); process.exit(5); }
+  const link = (name) => { mkdirSync(wants, { recursive: true }); rmSync(join(wants, name), { force: true }); symlinkSync(own(name) ? '../' + name : '../clp-instatic@.service', join(wants, name)); };
+  const boot = (name) => {
+    if (!own(name) || active.includes(name)) return setActive(name, true);
+    const body = readFileSync(join(dir, name), 'utf8');
+    const env = Object.fromEntries(readFileSync(/^EnvironmentFile=(.*)$/m.exec(body)[1], 'utf8').trim().split('\\n').map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
+    if (process.env.SWAP_UPLOADS?.startsWith('start:')) swapUploads(process.env.SWAP_UPLOADS.slice(6));
+    // Only what is tried first is broken; what it goes back to is not.
+    const tried = process.env.TEST_CALLS + '.tried';
+    const fails = process.env.FAIL_RUN && !existsSync(tried);
+    writeFileSync(tried, '');
+    serveData(env.DATABASE_URL.slice('sqlite:'.length), env.UPLOADS_DIR, fails);
+    if (fails) { console.error('Job for ' + name + ' failed'); process.exit(1); }
+    setActive(name, !process.env.CRASH_AT_START);
+  };
+  if (args[0] === 'show' && args.includes('NRestarts')) { console.log(process.env.UNIT_RESTARTS ?? '0'); process.exit(0); }
+  if (args[0] === 'show') {
+    console.log(units.map((name) => 'Id=' + name + '\\nActiveState=' + (process.env.UNIT_STATE ?? (active.includes(name) ? 'active' : 'inactive'))).join('\\n\\n'));
+    process.exit(0);
+  }
+  if (args[0] === 'start' && unit) boot(unit);
+  if (args[0] === 'reenable') for (const name of units) link(name);
+  if (args[0] === 'enable') for (const name of units) { link(name); if (args.includes('--now')) boot(name); }
+  if (args[0] === 'disable') for (const name of units) rmSync(join(wants, name), { force: true });
+  if (args[0] === 'stop' || args[0] === 'disable') for (const name of units) {
+    if (own(name) && active.includes(name)) whileStopping();
+    setActive(name, false);
+  }
+  if (args[0] === 'is-active') { const up = active.includes(unit); console.log(up ? 'active' : 'inactive'); process.exit(up ? 0 : 3); }
   process.exit(0);
 }
 if (command === 'clpctl') {
@@ -133,17 +225,6 @@ if (command === 'docker') {
   const detail = JSON.parse(readFileSync(detailFile, 'utf8'));
   const of = (name) => detail[name] ??= { data: process.env.TEST_DATA_DIR, uploads: process.env.TEST_UPLOADS_DIR, pid: 0, policy: 'unless-stopped' };
   if (process.env.DOCKER_DOWN) { console.error('Cannot connect to the Docker daemon'); process.exit(1); }
-  // The site user replacing uploads: by a link to another site's directory, or by another directory.
-  const homeUploads = () => {
-    const panel = new Database(process.env.TEST_PANEL_DB, { readonly: true });
-    return join(process.env.TEST_HOME, panel.query('SELECT user FROM site').get().user, 'htdocs', 'example.com', 'uploads');
-  };
-  const swapUploads = (how) => {
-    const uploads = homeUploads();
-    renameSync(uploads, uploads + '.own');
-    if (how === 'link') symlinkSync(process.env.VICTIM_DIR, uploads);
-    else mkdirSync(uploads);
-  };
   // Docker looks the paths up when the container starts, whatever was checked before.
   const boot = (name) => {
     const [when, how] = (process.env.SWAP_UPLOADS ?? '').split(':');
@@ -180,15 +261,7 @@ if (command === 'docker') {
   if (args[0] === 'inspect') { console.log(state[args.at(-1)] ?? 'absent'); process.exit(0); }
   if (args[0] === 'stop' || args[0] === 'kill') {
     if (process.env.FAIL_STOP) process.exit(1);
-    if (process.env.SWAP_UPLOADS?.startsWith('stop:')) swapUploads(process.env.SWAP_UPLOADS.slice(5));
-    // What the site's visitors do until it is down, and what was already copied by then.
-    if (process.env.WRITE_AT_STOP) {
-      const site = join(process.env.TEST_HOME, '..', 'state', 'example.com');
-      const copies = readdirSync(site).filter((name) => name.startsWith('.snapshot-')).map((name) => readdirSync(join(site, name, 'payload', 'uploads')));
-      writeFileSync(process.env.TEST_CALLS + '.copied', JSON.stringify(copies));
-      writeFileSync(join(homeUploads(), 'late.txt'), process.env.WRITE_AT_STOP);
-      rmSync(join(homeUploads(), 'photo.txt'));
-    }
+    whileStopping();
     state[args[1]] = 'exited';
   }
   if (args[0] === 'wait') { state[args[1]] = 'exited'; console.log('137'); }
@@ -226,18 +299,9 @@ if (command === 'docker') {
     const name = args[1];
     boot(name);
     const [data, uploads] = ['data', 'uploads'].map((dir) => realpathSync(join(process.env.TEST_PROC, String(of(name).pid || detail.pids), 'root', 'app', dir)));
-    const db = new Database(join(data, 'instatic.db'));
-    if (!db.query("SELECT name FROM sqlite_master WHERE name='content'").get()) {
-      db.run('CREATE TABLE content (body TEXT)'); db.run("INSERT INTO content VALUES ('created')");
-    }
-    if (process.env.FAIL_RUN && !of(name).again) {
-      db.run("UPDATE content SET body='bad migration'");
-      if (process.env.FAIL_RUN_UPLOADS) writeFileSync(join(uploads, 'photo.txt'), 'bad media');
-    }
-    db.close();
+    serveData(join(data, 'instatic.db'), uploads, false);
     writeFileSync(file, JSON.stringify(state));
     writeFileSync(detailFile, JSON.stringify(detail));
-    if (process.env.FAIL_RUN && !of(name).again) process.exit(1);
   }
   writeFileSync(file, JSON.stringify(state));
   writeFileSync(detailFile, JSON.stringify(detail));
@@ -248,7 +312,7 @@ if (command === 'docker') {
   mkdirSync(app, { recursive: true });
   symlinkSync(f.storage.dataDir, join(app, "data"));
   symlinkSync(f.storage.uploadsDir, join(app, "uploads"));
-  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "systemd-run", "ufw", "clpctl", "chpasswd", "df"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
+  for (const command of ["docker", "mount", "umount", "id", "chown", "curl", "ss", "systemctl", "systemd-run", "ufw", "clpctl", "chpasswd", "df", "journalctl", "runuser"]) writeFileSync(join(bin, command), script, { mode: 0o755 });
   return { bin, calls, containers };
 }
 
@@ -263,7 +327,7 @@ export function runIn(f: ReturnType<typeof fixture>, body: string, extraEnv: Rec
     // The real domain/identity guard has its own tests. The fixture's identity
     // file cannot be owned by root in an unprivileged CI process.
     mock.module('./lib/panel-identity.ts', () => ({ ...common, validateDomain: value => value }));
-    const instatic = await import('./addons/instatic/action.ts');
+    const instatic = { ...await import('./addons/instatic/action.ts'), ...await import('./addons/instatic/docker.ts') };
     const options = { paths: ${JSON.stringify(f.paths)} };
     ${body}
   `;
@@ -289,9 +353,27 @@ export function supervised(f: ReturnType<typeof fixture>): boolean {
   return existsSync(join(f.paths.systemdDir, "multi-user.target.wants", unit));
 }
 
+/** Takes the site out of Docker, as a move would have, at `tag` and running unless `state` says otherwise. */
+export function serve(f: ReturnType<typeof fixture>, tag = "1.1.0", state: "running" | "stopped" = "running"): void {
+  const commands = installCommands(f);
+  writeFileSync(commands.containers, "{}");
+  writeFileSync(f.meta, JSON.stringify({ ...JSON.parse(readFileSync(f.meta, "utf8")), tag, runtime: "systemd", mailConnected: true }, null, 2));
+  const result = action(f, ["start", "--domain", domain]);
+  if (!result.reply.ok) throw new Error(result.reply.error);
+  if (state === "stopped" && !action(f, ["stop", "--domain", domain]).reply.ok) throw new Error("could not stop the site");
+  writeFileSync(commands.calls, "");
+  rmSync(`${commands.calls}.tried`, { force: true });
+}
+
+/** The site's own unit, or null while it has none. */
+export function ownUnit(f: ReturnType<typeof fixture>): string | null {
+  const file = join(f.paths.systemdDir, unit);
+  return existsSync(file) ? readFileSync(file, "utf8") : null;
+}
+
 /** What the calls did to the site's unit and its containers, in order. */
 export function transitions(calls: string[][]): string[] {
-  return calls.filter((call) => !["network", "exec", "is-active"].includes(call[1]!) && (call[0] === "docker" ? !["ps", "inspect", "pull", "logs"].includes(call[1]!) : call.includes(unit)))
+  return calls.filter((call) => !["network", "exec", "is-active", "show"].includes(call[1]!) && call[0] !== "journalctl" && (call[0] === "docker" ? !["ps", "inspect", "pull", "logs"].includes(call[1]!) : call.includes(unit)))
     .map((call) => call[0] === "systemctl" ? `unit ${call[1]}` : call[1] === "create" ? "create" : call.slice(1).join(" ").replaceAll(`instatic-${domain}`, "site"));
 }
 

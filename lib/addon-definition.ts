@@ -170,7 +170,7 @@ export interface AddonDefinition {
   description: string;
   /** Operator guide path in this repository (such as `"docs/smtp-relay.md"`) or an external URL. */
   docs?: string;
-  /** systemd units this addon cannot work without, such as `["postfix"]` or `["docker"]`. Checked as root before enable. */
+  /** systemd units this addon cannot work without, such as `["postfix"]`. Checked as root before enable. */
   requiresUnits?: string[];
   /** Stable release the addon first ships in (such as `"2.5.0"`, never an rc). Marks the addon New from that release's first rc. */
   added?: string;

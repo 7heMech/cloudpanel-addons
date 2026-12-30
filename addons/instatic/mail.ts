@@ -1,22 +1,26 @@
 /**
- * `clp-addons instatic-mail`: one SMTP connection from an Instatic container,
- * which systemd accepts on the mail network's gateway and hands over as stdin
- * and stdout. The container is known by its source address, and its message
- * goes to Postfix as its site's login. See "Email" in docs/decisions/instatic.md.
+ * `clp-addons instatic-mail`: one SMTP connection from an Instatic site, which
+ * systemd accepts and hands over as stdin and stdout. The site is known by the
+ * account that made the connection, a container by its source address, and its
+ * message goes to Postfix as that site's login. See "Email" in
+ * docs/decisions/instatic.md.
  */
-import { existsSync, writeSync } from "node:fs";
+import { existsSync, readlinkSync, writeSync } from "node:fs";
 import { isIP } from "node:net";
 import { join } from "node:path";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { smtpAddress } from "../smtp/config";
 import { deliverAsSite, MAX_MESSAGE_BYTES } from "../smtp/submit";
-import { DEFAULT_INSTATIC_ACTION_PATHS, resolveOwner, siteUserOf, type InstaticActionPaths } from "./action";
-import { MAIL_NETWORK } from "./mail-bridge";
+import { DEFAULT_INSTATIC_ACTION_PATHS, instanceDomains, queryPanel, resolveOwner, siteUserOf, type InstaticActionPaths } from "./instance";
+import { MAIL_ADDRESS, MAIL_NETWORK, MAIL_PORT } from "./mail-bridge";
+import { readSockets, socketAddress, type Socket } from "./proc-net";
 import { stdio } from "../../lib/stdio";
 
 const MAX_LINE_BYTES = 4096;
 const MAX_RECIPIENTS = 100;
+/** Per account. */
+const MAX_CONNECTIONS = 8;
 const IDLE_MS = 120_000;
 
 export interface MailSite { domain: string; user: string; uid: number }
@@ -27,6 +31,50 @@ export interface Envelope { mailFrom: string; recipients: string[]; message: Uin
 export type Deliver = (envelope: Envelope) => { code: number; said: string } | Promise<{ code: number; said: string }>;
 
 type Run = (command: string, args: string[]) => CommandResult;
+
+/** The account whose connection to the mail bridge `table` has at `address` and `port`, and how many it has there in all. */
+export function connectionOwner(table: Socket[], address: string, port: number): { uid: number; open: number } | null {
+  const [from, to] = [socketAddress(address, port), socketAddress(MAIL_ADDRESS, MAIL_PORT)];
+  const ours = table.filter((entry) => entry.state === "open" && entry.remote === to);
+  const uid = ours.find((entry) => entry.local === from)?.uid;
+  return uid === undefined ? null : { uid, open: ours.filter((entry) => entry.uid === uid).length };
+}
+
+/** Whether the bridge's own end of that connection is still open and is `socket`, as /proc/self/fd names it. */
+export function connectionIsOpen(table: Socket[], address: string, port: number, socket: string): boolean {
+  const [from, to] = [socketAddress(address, port), socketAddress(MAIL_ADDRESS, MAIL_PORT)];
+  return table.some((entry) => entry.state === "open" && entry.local === to && entry.remote === from && socket === `socket:[${entry.inode}]`);
+}
+
+/** The Instatic site that made the connection from `address` and `port` on this server, or why there is none. */
+export function instaticSiteBehind(
+  address: string,
+  port: number,
+  run: Run = (command, args) => runCommand(command, args, 15_000),
+  paths: InstaticActionPaths = DEFAULT_INSTATIC_ACTION_PATHS,
+): MailSite | string {
+  let owner: ReturnType<typeof connectionOwner> = null;
+  try {
+    owner = connectionOwner(readSockets(paths.procDir), address, port);
+    // Read after it: a connection given up at once leaves its message here and its port to another account.
+    if (!connectionIsOpen(readSockets(paths.procDir), address, port, readlinkSync(join(paths.procDir, "self", "fd", "0")))) owner = null;
+  } catch { owner = null; }
+  if (!owner) return "the connection has no account behind it";
+  const { uid, open } = owner;
+  // The listener takes a limited number at once, for every site. A mail library tries again after this.
+  if (open > MAX_CONNECTIONS) return `421 4.7.0 uid ${uid} has ${open} connections open`;
+  // An account of its own is what makes a site; CloudPanel gives each one user.
+  if (uid < 1000) return `uid ${uid} is not a site's account`;
+  const user = run("id", ["-nu", String(uid)]).stdout.trim();
+  let domains: string[] = [];
+  try {
+    domains = queryPanel(paths, (db) => db.query("SELECT domain_name AS domain FROM site WHERE user = ?").all(user) as { domain: string }[])
+      .map((row) => row.domain);
+  } catch (error) { return errorMessage(error); }
+  const mine = new Set(instanceDomains(paths, "systemd"));
+  const domain = user ? domains.find((entry) => mine.has(entry)) : undefined;
+  return domain ? { domain, user, uid } : `${user || `uid ${uid}`} has no Instatic site`;
+}
 
 /** The Instatic site whose container has `address` on the mail network, or why there is none. */
 export function instaticSiteAt(
@@ -110,7 +158,8 @@ export async function smtpSession(
 ): Promise<void> {
   const say = (line: string) => write(`${line}\r\n`);
   if (typeof site === "string") {
-    say(`554 5.7.1 ${site.replace(/[^\x20-\x7e]/g, "")}`);
+    const why = site.replace(/[^\x20-\x7e]/g, "");
+    say(why.startsWith("421 ") ? why : `554 5.7.1 ${why}`);
     return;
   }
   say(`220 ${MAIL_NETWORK} ESMTP mail for ${site.domain}`);
@@ -181,7 +230,8 @@ export async function smtpSession(
 }
 
 export async function runInstaticMail(): Promise<number> {
-  const site = instaticSiteAt((process.env.REMOTE_ADDR ?? "").replace(/^::ffff:/, ""));
+  const address = (process.env.REMOTE_ADDR ?? "").replace(/^::ffff:/, "");
+  const site = address.startsWith("127.") ? instaticSiteBehind(address, Number(process.env.REMOTE_PORT)) : instaticSiteAt(address);
   if (typeof site === "string") stdio.err(`[instatic-mail] refused: ${site}\n`);
   await smtpSession(Bun.stdin.stream(), (text) => { writeSync(1, text); }, site, (envelope) => {
     const result = deliverAsSite({ user: (site as MailSite).user, uid: (site as MailSite).uid, ...envelope });

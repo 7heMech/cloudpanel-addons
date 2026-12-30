@@ -1,5 +1,5 @@
-// Phase 3 acceptance: killing a container mid-create must leave no site, no
-// container, and no state row behind.
+// Killing a site's server mid-create must leave no site, no unit, and no state
+// row behind.
 //
 // The cleanup path is the interesting part, not the happy path. It has been
 // wrong before: an earlier version deleted the CloudPanel site on any
@@ -8,14 +8,13 @@
 //
 // This is NOT part of `bun test` / CI, and it must never be run against a
 // production panel. It requires:
-//   - root (it inspects/mutates Docker, the CloudPanel panel database,
+//   - root (it inspects/mutates systemd units, the CloudPanel panel database,
 //     nginx config, and /etc/hosts)
-//   - Docker
 //   - an installed `clp-addons` binary
 //   - a real CloudPanel host, with its panel SQLite database in place
 //
 // It writes to /etc/hosts and creates and then force-destroys a real
-// CloudPanel site (container, vhost, database row, and on-disk state) for
+// CloudPanel site (unit, vhost, database row, and on-disk state) for
 // the given test domain. Run it only on a disposable CloudPanel host.
 //
 // `bun test` only collects `*.test.ts` / `*.spec.*` / `*_test.*`, so the
@@ -25,9 +24,9 @@
 //   bun tests/integration/integration-create-interrupt.ts [test-domain]
 //
 // Note on the name: nothing here sends a signal to the create action. The
-// action process is left running; what gets killed is the Docker container
-// underneath it (`docker rm -f`), simulating a crashing image rather than an
-// interrupted CLI process. The action is then awaited to completion and its
+// action process is left running; what gets killed is Instatic's server
+// underneath it, again at each start, simulating a crashing version rather than
+// an interrupted CLI process. The action is then awaited to completion and its
 // own failure handling is what is under test.
 
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -36,7 +35,8 @@ const ACTION = "/usr/local/bin/clp-addons";
 const DOMAIN = process.argv[2] ?? "interrupt-test.clp-stg.local";
 const PANEL_DB = "/home/clp/htdocs/app/data/db.sq3";
 const STATE = `/var/lib/clp-addons/instatic/${DOMAIN}`;
-const CONTAINER = `instatic-${DOMAIN}`;
+const UNIT = `clp-instatic@${DOMAIN}.service`;
+const UNIT_FILE = `/etc/systemd/system/${UNIT}`;
 const VHOST = `/etc/nginx/sites-enabled/${DOMAIN}.conf`;
 const STDOUT_PATH = "/tmp/create-out.json";
 const STDERR_PATH = "/tmp/create-err.log";
@@ -80,12 +80,6 @@ function spawnOk(cmd: string[]): boolean {
   return result.exitCode === 0;
 }
 
-function containerCount(): string {
-  return spawnText(["docker", "ps", "-a", "--format", "{{.Names}}"])
-    .split("\n")
-    .filter((name) => name === CONTAINER).length.toString();
-}
-
 /** Remove the test /etc/hosts entry, leaving all other lines untouched. */
 function removeHostsEntry(): void {
   if (!existsSync("/etc/hosts")) return;
@@ -98,7 +92,8 @@ function removeHostsEntry(): void {
 
 async function main(): Promise<void> {
   console.log(`== preparing a clean slate for ${DOMAIN} ==`);
-  spawnOk(["docker", "rm", "-f", CONTAINER]);
+  spawnOk(["systemctl", "disable", "--now", UNIT]);
+  rmSync(UNIT_FILE, { force: true });
   spawnOk(["clpctl", "site:delete", `--domainName=${DOMAIN}`, "--force"]);
   rmSync(STATE, { recursive: true, force: true });
   const hosts = existsSync("/etc/hosts") ? readFileSync("/etc/hosts", "utf-8") : "";
@@ -106,7 +101,7 @@ async function main(): Promise<void> {
     writeFileSync("/etc/hosts", `${hosts}127.0.0.1 ${DOMAIN}\n`);
   }
 
-  console.log("== starting create, then killing the container mid-run ==");
+  console.log("== starting create, then killing the server mid-run ==");
   const outFile = Bun.file(STDOUT_PATH);
   const errFile = Bun.file(STDERR_PATH);
   const action = Bun.spawn({
@@ -117,24 +112,16 @@ async function main(): Promise<void> {
     env: process.env,
   });
 
-  // Wait for the container to exist, then destroy it so the health check
-  // fails the way a crashing image would. No signal is ever sent to the
-  // action process itself -- it keeps running and is expected to notice the
-  // container is gone and fail its own way.
-  let killed = false;
-  for (let i = 0; i < 120; i++) {
-    const names = spawnText(["docker", "ps", "-a", "--format", "{{.Names}}"]).split("\n");
-    if (names.includes(CONTAINER)) {
-      await Bun.sleep(2000);
-      killed = spawnOk(["docker", "rm", "-f", CONTAINER]);
-      console.log("  killed the container mid-create");
-      break;
-    }
-    await Bun.sleep(1000);
+  // Kill the server whenever it is up, so the health check fails the way a
+  // crashing version would. No signal is ever sent to the action process itself:
+  // it is expected to notice that its server keeps ending and fail its own way.
+  let kills = 0;
+  while (action.exitCode === null) {
+    if (spawnOk(["systemctl", "kill", "--signal=KILL", UNIT])) kills++;
+    await Bun.sleep(100);
   }
-  if (!killed) {
-    console.log("  note: container never appeared; create failed earlier");
-  }
+  console.log(kills ? `  killed the server ${kills} times mid-create` : "  note: the server never started; create failed earlier");
+  check("the server was killed", kills ? "yes" : "no", "yes");
 
   const rc = await action.exited;
   console.log(`  action exit code: ${rc}`);
@@ -144,7 +131,8 @@ async function main(): Promise<void> {
 
   console.log("== nothing may be left behind ==");
   check("action reported failure", rc !== 0 ? "yes" : "no", "yes");
-  check("no container", containerCount(), "0");
+  check("no unit", existsSync(UNIT_FILE) ? "present" : "absent", "absent");
+  check("no server", spawnText(["systemctl", "is-active", UNIT]), "inactive");
   check(
     "no CloudPanel site row",
     spawnText(["sqlite3", "-readonly", PANEL_DB, `SELECT COUNT(*) FROM site WHERE domain_name='${DOMAIN}';`]),

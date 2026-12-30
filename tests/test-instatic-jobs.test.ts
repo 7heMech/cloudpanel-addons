@@ -26,13 +26,13 @@ test("a snapshot from the web only queues a job, whose runner makes it and recor
   expect(archives(f)).toEqual([]);
   expect(jobOf(f, id)).toMatchObject({ kind: "snapshot", state: "queued", tag: "0.0.18" });
 
-  for (const verb of [["snapshot"], ["delete", "--confirm", domain], ["update", "--tag", "1.0.0"]]) {
+  for (const verb of [["snapshot"], ["delete", "--confirm", domain], ["update", "--tag", "1.1.0"]]) {
     const [name, ...rest] = verb;
     expect(action(f, [name!, "--domain", domain, ...rest, "--async"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
   }
 
   // One queued earlier would undo it.
-  expect(action(f, ["update", "--domain", domain, "--tag", "1.0.0"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
+  expect(action(f, ["update", "--domain", domain, "--tag", "1.1.0"]).reply).toMatchObject({ ok: false, error: `a snapshot of ${domain} is already queued` });
 
   // Nor do the page's other buttons wait for the lock a running one holds; the log is still shown.
   const lock = tryAcquireFileLockSync(join(f.paths.lockDir, `${domain}.lock`))!;
@@ -80,7 +80,7 @@ test("a deletion runs once, and never on another instance made at its domain", w
 }));
 
 test("an update that waited for its turn leaves another instance made at its domain alone", withFixture((f) => {
-  const id = action(f, ["update", "--domain", domain, "--tag", "1.0.0", "--async"]).reply.data.job as string;
+  const id = action(f, ["update", "--domain", domain, "--tag", "1.1.0", "--async"]).reply.data.job as string;
   const meta = join(f.state, "meta.json");
   writeFileSync(meta, JSON.stringify({ ...JSON.parse(readFileSync(meta, "utf8")), createdAt: "20991231T000000Z" }));
   const run = action(f, ["run", "--job", id]);
@@ -103,7 +103,7 @@ test("an update is refused when a job was queued while it waited for the site's 
   `], { cwd: join(import.meta.dir, ".."), stdout: "inherit", stderr: "inherit" });
   try {
     for (let i = 0; i < 100 && !existsSync(held); i++) Bun.sleepSync(50);
-    const result = action(f, ["update", "--domain", domain, "--tag", "1.0.0"]);
+    const result = action(f, ["update", "--domain", domain, "--tag", "1.1.0"]);
     expect(result.reply).toMatchObject({ ok: false, error: `an update of ${domain} is already queued` });
     expect(result.calls.filter((call) => call[0] === "docker" && ["pull", "stop"].includes(call[1]!))).toEqual([]);
   } finally {

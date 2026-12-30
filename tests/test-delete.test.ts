@@ -63,6 +63,8 @@ if [ "${scenario}" = panel-fails ]; then exit 1; fi
       panelDb,
       clpctl: panel,
       panelIdentityFile: join(root, "identity"),
+      systemdDir: join(root, "systemd"),
+      cacheDir: join(root, "cache"),
     };
 
     const oldPath = process.env.PATH;

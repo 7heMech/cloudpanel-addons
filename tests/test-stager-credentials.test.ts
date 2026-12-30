@@ -3,6 +3,7 @@
 // an argument does not merely appear in `ps` for the life of the process, it
 // is written down permanently. `--mfa` put the authentication code there, and
 // the validator deliberately accepts a RECOVERY code, which does not expire.
+import { FIRST_SERVER_TAG } from "../addons/instatic/app/tags";
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -50,7 +51,7 @@ describe("the stdin framing", () => {
 });
 
 /** Runs `runStagerAction` as root would, on a panel whose hostname is panel.example.test. */
-function runAction(b: { paths: object; env: Record<string, string> }, argv: string[], input = ""): void {
+function runAction(b: { paths: object; env: Record<string, string> }, argv: string[], input = ""): string {
   // The action refuses a domain without the panel's root-owned identity file.
   const script = `
     import { mock } from "bun:test";
@@ -63,7 +64,7 @@ function runAction(b: { paths: object; env: Record<string, string> }, argv: stri
     const { runStagerAction } = await import("./addons/stager/action.ts");
     process.exit(await runStagerAction(${JSON.stringify(argv)}, { paths: ${JSON.stringify(b.paths)} }));
   `;
-  Bun.spawnSync([process.execPath, "-e", script], { cwd: repo, env: b.env, stdin: Buffer.from(input) });
+  return Bun.spawnSync([process.execPath, "-e", script], { cwd: repo, env: b.env, stdin: Buffer.from(input) }).stdout.toString();
 }
 
 describe("what a finished or failed job leaves behind", () => {
@@ -113,7 +114,7 @@ esac
     db.query("INSERT INTO site (id, domain_name, type, user, root_directory, application, reverse_proxy_url) VALUES (1, ?, 'reverse-proxy', 'app', '', '', 'http://127.0.0.1:39500')").run(SOURCE);
     db.close();
     mkdirSync(join(root, "instatic", SOURCE), { recursive: true });
-    writeFileSync(join(root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: "0.0.18" }));
+    writeFileSync(join(root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: FIRST_SERVER_TAG }));
     const paths = {
       panelDb, lockDir: join(root, "locks"), jobsDir: join(root, "jobs"), tempDir: root,
       instaticDataDir: join(root, "instatic"), mysqlDir: "/nonexistent", actionBinary: join(bin, "clp-addons"), clpctl: join(bin, "clp-addons"),
@@ -167,6 +168,22 @@ esac
     expect(refused.error).toEndWith("nothing was changed");
     expect(refused.curl).toEqual([]);
     expect(refused.left).toEqual([]);
+  });
+
+  test("an Instatic version no new site can run is refused before anything is asked of the site", () => {
+    const b = box();
+    try {
+      writeFileSync(join(b.root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: "0.0.18" }));
+      const refused = runAction(b, ["clone", "--source", SOURCE, "--target", TARGET, "--port", "39501", "--email", "admin@example.test"]);
+      expect(refused).toContain(`${SOURCE} runs Instatic 0.0.18, which new sites cannot run; update it first`);
+      // Nor is it offered: the page asks for a sign-in for whatever the list has.
+      expect(JSON.parse(runAction(b, ["sites"])).data.sites).toEqual([]);
+      writeFileSync(join(b.root, "instatic", SOURCE, "meta.json"), JSON.stringify({ domain: SOURCE, port: "39500", tag: FIRST_SERVER_TAG }));
+      expect(JSON.parse(runAction(b, ["sites"])).data.sites).toHaveLength(1);
+      expect(existsSync(join(b.root, "curl.log"))).toBe(false);
+    } finally {
+      rmSync(b.root, { recursive: true, force: true });
+    }
   });
 
   // Deleted, not merely 0600, and as soon as the sign-in has succeeded: a job
