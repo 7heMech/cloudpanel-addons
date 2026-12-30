@@ -134,11 +134,27 @@ function binds(name: string, wanted: Pick<SnapshotSources, "dataDir" | "uploadsD
   return bindsOnly(runCommand("docker", ["inspect", "-f", "{{json .Mounts}}", name]).stdout, wanted);
 }
 
+const otherDirs = (domain: string, mounts: string, storage: SnapshotSources, paths: InstaticActionPaths) =>
+  !bindsOnly(mounts, pinnedDirs(domain, paths)) && !bindsOnly(mounts, storage);
+
 /** Whether a container runs another image or other directories than its site's record says, as one remade by hand. */
 export function containerDiffers(domain: string, { image, mounts }: ContainerStatus, paths: InstaticActionPaths): boolean {
   const storage = instanceStorage(domain, paths);
-  return image !== `${REGISTRY_IMAGE}:${readMeta("tag", storage.metaFile!)}`
-    || !bindsOnly(mounts, pinnedDirs(domain, paths)) && !bindsOnly(mounts, storage);
+  return image !== `${REGISTRY_IMAGE}:${readMeta("tag", storage.metaFile!)}` || otherDirs(domain, mounts, storage, paths);
+}
+
+/**
+ * Docker's restart policy of a container somebody gave other directories, which
+ * no unit can keep running; null for any other. Throws when Docker does not say.
+ */
+export function ownPolicy(domain: string, storage: SnapshotSources, paths: InstaticActionPaths): string | null {
+  const name = containerName(domain);
+  const status = containerStatuses([name]).get(name);
+  if (!status) failAction(`Docker does not say what ${name} is`);
+  if (!otherDirs(domain, status.mounts, storage, paths)) return null;
+  const policy = runCommand("docker", ["inspect", "-f", "{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}{{with .HostConfig.RestartPolicy.MaximumRetryCount}}:{{.}}{{end}}", name]);
+  if (!policy.ok) throw commandFailure("docker", policy);
+  return policy.stdout.trim().split(" ")[1] || "no";
 }
 
 /** Whether the site has a container and that differs. Throws while Docker does not say. */
@@ -209,6 +225,28 @@ export function startInstance(name: string, domain: string, storage: InstanceSto
   docker("rm", name);
   docker("rename", next, name);
   startContainer(name, domain, storage, dirs, paths);
+}
+
+/** Started by hand, a container that has the site's directories gets empty ones. */
+export function startAdvice(domain: string, policy: string | null): string {
+  return policy === null ? "start the site in Instatic CMS" : `run docker start ${containerName(domain)}`;
+}
+
+/** For a rollback: starts the very container that ran before, also one that is not as recorded. `policy` is its own, if no unit keeps it running. */
+export function startPrevious(domain: string, storage: InstanceStorage, paths: InstaticActionPaths, policy: string | null): void {
+  const name = containerName(domain);
+  if (!containerExists(name)) failAction(`${name} is gone; recreate ${domain} to run it from its record`);
+  try {
+    if (policy === null && !containerChanged(domain, paths)) return startInstance(name, domain, storage, paths);
+    const dirs = enforceOwnership(storage, resolveOwner(domain, paths));
+    if (policy === null) return startContainer(name, domain, storage, dirs, paths);
+    docker("update", "--restart", policy, name);
+    // One of its two directories can still be the site's.
+    withPinnedDirs(domain, storage, dirs, paths, () => docker("start", name));
+    if (containerState(name) !== "running") failAction("it ended at once");
+  } catch (error) {
+    failAction(`${name} did not start again: ${errorMessage(error)}; see docker logs ${name}, then ${startAdvice(domain, policy)}`);
+  }
 }
 
 function containerGateway(paths: InstaticActionPaths): string {
@@ -345,7 +383,8 @@ export function superviseInstances(options?: InstaticActionOptions): number {
     if (!lock) continue;
     try {
       const [found] = unsettledInstances([domain], paths);
-      if (!found) continue;
+      // The unit would stop one with other directories, which somebody made and keeps.
+      if (!found || ownPolicy(domain, instanceStorage(domain, paths), paths) !== null) continue;
       if (found.dockerRestarts) {
         dropRestartPolicy(containerName(domain));
         migrated++;

@@ -347,6 +347,62 @@ test("a recreate takes a snapshot first when the container is not as recorded", 
   });
 });
 
+const details = (f: Fixture) => JSON.parse(readFileSync(join(f.root, "containers.json.details"), "utf8"))[site];
+/** A running container made by hand, with data in a directory of its own or another image. */
+function handmade(f: Fixture, other: "data" | "image") {
+  contained(f, "1.1.0");
+  const changed: Record<string, string> = other === "data" ? { data: place(f, "custom-data") } : { image: "ghcr.io/corebunch/instatic:1.2.0" };
+  remake(f, changed);
+  return changed;
+}
+
+for (const other of ["data", "image"] as const) {
+  test(`a failed recreate or update starts the same container again when it has another ${other} than recorded`, () => {
+    for (const argv of [["recreate", "--domain", domain], UPDATE]) withFixture((f) => {
+      const changed = handmade(f, other);
+      const result = action(f, argv, { FAIL_RUN: "1" });
+      expect(result.reply).toMatchObject({ ok: false, error: expect.stringContaining("previous instance preserved") });
+      const done = transitions(result.calls);
+      expect(done).not.toContain("create");
+      expect(done).not.toContain("rm site");
+      // The new version is stopped for good before the container starts on what may be the same data.
+      expect(done.lastIndexOf("unit disable")).toBeLessThan(done.lastIndexOf("start site"));
+      expect([result.containers, ownUnit(f), recorded(f).runtime]).toEqual([{ [site]: "running" }, null, undefined]);
+      expect(details(f)).toMatchObject(changed);
+      if (other === "image") return;
+      // It is started again as before, not by a unit that refuses its directories.
+      expect([supervised(f), details(f).policy]).toEqual([false, "unless-stopped"]);
+      expect(runIn(f, "console.log(String(instatic.superviseInstances(options)));").stdout).toBe("0");
+      expect([supervised(f), details(f).policy, running(f)]).toEqual([false, "unless-stopped", "running"]);
+    });
+  });
+}
+
+test("repair starts a container with other directories again after a recreate was killed", () => withFixture((f) => {
+  const changed = handmade(f, "data");
+  interrupted(f, ["recreate", "--domain", domain], "after:docker stop");
+  expect(repair(f).stdout).toBe("1");
+  expect([running(f), supervised(f), ownUnit(f), left(f)]).toEqual(["running", false, null, []]);
+  expect(details(f)).toMatchObject({ ...changed, policy: "unless-stopped" });
+}));
+
+test("a container that does not start again after a failed recreate is named, with what to do", () => {
+  for (const gone of [false, true]) withFixture((f) => {
+    handmade(f, "data");
+    let said: string;
+    if (gone) {
+      interrupted(f, ["recreate", "--domain", domain], "after:docker stop");
+      writeFileSync(join(f.root, "containers.json"), "{}");
+      said = repair(f).stderr;
+    } else {
+      said = action(f, ["recreate", "--domain", domain], { FAIL_RUN: "1", FAIL_DOCKER_START: "1" }).reply.error;
+    }
+    expect(said).toContain(`${site} ${gone ? "is gone" : "did not start again"}`);
+    expect(said).toContain(gone ? `recreate ${domain}` : `docker start ${site}`);
+    expect([running(f) === "running", supervised(f), ownUnit(f)]).toEqual([false, false, null]);
+  });
+});
+
 test("repair sets up mail that failed after an update, also when the version before it had none", () => withFixture((f) => {
   serve(f);
   writeFileSync(f.meta, JSON.stringify({ ...recorded(f), mailPort: 525, mailConnected: undefined }));
@@ -590,7 +646,7 @@ test("repair starts a site left stopped, not one stopped on purpose, and stops s
 test("a site whose rollback failed is not moved, and starts as its container alone", () => withFixture((f) => {
   contained(f, "1.1.0");
   expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
-  expect(action(f, UPDATE, { FAIL_RUN: "1", FAIL_SECOND_STOP: "1" }).reply.error).toContain("could not be stopped");
+  expect(action(f, UPDATE, { FAIL_RUN: "1", FAIL_SECOND_STOP: "1" }).reply.error).toMatch(/could not be stopped: .*; its container stays stopped, .* start the site in Instatic CMS/s);
   expect(ownUnit(f)).not.toBeNull();
   expect(queueMoves(f)).toBe("0");
   // An older release would start that unit beside the container.

@@ -177,7 +177,9 @@ and enabling the addon queue a move for each one whose version has a server:
   could be older data, and the site's row says so. A move compares again right
   before it takes the site down. A recreate or an update asked for still uses the
   record, after a snapshot of the recorded directories. Others the container had
-  stay where they are.
+  stay where they are. When the new version does not serve, that same container is
+  started again. The unit would stop one with other directories, so such a one
+  keeps Docker's restart policy instead, and repair leaves it alone.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place

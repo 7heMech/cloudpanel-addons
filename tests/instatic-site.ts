@@ -251,7 +251,10 @@ if (command === 'docker') {
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('{{.Name}}'))) {
     const names = args.slice(args.indexOf('-f') + 2);
     // The image its record names, unless a test gave it another.
-    const image = (name) => of(name).image ?? 'ghcr.io/corebunch/instatic:' + JSON.parse(readFileSync(join(process.env.TEST_HOME, '..', 'state', name.slice('instatic-'.length), 'meta.json'), 'utf8')).tag;
+    const image = (name) => {
+      const meta = join(process.env.TEST_HOME, '..', 'state', name.slice('instatic-'.length), 'meta.json');
+      return of(name).image ?? 'ghcr.io/corebunch/instatic:' + (existsSync(meta) ? JSON.parse(readFileSync(meta, 'utf8')).tag : 'latest');
+    };
     const last = (name) => args.some((arg) => arg.includes('RestartPolicy')) ? of(name).policy : 'mail ' + image(name) + ' ' + mounts(name);
     for (const name of names) if (name in state) console.log('/' + name + ' ' + state[name] + ' ' + last(name));
     process.exit(names.every((name) => name in state) ? 0 : 1);
@@ -298,6 +301,7 @@ if (command === 'docker') {
     const [when, how] = (process.env.SWAP_UPLOADS ?? '').split(':');
     if (when === 'create') swapUploads(how);
   }
+  if (args[0] === 'start' && process.env.FAIL_DOCKER_START) { console.error('no such image'); process.exit(1); }
   if ((args[0] === 'start' || args[0] === 'restart') && state[args[1]] !== 'created') boot(args[1]);
   else if (args[0] === 'start') {
     const name = args[1];

@@ -33,14 +33,14 @@ import { FIRST_SERVER_TAG, serverRefusal } from "./app/tags";
 import { authorizeDelegatedAction } from "../../lib/delegated-access";
 import { ensureMailBridge } from "./mail-bridge";
 import { seedRelayConnector } from "./mail-setup";
-import { endSupervision, hasOwnUnit, isSupervised, pauseSupervision, superviseInstance } from "./supervisor";
+import { endSupervision, hasOwnUnit, isSupervised, pauseSupervision, superviseInstance, supervisorUnit } from "./supervisor";
 import {
   assertSafePath, checkStorage, enforceOwnership, homeStorage, instanceDir, instanceDomains, instanceStorage, isDirectory, legacyStorage, listInstanceDirs,
   commandCombinedOutput, whileSitesMayMove, panelSiteExists, pathsFor, privateStage, queryPanel, readMeta, resolveOwner, runDiagnostic, runtimeOf, secretKey, siteUserOf, writeMetaFile,
   writePrivateNoFollow, type InstanceStorage, type InstaticActionOptions, type InstaticActionPaths, type SnapshotSources,
 } from "./instance";
 import {
-  containerChanged, containerDiffers, containerExists, containerName, containerState, containerStatuses, removeContainer, startInstance, stopContainer,
+  containerChanged, containerDiffers, containerExists, containerName, containerState, containerStatuses, ownPolicy, removeContainer, startAdvice, startInstance, startPrevious, stopContainer,
 } from "./docker";
 import { installSite, removeSite, siteLogs, siteRestarts, siteState, siteStates, startSite, unitRuns, type SiteRun } from "./systemd";
 import { MAIL_PORT } from "./mail-bridge";
@@ -416,10 +416,12 @@ interface PreviousRun {
   docker: boolean;
   present: boolean;
   state: string;
+  /** Docker's restart policy of a container with other directories than recorded, which no unit keeps running; else null. */
+  policy: string | null;
   /** After its unit was paused, which stops one that is not a container. */
   stop(): void;
-  /** Makes it what runs the site again, and starts it when `start`. */
-  restore(start: boolean): Promise<void>;
+  /** Makes it what runs the site again, and starts it if it ran before `change`. */
+  restore(change: Change): Promise<void>;
 }
 
 function previousRun(domain: string, storage: InstanceStorage, paths: InstaticActionPaths): PreviousRun {
@@ -427,10 +429,10 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
     const meta = storage.metaFile!;
     const run = recordedRun(meta);
     return {
-      docker: false, present: true, state: siteState(domain),
+      docker: false, present: true, state: siteState(domain), policy: null,
       stop: () => {},
-      restore: async (start) => {
-        if (start) await startSite(domain, run, storage, paths);
+      restore: async ({ wasRunning }) => {
+        if (wasRunning) await startSite(domain, run, storage, paths);
         else installSite(domain, run, storage, paths);
       },
     };
@@ -443,10 +445,11 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
   if (present && containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
   return {
     docker: true, present, state: present ? containerState(name) : "",
+    policy: present ? ownPolicy(domain, storage, paths) : null,
     stop: () => { if (present) stopContainer(name); },
-    restore: async (start) => {
+    restore: async (change) => {
       removeSite(domain, paths);
-      if (present && start) startInstance(name, domain, storage, paths);
+      if (change.container && change.wasRunning) startPrevious(domain, storage, paths, change.policy ?? null);
     },
   };
 }
@@ -469,6 +472,8 @@ interface Change {
   keepStopped: boolean;
   /** A container has to go once the site serves without it. */
   container: boolean;
+  /** What `PreviousRun` says of it, as stopping it drops this. */
+  policy?: string | null;
   /** Older storage is copied into the site's home, and stays until that serves. */
   migrates: boolean;
   /** The data from before an update. */
@@ -498,7 +503,7 @@ async function undoChange(domain: string, change: Change, before: PreviousRun, s
   const changed = change.phase !== "stopping" && change.phase !== "restored";
   // Disabled, not only stopped: a reboot must not start it on data that is half back.
   const [stuck] = await rollback([() => endSupervision(domain, paths.systemdDir)]);
-  if (stuck) return [`${tag} could not be stopped: ${stuck}`];
+  if (stuck) return [`${tag} could not be stopped: ${stuck}${change.container ? `; its container stays stopped, as both would use the site's data; stop ${supervisorUnit(domain)}, then ${startAdvice(domain, change.policy ?? null)}` : ""}`];
   // The way back must not end for want of a note on it.
   const note = (phase: Change["phase"]) => {
     try { saveChange(domain, change, phase, paths); }
@@ -521,9 +526,9 @@ async function undoChange(domain: string, change: Change, before: PreviousRun, s
   // From here the site takes changes again, which putting the data back once more would lose.
   if (changed && !problems.length) note("restored");
   // On data that did not come back, the old version could do more harm than a stopped site.
-  if (!problems.length) problems.push(...await rollback([() => before.restore(change.wasRunning)]));
+  if (!problems.length) problems.push(...await rollback([() => before.restore(change)]));
   if (problems.length) endFailedSupervision(domain, paths);
-  else if (change.wasRunning || change.wasSupervised) keepRunning(domain, paths);
+  else if (change.policy == null && (change.wasRunning || change.wasSupervised)) keepRunning(domain, paths);
   return problems;
 }
 
@@ -1244,7 +1249,7 @@ async function replaceInstance(
   const change: Change = {
     phase: "stopping",
     record: { ...recorded, tag, runtime: "systemd", storage: "site-home", siteUser: siteUserOf(domain, paths) },
-    wasRunning, wasSupervised, keepStopped, container: before.docker && before.present, migrates: storage.legacy, snapshot: "", stage: "",
+    wasRunning, wasSupervised, keepStopped, container: before.docker && before.present, policy: before.policy, migrates: storage.legacy, snapshot: "", stage: "",
   };
   let paused = false;
   let stopped = false;
@@ -1280,7 +1285,7 @@ async function replaceInstance(
   } catch (error) {
     const logs = change.phase === "starting" ? siteLogs(domain) : "";
     const problems = stopped ? await undoChange(domain, change, before, storage, paths) : [];
-    if (!stopped && paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
+    if (!stopped && paused && before.policy === null && (wasRunning || wasSupervised)) keepRunning(domain, paths);
     endChange(domain, paths);
     if (problems.length) failAction(`${errorMessage(error)}; recovery failed: ${problems.join("; ")}; snapshot: ${change.snapshot || "none"}`, { logs });
     failAction(`${errorMessage(error)}; previous instance preserved`, { failedTag: tag, restoredTag: previousTag, logs });
@@ -1830,7 +1835,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
         siteCreatedByAddon: oldMeta ? JSON.parse(oldMeta).siteCreatedByAddon === true : false,
         createdAt: typeof recorded.createdAt === "string" ? recorded.createdAt : dateStamp(true),
       },
-      wasRunning, wasSupervised, keepStopped: false, container: before.docker && before.present, migrates: false, snapshot: "", stage,
+      wasRunning, wasSupervised, keepStopped: false, container: before.docker && before.present, policy: before.policy, migrates: false, snapshot: "", stage,
     };
     let paused = false;
     let stopped = false;
@@ -1852,7 +1857,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
       if (!(await healthCheck(port, domain, paths))) failAction("health check failed after restoring backup");
     } catch (error) {
       const problems = stopped ? await undoChange(domain, change, before, storage, paths) : [];
-      if (!stopped && paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
+      if (!stopped && paused && before.policy === null && (wasRunning || wasSupervised)) keepRunning(domain, paths);
       endChange(domain, paths);
       if (problems.length) {
         keepStage = true;
