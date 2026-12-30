@@ -31,7 +31,7 @@ import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, NO_LOOK, publicAddresses, readLooks, serverAddresses, tokenAddresses, type Addresses, type Look, type SavedLooks } from "../../lib/addresses";
 import { look, resolveHost, settle, type LookOptions } from "./public-address";
 import {
-  createsZones, DnsRun, readiness, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
+  createsZones, DnsRun, offTunnel, readiness, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
   type ZoneDelta,
 } from "./engine";
 import { type ApiFetch, redact } from "../../lib/provider-http";
@@ -681,7 +681,7 @@ class Action {
     if (!own && (this.zoneNames().some(under) || [...written].some((name) => name.startsWith("*.") && under(name.slice(2))))) {
       const run = this.run(policy);
       await run.discover();
-      own = await run.leadsToOwn(host, written);
+      own = await run.leadsToOwn(host, written, (name) => this.zoneNames().some((zone) => name === zone || name.endsWith(`.${zone}`)));
     }
     if (own === null) return { failed: `${host} could not be told from the names DNS writes` };
     return own ? { failed: `DNS writes the address ${host} leads to; use the hostname your DDNS client keeps up to date` } : resolveHost(host, options);
@@ -2048,12 +2048,6 @@ class Action {
     ])];
     const names = run.uncoveredBy(domain, delta, candidates);
     if (!names.length) return { names: [], owners: [] };
-    // An address of its own in a tunnel's place would cut the site off.
-    const tunneled = run.tunneled(domain, names);
-    if (tunneled.length) {
-      failAction(delegated ? ENDS_WILDCARD
-        : `That would take ${tunneled.join(", ")} off the Cloudflare Tunnel; at your DNS provider, first give ${tunneled.length === 1 ? "it a CNAME" : "them CNAMEs"} to the tunnel`);
-    }
 
     const claimedByOther = (name: string) => panel.has(name)
       || sameZone.some((other) => other !== domain && webByDomain.get(other)!.includes(name));
@@ -2098,7 +2092,13 @@ class Action {
       if (profileTxt.has(`${input.name}|${input.content}`)) {
         failAction("That TXT record is already managed by a DNS role");
       }
-      await run.checkVerificationTxt(domain, input, profileTxt);
+      const { ref, state } = await run.checkVerificationTxt(domain, input, profileTxt);
+      const txt = { type: "TXT", ...input, proxied: false, ttl: 1, priority: null };
+      const tunneled = [...run.takesOffTunnel(ref.zone.name, state.records, [{ action: "create", record: txt }]).values()].flat();
+      if (tunneled.length) {
+        failAction(delegated ? ENDS_WILDCARD
+          : `That would take ${tunneled.join(", ")} off the Cloudflare Tunnel; at your DNS provider, first give ${tunneled.length === 1 ? "it a CNAME" : "them CNAMEs"} to the tunnel`);
+      }
       // A record under a name a wildcard answers for ends that answer, so each such site gets its own address first.
       const ended = await this.wildcardEnds(run, domain, { added: [{ type: "TXT", name: input.name }] }, policy, delegated);
       if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
@@ -2470,11 +2470,15 @@ class Action {
         && record.comment === tracked.comment))
       .filter((tracked) => !run.stillWanted(tracked))
       .map((tracked) => tracked.id);
+    const removed = entry.records.filter((tracked) => ids.includes(tracked.id));
+    const off = run.takesOffTunnel(entry.zoneName, published, removed.map((record) => ({ action: "delete", record, current: record })));
     const plans: SitePlan[] = [{
       domain, httpProfileId: null, mailProfileId: null, mode: "enforce", zone: null, problems: [], zoneChoices: [], certificateNames: [],
-      changes: entry.records.filter((tracked) => ids.includes(tracked.id)).map((tracked) => ({
+      changes: removed.map((tracked, index) => ({
         action: "delete", subject: `${tracked.type} ${tracked.name}`, detail: describeRecord(tracked, { proxy: supportsProxy }),
+        ...off.has(index) && { warning: offTunnel(off.get(index)!) },
       })),
+      ...off.size && { tunneled: [...off.values()].flat() },
     }];
     return { run, entry, ids, published, plans };
   }
@@ -2503,7 +2507,7 @@ class Action {
       review: {
         token,
         title: `Remove ${domain}'s records`,
-        text: `${ids.length} record${ids.length === 1 ? "" : "s"} in ${entry.zoneName} will be deleted.${skipped ? ` ${skipped} other${skipped === 1 ? " was" : "s were"} changed in ${provider} or ${skipped === 1 ? "is" : "are"} used by another site, and ${skipped === 1 ? "stays" : "stay"}.` : ""} The zone and Mailcow are not touched.`,
+        text: `${ids.length} record${ids.length === 1 ? "" : "s"} in ${entry.zoneName} will be deleted.${skipped ? ` ${skipped} other${skipped === 1 ? " was" : "s were"} changed in ${provider} or ${skipped === 1 ? "is" : "are"} used by another site, and ${skipped === 1 ? "stays" : "stay"}.` : ""}${plans[0]!.tunneled ? ` It takes ${plans[0]!.tunneled.join(", ")} off the Cloudflare Tunnel.` : ""} The zone and Mailcow are not touched.`,
         sites: plans,
         blocked: ids.length === 0,
         confirmLabel: "Remove records",

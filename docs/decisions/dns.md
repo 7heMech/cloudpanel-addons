@@ -170,15 +170,18 @@ the site's other records go on. Where `managed.json` tracks a DMARC record at
 the name it is DNS's own, and an edit to it is put back at once; nothing at a
 name is tracked anew while a loss there waits.
 
-A name whose own `CNAME`, or a wildcard's, leads to `*.cfargotunnel.com` is served
-through a Cloudflare Tunnel, and ending that would cut it off. One rule covers every
-write: `tunnelLosses` compares which names the tunnel answers before and after a
-plan, for every site, DNS-only domain and panel name in the zone and each address the
-plan writes. So it also finds a mail record that ends a wildcard for its own site or
-one above it. A plan with such a loss names them, and all its changes wait outside a
-review that did. Meanwhile no certificate is requested, and **Sync DNS** is refused,
-as is a verification `TXT` that would end the wildcard, since giving the site an
-address instead would cut it off too. A plan with nothing to write loses nothing.
+A name whose own `CNAME`, or a wildcard's, leads to `*.cfargotunnel.com`, directly or
+over other names in its zone, is served through a Cloudflare Tunnel, and ending that
+would cut it off. One rule covers what DNS writes: `tunnelLosses` compares which names
+the tunnel answers before and after, for every site, DNS-only domain and panel name in
+the zone and each address a plan writes. So it also finds a mail record that ends a
+wildcard for its own site, one above it, or one beside it under a parent that had no
+records, and a `CNAME` that other names lead to. A plan with such a loss names them, and
+all its changes wait outside a review that did. Meanwhile no certificate is requested.
+
+**Sync DNS** is refused then, as is a verification `TXT` that would end the tunnel for a
+name, since giving that name an address instead would cut it off too. **Remove records**
+names them in its review. A plan with nothing to write loses nothing.
 
 Cloudflare has no transaction. When a record cannot be created after a `CNAME` or
 `NS` in its way was deleted, or a `CNAME` after whatever was at its name, the
@@ -287,8 +290,8 @@ never means there is none. These are never believed:
 - a hostname with several IPv4 addresses, proxied by Cloudflare, or that DNS writes
   itself or an assigned profile will, which would only read back what DNS wrote.
   Where the hostname is in a connected zone, the zone is read, and `CNAME`s in it are
-  followed, to see that no name or wildcard DNS writes answers for it. A `CNAME`
-  outside the connected zones is not seen.
+  followed, to see that no name or wildcard DNS writes answers for it. A name they
+  lead to outside the connected zones is taken as not DNS's.
 
 A VPN on the router, and a provider that shares one address among customers, cannot
 be told from here.
@@ -306,9 +309,10 @@ A published SPF that names the old address and not yet the new one gets the new 
 in its place, or the old one, soon someone else's, would stay allowed to send. That
 is only for an address the server gave up: one the same source, detection or one
 hostname, gave before and that is on no interface. And it is only in a record
-`managed.json` has with the old address, kept there until the new one is written: any
-other that names it, as in a later edit or another zone, may mean another server. Beside one typed in, such as a load
-balancer's, mail may still leave from the old one, so both stay. The last five are
+`managed.json` has with the old address and without the new one, kept there until
+that is written: any other that names the old one, as in a later edit or another
+zone, may mean another server. Beside one typed in, such as a load balancer's, mail
+may still leave from the old one, so both stay. The last five are
 remembered, for a change that comes before DNS could write the one before it.
 
 Behind a router means that the interfaces have only private IPv4 and there is an IPv4

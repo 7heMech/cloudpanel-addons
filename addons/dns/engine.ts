@@ -282,13 +282,32 @@ export interface ZoneDelta {
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
 /** The records that lead a visitor somewhere. */
 const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
+const TUNNEL_HOST = ".cfargotunnel.com";
 const isTunnel = (record: Pick<DnsRecord, "type" | "content">): boolean =>
-  record.type === "CNAME" && record.content.toLowerCase().endsWith(".cfargotunnel.com");
+  record.type === "CNAME" && record.content.toLowerCase().endsWith(TUNNEL_HOST);
 
-/** Whether `name` is answered through a Cloudflare Tunnel, by a CNAME of its own or a wildcard's. */
-function onTunnel(name: string, zone: string, records: readonly RecordWrite[]): boolean {
-  const own = records.filter((record) => record.name === name);
-  return (own.length ? own : wildcardSource(name, zone, records)?.records ?? []).some(isTunnel);
+/** What a change that ends a tunnel for `names` says. */
+export const offTunnel = (names: string[]): string => `Takes ${names.join(", ")} off the Cloudflare Tunnel`;
+
+/** More than any chain that works; one that is longer is a loop. */
+const MAX_CNAMES = 10;
+
+/** Where `name`'s CNAME in a zone leads, its own or that of the wildcard that answers for it. */
+function cnameOf(name: string, zone: ZoneRecordIndex<RecordWrite>): { target?: string; wildcard?: string } {
+  const own = zone.byName.get(name);
+  const source = own ? null : wildcardSourceLayered(name, zone.zone, [{ kind: "index", index: zone }]);
+  const target = (own ?? source?.records)?.find((record) => record.type === "CNAME")?.content.toLowerCase().replace(/\.$/, "");
+  return { target, wildcard: source?.wildcard };
+}
+
+/** Whether `name` is answered through a Cloudflare Tunnel, also over other names in its zone. */
+function onTunnel(name: string, zone: ZoneRecordIndex<RecordWrite>): boolean {
+  let at: string | undefined = name;
+  for (let hops = 0; at && hops < MAX_CNAMES; hops++) {
+    at = cnameOf(at, zone).target;
+    if (at?.endsWith(TUNNEL_HOST)) return true;
+  }
+  return false;
 }
 
 /** The wildcard that gives `name` an address; one that only carries TXT or MX gives none. */
@@ -982,13 +1001,14 @@ export class DnsRun {
     }
     const parent = zoneDmarc(resolved.ref.zone.name, state.records);
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
-    const losses = this.tunnelLosses(diff, resolved.ref.zone.name, state.records);
+    const losses = this.tunnelLosses(diff.ops, publishedIndex, state.records,
+      diff.ops.filter((op) => WEB_TYPES.has(op.record.type)).map((op) => op.record.name));
     const off = [...losses.values()].flat();
     if (off.length) plan.tunneled = off;
     // Any record at or below a name can end the tunnel's wildcard there, so all of them wait.
     const allWait = plan.mode === "enforce" && this.confirmed !== null && off.some((name) => !this.confirmedOff.has(name));
     const unseen = new Set(diff.ops.filter((op, index) => allWait || this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
-    for (const [index, names] of losses) changes[index] = { warning: `Takes ${names.join(", ")} off the Cloudflare Tunnel`, ...changes[index]! };
+    for (const [index, names] of losses) changes[index] = { warning: offTunnel(names), ...changes[index]! };
     this.unseenLosses.set(site.domain, unseen);
     for (const [index, op] of diff.ops.entries()) {
       const waits = (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
@@ -1064,49 +1084,45 @@ export class DnsRun {
   }
 
   /**
-   * The names that are answered through a Cloudflare Tunnel now and are not once
-   * the plan is written, each under the operation that ends it: every site's, the
-   * panel's, and those the plan gives an address. A record at or below a name ends
-   * a wildcard for it (RFC 4592), so it need not be the site's own.
+   * The names a Cloudflare Tunnel answers for now and no longer once `ops` are
+   * written, each under the operation that ends it: every site's, the panel's
+   * and `more`. All are compared, as a record can end the tunnel for other names
+   * too: a wildcard's at and below each name above the record that was empty
+   * (RFC 4592), and a CNAME's for those that lead to it.
    */
-  private tunnelLosses(diff: Diff, zone: string, published: DnsRecord[]): Map<number, string[]> {
+  private tunnelLosses(ops: RecordOp[], zone: ZoneRecordIndex<RecordWrite>, published: DnsRecord[], more: string[] = []): Map<number, string[]> {
     const losses = new Map<number, string[]>();
-    if (!diff.ops.length || !published.some(isTunnel)) return losses;
-    const after = (count: number): RecordWrite[] => {
-      const ops = diff.ops.slice(0, count);
-      const gone = new Set(ops.map((op) => op.current?.id));
-      return [...published.filter((record) => !gone.has(record.id)), ...ops.filter((op) => op.action !== "delete").map((op) => op.record)];
+    if (!ops.length || !published.some(isTunnel)) return losses;
+    const after = (count: number) => {
+      const done = ops.slice(0, count);
+      const gone = new Set(done.map((op) => op.current?.id));
+      return new ZoneRecordIndex<RecordWrite>(zone.zone,
+        [...published.filter((record) => !gone.has(record.id)), ...done.filter((op) => op.action !== "delete").map((op) => op.record)]);
     };
-    const written = after(diff.ops.length);
-    const names = new Set([...this.entries.map((site) => site.domain), ...this.context.panelDomain ? [this.context.panelDomain] : [],
-      ...diff.ops.filter((op) => WEB_TYPES.has(op.record.type)).map((op) => op.record.name)]);
-    const reached = [...names].filter((name) => diff.ops.some(({ record }) => record.name === name || record.name.endsWith(`.${name}`)
-      || (record.name.startsWith("*.") && name.endsWith(record.name.slice(1)))));
-    const lost = this.tunneledNames(zone, published, reached).filter((name) => !onTunnel(name, zone, written));
-    for (const name of lost) {
-      const index = diff.ops.findIndex((_, at) => !onTunnel(name, zone, after(at + 1)));
-      losses.set(index, [...losses.get(index) ?? [], name]);
+    const written = after(ops.length);
+    const names = new Set([...this.entries.map((site) => site.domain), ...this.context.panelDomain ? [this.context.panelDomain] : [], ...more]);
+    let lost = [...names].filter((name) => onTunnel(name, zone) && !onTunnel(name, written));
+    for (let index = 0; lost.length; index++) {
+      const then = index + 1 < ops.length ? after(index + 1) : written;
+      const ended = lost.filter((name) => !onTunnel(name, then));
+      if (ended.length) losses.set(index, ended);
+      lost = lost.filter((name) => !ended.includes(name));
     }
     return losses;
   }
 
-  private tunneledNames(zone: string, records: DnsRecord[], names: Iterable<string>): string[] {
-    return [...names].filter((name) => (name === zone || name.endsWith(`.${zone}`)) && onTunnel(name, zone, records));
+  /** The names a write outside a plan would take off a Cloudflare Tunnel, by operation, in the zone's records as `published`. */
+  takesOffTunnel(zone: string, published: DnsRecord[], ops: RecordOp[]): Map<number, string[]> {
+    return this.tunnelLosses(ops, new ZoneRecordIndex<RecordWrite>(zone, published), published);
   }
 
-  /** Those of `names` that a Cloudflare Tunnel answers for in `domain`'s zone. */
-  tunneled(domain: string, names: string[]): string[] {
-    const target = this.zoneStateFor(domain);
-    return target?.state.records ? this.tunneledNames(target.ref.zone.name, target.state.records, names) : [];
-  }
-
-  /** Where an SPF record DNS keeps for `domain` still names an address the server gave up. One it never had there may be another server's. */
+  /** Where an SPF record DNS keeps for `domain` still names an address the server gave up. One it never had there, or has beside the new one, may be another server's. */
   private spfMoves(domain: string, zone: ZoneView | null): { name: string; from: string; to: string }[] {
     const tracked = this.context.managed?.[domain];
     if (!tracked || !inZone(tracked, zone)) return [];
     const spf = tracked.records.filter((record) => record.type === "TXT" && isSpf(record.content));
     return (this.context.moves ?? []).filter((move) => move.gone)
-      .flatMap(({ from, to }) => spf.filter((record) => spfNames(record.content, from)).map(({ name }) => ({ name, from, to })));
+      .flatMap(({ from, to }) => spf.filter((record) => spfNames(record.content, from) && !spfNames(record.content, to)).map(({ name }) => ({ name, from, to })));
   }
 
   /**
@@ -1292,24 +1308,23 @@ export class DnsRun {
   /**
    * Whether `host`, followed through the CNAMEs in the zones read here, leads to
    * a name in `written` or to nothing but a wildcard in it, so its address is one
-   * DNS wrote; null when a zone cannot be read. Call after `discover`.
+   * DNS wrote; null when a zone cannot be read. `isOurs` tells the names in the
+   * connections' zones, whichever can be read now. Call after `discover`.
    */
-  async leadsToOwn(host: string, written: ReadonlySet<string>): Promise<boolean | null> {
+  async leadsToOwn(host: string, written: ReadonlySet<string>, isOurs: (name: string) => boolean): Promise<boolean | null> {
     let name = host;
-    for (let hops = 0; hops < 10; hops++) {
+    for (let hops = 0; hops <= MAX_CNAMES; hops++) {
       if (written.has(name)) return true;
       const resolved = this.resolve(name);
-      if (resolved.kind !== "zone") return resolved.kind === "missing" ? false : null;
+      if (resolved.kind !== "zone") return resolved.kind === "missing" || !isOurs(name) ? false : null;
       if (resolved.ref.zone.status !== "active") return false;
       await this.loadZone(resolved.ref);
       const state = this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id));
       if (!state?.records || state.error) return null;
-      const own = state.records.filter((record) => record.name === name);
-      const source = own.length ? null : wildcardSource(name, resolved.ref.zone.name, state.records);
-      if (source && written.has(source.wildcard)) return true;
-      const cname = (source?.records ?? own).find((record) => record.type === "CNAME");
-      if (!cname) return false;
-      name = cname.content.toLowerCase().replace(/\.$/, "");
+      const { target, wildcard } = cnameOf(name, this.publishedIndexFor(state));
+      if (wildcard && written.has(wildcard)) return true;
+      if (!target) return false;
+      name = target;
     }
     return null;
   }

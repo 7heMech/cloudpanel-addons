@@ -642,6 +642,116 @@ describe("a server at home", () => {
       expect(published()).toEqual(["A panel.example.com", "CNAME *.example.com"]);
     });
 
+    test("a CNAME that leads to the tunnel over another name counts, and a loop of them ends", async () => {
+      const { env } = await onWildcard();
+      const wildcard = env.cf.recordsOf("example.com")[0]!;
+      wildcard.content = "Example.com";
+      env.cf.record("example.com", { type: "CNAME", name: "example.com", content: TUNNEL, proxied: true });
+      await env.act("set-default", { httpProfileId: "web" });
+      env.sites.push(site(3, "new.example.com"));
+      expect(view(await env.pass(), "new.example.com").plan!.tunneled).toEqual(["new.example.com"]);
+      expect(env.a()).toEqual([]);
+      wildcard.content = "loop.example.com";
+      env.sites.push(site(4, "other.example.com"));
+      expect(view(await env.pass(), "other.example.com").plan!.tunneled).toBeUndefined();
+      expect(env.a()).toContain(`other.example.com ${OLD}`);
+    });
+
+    test("a review names a sibling whose wildcard ends once their empty parent exists", async () => {
+      const { env } = await onWildcard();
+      env.sites = [site(3, "one.shop.example.com"), site(4, "two.shop.example.com")];
+      await env.act("save-server", { ipv4: OLD, ipv6: "" });
+      const { review } = await env.act("assign", { domains: ["two.shop.example.com"], httpProfileId: "web" });
+      expect(review!.text).toContain("It takes one.shop.example.com, two.shop.example.com off the Cloudflare Tunnel.");
+    });
+
+    test("removing a deleted site's records names the sites that reached the tunnel by them", async () => {
+      const { env, published } = await onWildcard();
+      await env.act("save-profile", { name: "Tunnel", role: "http", records: [
+        { type: "CNAME", name: "*.{domain}", content: TUNNEL, proxied: true, ttl: 1, priority: null, apexOnly: false }] });
+      env.sites.push(site(1, "example.com"));
+      await env.confirm(await env.act("assign", { domains: ["example.com"], httpProfileId: "tunnel" }));
+      await env.pass();
+      env.sites.pop();
+      await env.pass();
+      const reply = await env.act("remove-records", { domain: "example.com" });
+      expect(reply.review!.text).toContain("It takes shop.example.com off the Cloudflare Tunnel.");
+      expect(reply.review!.sites[0]!.changes[0]!.warning).toBe("Takes shop.example.com off the Cloudflare Tunnel");
+      await env.confirm(reply);
+      expect(published()).toEqual([]);
+    });
+
+    test("in random zones no name leaves the tunnel but in a review that named it", async () => {
+      let seed = 552;
+      const random = (below: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return Math.floor(seed / 2 ** 31 * below); };
+      const pick = <T>(list: readonly T[]): T => list[random(list.length)]!;
+      const NAMES = ["example.com", "shop.example.com", "blog.shop.example.com", "one.dev.example.com", "two.dev.example.com", "a.two.dev.example.com", "new.example.com"];
+      /** RFC 4592 by its text, apart from the code under test. */
+      const tunnel = (records: Record<string, unknown>[], name: string, hops = 0): boolean => {
+        const at = (owner: string) => records.filter((record) => record.name === owner);
+        const exists = (owner: string) => records.some((record) => record.name === owner || String(record.name).endsWith(`.${owner}`));
+        let found = at(name);
+        if (!exists(name)) {
+          let parent = name;
+          do parent = parent.slice(parent.indexOf(".") + 1); while (parent.includes(".") && !exists(parent));
+          found = at(`*.${parent}`);
+        }
+        const target = found.find((record) => record.type === "CNAME")?.content as string | undefined;
+        return target !== undefined && (target === TUNNEL || (hops < 9 && tunnel(records, target, hops + 1)));
+      };
+      let named = 0;
+      let waited = 0;
+      for (let round = 0; round < 40; round++) {
+        const env = home({ interfaces: nic(OLD) });
+        env.sites = [];
+        await env.act("save-connection", { token: TOKEN });
+        await env.act("save-profile", { name: "Own mail", role: "mail", records: [
+          { type: "MX", name: "{domain}", content: "mail.example.net", proxied: false, ttl: 1, priority: 10, apexOnly: false },
+          { type: "TXT", name: "{domain}", content: "v=spf1 mx ~all", proxied: false, ttl: 1, priority: null, apexOnly: false }] });
+        await env.act("save-profile", { name: "Tunnel", role: "http", records: [
+          { type: "CNAME", name: pick(["{domain}", "*.{domain}"]), content: TUNNEL, proxied: true, ttl: 1, priority: null, apexOnly: false }] });
+        for (const name of ["*.example.com", ...NAMES, "*.dev.example.com"]) {
+          if (random(name.startsWith("*.") ? 2 : 5) === 0) {
+            const target = pick([TUNNEL, TUNNEL, "example.com", "shop.example.com"]);
+            if (target !== name) env.cf.record("example.com", { type: "CNAME", name, content: target, proxied: true });
+          }
+        }
+        await env.act("set-automatic", { automatic: true });
+        await env.act("set-default", { httpProfileId: pick(["web", "tunnel", null]), mailProfileId: pick(["own-mail", null]) });
+        const step = async (what: string, run: () => Promise<DnsReply | null>) => {
+          const before = structuredClone(env.cf.recordsOf("example.com"));
+          const reply = await run().catch(() => null);
+          const text = reply?.review?.blocked === false ? reply.review.text : "";
+          if (text) await env.act("confirm", { token: reply!.review!.token });
+          const allowed = /It takes (.*) off the Cloudflare Tunnel/.exec(text)?.[1]!.split(", ") ?? [];
+          named += allowed.length;
+          const left = env.sites.map((entry) => entry.domain).filter((name) => tunnel(before, name) && !tunnel(env.cf.recordsOf("example.com"), name));
+          expect({ round, what, unnamed: left.filter((name) => !allowed.includes(name)) }).toEqual({ round, what, unnamed: [] });
+        };
+        for (let turn = 0; turn < 7; turn++) {
+          const domain = pick(NAMES);
+          const known = env.sites.some((entry) => entry.domain === domain);
+          if (!known) {
+            env.sites.push(site(100 + turn, domain));
+            await step(`create ${domain}`, () => env.pass());
+          } else {
+            await step(`sync ${domain}`, () => env.act("site-sync", undefined, [`--domain=${domain}`]));
+            await step(`TXT ${domain}`, () => env.act("site-txt-add", { name: `_check.${domain}`, content: "token=abc" }, [`--domain=${domain}`]));
+            if (random(3)) await step(`assign ${domain}`, () => env.act("assign", { domains: [domain], httpProfileId: pick(["web", "tunnel", null]), mailProfileId: pick(["own-mail", null]) }));
+            else {
+              env.sites = env.sites.filter((entry) => entry.domain !== domain);
+              await step(`delete ${domain}`, () => env.pass());
+              await step(`remove records ${domain}`, () => env.act("remove-records", { domain }));
+            }
+          }
+          await step("check", () => env.pass());
+          waited += (await env.act("list")).sites.filter((entry) => entry.plan?.tunneled && entry.plan.changes.some((change) => change.waits)).length;
+        }
+      }
+      expect(named).toBeGreaterThan(10);
+      expect(waited).toBeGreaterThan(10);
+    });
+
     test("a site in sync beside a tunnel asks for nothing", async () => {
       const { env } = await onWildcard();
       env.cf.record("example.com", { type: "MX", name: "shop.example.com", content: "mail.example.net", priority: 10 });
@@ -738,6 +848,15 @@ describe("a server at home", () => {
     await expect(save("ddns.example.com")).rejects.toThrow("DNS writes the address ddns.example.com leads to");
     alias.content = "client.example.net";
     expect((await save("ddns.example.com")).review!.blocked).toBe(false);
+    await env.confirm(await save("ddns.example.com"));
+    // Where it leads is in no zone here, so a connection that cannot be read now does not matter.
+    env.cf.token(`${TOKEN}-2`, { owner: "user", accounts: [env.cf.account("Other")], zoneEdit: true });
+    await env.act("save-connection", { token: `${TOKEN}-2` });
+    env.cf.tokens.delete(`${TOKEN}-2`);
+    env.hosts["ddns.example.com"] = [OLD];
+    const { look: followed } = (await env.pass()).server;
+    expect(followed!.failed).toBeUndefined();
+    env.cf.token(`${TOKEN}-2`, { owner: "user", accounts: [], zoneEdit: true });
     await env.act("set-automatic", { automatic: false });
     await env.act("save-profile", { name: "With www", role: "http", records: [
       { type: "A", name: "www.{domain}", content: "{ipv4}", proxied: false, ttl: 1, priority: null, apexOnly: false }] });
@@ -851,6 +970,19 @@ describe("a server at home", () => {
       env.sites.push(site(3, "example.org"));
       await env.confirm(await env.act("assign", { domains: ["example.org"], httpProfileId: "web", mailProfileId: "own-mail" }));
       expect(String(env.cf.recordsOf("example.org").find((record) => record.type === "TXT")!.content)).toContain(`v=spf1 ip4:${OLD} ip4:${NEW} ~all`);
+    });
+
+    test("keeps the old address where it was put beside the new one by hand, also once the new one is taken out", async () => {
+      const { env, spf } = await mailing();
+      env.outside = NEW;
+      await env.pass();
+      await env.pass();
+      const record = env.cf.recordsOf("example.com").find((entry) => entry.type === "TXT")!;
+      record.content = `"v=spf1 ip4:${NEW} ip4:${OLD} ~all"`;
+      await env.pass();
+      record.content = `"v=spf1 ip4:${OLD} ~all"`;
+      await env.pass();
+      expect(spf()).toContain(`v=spf1 ip4:${OLD} ip4:${NEW} ~all`);
     });
 
     test("keeps the old address when another is typed in, as mail may still leave from it", async () => {
