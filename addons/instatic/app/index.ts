@@ -11,12 +11,13 @@ import { listAvailableTags } from "./tags";
 import { jobApiRoute } from "../../../lib/job-stream";
 
 async function dashboard(options: InstaticDashboardOptions): Promise<string> {
-  const [instances, jobs, available] = await Promise.all([
+  const [instances, jobs, available, docker] = await Promise.all([
     instaticService.listInstancesOrThrow(),
     instaticService.listJobs(),
     listAvailableTags(),
+    options.admin ? instaticService.dockerLeftover() : "",
   ]);
-  return dashboardView(instances, available, jobs, options);
+  return dashboardView(instances, available, jobs, { ...options, dockerUnused: docker === "unused" });
 }
 
 /** A change that landed is reported as landed, even when redrawing the list afterwards fails. */
@@ -26,7 +27,7 @@ async function change(result: { ok: boolean }, options: InstaticDashboardOptions
   return jsonResponse(html === undefined ? result : { ...result, html });
 }
 
-const JOB_TITLES = { create: "Creating", update: "Updating", snapshot: "Snapshot of", delete: "Deleting" };
+const JOB_TITLES = { create: "Creating", update: "Updating", snapshot: "Snapshot of", delete: "Deleting", move: "Moving" };
 
 const MUTATING_VERBS = new Set(["start", "stop", "restart", "recreate", "delete", "snapshot", "update"]);
 
@@ -42,7 +43,7 @@ export async function handle(
   const { admin, canWrite } = authContext(auth ?? null);
   // Creating or deleting an Instatic site creates or removes a CloudPanel site.
   const canCreate = canWrite && (admin || Boolean(auth?.roles.includes("ROLE_SITE_MANAGER")));
-  const viewOpts: InstaticDashboardOptions = { canWrite, canCreate, canDelete: canCreate };
+  const viewOpts: InstaticDashboardOptions = { admin, canWrite, canCreate, canDelete: canCreate };
   const page = (title: string, content: string) => layout(title, content, { notice: updateNotice, admin });
 
   // What a job page polls while the manager restarts (JOB_WATCH_JS). It
@@ -99,6 +100,14 @@ export async function handle(
     } catch (error) {
       return jsonResponse({ ok: false, error: errorMessage(error) }, 500);
     }
+  }
+
+  if (path === "/api/docker" && method === "POST") {
+    if (!admin) return jsonResponse({ ok: false, error: "administrators only" }, 403);
+    const body = await readMutation(req);
+    if (body instanceof Response) return body;
+    if (typeof body.remove !== "boolean") return jsonResponse({ ok: false, error: "remove must be true or false" }, 400);
+    return change(await instaticService.settleDocker(body.remove), viewOpts);
   }
 
   // A site that fails is named rather than stopping the rest.

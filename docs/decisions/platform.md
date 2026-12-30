@@ -192,7 +192,7 @@ top of a half-finished bootstrap.
 An addon that changes the server the moment it is enabled declares what it
 changes in `enabling`, in a few short sentences. `enableNotice` in
 `lib/addon-changes.ts` puts them together with what enabling would install
-(Docker or Postfix, when its service has no unit file), with Site Managers'
+(Postfix, when its service has no unit file), with Site Managers'
 access where they start with Site Write, and with root's lock, if the addon is
 locked. The Addons page asks once with all of it, for every addon picked that
 has something to say; `clp-addons
@@ -253,7 +253,7 @@ and a conffiles flag not owned by root is ignored.
 Only top-level entry points take the lock. Nested calls and
 `CLP_ADDONS_IN_OPERATION` re-execs such as the update handoff inherit their
 caller's lock. The lock file records the holder's operation and start time for
-timeout diagnostics. Wait limits are generous to cover Docker installs; live
+timeout diagnostics. Wait limits are generous to cover package installs; live
 panel template reconciliation caps at 15 seconds.
 
 The manager takes a short `manager.lock` when writing a job record so a second
@@ -272,7 +272,7 @@ under the operation lock, which `clp-addons lock` takes too.
 
 The job runs the same enable or disable as `clp-addons` for one addon after
 another, each under its own operation lock, in catalog order. When enabling,
-addons that must install Docker or Postfix come last, so the quick ones do not
+addons that must install Postfix come last, so the quick ones do not
 wait for a download. A failure does not stop the addons after it: the record
 keeps each addon's state and reason, and the job ends `done`, `partial` when some
 were switched, or `failed`. When another operation keeps the operation lock past

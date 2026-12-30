@@ -412,7 +412,7 @@ function requestedAddons(argv: readonly string[]): string[] {
   });
 }
 
-/** Catalog order, with an addon that installs Docker or Postfix after those that are quick. */
+/** Catalog order, with an addon that installs Postfix after those that are quick. */
 function runOrder(kind: ManagerJobKind, addons: readonly string[], installed?: (unit: string) => boolean): string[] {
   const inCatalog = ADDON_NAMES.filter((name) => addons.includes(name));
   if (kind !== "enable") return inCatalog;

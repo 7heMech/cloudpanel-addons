@@ -10,7 +10,7 @@ import { Fatal } from "./log";
 // unit and the reconcile timer all start them. Each takes this one lock from
 // beginning to end.
 
-/** Generous: an enable that installs Docker runs for minutes. */
+/** Generous: an enable that installs Postfix runs for minutes. */
 const OPERATION_TIMEOUT_SECONDS = 900;
 
 /**
