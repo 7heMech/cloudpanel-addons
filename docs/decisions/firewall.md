@@ -626,20 +626,23 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
     says `TUNNEL_TRANSPORT_PROTOCOL=http2`, as UDP that failed once may do so again.
     That has no way back to UDP, so a unit that is not connecting loses the line.
     The startup host is not asked for: there is no connection left to lose.
-  - A new unit that fails where the one before worked is taken back. Once that one
-    runs, `refused` in the state keeps the new one from replacing it while it is
-    connected; if it fails too, the network may be to blame and nothing is refused.
-    An outage can end between the two starts, so each time the old unit loses its
-    connection the refused one gets one try over TCP before the old one is started.
-  - `previous` in the state holds the unit before until the new one has connected.
-    One that replaced a unit still connecting, and does not connect though TCP 7844
-    opens, gives way to it once. If that fails too, the new one stays.
 
-  While TCP 7844 does not open the internet connection is taken to be down and
-  nothing is restarted; nor, otherwise, is a unit still connecting, which systemd
-  starts again each minute. systemd calls the unit active only once it has connected,
-  so no restart repeats without a connection in between. Whatever cannot be read
-  leaves the tunnel alone. `/ready` says whether it is connected, on the port `ss` shows for its
+  A changed unit replaces the one before for good once it has connected. Until then
+  `trial` in the state holds the one before, and whether the unit in place was
+  started, so a repair cut off at any step is finished by the next:
+  - where the one before was running and the new one fails, the one before is started
+    again. If it runs, `refused` keeps the new one from replacing it while it is
+    connected. That may have been a short outage, so once the old one is lost or down
+    the new one is tried again.
+  - while neither connects there is nothing to lose, and each repair starts the other
+    one, until one connects. While TCP 7844 does not open it stays with the one before.
+
+  While TCP 7844 does not open the internet connection is taken to be down, and a
+  unit that was connected is not restarted. So one that went over to TCP stays down
+  if only TCP closes later, though UDP may open again: that is rare, and TCP opening
+  or a reboot ends it. Otherwise a unit still connecting is left to systemd, which
+  starts it again each minute. Whatever cannot be read leaves the tunnel alone.
+  `/ready` says whether it is connected, on the port `ss` shows for its
   process: `cloudflared` picks a free one, where a fixed one could be held by any
   local user and keep it from starting.
 - **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no

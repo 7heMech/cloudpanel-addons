@@ -531,15 +531,17 @@ describe("keeping it", () => {
     expect(b.commands).toEqual([...RESTART, ...RESTART]);
     expect([unitOf(b), b.over]).toEqual([OLD_UNIT, "quic"]);
     await left(b);
-    // A lost connection gets it one try over TCP, then the one before is back, and left to itself.
+    // A lost connection gets it a try over TCP, then the one before is back.
     b.udp = false;
     b.commands.length = 0;
     expect(await refusal(keepPanelTunnel(b.options))).toStartWith("Cloudflare Tunnel: neither its new unit nor the one before connects: ");
     expect(b.commands).toEqual([...RESTART, ...RESTART]);
     expect(unitOf(b)).toBe(OLD_UNIT);
-    await left(b);
+    // While neither connects each repair starts the other one, until one does.
+    await refusal(keepPanelTunnel(b.options));
+    expect(unitOf(b)).not.toBe(OLD_UNIT);
     b.udp = true;
-    b.options.run("systemctl", ["restart", UNIT]);
+    expect(await keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again with the unit it had before");
     await left(b);
   });
 
@@ -583,30 +585,17 @@ describe("keeping it", () => {
     expect(unitOf(b)).toBe(current);
   });
 
-  test("a unit that replaced one still connecting, and does not connect either, gives way to it once", async () => {
-    for (const oldWorks of [true, false]) {
-      const b = await running();
-      const current = unitOf(b);
-      writeFileSync(b.paths.unitFile, OLD_UNIT);
-      b.udp = b.tcp = false;
-      b.options.run!("systemctl", ["restart", UNIT]);
-      const run = b.options.run!;
-      b.options.run = (command, args, env, timeoutMs) => {
-        if (args[0] !== "restart" || unitOf(b) === OLD_UNIT) return run(command, args, env, timeoutMs);
-        b.over = "";
-        return { ok: false, stdout: "", stderr: "status=228/SECCOMP" };
-      };
-      await refusal(keepPanelTunnel(b.options));
-      expect(unitOf(b)).toBe(current);
-      // Not while the internet connection is down.
-      await left(b);
-      b.tcp = true;
-      b.udp = oldWorks;
-      if (oldWorks) expect(await keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again with the unit it had before");
-      else expect(await refusal(keepPanelTunnel(b.options))).toContain("neither its new unit nor the one before connects");
-      expect(unitOf(b)).toBe(oldWorks ? OLD_UNIT : current);
-      await left(b);
-    }
+  test("a unit refused for an outage gets its turn after a reboot too, where only it can connect", async () => {
+    const b = await running();
+    writeFileSync(b.paths.unitFile, OLD_UNIT);
+    const { run } = b.options;
+    atRestart(b, (restart) => { b.udp = b.tcp = restart !== 1; });
+    await refusal(keepPanelTunnel(b.options));
+    b.options.run = run;
+    b.udp = false;
+    b.over = "";
+    expect(await keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
   });
 
   test("a connected tunnel is not restarted while a new start may not get its startup data, and the page says so", async () => {
@@ -627,6 +616,13 @@ describe("keeping it", () => {
     expect(await keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
     expect(unitOf(b)).toBe(current);
     expect(panelTunnelActionNeeded(b.options)).toEqual([]);
+    // What it waited for is not shown of one that is down.
+    writeFileSync(b.paths.unitFile, OLD_UNIT);
+    b.startup = 0;
+    await left(b);
+    b.over = "";
+    expect(panelTunnelSummary(b.options)).toMatchObject({ state: "down", problems: [] });
+    await keepPanelTunnel(b.options);
     // One that lost its connection has nothing to lose.
     b.startup = 0;
     b.udp = false;
