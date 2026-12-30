@@ -87,7 +87,7 @@ const TABLE = {
     siteManagerDefault: "write",
     summary: "Owned instances, updates, and snapshots. Creating or deleting needs Site Manager.",
     readActions: [
-      "Owned Instatic instances and container status",
+      "Owned Instatic instances and their status",
       "Logs and jobs",
     ],
     writeActions: [

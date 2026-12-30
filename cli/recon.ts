@@ -79,7 +79,6 @@ export async function runRecon(): Promise<void> {
   out(await q("docker --version"));
   out(await block("\n--- $ systemctl is-active docker\n", "systemctl is-active docker 2>&1"));
   out(await block("\n--- $ docker compose version\n", "docker compose version 2>&1 | head -3"));
-  out(note("docker missing means decide native Bun per site user instead"));
 
   out(hr("3. CLOUDPANEL VERSION AND UPDATE MECHANISM"));
   out(await q("clpctl --version"));

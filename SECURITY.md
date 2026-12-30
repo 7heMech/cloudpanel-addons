@@ -23,7 +23,7 @@ CloudPanel's files on uninstall.
 
 Running `install.sh` without `--addons` enables no addons. It does not edit
 customer site vhosts or files, restart MySQL or MariaDB, change `ufw` or
-`nftables` rules, edit SSH configuration, or install Docker or Postfix.
+`nftables` rules, edit SSH configuration, or install Postfix.
 
 The base installation sets up only what the Addons interface needs:
 
@@ -154,9 +154,10 @@ To remove CloudPanel Addons:
 the Twig cache, stops and removes all `clp-addons` systemd units and drop-ins,
 removes `99-clp-addons-upload-progress.ini` and reloads PHP-FPM, and deletes
 `/usr/local/bin/clp-addons` and `/usr/local/libexec/clp-addons`. All sites keep
-running, including Instatic containers. The `clp-addons` account,
-`/etc/clp-addons` (including `locks.json`), `/var/backups/clp-addons` and
-`/var/lib/clp-addons` stay on disk.
+running. Instatic sites run from `/opt/clp-addons/instatic`, which stays on disk
+with their units, as do the `clp-addons` account, `/etc/clp-addons` (including
+`locks.json`), `/var/backups/clp-addons` and `/var/lib/clp-addons`. An Instatic
+site still in Docker is not started again after a crash or a reboot.
 
 When CloudPanel updates, addons never hold the package back. Files whose anchor
 lines still match cleanly are re-applied automatically. Any file that changed in

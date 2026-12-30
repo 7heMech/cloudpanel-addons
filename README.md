@@ -28,7 +28,7 @@ To inspect the script first, download it with
 Checks the download's SHA-256 checksum; updates also check build provenance.
 Requires a CloudPanel host that is either x86-64 with AVX2 (Intel 2013+, AMD
 2015+) or 64-bit Arm (aarch64). On an x86-64 VM, set the CPU type to `host`.
-On Arm, Instatic CMS runs version 1.0.0 or later.
+On Arm, Instatic CMS runs version 1.1.0 or later.
 
 When it finishes, open the new **Addons** tab in CloudPanel and enable the
 addons you want. System Tweaks is recommended. **Setup** on the Addons page has
@@ -72,7 +72,7 @@ security keys under Account → Security, in the roles an administrator allows.
 | --- | --- |
 | `clp-addons` | As root, toggle addons and run status, repair or update. |
 | `clp-addons status` | Check services and CloudPanel integration. |
-| `clp-addons enable <addon>` | Enable an addon, installing Docker if it needs it. |
+| `clp-addons enable <addon>` | Enable an addon. |
 | `clp-addons disable <addon>` | Disable an addon and keep its data. |
 | `clp-addons update` | Install the latest verified release. |
 | `clp-addons repair` | Restore managed services and CloudPanel integration. |
@@ -88,8 +88,7 @@ Addon names are `dns`, `redirects`, `firewall`, `instatic`, `stager`, `maintenan
 and `security-keys`. Run `clp-addons --help` for version selection options.
 
 To remove CloudPanel Addons, disable every addon, then run
-`clp-addons self-uninstall --yes`. Sites keep running, but nothing starts an
-Instatic site again after a crash or a reboot. Addon data stays in
+`clp-addons self-uninstall --yes`. Sites keep running. Addon data stays in
 `/var/lib/clp-addons`.
 
 See [Instatic backup and restore](docs/instatic-backups.md) for CloudPanel Remote
@@ -120,7 +119,7 @@ on failure), and `99-clp-addons-upload-progress.ini` in every
 `/etc/php/<ver>/fpm/conf.d` (`session.upload_progress.enabled = Off`,
 mitigating PHP advisories CVE-2026-109619 and CVE-2026-115560, tested with `php-fpm -t` and
 rolled back on failure before a graceful reload). Site vhosts, MySQL, firewall
-rules, SSH config, Docker and Postfix stay untouched.
+rules, SSH config and Postfix stay untouched.
 
 ### Does System Tweaks or another addon restart MySQL or break existing setups?
 
