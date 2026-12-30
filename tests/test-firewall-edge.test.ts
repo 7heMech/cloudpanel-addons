@@ -2773,3 +2773,35 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(existsSync(paths.edgeConfig)).toBe(false);
   });
 });
+
+test("coming back from Edit token checks the zones and reads Panel access anew, also when that check fails", async () => {
+  const source = readFileSync(join(import.meta.dir, "../addons/firewall/app/views.client.js"), "utf8");
+  const calls: string[] = [];
+  let refuse = false;
+  const card = { hasAttribute: () => true, querySelector: () => null };
+  const elements: Record<string, object> = { "panel-gate-card": card, "clp-content": {} };
+  const page = new Function("call", "sendJson", "busy", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document",
+    `function paintFleetSelection() {}\n${source}\nreturn { loadPanelGate, fwTokenEdited };`)(
+    async (path: string) => {
+      calls.push(path);
+      if (refuse && path === "/api/edge/check") throw new Error("busy");
+      return { html: "<div></div>", data: {} };
+    },
+    async () => ({}), () => {}, () => {}, () => {}, () => {},
+    { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null, querySelectorAll: () => [] },
+    { readyState: "loading", addEventListener() {} },
+  ) as { loadPanelGate: () => Promise<void>; fwTokenEdited: () => Promise<void> };
+  await page.loadPanelGate();
+  // Read a moment ago, so a repaint alone asks nothing of Cloudflare.
+  calls.length = 0;
+  await page.loadPanelGate();
+  expect(calls).toEqual([]);
+  for (refuse of [false, true]) {
+    calls.length = 0;
+    await page.fwTokenEdited();
+    await Bun.sleep(0);
+    expect(calls.filter((path) => path === "/api/edge/check")).toHaveLength(1);
+    expect(calls.filter((path) => path === "/api/sites")).toHaveLength(1);
+    expect(calls.filter((path) => path.startsWith("/api/panel-gate"))).toHaveLength(1);
+  }
+});

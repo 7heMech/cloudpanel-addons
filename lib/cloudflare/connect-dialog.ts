@@ -74,9 +74,20 @@ export function cloudflareAccessDetailsHtml(id: string, access: AccessView, stat
     `<div class="dns-access-row" role="row"><span class="dns-access-perm" role="cell">${esc(row.label)}</span><span class="dns-access-use hint" role="cell">${esc(row.usedFor)}</span><span class="dns-access-held" role="cell">${heldBadge(row)}</span></div>`);
 }
 
+/**
+ * The checks a page runs once a token was edited, by the name its link carries.
+ * A link holds only that name, in an attribute, so no caller's text becomes code.
+ */
+const TOKEN_CHECKS = {
+  dns: "dnsPost('/api/check', {})",
+  redirects: "redirPost('/api/check', {})",
+  firewall: "fwTokenEdited()",
+} as const;
+export type TokenCheck = keyof typeof TOKEN_CHECKS;
+
 /** Leads to the token in Cloudflare, and reads it again on coming back, so what was added there counts at once. */
-export function tokenEditLinkHtml(url: string, check: string, label = "Edit token", className = "btn"): string {
-  return `<a class="${className}" href="${esc(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" onclick="cfAfterTokenEdit(function () { ${esc(check)}; })">${esc(label)} ↗</a>`;
+export function tokenEditLinkHtml(url: string, check: TokenCheck, className = "btn"): string {
+  return `<a class="${className}" href="${esc(url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-cf-check="${esc(check)}" onclick="cfAfterTokenEdit(CF_TOKEN_CHECKS[this.dataset.cfCheck])">Edit token ↗</a>`;
 }
 
 export function cloudflareConnectionRowHtml(
@@ -85,8 +96,8 @@ export function cloudflareConnectionRowHtml(
     prefix: string;
     onEdit: string;
     onRemove: string;
-    /** Expression that checks the connections again, run on coming back from Cloudflare. */
-    check: string;
+    /** The page's own check, run on coming back from Cloudflare. */
+    check: TokenCheck;
     titleHtml?: string;
     renderAccess?: (id: string, access: AccessView, line: string) => string;
   },
@@ -163,22 +174,46 @@ export function cloudflareConnectDialogHtml(options: CloudflareDialogOptions): s
 
 /** What `tokenEditLinkHtml` calls, for a page that has no connect dialog. */
 export const CLOUDFLARE_TOKEN_EDIT_JS = `
-// Cloudflare opens in another tab: once this one is back in view, every token is read anew, which also
-// drops what Cloudflare refused it before, and then the page checks. Only the last link pressed counts.
-var cfTokenEdited = null;
+var CF_TOKEN_CHECKS = { ${Object.entries(TOKEN_CHECKS).map(([name, code]) => `${name}: function () { return ${code}; }`).join(", ")} };
+
+// Cloudflare opens in another tab. For half an hour, each time this one is back in view every token is read
+// anew, which also drops what Cloudflare refused it before; the page checks the first time, and then only
+// if that read says something new. One read at a time, ten seconds apart, and none under an open window,
+// which the page's check could close. Only the last link pressed counts.
+var cfTokenEdit = null;
+var cfTokenRunning = false, cfTokenAgain = false, cfTokenNext = 0, cfTokenTimer;
 function cfAfterTokenEdit(check) {
-  if (!cfTokenEdited) document.addEventListener('visibilitychange', async function back() {
-    if (document.visibilityState !== 'visible') return;
-    document.removeEventListener('visibilitychange', back);
-    var run = cfTokenEdited;
-    cfTokenEdited = null;
+  cfTokenEdit = { check: check, until: Date.now() + 1800000, read: '' };
+  document.addEventListener('visibilitychange', cfTokenBack);
+}
+function cfTokenBack() {
+  if (document.visibilityState !== 'visible') return;
+  if (Date.now() > cfTokenEdit.until) return document.removeEventListener('visibilitychange', cfTokenBack);
+  if (cfTokenRunning) { cfTokenAgain = true; return; }
+  clearTimeout(cfTokenTimer);
+  if (Date.now() < cfTokenNext) { cfTokenTimer = setTimeout(cfTokenBack, cfTokenNext - Date.now()); return; }
+  if (!CLP_ROOT.querySelector('dialog[open]')) return cfTokenRead(cfTokenEdit);
+}
+async function cfTokenRead(edit) {
+  cfTokenRunning = true;
+  try {
+    var reply;
     busy(true);
-    try { await sendJson('/addons/api/cloudflare/check'); }
+    try { reply = await sendJson('/addons/api/cloudflare/check'); }
     catch (error) { return notify('Could not check Cloudflare: ' + error.message, 'error'); }
     finally { busy(false); }
-    run();
-  });
-  cfTokenEdited = check;
+    var connections = reply.data.connections;
+    var read = JSON.stringify(connections);
+    // Of a token that cannot read itself, only the page's own check shows what was added.
+    var hidden = connections.some(function (each) { return each.active && (!each.access || each.access.reach === null); });
+    var changed = read !== edit.read;
+    edit.read = read;
+    if (changed || hidden) await edit.check();
+  } finally {
+    cfTokenRunning = false;
+    cfTokenNext = Date.now() + 10000;
+    if (cfTokenAgain) { cfTokenAgain = false; cfTokenBack(); }
+  }
 }
 `;
 
@@ -235,12 +270,15 @@ function planProblemsHtml(problems, tokenLink) {
   }).join('<br>') + '</div>' : '';
 }
 
-// Edit token for the connection a plan's zone is reached through; check is what the page runs on coming back.
-function planTokenLink(zone, connections, check) {
+// Edit token for the connection a plan's zone is reached through; check names one of CF_TOKEN_CHECKS.
+// It closes its window; with inForm, a redirect's, only when nothing typed there would be lost.
+function planTokenLink(zone, connections, check, inForm) {
+  if (!Object.hasOwn(CF_TOKEN_CHECKS, check)) throw new Error('Unknown token check');
   const connection = zone && (connections || []).find(function (candidate) { return candidate.id === zone.connectionId; });
   if (!connection || !connection.access) return '';
   return '<a class="cf-edit-token" href="' + escHtml(connection.access.editUrl) + '" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" ' +
-    'onclick="this.closest(\\'dialog\\').close(); cfAfterTokenEdit(function () { ' + escHtml(check) + '; })">Edit token ↗</a>';
+    'data-cf-check="' + check + '" onclick="' + (inForm ? 'if (redirUnsaved()) return false; ' : '') +
+    'this.closest(\\'dialog\\').close(); cfAfterTokenEdit(CF_TOKEN_CHECKS[this.dataset.cfCheck])">Edit token ↗</a>';
 }
 
 // One copy button per nameserver: a registrar usually has a field per nameserver.

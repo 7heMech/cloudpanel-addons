@@ -148,7 +148,7 @@ function connectionsCard(state: RedirectsState): string {
     prefix: "redir-cf",
     onEdit: "redirEditConnection",
     onRemove: "redirRemoveConnection",
-    check: "redirPost('/api/check', {})",
+    check: "redirects",
   })).join("");
   const headerButton = state.connections.length
     ? '<button class="btn" type="button" onclick="redirEditConnection(\'\')">Add Cloudflare connection</button>'

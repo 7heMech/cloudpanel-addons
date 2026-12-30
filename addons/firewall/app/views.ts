@@ -92,13 +92,13 @@ const paNeeds = (lines: string[], fixes = "") =>
 function accessNote(view: PanelGateView): string {
   if (view.level === "access") {
     const checked = view.checkedAt ? ` Cloudflare checked ${esc(view.checkedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
-    return `<div class="pa-note"><p>On for <strong>${esc(view.hostname ?? "")}</strong>.${checked} <a href="#fw-cf-card">Manage connections</a></p>${paDrift(view.drift, view.editUrl ? tokenEditLinkHtml(view.editUrl, "fwTokenEdited()", "Edit token", "btn pa-small") : "")}</div>`;
+    return `<div class="pa-note"><p>On for <strong>${esc(view.hostname ?? "")}</strong>.${checked} <a href="#fw-cf-card">Manage connections</a></p>${paDrift(view.drift, view.editUrl ? tokenEditLinkHtml(view.editUrl, "firewall", "btn pa-small") : "")}</div>`;
   }
   if (view.pending) return `<div class="pa-note"><p class="pa-pending" role="status">Checking what it needs in Cloudflare…</p></div>`;
   if (!view.problems.length) return `<div class="pa-note"><p>Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p></div>`;
   return paNeeds(view.problems, [
     view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>` : "",
-    view.editUrl ? tokenEditLinkHtml(view.editUrl, "fwTokenEdited()", "Edit token", "btn pa-small") : "",
+    view.editUrl ? tokenEditLinkHtml(view.editUrl, "firewall", "btn pa-small") : "",
   ].join(""));
 }
 
@@ -148,7 +148,7 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
       ? `Optional: ${host} already comes through Cloudflare's proxy. A tunnel is for a server that cannot take incoming connections.`
       : `Optional: brings ${host} to this server without an open port. A proxied DNS record works too.`;
     if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('')"));
-    const edit = view.editUrl ? tokenEditLinkHtml(view.editUrl, "fwTokenEdited()", "Edit token", "btn pa-small") : "";
+    const edit = view.editUrl ? tokenEditLinkHtml(view.editUrl, "firewall", "btn pa-small") : "";
     return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
       view.problems.length ? paNeeds(view.problems, edit) : "");
   }
@@ -483,7 +483,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
     prefix: "fw-cf",
     onEdit: "fwEditCloudflare",
     onRemove: "fwRemoveCloudflare",
-    check: "fwTokenEdited()",
+    check: "firewall",
   })).join("");
   const body = cf.connections.length
     ? `<div class="dns-setting-list">${rows}</div>`
@@ -567,7 +567,7 @@ function zoneActionCell(zone: EdgeZoneStatus, approved: boolean, connections: Fi
     return `<button class="btn" type="button" onclick="fwReviewEdgeZones(['${esc(zone.zoneKey)}'])">Review</button>`;
   }
   const access = zone.error?.includes(TOKEN_LACKS) ? connections.find((connection) => connection.id === zone.connectionId)?.access : null;
-  return access ? tokenEditLinkHtml(access.editUrl, "fwCheckEdge()") : "";
+  return access ? tokenEditLinkHtml(access.editUrl, "firewall") : "";
 }
 
 /** On a phone the status is a word after the name, and a zone in sync is one line until it is opened. */

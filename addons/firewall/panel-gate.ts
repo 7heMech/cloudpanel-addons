@@ -27,7 +27,7 @@ import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
 import { tokenEditUrl } from "../../lib/cloudflare/access";
 import { TOKEN_LACKS, type CloudflareApi } from "../../lib/cloudflare/api";
 import { jsonHash } from "../../lib/cloudflare/store";
-import type { PermissionName } from "../../lib/cloudflare/tokens";
+import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import { contains, parseCidr, readCloudflareRangesFrom } from "./cloud-firewall";
 import {
@@ -35,7 +35,7 @@ import {
   servedName, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "./panel-gate-nginx";
 import type { PanelTunnelView } from "./panel-tunnel";
-import { connectionFor, connections, findZone, lacksText, missingPermissions, pointsAtTunnel, type Found } from "./panel-cloudflare";
+import { connectionFor, connections, findZone, lacksText, missingPermissions, NO_ACTIVE_TOKEN, pointsAtTunnel, type Found } from "./panel-cloudflare";
 import { lockedHost, PANEL_GATE_STATE, readGate, type GateState } from "./panel-gate-state";
 import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
@@ -1281,7 +1281,9 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
     }
   } catch (error) { drift.push(`Cloudflare Access could not be read: ${errorMessage(error)}`); }
   // What could not be read for want of a permission is said once, by the permission's name.
-  return { drift: lacking ? drift.filter((line) => !line.includes(TOKEN_LACKS)) : drift, synced, lacking };
+  const named = (line: string) => lacking && line.includes(TOKEN_LACKS)
+    && (lacking.text.includes(NO_ACTIVE_TOKEN) || GATE_PERMISSIONS.some((name) => line.includes(`${TOKEN_LACKS}${PERMISSIONS[name].label}`) && lacking.text.includes(PERMISSIONS[name].label)));
+  return { drift: [...new Set(drift)].filter((line) => !named(line)), synced, lacking };
 }
 
 const NGINX_FAILURE = "Panel access's Nginx edits could not be put back";
@@ -1325,6 +1327,22 @@ export function panelGateUsesCloudflare(options: GateOptions = {}): boolean {
   return levelOf(state) === "access" || Boolean(state.leftover);
 }
 
+/** Under Cloudflare Access, `state`: the policy's emails and the drift the page shows, unless the level changed meanwhile. */
+async function syncAccess(paths: GatePaths, state: GateState, options: GateOptions): Promise<string | null> {
+  let found: Awaited<ReturnType<typeof cloudflareDrift>>;
+  try { found = await cloudflareDrift(paths, state, options); }
+  catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false }; }
+  return withGateLock(paths, async () => {
+    const current = readGate(paths);
+    const changed = levelOf(current) !== "access"
+      || (["connectionId", "hostname", "zoneId", "appId", "policyId", "certId", "acmeAppId", "acmePolicyId"] as const).some((key) => current[key] !== state[key]);
+    if (changed) return null;
+    const nginx = (current.drift ?? []).filter((entry) => entry.startsWith(NGINX_FAILURE));
+    writeGate(paths, { ...current, drift: [...nginx, ...found.drift], lacking: found.lacking, checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
+    return found.synced ? "Panel access: Access policy follows the panel users" : null;
+  });
+}
+
 /**
  * The Cloudflare half, queued by repair: under Cloudflare Access, the Access
  * policy's emails and the drift the page shows; otherwise what Cloudflare still
@@ -1335,20 +1353,7 @@ export async function syncPanelGate(options: GateOptions = {}): Promise<string |
   const paths = gatePaths(options);
   if (!panelGateUsesCloudflare(options)) return null;
   const state = readGate(paths);
-  if (levelOf(state) === "access") {
-    let found: Awaited<ReturnType<typeof cloudflareDrift>>;
-    try { found = await cloudflareDrift(paths, state, options); }
-    catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false }; }
-    return withGateLock(paths, async () => {
-      const current = readGate(paths);
-      const changed = levelOf(current) !== "access"
-        || (["hostname", "zoneId", "appId", "policyId", "certId", "acmeAppId", "acmePolicyId"] as const).some((key) => current[key] !== state[key]);
-      if (changed) return null;
-      const nginx = (current.drift ?? []).filter((entry) => entry.startsWith(NGINX_FAILURE));
-      writeGate(paths, { ...current, drift: [...nginx, ...found.drift], lacking: found.lacking, checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
-      return found.synced ? "Panel access: Access policy follows the panel users" : null;
-    });
-  }
+  if (levelOf(state) === "access") return syncAccess(paths, state, options);
   // Before the lock, so Cloudflare not answering keeps nothing else waiting.
   const reached = leftIn(state) ? await gateConnection(paths, state, options) : undefined;
   let unanswered = reached && "unanswered" in reached ? reached.unanswered : null;
@@ -1470,7 +1475,10 @@ export function panelGateSummary(options: GateOptions = {}): PanelGateView {
   return { ...base, hostname: custom, pending: true };
 }
 
-/** The card once the token was asked again whether it still lacks something. An answer that cannot be had changes nothing. */
+/**
+ * The card once the token was asked again whether it still lacks something; if that changed, all that could not be
+ * read for want of it is checked. An answer that cannot be had changes nothing.
+ */
 async function relackedSummary(paths: GatePaths, options: GateOptions): Promise<PanelGateView> {
   try {
     const state = readGate(paths);
@@ -1478,10 +1486,9 @@ async function relackedSummary(paths: GatePaths, options: GateOptions): Promise<
     if ("api" in reached) {
       const lacking = await gateLacking(state, reached);
       // Nothing to write, and no reason to wait for a change that holds the lock.
-      if (jsonHash(lacking ?? null) !== jsonHash(state.lacking ?? null)) await withGateLock(paths, async () => {
-        const current = readGate(paths);
-        if (current.lacking && current.connectionId === state.connectionId) writeGate(paths, { ...current, lacking });
-      });
+      const changed = jsonHash(lacking ?? null) !== jsonHash(state.lacking ?? null);
+      // Of a token that cannot read its own permissions, only what Cloudflare refuses shows whether one was added.
+      if (changed || state.drift?.some((line) => line.includes(TOKEN_LACKS))) await syncAccess(paths, state, options);
     }
   } catch { /* the last look stands */ }
   return panelGateSummary(options);

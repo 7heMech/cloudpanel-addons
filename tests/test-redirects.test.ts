@@ -15,6 +15,7 @@ import {
   CREATE_SITE_TARGETS, NATIVE_SITE_TYPES, createSiteRedirectSnippet,
 } from "../addons/redirects/inject/create-site";
 import { migrateRedirectsFromDns, redirectsMigrationPending } from "../addons/redirects/migration";
+import { esc } from "../lib/app-http";
 import { FLEET_ROW_SELECTION_JS } from "../lib/app-ui";
 import { readEdgeSources } from "../lib/redirect-domains";
 import { upgradeSavedPolicy } from "../addons/dns/model";
@@ -28,6 +29,7 @@ import {
 } from "../addons/redirects/stand-in";
 import { REDIRECTS_VERBS } from "../addons/redirects/verbs";
 import type { CfRule } from "../lib/cloudflare/api";
+import { CLOUDFLARE_PLAN_JS } from "../lib/cloudflare/connect-dialog";
 import { removeCloudflareConnection, saveCloudflareConnection } from "../lib/cloudflare/store";
 import { mountPath } from "../lib/mount";
 import { issuedForAll } from "../lib/panel-custom-domain";
@@ -2144,4 +2146,30 @@ test("a row names the status code and what is dropped only where they differ fro
   expect(row({})).toContain('<td title="https://example.com/new">example.com/new</td>');
   expect(row({ status: 302, keepPath: false })).toContain(">example.com/new, 302, drops path</td>");
   expect(row({ keepPath: false, keepQuery: false })).toContain(">example.com/new, drops path and query</td>");
+});
+
+test("Edit token in a redirect's window leaves it open while something typed there is not saved", () => {
+  const client = readFileSync(join(import.meta.dir, "../addons/redirects/app/views.client.js"), "utf8");
+  const fields = (target: string) => ({ source: { value: "a.example" }, target: { value: target }, status: { value: "301" }, mode: { value: "auto" }, keepPath: { checked: true }, keepQuery: { checked: true } }) as Record<string, object>;
+  let typed = fields("https://example.com");
+  const events: string[] = [];
+  const dialog = { close: () => { events.push("closed"); } };
+  const root = {
+    getElementById: (id: string) => id === "redir-state" ? null : id === "redir-edit-form" ? { elements: { namedItem: (name: string) => typed[name] } } : dialog,
+  };
+  const page = new Function("CLP_ROOT", "escHtml", "showDialogError", "cfAfterTokenEdit",
+    `var REDIR_CLIPBOARD = "", CF_TOKEN_CHECKS = { redirects: "check" };\n${CLOUDFLARE_PLAN_JS}\n${client}
+    redirOpened = JSON.stringify(redirFields(CLP_ROOT.getElementById('redir-edit-form')));
+    redirState = { connections: [{ id: 'cf-a', access: { editUrl: 'https://dash.cloudflare.com/profile/api-tokens' } }] };
+    const html = redirDetailHtml({ plan: { zone: { connectionId: 'cf-a', status: 'active' }, problems: ['Cloudflare: the token lacks DNS: Edit for this zone'], changes: [] } });
+    const code = /class="cf-edit-token"[^>]* onclick="([^"]+)"/.exec(html)[1];
+    return function (link) { return eval('(function () { ' + code + ' })').call(link); };`,
+  )(root, esc, (_dialog: object, message: string) => { events.push(message); }, (check: string) => { events.push(check); }) as (link: object) => unknown;
+  const link = { closest: () => dialog, dataset: { cfCheck: "redirects" } };
+  typed = fields("https://example.com/new");
+  expect(page(link)).toBe(false);
+  expect(events.splice(0)).toEqual(["Save your changes first, or cancel to drop them."]);
+  typed = fields("https://example.com");
+  expect(page(link)).not.toBe(false);
+  expect(events).toEqual(["closed", "check"]);
 });

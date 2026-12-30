@@ -23,6 +23,7 @@ function open(first: SetupView) {
   root.innerHTML = setupPanelHtml(first);
   const notices: string[] = [];
   const posted: unknown[] = [];
+  const tokenChecks: (() => Promise<unknown>)[] = [];
   let answer = first;
   const listeners: Record<string, (() => void)[]> = {};
   const globals = {
@@ -31,6 +32,7 @@ function open(first: SetupView) {
     location: { hash: "", pathname: "/addons/setup", search: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
     navigator: {}, history: { replaceState() {} }, localStorage: { setItem() {} }, CSS: { escape: (value: string) => value },
     csrf: () => "tok", clpGuide: { badge() {} },
+    cfAfterTokenEdit: (check: () => Promise<unknown>) => { tokenChecks.push(check); },
     notify: (message: string) => { notices.push(message); }, announce: () => {},
     repaintView: (holder: El, html: string) => { holder.innerHTML = html; },
     fetch: async (_url: string, init: { body?: string }) => {
@@ -41,7 +43,7 @@ function open(first: SetupView) {
   new Function(...Object.keys(globals), SETUP_PAGE_JS)(...Object.values(globals));
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
-    page, root, notices, posted, access,
+    page, root, notices, posted, access, tokenChecks,
     async click(selector: string, then: SetupView) {
       const target = root.querySelector(selector);
       if (!target) throw new Error(`no ${selector}`);
@@ -164,4 +166,14 @@ describe("what Setup says when a guide ends", () => {
     }
     expect(tab.root.querySelector('[data-setup-stop="secure"]')!.attrs.get("aria-label")).toBe("Stop guide: Secure this server");
   });
+});
+
+test("Edit token on Setup draws the page again once the token was read anew", async () => {
+  const lacking = view({ actions: [{ id: "dns-permissions", title: "Token lacks DNS: Edit", reason: "r", href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true, addon: null }] });
+  const tab = open(lacking);
+  await tab.click("[data-setup-token]", view());
+  expect(tab.tokenChecks).toHaveLength(1);
+  expect(tab.root.querySelector("[data-setup-token]")).not.toBeNull();
+  await tab.tokenChecks[0]!();
+  expect(tab.root.querySelector("[data-setup-token]")).toBeNull();
 });

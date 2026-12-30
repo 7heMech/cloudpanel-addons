@@ -207,7 +207,7 @@ function connectionRow(connection: DnsState["connections"][number]): string {
     prefix: "dns",
     onEdit: "dnsEditConnection",
     onRemove: "dnsRemoveConnection",
-    check: "dnsPost('/api/check', {})",
+    check: "dns",
     titleHtml,
     renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblemsHtml(access), accessRow),
   });

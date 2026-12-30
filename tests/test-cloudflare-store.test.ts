@@ -130,11 +130,11 @@ test("a token's edit link opens the token itself, or its list where Cloudflare h
   await saveCloudflareConnection({ token: USER_TOKEN }, { paths, fetch: cf.fetch });
   const view = cloudflareConnectionViews(DEFAULT_EDGE_DEFAULTS, {}, paths).connections[0]!;
   expect(view.access!.editUrl).toMatch(/^https:\/\/dash\.cloudflare\.com\/profile\/api-tokens\/[a-f0-9]{32}$/);
-  const row = cloudflareConnectionRowHtml(view, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "check('all')" });
+  const row = cloudflareConnectionRowHtml(view, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "dns" });
   expect(row).toContain(`<a class="btn" href="${view.access!.editUrl}"`);
-  expect(row).toContain(`cfAfterTokenEdit(function () { ${esc("check('all')")}; })`);
+  expect(row).toContain('data-cf-check="dns" onclick="cfAfterTokenEdit(CF_TOKEN_CHECKS[this.dataset.cfCheck])"');
   // A token that stopped working has no link, so replacing it is the button.
-  expect(cloudflareConnectionRowHtml({ ...view, active: false, access: null }, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "check()" }))
+  expect(cloudflareConnectionRowHtml({ ...view, active: false, access: null }, { prefix: "x", onEdit: "edit", onRemove: "remove", check: "dns" }))
     .toMatch(/<button class="btn" type="button" onclick="edit\('[^']+'\)">Replace token/);
   expect(row).toContain("Rename or replace");
 });
@@ -244,36 +244,106 @@ test("the Connect Cloudflare dialog leads to a new token, and folds that guide w
   expect(shown({ label: "Agency", access: null })).toEqual([true, false, "Save"]);
 });
 
-test("coming back from editing a token has every token read anew once, and then the page's own check", async () => {
-  const listeners = new Set<() => void>();
+/** A page whose person leaves for Cloudflare and comes back, on a clock of its own. */
+function tokenEditPage() {
+  const listeners = new Set<() => unknown>();
+  const timers = new Map<number, { at: number; run: () => unknown }>();
+  const page = {
+    calls: [] as string[], now: 0, listeners, timers, dialog: null as object | null, held: "no", reach: "All zones" as string | null,
+    answer: async (): Promise<void> => {},
+    show: async (state: string) => {
+      document.visibilityState = state;
+      await Promise.all([...listeners].map((listener) => listener()));
+    },
+    back: async () => { await page.show("hidden"); await page.show("visible"); },
+    pass: async (ms: number) => {
+      page.now += ms;
+      for (const [id, timer] of [...timers]) if (timer.at <= page.now) { timers.delete(id); await timer.run(); }
+    },
+    after: (_check: () => void): void => {},
+  };
   const document = {
     visibilityState: "visible",
     addEventListener: (_type: string, listener: () => void) => { listeners.add(listener); },
     removeEventListener: (_type: string, listener: () => void) => { listeners.delete(listener); },
   };
-  const calls: string[] = [];
-  let refuse = false;
-  const sendJson = async (path: string) => { calls.push(path); if (refuse) throw new Error("no answer"); };
-  const after = new Function("document", "sendJson", "notify", "busy", `${CLOUDFLARE_TOKEN_EDIT_JS}\nreturn cfAfterTokenEdit;`)(
-    document, sendJson, (message: string) => { calls.push(message); }, () => {},
-  ) as (check: () => void) => void;
-  const show = async (state: string) => {
-    document.visibilityState = state;
-    await Promise.all([...listeners].map((listener) => listener()));
+  const sendJson = async () => {
+    page.calls.push("read");
+    await page.answer();
+    return { data: { connections: [{ active: true, access: { reach: page.reach, rows: [{ held: page.held }] } }] } };
   };
-  after(() => { calls.push("first link"); });
-  after(() => { calls.push("last link"); });
-  await show("hidden");
-  expect(calls).toEqual([]);
-  await show("visible");
-  await show("visible");
-  expect(calls).toEqual(["/addons/api/cloudflare/check", "last link"]);
-  expect(listeners.size).toBe(0);
+  let timerId = 0;
+  page.after = new Function("CLP_ROOT", "document", "sendJson", "notify", "busy", "Date", "setTimeout", "clearTimeout", `${CLOUDFLARE_TOKEN_EDIT_JS}\nreturn cfAfterTokenEdit;`)(
+    { querySelector: () => page.dialog }, document, sendJson, (message: string) => { page.calls.push(message); }, () => {},
+    { now: () => page.now },
+    (run: () => unknown, ms: number) => { timers.set(++timerId, { at: page.now + ms, run }); return timerId; },
+    (id: number) => { timers.delete(id); },
+  );
+  return page;
+}
 
-  refuse = true;
-  after(() => { calls.push("checked anyway"); });
-  await show("visible");
-  expect(calls.slice(2)).toEqual(["/addons/api/cloudflare/check", "Could not check Cloudflare: no answer"]);
+test("coming back from editing a token has every token read anew, and then the last pressed link's check", async () => {
+  const page = tokenEditPage();
+  page.after(() => { page.calls.push("first link"); });
+  page.after(() => { page.calls.push("last link"); });
+  await page.show("hidden");
+  expect(page.calls).toEqual([]);
+  await page.show("visible");
+  expect(page.calls).toEqual(["read", "last link"]);
+  expect(page.listeners.size).toBe(1);
+
+  page.answer = async () => { throw new Error("no answer"); };
+  page.after(() => { page.calls.push("checked anyway"); });
+  await page.pass(60_000);
+  await page.back();
+  expect(page.calls.slice(2)).toEqual(["read", "Could not check Cloudflare: no answer"]);
+});
+
+test("a token saved only on a later visit to Cloudflare still counts on coming back", async () => {
+  const page = tokenEditPage();
+  page.after(() => { page.calls.push("check"); });
+  await page.back();
+  await page.pass(60_000);
+  // Back for the permission's name: nothing new, so the page is left alone.
+  await page.back();
+  expect(page.calls).toEqual(["read", "check", "read"]);
+  await page.pass(60_000);
+  page.held = "yes";
+  await page.back();
+  expect(page.calls.slice(3)).toEqual(["read", "check"]);
+  // What a token that cannot read itself was given shows only in the page's own check.
+  page.reach = null;
+  for (let time = 0; time < 2; time++) { await page.pass(60_000); await page.back(); }
+  expect(page.calls.slice(5)).toEqual(["read", "check", "read", "check"]);
+});
+
+test("switching windows often reads the tokens one at a time, ten seconds apart, and not for ever", async () => {
+  const page = tokenEditPage();
+  let done = () => {};
+  page.answer = () => new Promise<void>((resolve) => { done = resolve; });
+  page.after(() => { page.calls.push("check"); });
+  const first = page.back();
+  for (let time = 0; time < 20; time++) await page.back();
+  expect(page.calls).toEqual(["read"]);
+  page.answer = async () => {};
+  done();
+  await first;
+  for (let time = 0; time < 20; time++) await page.back();
+  expect(page.calls).toEqual(["read", "check"]);
+  expect(page.timers.size).toBe(1);
+  await page.pass(10_000);
+  expect(page.calls).toEqual(["read", "check", "read"]);
+  // No return, no read; and none under a window that is open, which the page's check would repaint.
+  await page.pass(60_000);
+  page.dialog = {};
+  await page.back();
+  expect(page.calls).toHaveLength(3);
+  expect(page.timers.size).toBe(0);
+  page.dialog = null;
+  await page.pass(30 * 60_000);
+  await page.back();
+  expect(page.calls).toHaveLength(3);
+  expect(page.listeners.size).toBe(0);
 });
 
 test("that check drops what Cloudflare refused the token before", async () => {
@@ -288,15 +358,17 @@ test("that check drops what Cloudflare refused the token before", async () => {
 });
 
 test("a problem a permission solves offers to edit the token of the connection it came through", () => {
-  const { planProblemsHtml, planTokenLink } = new Function("escHtml", `${CLOUDFLARE_PLAN_JS}\nreturn { planProblemsHtml, planTokenLink };`)(esc) as {
+  const { planProblemsHtml, planTokenLink } = new Function("escHtml", `${CLOUDFLARE_TOKEN_EDIT_JS}\n${CLOUDFLARE_PLAN_JS}\nreturn { planProblemsHtml, planTokenLink };`)(esc) as {
     planProblemsHtml: (problems: string[], link?: string) => string;
     planTokenLink: (zone: object | null, connections: object[], check: string) => string;
   };
   const connections = [{ id: "cf-a", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } }, { id: "cf-b", access: null }];
-  const link = planTokenLink({ connectionId: "cf-a" }, connections, "check('all')");
+  const link = planTokenLink({ connectionId: "cf-a" }, connections, "dns");
   expect(link).toContain('href="https://dash.cloudflare.com/profile/api-tokens/abc"');
-  expect(link).toContain(`cfAfterTokenEdit(function () { ${esc("check('all')")}; })`);
-  expect(planTokenLink({ connectionId: "cf-b" }, connections, "c()") + planTokenLink(null, connections, "c()")).toBe("");
+  expect(link).toContain('data-cf-check="dns" onclick="this.closest(\'dialog\').close(); cfAfterTokenEdit(CF_TOKEN_CHECKS[this.dataset.cfCheck])"');
+  // A check is one of the names the script knows, never code of the caller's.
+  expect(() => planTokenLink({ connectionId: "cf-a" }, connections, "alert(1)")).toThrow("Unknown token check");
+  expect(planTokenLink({ connectionId: "cf-b" }, connections, "dns") + planTokenLink(null, connections, "dns")).toBe("");
   const html = planProblemsHtml([`Cloudflare: ${TOKEN_LACKS}DNS: Edit for this zone (refused)`, "Something else"], link);
   expect(html.split("Edit token ↗")).toHaveLength(2);
   expect(html.indexOf("Edit token ↗")).toBeLessThan(html.indexOf("Something else"));

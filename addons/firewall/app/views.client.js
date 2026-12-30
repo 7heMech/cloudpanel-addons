@@ -284,10 +284,13 @@ function fwEditCloudflare(id) {
   if (filled) openDialog('fw-cf-connection-dialog');
 }
 
-/** After a token was edited at Cloudflare and read again: what Panel access needs of it is read anew too. */
-function fwTokenEdited() {
+/** After a token was edited at Cloudflare and read again: the zones, and what Panel access needs of it, are read anew too. */
+async function fwTokenEdited() {
   forgetPanelGate();
-  return repaint();
+  const seq = repaintSeq;
+  await fwCheckEdge();
+  // A check that failed left the page as it was.
+  if (seq === repaintSeq) await repaint();
 }
 
 async function fwSaveCloudflare(event) {

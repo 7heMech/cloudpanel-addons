@@ -369,10 +369,15 @@ to a new token folded, unless the saved one stopped working. The same link stand
 beside what a token lacks in the window of a site or redirect, on a zone in
 Firewall, in Panel access and in Setup's Action needed; it names only the
 missing permissions. Such an error carries `TOKEN_LACKS`, by which a page knows
-it. `cfAfterTokenEdit` waits for the page to be back in view, has every token
-read anew through the manager's `cloudflare-check`, which also drops what
-Cloudflare refused before the edit, and then runs the page's own check, so what
-was added counts without another click.
+it. For half an hour after the link was pressed, `cfAfterTokenEdit` has every
+token read anew each time the page is back in view, through the manager's
+`cloudflare-check`, which also drops what Cloudflare refused before the edit. The
+page's own check follows the first time, and later only when that read differs
+from the one before or a token cannot read itself, so what was added counts
+without another click, also when it took several visits. Reads run one at a time,
+ten seconds apart, and wait for the next return while a window is open. A link
+names its check, one of `TOKEN_CHECKS`; no text of a caller becomes code. In a
+redirect's window it does nothing while something typed there is not saved.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,

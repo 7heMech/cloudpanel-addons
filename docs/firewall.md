@@ -129,8 +129,9 @@ tunnel after the record was proxied, the row says so and offers **Apply**.
   **Redirects**, whose token reaches that zone. One made with **Create token in
   Cloudflare** has every permission; a narrower one needs **SSL and Certificates:
   Edit**, **Access: Apps and Policies: Edit**, and **Access: Organizations,
-  Identity Providers, and Groups: Edit**, besides **API Tokens: Read**. DNS does
-  not need to be enabled;
+  Identity Providers, and Groups: Edit**, besides **DNS: Read**, **Zone: Read**,
+  **Zone Settings: Read** and **API Tokens: Read**. DNS does not need to be
+  enabled;
 - Cloudflare Zero Trust set up on the account (the free plan is enough).
 
 Panel users added, removed or deactivated are kept in the Access policy within

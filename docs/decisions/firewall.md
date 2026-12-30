@@ -534,9 +534,12 @@ SSH tunnel if need be, and chooses the level again from the new hostname. Under 
 the pass repair queues checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
 for Setup. What the token lacks is saved apart, as `lacking` with the link that
-edits it, and stands for every read that failed for want of it. While it is
-set, opening the page asks Cloudflare for that token's permissions again, so one
-just added clears the notice at once. Verified in Docker by
+edits it, and stands for every read that failed for want of a permission it
+names; of a token that cannot read its own permissions, the reads that failed
+name the rest. While it is set, opening the page asks Cloudflare for that token's
+permissions again and, once they changed or while such a read is listed, runs the
+whole check again. One just added so clears its notice at once, and what it hid
+shows at once. Verified in Docker by
 `tests/integration/integration-panel-gate.ts`.
 
 ### Port 8443 in ufw
