@@ -458,7 +458,7 @@ function cnameProblem(name: string, rendered: Rendered, wanted: RecordWrite[], p
   const beside = [...new Set([...wanted, ...foreign].map((record) => record.type))].filter((type) => !WEB_TYPES.has(type) && !PROTECTED.has(type)).sort();
   if (!beside.length) return null;
   const there = (record: RecordWrite) => published.some((current) => current.type === record.type
-    && (record.type === "CNAME" || canonical(current.type, current.content) === canonical(record.type, record.content)));
+    && (record.type === "CNAME" ? !flattened(current, rendered.zone) : canonical(current.type, current.content) === canonical(record.type, record.content)));
   if (wanted.every(there)) return null;
   const proxy = rendered.cnameStandsAlone ? "" : "proxy it, ";
   return own

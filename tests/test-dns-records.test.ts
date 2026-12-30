@@ -237,6 +237,8 @@ describe("a CNAME row at a name that holds other records", () => {
     const diff = diffRecords(renderProfile(http, vars("example.com")), live());
     expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; proxy it, use A and AAAA rows instead, or remove those records"]);
     expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
+    // One that is proxied now would hide them once it is not.
+    expect(diffRecords(renderProfile(http, vars("example.com")), [published("CNAME", "www.example.com", "site.example.net", { proxied: true }), ...live().slice(1)]).problems).toHaveLength(1);
     // Both already there leaves nothing to write, so nothing to stop for.
     expect(diffRecords(renderProfile(http, vars("example.com")), [published("CNAME", "www.example.com", "site.example.net"), ...live().slice(1)])).toMatchObject({ ops: [], problems: [] });
   });

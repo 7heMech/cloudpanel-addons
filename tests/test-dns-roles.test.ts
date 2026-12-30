@@ -158,6 +158,21 @@ describe("an HTTP profile leaves a name's mail alone", () => {
     expect(env.records().some((record) => record.startsWith("CNAME example.com"))).toBe(false);
   });
 
+  test("a CNAME that cannot come back beside a record written meanwhile is reported as gone", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "CNAME", name: "example.com", content: "old.example.net", proxied: false });
+    await env.connect();
+    await env.act("save-profile", { id: null, name: "Own web", role: "http", records: [row("TXT", "{domain}", "verify=1"), row("A", "{domain}", "{ipv4}")] });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: "own-web", mailProfileId: null });
+    const review = await env.act("set-automatic", { automatic: true });
+    let creates = 0;
+    env.cf.failOn = (method, path) => method === "POST" && path.includes("/dns_records") && ++creates === 2;
+    const reply = await env.act("confirm", { token: review.review!.token });
+    const problems = reply.sites.find((entry) => entry.domain === "example.com")!.plan!.problems.join(" ");
+    expect(problems).toContain("it was to replace is gone, and could not be put back");
+    expect(problems).not.toContain("is there all the same");
+  });
+
   test("a Mail profile leaves the CNAME that serves the site, also one made by hand while Automatic is on", async () => {
     const env = setup();
     env.cf.cnameBesideOthers = true;
