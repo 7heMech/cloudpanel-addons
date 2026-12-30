@@ -72,6 +72,7 @@
   /* The control stays beside the name, the state goes below the words. */
   .setting-side { display: contents; }
   .setting:has(> .setting-main > p) > .setting-side > :not(.setting-state) { align-self: start; margin-top: 10px; }
+  .setting:has(> .setting-main > p) > .setting-side > select:not(.setting-state) { margin-top: 0; }
   .setting-state { grid-column: 1 / -1; order: 1; margin-top: -4px; padding-bottom: 11px; }
   .setting-below { order: 2; }
   /* As wide as the row, where the title is not. */
