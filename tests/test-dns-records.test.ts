@@ -235,7 +235,7 @@ describe("a CNAME row at a name that holds other records", () => {
 
   test("where a CNAME hides what is beside it, the HTTP profile's stops with a problem", () => {
     const diff = diffRecords(renderProfile(http, vars("example.com")), live());
-    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; proxy it, or use A and AAAA records there instead"]);
+    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; proxy it, use A and AAAA rows instead, or remove those records"]);
     expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
     // Both already there leaves nothing to write, so nothing to stop for.
     expect(diffRecords(renderProfile(http, vars("example.com")), [published("CNAME", "www.example.com", "site.example.net"), ...live().slice(1)])).toMatchObject({ ops: [], problems: [] });
@@ -258,7 +258,7 @@ describe("a CNAME row at a name that holds other records", () => {
 
     test("one that would hide the mail records stops the site, and stays", () => {
       const diff = at("shop.example.com", tunnel("shop.example.com", false));
-      expect(diff.problems).toEqual(["shop.example.com: the CNAME to abc.cfargotunnel.com cannot share its name with MX and TXT records; proxy it, or use A and AAAA records there instead"]);
+      expect(diff.problems).toEqual(["shop.example.com: the CNAME to abc.cfargotunnel.com cannot share its name with MX and TXT records; proxy it, replace it with A and AAAA records, or remove it if nothing uses it"]);
       expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
     });
 
@@ -268,7 +268,7 @@ describe("a CNAME row at a name that holds other records", () => {
       for (const [rows, live] of [[mail, [tunnel("example.com", false)]], [composeProfiles(web, mail)!, []]] as const) {
         const diff = diffRecords(normalizeRenderedForProvider(renderProfile(rows, vars("example.com")), alone), [...live]);
         expect(diff.problems).toHaveLength(1);
-        expect(diff.problems[0]).toContain("cannot share its name with MX and TXT records; use A and AAAA records there instead");
+        expect(diff.problems[0]).toMatch(/cannot share its name with MX and TXT records; (?:use|replace it with) A and AAAA/);
         expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
       }
     });
@@ -280,11 +280,28 @@ describe("a CNAME row at a name that holds other records", () => {
       expect(renderProfile(composeProfiles(web(false), mail)!, vars("shop.example.com")).problems).toEqual(["shop.example.com: a CNAME cannot share its name with other records"]);
     });
 
-    test("an address row, and a DKIM one, still take a CNAME's place", () => {
+    test("a pair the rows themselves cannot hold is one problem", () => {
+      const web = profile([{ type: "CNAME", name: "{domain}", content: "abc.cfargotunnel.com" }], { role: "http", mailcow: false });
+      expect(at("shop.example.com", tunnel("shop.example.com", false), composeProfiles(web, mail)!).problems).toHaveLength(1);
+    });
+
+    test("at a service's name, which serves no website, any row and a CNAME replace each other", () => {
+      const name = "s1._domainkey.example.com";
+      for (const content of ["v=DKIM1; k=rsa; p=TUlJQklq", "k=rsa; p=TUlJQklq"]) {
+        const dkim = profile([{ type: "TXT", name: "s1._domainkey.{domain}", content }], { role: "mail", mailcow: false });
+        const diff = at("example.com", published("CNAME", name, "s1.dkim.example.net"), dkim);
+        expect(diff.problems).toEqual([]);
+        expect(ops(diff)).toEqual([`delete CNAME ${name}`, `create TXT ${name}`]);
+      }
+      const hosted = profile([{ type: "CNAME", name: "s1._domainkey.{domain}", content: "s1.dkim.example.net" }], { role: "http", mailcow: false });
+      const diff = at("example.com", published("TXT", name, "v=DKIM1; k=rsa; p=TUlJQklq"), hosted);
+      expect(diff.problems).toEqual([]);
+      expect(ops(diff)).toEqual([`delete TXT ${name}`, `create CNAME ${name}`]);
+    });
+
+    test("an address row still takes a CNAME's place", () => {
       const address = profile([{ type: "A", name: "{domain}", content: "{ipv4}" }], { role: "http", mailcow: false });
       expect(ops(at("example.com", tunnel("example.com", true), composeProfiles(address, mail)!))).toContain("delete CNAME example.com");
-      const dkim = profile([{ type: "TXT", name: "s1._domainkey.{domain}", content: "v=DKIM1; k=rsa; p=TUlJQklq" }], { role: "mail", mailcow: false });
-      expect(ops(at("example.com", published("CNAME", "s1._domainkey.example.com", "s1.dkim.example.net"), dkim))).toEqual(["delete CNAME s1._domainkey.example.com", "create TXT s1._domainkey.example.com"]);
     });
   });
 
@@ -296,7 +313,7 @@ describe("a CNAME row at a name that holds other records", () => {
   test("where the provider keeps a CNAME alone, the site stops with a problem and deletes nothing it does not own", () => {
     const alone = { capabilities: { proxy: false, createZone: false, autoTtl: true, comments: false, cnameBesideOthers: false }, defaultTtl: 300 };
     const diff = diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live());
-    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; use A and AAAA records there instead"]);
+    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; use A and AAAA rows instead, or remove those records"]);
     expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
     // With only addresses there, it goes ahead.
     expect(diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live().slice(0, 1)).problems).toEqual([]);

@@ -151,6 +151,13 @@ describe("an HTTP profile leaves a name's mail alone", () => {
     expect(env.mail()).toEqual(MAIL);
   });
 
+  test("the address is put back too when another record of the name was written before the CNAME", async () => {
+    const env = await webOnly([row("TXT", "{domain}", "verify=1"), row("CNAME", "{domain}", "site.example.net", true)]);
+    await env.apply("set-automatic", { automatic: true });
+    expect(env.records()).toContain("A example.com 198.51.100.7 proxied");
+    expect(env.records().some((record) => record.startsWith("CNAME example.com"))).toBe(false);
+  });
+
   test("a Mail profile leaves the CNAME that serves the site, also one made by hand while Automatic is on", async () => {
     const env = setup();
     env.cf.cnameBesideOthers = true;

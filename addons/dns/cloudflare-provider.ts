@@ -11,7 +11,7 @@ import type { ApiFetch } from "../../lib/provider-http";
 import type {
   CloudflareEdgeClient, DnsProvider, DnsRecord, DnsZone, ProviderCapabilities, ProviderCheckResult, RecordOp,
 } from "./provider";
-import { describeRecord } from "./records";
+import { describeRecord, WEB_TYPES } from "./records";
 
 /** Cloudflare's codes for a record that is already there, or that one there keeps out. */
 const ALREADY_THERE_RE = /\((?:81053|81054|81057|81058)\)/;
@@ -83,7 +83,10 @@ export class CloudflareDnsProvider implements DnsProvider {
       } else {
         const created = await this.api.createRecord(zone.id, op.record, comment);
         records = [...records, created];
-        replaced = replaced.filter((record) => record.name !== op.record.name);
+        // An MX or TXT written first does not stand in for the address or CNAME that is still to come.
+        const toCome = !WEB_TYPES.has(op.record.type) && ops.slice(ops.indexOf(op) + 1).some((later) =>
+          later.action === "create" && later.record.name === op.record.name && WEB_TYPES.has(later.record.type));
+        replaced = replaced.filter((record) => record.name !== op.record.name || (toCome && WEB_TYPES.has(record.type)));
       }
       options.onApplied?.(op, records);
     };
