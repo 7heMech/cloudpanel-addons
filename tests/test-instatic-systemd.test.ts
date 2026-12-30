@@ -327,6 +327,18 @@ for (const from of ["Docker", "its own unit"]) {
   }));
 }
 
+test("two updates within one second each keep their own snapshot", () => withFixture((f) => {
+  serve(f);
+  const again = (tag: string) => `await instatic.runInstaticAction(["update", "--domain", "${domain}", "--tag", "${tag}"], options);`;
+  // The clock stands still.
+  const result = runIn(f, `const { setSystemTime } = await import("bun:test"); setSystemTime(new Date("2026-12-30T00:00:00Z"));
+    ${again("1.2.0")} ${again("1.1.0")} ${again("1.2.0")}`);
+  expect(result.stdout.split("\n").map((line) => JSON.parse(line).ok), result.stderr).toEqual([true, true, true]);
+  const names = readdirSync(join(f.state, "snapshots")).sort();
+  expect(names).toHaveLength(3);
+  expect(names[1]).toBe(`${names[0]}-2`);
+}));
+
 test("the next command finishes an interrupted change before its own", () => withFixture((f) => {
   contained(f, "1.1.0");
   expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);

@@ -1218,7 +1218,9 @@ async function replaceInstance(
       const snapshots = join(dir, "snapshots");
       mkdirSync(snapshots, { recursive: true, mode: 0o700 });
       chmodSync(snapshots, 0o700);
-      const out = join(snapshots, `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}`);
+      const name = `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}`;
+      let out = join(snapshots, name);
+      for (let next = 2; existsSync(out); next++) out = join(snapshots, `${name}-${next}`);
       try { rollbackCopy.finish(out); }
       catch (error) { failAction(`could not snapshot ${domain}: ${errorMessage(error)}; refusing to continue`); }
       change.snapshot = out;
