@@ -312,7 +312,11 @@ test("a move under way is seen from its start, and one left of a replaced releas
   symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
   expect(action(f, run).reply).toMatchObject({ ok: false, error: expect.stringContaining("clp-addons was replaced") });
   expect(recorded(f).runtime).toBeUndefined();
+  // Its page says so, and the installed release queues it again.
+  expect([jobs(f)[0]!.get("state"), jobs(f)[0]!.get("error")]).toEqual(["failed", expect.stringContaining("clp-addons was replaced")]);
   rmSync(exe);
+  expect(queueMoves(f)).toBe("1");
+  run[2] = jobs(f)[0]!.id;
   // As soon as it asks for the site's owner, before it downloads or copies anything.
   const result = runIn(f, `
     const { holdSites } = await import('./addons/instatic/instance.ts');
@@ -384,6 +388,19 @@ test("repair starts a container with other directories again after a recreate wa
   expect(repair(f).stdout).toBe("1");
   expect([running(f), supervised(f), ownUnit(f), left(f)]).toEqual(["running", false, null, []]);
   expect(details(f)).toMatchObject({ ...changed, policy: "unless-stopped" });
+}));
+
+test("a container with other directories keeps its restart policy when Start refuses it or it does not stop", () => withFixture((f) => {
+  handmade(f, "data");
+  expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
+  for (const verb of ["start", "restart"]) {
+    expect(action(f, [verb, "--domain", domain]).reply.error).toContain(`${site} has other directories than recorded: run docker update --restart unless-stopped ${site}, then docker start ${site}`);
+    expect([details(f).policy, running(f)]).toEqual(["unless-stopped", "running"]);
+  }
+  for (const argv of [["recreate"], ["recreate", "--from-backup"], ["stop"]]) {
+    expect(action(f, [...argv, "--domain", domain], { FAIL_STOP: "1" }).reply.error).toContain(`Docker could not stop ${site}`);
+    expect([details(f).policy, running(f)]).toEqual(["unless-stopped", "running"]);
+  }
 }));
 
 test("a container that does not start again after a failed recreate is named, with what to do", () => {

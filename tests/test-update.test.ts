@@ -724,6 +724,43 @@ test("a downgrade waits for a site being changed, checks again after the downloa
   }
 });
 
+test("a site change waits while any update runs, not for another operation, a dead one's note or the update it is part of", async () => {
+  const { acquireFileLockSync } = await import("../lib/file-lock");
+  const { OPERATION_LOCK_ENV } = await import("../lib/operation-lock");
+  const path = join(lockDir, "operation.lock");
+  const exe = join(instaticPaths.procDir, "self", "exe");
+  const change = () => whileSitesMayMove(instaticPaths, async () => "changed");
+  const soon = (work: Promise<string>) => Promise.race([work, Bun.sleep(250).then(() => "waits")]);
+  // Nobody holds it, whatever the file says.
+  nodeFs.writeFileSync(path, "update\n");
+  expect(await soon(change())).toBe("changed");
+  const repair = acquireFileLockSync(path, 1, "held", { note: "repair\n" });
+  expect(await soon(change())).toBe("changed");
+  repair.release();
+  // The holder of the second has not written its note yet.
+  for (const note of ["update\n", undefined]) {
+    const update = acquireFileLockSync(path, 1, "held", { note });
+    try {
+      const waiting = change();
+      expect(await soon(waiting)).toBe("waits");
+      process.env[OPERATION_LOCK_ENV] = "update";
+      expect(await soon(change())).toBe("changed");
+      delete process.env[OPERATION_LOCK_ENV];
+      // It was rolled back, which replaces the binary this runs from.
+      if (note) {
+        nodeFs.mkdirSync(join(exe, ".."), { recursive: true });
+        nodeFs.symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
+      }
+      update.release();
+      await (note ? expect(waiting).rejects.toThrow("clp-addons was replaced") : expect(waiting).resolves.toBe("changed"));
+    } finally {
+      delete process.env[OPERATION_LOCK_ENV];
+      update.release();
+      nodeFs.rmSync(exe, { force: true });
+    }
+  }
+});
+
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {
   artifactsAvailable = true;
 

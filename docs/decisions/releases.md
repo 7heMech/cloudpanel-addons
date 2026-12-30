@@ -511,8 +511,10 @@ cannot be read refuse it too, and while a site is being changed the refusal says
 to wait. This is checked before the download and again before the binary is
 replaced. From then until the update is over, rolled back or not, it holds a lock
 that every action that changes a site shares, and such an action does nothing
-once its own binary has been replaced. Putting the previous release back after a
-failed update asks none of this.
+once its own binary has been replaced. Such an action
+also waits while any update runs, for at most five minutes: a failed one can put
+back a release that knows no such site, and one from 2.5 does not know that lock.
+Putting the previous release back after a failed update asks none of this.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`

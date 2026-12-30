@@ -20,6 +20,7 @@ import { diagnostic, forwardCommandOutput } from "../../lib/job-store";
 import { at, openFileNoFollow, readFileNoFollow, withDirNoFollow } from "../../lib/no-follow";
 import { hasSite, withPanelDb } from "../../lib/panel-db";
 import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, PANEL_IDENTITY_PATH, SYSTEMD_DIR } from "../../lib/paths";
+import { OPERATION_LOCK_ENV, runningOperation } from "../../lib/operation-lock";
 import { hasOwnUnit } from "./supervisor";
 
 export interface InstaticActionPaths {
@@ -320,9 +321,16 @@ const runtimeLock = (paths: InstaticActionPaths) => join(paths.lockDir, "instati
 /**
  * Runs what can take a site off Docker or make one without it. An update to a
  * release that knows no such site keeps this from starting until it is over,
- * and from going on in a process that is left of the replaced release.
+ * and from going on in a process that is left of the replaced release. Nor does
+ * this start during any other update, which can still go back to such a release;
+ * one from 2.5 does not know the lock here. An update's own steps do not wait.
  */
 export async function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>): Promise<T> {
+  const deadline = Date.now() + 300_000;
+  while (!process.env[OPERATION_LOCK_ENV] && ["", "update"].includes(runningOperation(paths.lockDir) ?? "none")) {
+    if (Date.now() >= deadline) failAction("clp-addons is being updated; nothing was changed, so try again when that has finished");
+    await Bun.sleep(100);
+  }
   return withFileLock(runtimeLock(paths), 300, "an older clp-addons release is being installed", async () => {
     let program = "";
     try { program = readlinkSync(join(paths.procDir, "self", "exe")); } catch {}

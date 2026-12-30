@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { ActionFailure } from "./action";
-import { acquireFileLock, acquireFileLockSync, type FileLockHandle } from "./file-lock";
+import { readFileSync } from "node:fs";
+import { acquireFileLock, acquireFileLockSync, isFileLockHeldSync, type FileLockHandle } from "./file-lock";
 import { LOCK_DIR } from "./paths";
 import { Fatal } from "./log";
 
@@ -46,6 +47,16 @@ function busy(holder: string | null): string {
   if (!operation) return "another clp-addons operation is running; try again when it has finished";
   const since = startedAt ? `since ${startedAt}` : "already";
   return `clp-addons ${operation} has been running ${since}; try again when it has finished`;
+}
+
+/**
+ * What holds the lock now: "" while its holder has not said so yet, null when
+ * nothing does. What a holder that died left in the file says nothing.
+ */
+export function runningOperation(lockDir = LOCK_DIR): string | null {
+  const path = lockPath(lockDir);
+  if (!isFileLockHeldSync(path)) return null;
+  try { return readFileSync(path, "utf8").split("\n")[0]!; } catch { return null; }
 }
 
 /** The lock was not to be had, so nothing of the operation has run. */

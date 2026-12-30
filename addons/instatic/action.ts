@@ -443,10 +443,10 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
   // A restore onto a new server, whose Docker is off, has none.
   catch (error) { if (isRegularFile(join(instanceDir(domain, paths), "meta.json"))) throw error; }
   if (present && containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
+  const policy = present ? ownPolicy(domain, storage, paths) : null;
   return {
-    docker: true, present, state: present ? containerState(name) : "",
-    policy: present ? ownPolicy(domain, storage, paths) : null,
-    stop: () => { if (present) stopContainer(name); },
+    docker: true, present, state: present ? containerState(name) : "", policy,
+    stop: () => { if (present) stopContainer(name, policy); },
     restore: async (change) => {
       removeSite(domain, paths);
       if (change.container && change.wasRunning) startPrevious(domain, storage, paths, change.policy ?? null);
@@ -1491,9 +1491,10 @@ async function cmdLifecycle(action: ParsedInstaticAction, paths: InstaticActionP
       if (supervised) keepRunning(domain, paths);
     }
   } else {
+    const policy = docker ? ownPolicy(domain, instanceStorage(domain, paths), paths) : null;
     endSupervision(domain, paths.systemdDir);
     try {
-      if (docker) stopContainer(name);
+      if (docker) stopContainer(name, policy);
     } catch (error) {
       if (supervised) keepRunning(domain, paths);
       failAction(`${domain} could not be stopped: ${errorMessage(error)}`);
@@ -2089,15 +2090,21 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
       await withFileLock(lock, 300, `job ${action.job} is already active`, async () => {
         const dir = requireJobDir(paths.jobsDir, action.job);
         const domain = validateDomain(jobGet(dir, "domain"), paths.panelIdentityFile);
-        // The job lock prevents duplicate runners; the domain lock also
-        // serializes its initial backup with update, restore and deletion.
-        await withFileLock(join(paths.lockDir, `${domain}.lock`), 300,
-          `another operation is already running for ${domain}`, async () => {
-            await whileSitesMayMove(paths, async () => {
-              await settleChange(domain, paths);
-              await dispatch(action, paths, owned);
+        try {
+          // The job lock prevents duplicate runners; the domain lock also
+          // serializes its initial backup with update, restore and deletion.
+          await withFileLock(join(paths.lockDir, `${domain}.lock`), 300,
+            `another operation is already running for ${domain}`, async () => {
+              await whileSitesMayMove(paths, async () => {
+                await settleChange(domain, paths);
+                await dispatch(action, paths, owned);
+              });
             });
-          });
+        } catch (error) {
+          // Refused before it ran, which its page would not say.
+          if (jobGet(dir, "state") === "queued") recordJobFailure("instatic", dir, errorMessage(error), { finishedAt: true });
+          throw error;
+        }
       });
     } else {
       const refuse = () => {

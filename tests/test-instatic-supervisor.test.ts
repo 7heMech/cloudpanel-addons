@@ -70,7 +70,7 @@ test("a container that ended is checked, started and waited for, and its end fai
   const order = result.calls.map((call) => call.slice(0, 2).join(" "));
   // Docker's record of the binds, ownership, the start, then the directories it mounted.
   const start = order.indexOf("docker start");
-  for (const before of [order.indexOf("chown -hR"), result.calls.findIndex((call) => call.includes("{{json .Mounts}}"))]) {
+  for (const before of [order.indexOf("chown -hR"), result.calls.findIndex((call) => call.some((arg) => arg.includes("{{json .Mounts}}")))]) {
     expect(before).toBeGreaterThanOrEqual(0);
     expect(before).toBeLessThan(start);
   }
@@ -114,6 +114,19 @@ test("a running container is taken over as it is, unless it has a directory that
     const result = supervise(f);
     expect(result.code).toBe(1);
     expect(transitions(result.calls)).toEqual(["stop site"]);
+  });
+});
+
+test("a container that is not as recorded is started as it is, never made again from the record", () => {
+  for (const other of ["image", "data"] as const) withFixture((f) => {
+    enabled(f, "exited", "unless-stopped");
+    const file = join(f.root, "containers.json.details");
+    const details = JSON.parse(readFileSync(file, "utf8"));
+    details[site][other] = other === "image" ? "ghcr.io/corebunch/instatic:1.2.0" : place(f, "custom-data");
+    writeFileSync(file, JSON.stringify(details));
+    const result = supervise(f);
+    expect(result.stderr).toContain(`${site} ended`);
+    expect(transitions(result.calls)).toEqual([`update --restart ${other === "image" ? "no" : "unless-stopped"} site`, "start site", "wait site"]);
   });
 });
 

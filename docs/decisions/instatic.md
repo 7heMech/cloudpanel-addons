@@ -178,8 +178,8 @@ and enabling the addon queue a move for each one whose version has a server:
   before it takes the site down. A recreate or an update asked for still uses the
   record, after a snapshot of the recorded directories. Others the container had
   stay where they are. When the new version does not serve, that same container is
-  started again. The unit would stop one with other directories, so such a one
-  keeps Docker's restart policy instead, and repair leaves it alone.
+  started again. One with other directories keeps Docker's restart policy and is not
+  put under a unit, and repair leaves it alone.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place
@@ -207,7 +207,9 @@ this, and checks each path Docker is given around it:
 
 A container that fails a check is left stopped. One that binds the paths in the
 site home is made again at its next start, at the version and port in the
-instance record.
+instance record. One with another image is started as it is, since the data can be
+of that version, with only the check after the start. One with other directories is
+started by its unit as it is, if it has one, and not by Start.
 
 ## Docker that is left
 
