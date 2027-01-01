@@ -10,7 +10,7 @@ import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
 import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
-import { keepPanelTunnel, panelTunnelSummary, queueTunnelCheck } from "./panel-tunnel";
+import { dropSecondConnector, keepPanelTunnel, panelTunnelSummary, queueTunnelCheck } from "./panel-tunnel";
 import { gateClosedAtProvider, providersInUse, runFirewallCommand, stopProviderSync } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
@@ -125,7 +125,7 @@ export const FIREWALL_ADDON = defineAddon({
     "Sites set to Cloudflare only, and edge settings in Cloudflare, stay as they are.",
   ],
   changed: [
-    { in: "2.6.0", note: "The Cloudflare Tunnel also works where UDP is blocked. One you have restarts once after this update." },
+    { in: "2.6.0", note: "The Cloudflare Tunnel also works where UDP is blocked." },
     { in: "2.5.0", note: "The new name of Cloudflare IP Access. It can also protect the panel's sign-in and use the native firewalls at Hetzner and netcup." },
   ],
   targets: FIREWALL_TARGETS,
@@ -180,6 +180,8 @@ export const FIREWALL_ADDON = defineAddon({
       const tunnel = panelTunnelSummary();
       if (tunnel) log.warn(`The Cloudflare Tunnel for ${tunnel.hostname} keeps running as ${PANEL_TUNNEL_UNIT}; to remove it, enable Firewall and remove it under Panel access.`);
     } catch (error) { log.warn(`Whether Firewall runs a Cloudflare Tunnel could not be read: ${errorMessage(error)}`); }
+    try { dropSecondConnector(); }
+    catch (error) { log.warn(`The Cloudflare Tunnel's second connector was left running: ${errorMessage(error)}`); }
   },
   activate: () => {
     try { restoreVisitorIp(); }

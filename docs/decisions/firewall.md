@@ -613,51 +613,53 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
   then offers to apply the new way in. While Panel access is locked to another
   domain, set-up is refused until Panel access is Open.
 - **Removing** restores the saved records first, unless someone has pointed the
-  name elsewhere, stops `clp-addons-tunnel.service`, clears stale connector
-  sessions (`DELETE .../cfd_tunnel/<id>/connections`) before deleting the tunnel
-  so Cloudflare does not reject the delete with 1022 while old QUIC sessions
+  name elsewhere, stops `clp-addons-tunnel.service` and a second one left beside
+  it, clears stale connector sessions (`DELETE .../cfd_tunnel/<id>/connections`)
+  before deleting the tunnel so Cloudflare does not reject the delete with 1022 while old QUIC sessions
   expire, and is refused at a locked level. It holds Panel access's locks, so no
   level locks to a tunnel that is going.
 - **Repair** keeps the unit current, running and connected without calling
   Cloudflare's API, an unfinished one's too while the unit is there. It holds the
-  operation lock, as set-up and removal do. The tunnel may be the only way in, so
-  it restarts a running one only when a new start should connect:
-  - connected, and both TCP 7844 opens and `https://api.cftunnel.com` answers: for
-    a changed unit, or a `cloudflared` upgraded under it (`/proc/<pid>/exe` is a
-    deleted file), since the package restarts nothing. From 2026.12.1 `cloudflared`
-    can fetch its certificates and server names from that host first, and repeats a
-    failed fetch without ever trying the edge. Cloudflare turns this on per account
-    through a DNS record, so repair always asks for the host rather than guess.
-    While either is out of reach the card and Setup say what the update waits for.
-  - not connected at two looks 10 seconds apart, though TCP 7844 opens: UDP has
-    stopped, and a process that ever connected over QUIC stays with it. The unit then
-    says `TUNNEL_TRANSPORT_PROTOCOL=http2`, as UDP that failed once may do so again.
-    That has no way back to UDP, so a unit that is not connecting loses the line.
-    The startup host is not asked for: there is no connection left to lose.
+  operation lock, as set-up and removal do. The tunnel may be the only way in, and
+  Cloudflare takes several connectors for one tunnel, so a running one is never
+  restarted in the hope that it returns. Repair starts the unit it wants as
+  `clp-addons-tunnel-next.service` beside it; `Type=notify` has that return once it
+  is connected:
+  - it does not connect: it is removed, and the running one was not touched. The
+    next repair tries again, so there is nothing to remember. Repair's log says why,
+    and not the card, as the tunnel works.
+  - it connects: the first unit is written and restarted while the second carries the
+    panel, and then the second is removed. If the first does not connect, its earlier
+    unit is put back, and the second stays until either does.
 
-  A changed unit replaces the one before for good once it has connected. Until then
-  `trial` in the state holds the one before, and whether the unit in place was
-  started, so a repair cut off at any step is finished by the next:
-  - where the one before was running and the new one fails, the one before is started
-    again. If it runs, `refused` keeps the new one from replacing it while it is
-    connected. That may have been a short outage, so once the old one is lost or down
-    the new one is tried again.
-  - while neither connects there is nothing to lose, and each repair starts the other
-    one, until one connects. While TCP 7844 does not open it stays with the one before.
+  It does so when the unit differs, when `cloudflared` was upgraded under it
+  (`/proc/<pid>/exe` is a deleted file, as the package restarts nothing), and when
+  the connection is lost: `/ready` counts none at two looks 10 seconds apart. A
+  process that ever connected over QUIC stays with it, so after a loss the unit says
+  `TUNNEL_TRANSPORT_PROTOCOL=http2`, as UDP that failed once may do so again. Lost
+  again, it gets both, so neither protocol is a dead end.
 
-  While TCP 7844 does not open the internet connection is taken to be down, and a
-  unit that was connected is not restarted. So one that went over to TCP stays down
-  if only TCP closes later, though UDP may open again: that is rare, and TCP opening
-  or a reboot ends it. Otherwise a unit still connecting is left to systemd, which
-  starts it again each minute. Whatever cannot be read leaves the tunnel alone.
-  `/ready` says whether it is connected, on the port `ss` shows for its
-  process: `cloudflared` picks a free one, where a fixed one could be held by any
-  local user and keep it from starting.
+  A unit that is not running has nothing to protect: it is started at once, with both
+  protocols, and gets its earlier text back if it does not connect, as the new one may
+  not run on this server. One still connecting is left to systemd, which starts it
+  again each minute.
+
+  A second unit that an earlier repair left is taken for the one that connected while
+  it has a connection, and repair goes on from there; otherwise it is removed. It is
+  not enabled, so a restart of the server starts the first alone. The page counts
+  either as connected.
+
+  `/ready` is asked on the port `ss` shows for the process: `cloudflared` picks a
+  free one, where a fixed one could be held by any local user and keep it from
+  starting. What cannot be read is not taken for a loss.
+
+  With every start and stop at its limit this takes about five minutes, which the
+  `runtime` of `tunnel-check` holds besides its wait for the locks.
 - **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no
   longer has.
 - **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
-  it may be the only way in. No repair follows, but each start still tries UDP and
-  TCP.
+  it may be the only way in. Disabling removes a second unit if the first is active.
+  No repair follows, but each start still tries UDP and TCP.
 
 ## Hetzner Cloud Firewall
 

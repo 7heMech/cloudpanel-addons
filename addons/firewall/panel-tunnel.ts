@@ -7,15 +7,14 @@
  */
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync } from "node:fs";
-import { connect, isIPv4 } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { failAction } from "../../lib/action";
 import { aptInstall, systemRun, withDeadline, type Run } from "../../lib/apt";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { commandOutput, requireSuccess } from "../../lib/command";
+import { requireSuccess } from "../../lib/command";
 import { errorMessage } from "../../lib/errors";
 import { queueAddonPass } from "../../lib/job-store";
-import { addonStateDir, PANEL_TUNNEL_UNIT, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
+import { addonStateDir, PANEL_TUNNEL_NEXT_UNIT, PANEL_TUNNEL_UNIT, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
 import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import { tokenEditUrl } from "../../lib/cloudflare/access";
@@ -25,7 +24,6 @@ import {
   customDomain, gatePaths, reviewOf, unwind, withPanelGateLocks, type GateOptions, type GateReply, type GateReview, type PanelHere, type Undo,
 } from "./panel-gate";
 import { lockedHost, readGate } from "./panel-gate-state";
-import { resolveAddresses } from "./resolve";
 import { connectionFor, connections, findZone, lacksText, missingPermissions, pointsAtTunnel, TUNNEL_DOMAIN, type Found } from "./panel-cloudflare";
 
 /** What the token must hold: the tunnel itself, and the domain's record. */
@@ -35,10 +33,7 @@ const PANEL_SERVICE = "https://localhost:8443";
 /** The version Cloudflare asks for since a certificate authority it trusted was compromised; the token file needs 2025.4.0. */
 const MIN_CLOUDFLARED = [2026, 10, 2];
 /** Where `cloudflared` connects to, over UDP (QUIC) or TCP. */
-const EDGE_HOSTS = ["region1.v2.argotunnel.com", "region2.v2.argotunnel.com"];
 const EDGE_PORT = 7844;
-/** From 2026.12.1 `cloudflared` can need data from here first, and until it has it, it only asks again. Cloudflare decides per account. */
-const STARTUP_URL = "https://api.cftunnel.com";
 /** What the gateway leaves the change in all, less a margin. */
 const BUDGET_MS = 215_000;
 /** Kept of that for everything after the package is installed. */
@@ -68,6 +63,8 @@ interface TunnelPaths {
   /** Root-only; systemd hands the unit its own copy. */
   tokenFile: string;
   unitFile: string;
+  /** A second connector, there only while the unit is replaced. */
+  nextFile: string;
   aptKey: string;
   aptSource: string;
   /** Where the package, or an operator, puts `cloudflared`, that a unit without a home directory can run. */
@@ -83,6 +80,7 @@ export const DEFAULT_TUNNEL_PATHS: TunnelPaths = {
   stateFile: `${addonStateDir("firewall")}/panel-tunnel.json`,
   tokenFile: "/etc/clp-addons/panel-tunnel/token",
   unitFile: `${SYSTEMD_DIR}/${PANEL_TUNNEL_UNIT}`,
+  nextFile: `${SYSTEMD_DIR}/${PANEL_TUNNEL_NEXT_UNIT}`,
   aptKey: "/usr/share/keyrings/cloudflare-main.gpg",
   aptSource: "/etc/apt/sources.list.d/cloudflared.list",
   binaries: ["/usr/bin/cloudflared", "/usr/local/bin/cloudflared"],
@@ -98,8 +96,6 @@ export interface TunnelOptions {
   fetch?: ApiFetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
-  /** Whether a new TCP connection to Cloudflare can be made. */
-  reachesEdge?: () => Promise<boolean>;
   queue?: typeof queueAddonPass;
 }
 
@@ -117,16 +113,6 @@ interface TunnelState {
   records: SavedRecord[];
   /** The domain points at the tunnel; without it a set-up or a removal stopped part way. */
   ready?: boolean;
-  /**
-   * While a unit that replaces another has not connected here yet: the one
-   * before it, and whether what is in place was started, as a repair can be cut
-   * off before that.
-   */
-  trial?: { before: string; started?: boolean };
-  /** A unit that did not connect here where the one before it did, so repair keeps that one while it is connected. */
-  refused?: string;
-  /** What cannot be reached, while a connected tunnel waits for it to run a new version. */
-  waitsFor?: string;
 }
 
 const pathsOf = (options: TunnelOptions): TunnelPaths => ({ ...DEFAULT_TUNNEL_PATHS, ...options.paths });
@@ -325,22 +311,26 @@ WantedBy=multi-user.target
 `;
 }
 
-function systemctl(run: Run, args: string[], timeoutMs?: number): void {
-  requireSuccess(run("systemctl", args, undefined, timeoutMs), `systemctl ${args.join(" ")}`);
+/** Runs `systemctl`, each call within what is left until `deadline`. */
+function systemctlUntil(run: Run, deadline = Infinity, now: () => number = Date.now, late = "") {
+  return (args: string[], capMs = 30_000): void => {
+    const remaining = deadline - now();
+    if (remaining <= 0) failAction(late);
+    requireSuccess(run("systemctl", args, undefined, Math.min(capMs, remaining)), `systemctl ${args.join(" ")}`);
+  };
 }
 
-const active = (run: Run) => run("systemctl", ["is-active", PANEL_TUNNEL_UNIT]).stdout.trim() === "active";
+/** Whether the tunnel has a connector; the second one can be all there is after a repair that was cut off. */
+const active = (run: Run) => run("systemctl", ["is-active", PANEL_TUNNEL_UNIT, PANEL_TUNNEL_NEXT_UNIT]).stdout.split("\n").includes("active");
 
-function startConnector(run: Run, deadline = Infinity, now: () => number = Date.now): void {
-  const step = (args: string[], capMs?: number) => {
-    if (!Number.isFinite(deadline)) return systemctl(run, args, capMs);
-    const remaining = deadline - now();
-    if (remaining <= 0) failAction("cloudflared took too long to start.");
-    systemctl(run, args, capMs === undefined ? Math.min(30_000, remaining) : Math.min(capMs, remaining));
-  };
+const writeUnit = (path: string, text: string) => writeFileAtomic(path, text, { mode: 0o644, createParent: true });
+
+/** Returns once the unit is connected to Cloudflare. Only the first unit starts at boot. */
+function startConnector(run: Run, unit: string, deadline?: number, now?: () => number): void {
+  const step = systemctlUntil(run, deadline, now, "cloudflared took too long to start.");
   step(["daemon-reload"]);
-  step(["enable", PANEL_TUNNEL_UNIT]);
-  try { step(["restart", PANEL_TUNNEL_UNIT], (STOP_S + START_S + 5) * 1000); }
+  if (unit === PANEL_TUNNEL_UNIT) step(["enable", unit]);
+  try { step(["restart", unit], (STOP_S + START_S + 5) * 1000); }
   catch (error) { failAction(`cloudflared did not connect to Cloudflare; something may block outgoing port ${EDGE_PORT}: ${errorMessage(error)}`); }
 }
 
@@ -348,17 +338,21 @@ function installConnector(paths: TunnelPaths, token: string, run: Run, deadline:
   const binary = binaryOf(paths) ?? failAction("cloudflared is not installed");
   mkdirSync(dirname(paths.tokenFile), { recursive: true, mode: 0o700 });
   writeFileAtomic(paths.tokenFile, token, { mode: 0o600 });
-  writeFileAtomic(paths.unitFile, unitText(paths, binary), { mode: 0o644, createParent: true });
-  startConnector(run, deadline, now);
+  writeUnit(paths.unitFile, unitText(paths, binary));
+  startConnector(run, PANEL_TUNNEL_UNIT, deadline, now);
 }
 
-function removeConnector(paths: TunnelPaths, run: Run, deadline = Infinity, now: () => number = Date.now): void {
-  const step = (args: string[]) => {
-    if (!Number.isFinite(deadline)) return systemctl(run, args);
-    const remaining = deadline - now();
-    if (remaining <= 0) failAction("stopping cloudflared ran out of time.");
-    systemctl(run, args, Math.min(30_000, remaining));
-  };
+/** Its file goes last, so one that may still run is found again. */
+function removeNext(paths: TunnelPaths, step: ReturnType<typeof systemctlUntil>): void {
+  if (!existsSync(paths.nextFile)) return;
+  step(["daemon-reload"]);
+  step(["stop", PANEL_TUNNEL_NEXT_UNIT]);
+  rmSync(paths.nextFile, { force: true });
+}
+
+function removeConnector(paths: TunnelPaths, run: Run, deadline?: number, now?: () => number): void {
+  const step = systemctlUntil(run, deadline, now, "stopping cloudflared ran out of time.");
+  removeNext(paths, step);
   if (existsSync(paths.unitFile)) step(["disable", "--now", PANEL_TUNNEL_UNIT]);
   rmSync(paths.unitFile, { force: true });
   rmSync(paths.tokenFile, { force: true });
@@ -621,38 +615,16 @@ async function switchTunnel(enabled: boolean, confirm: string | null, options: T
 
 /**
  * Whether `cloudflared` has a connection to Cloudflare, by its own `/ready`;
- * null when it does not say. It listens on the first free port of 20241 to
- * 20245, else on any, and the port is read from the process: any local user can
- * hold a port, and one fixed for it that is taken would keep it from starting.
+ * taken for yes when it does not say. It listens on the first free port of 20241
+ * to 20245, else on any, and the port is read from the process: any local user
+ * can hold a port, and one fixed for it that is taken would keep it from starting.
  */
-async function connected(pid: string, options: TunnelOptions): Promise<boolean | null> {
+async function connected(pid: string, options: TunnelOptions): Promise<boolean> {
   const listens = (options.run ?? systemRun)("ss", ["-Htlnp"]).stdout.split("\n").find((line) => line.includes(`,pid=${pid},`));
-  const address = listens?.trim().split(/\s+/)[3];
-  if (!address) return null;
   try {
-    const reply = await (options.fetch ?? fetch)(`http://${address}/ready`, { signal: AbortSignal.timeout(5_000) });
-    const { readyConnections } = await reply.json() as { readyConnections?: unknown };
-    return typeof readyConnections === "number" ? readyConnections > 0 : null;
-  } catch { return null; }
-}
-
-/** By address: `node:net` looks a name up with `node:dns`, which the binary does not have. */
-function opens(host: string, port: number): Promise<boolean> {
-  return new Promise((resolve) => {
-    const socket = connect({ host, port });
-    const end = (open: boolean) => () => { socket.destroy(); resolve(open); };
-    socket.setTimeout(5_000, end(false)).once("connect", end(true)).once("error", end(false));
-  });
-}
-
-/** Whether TCP to Cloudflare's tunnel port opens, over IPv4 or IPv6: then a new `cloudflared` can connect, whatever becomes of UDP. */
-export async function reachesEdge(resolve: (host: string) => Promise<string[]> = resolveAddresses, port = EDGE_PORT): Promise<boolean> {
-  for (const host of EDGE_HOSTS) {
-    const addresses = await resolve(host).catch(() => []);
-    const oneOfEach = [addresses.find((address) => isIPv4(address)), addresses.find((address) => !isIPv4(address))];
-    if ((await Promise.all(oneOfEach.map((address) => address ? opens(address, port) : false))).includes(true)) return true;
-  }
-  return false;
+    const reply = await (options.fetch ?? fetch)(`http://${listens!.trim().split(/\s+/)[3]}/ready`, { signal: AbortSignal.timeout(5_000) });
+    return (await reply.json() as { readyConnections?: unknown }).readyConnections !== 0;
+  } catch { return true; }
 }
 
 /** An upgraded package leaves the old program running from a file that is gone. */
@@ -660,10 +632,37 @@ function runsDeletedFile(pid: string, paths: TunnelPaths): boolean {
   try { return readlinkSync(join(paths.proc, pid, "exe")).endsWith(" (deleted)"); } catch { return false; }
 }
 
-/** Whether `cloudflared` can fetch what an account may need before it connects; any answer but a server error will do. */
-async function startupAnswers(options: TunnelOptions): Promise<boolean> {
-  try { return (await (options.fetch ?? fetch)(`${STARTUP_URL}/v1/bootstrap`, { redirect: "manual", signal: AbortSignal.timeout(5_000) })).status < 500; }
-  catch { return false; }
+/** One of the two units, as systemd and its `cloudflared` have it; `state` is missing when systemd does not answer. */
+async function look(unit: string, options: TunnelOptions) {
+  const shown = (options.run ?? systemRun)("systemctl", ["show", unit, "-p", "ActiveState,MainPID,NeedDaemonReload"]).stdout;
+  const said: Record<string, string | undefined> = Object.fromEntries(shown.split("\n").map((line) => line.split("=")));
+  const state = said.ActiveState;
+  const pid = said.MainPID ?? "0";
+  return { state, pid, stale: said.NeedDaemonReload === "yes", connected: state === "active" && await connected(pid, options) };
+}
+
+/** Starts a second connector beside the first. Returns why it did not connect, with nothing of it left. */
+function startNext(paths: TunnelPaths, run: Run, unit: string): string | null {
+  writeUnit(paths.nextFile, unit);
+  try { startConnector(run, PANEL_TUNNEL_NEXT_UNIT); return null; }
+  catch (error) {
+    removeNext(paths, systemctlUntil(run));
+    return errorMessage(error);
+  }
+}
+
+/** Starts the first connector with `unit`, or with `before` if that fails, which it then returns why. The second one stays until either connects. */
+function replaceUnit(paths: TunnelPaths, run: Run, unit: string, before: string): string | null {
+  const start = (text: string) => { writeUnit(paths.unitFile, text); startConnector(run, PANEL_TUNNEL_UNIT); };
+  let failure: string | null = null;
+  try { start(unit); }
+  catch (error) {
+    failure = errorMessage(error);
+    if (!before || before === unit) throw new Error(`Cloudflare Tunnel: ${failure}`);
+    try { start(before); } catch { throw new Error(`Cloudflare Tunnel: neither its new unit nor the one before connects: ${failure}`); }
+  }
+  removeNext(paths, systemctlUntil(run));
+  return failure;
 }
 
 /**
@@ -672,97 +671,52 @@ async function startupAnswers(options: TunnelOptions): Promise<boolean> {
  * while Firewall's other parts fail. The caller holds the operation lock, as
  * setting the tunnel up and removing it do.
  *
- * It may be the only way in, so a connected one is restarted only while a new
- * start can reach all it may need, and one that has lost its connection only
- * while TCP to Cloudflare opens. `cloudflared` never leaves QUIC once that has
- * worked, so the second starts it over TCP. TCP alone has no way back, so a
- * unit that does not connect gets both again.
- *
- * A new unit replaces the one before for good once it has connected. If it
- * fails where that one was running, that one is started again. While neither
- * connects there is nothing to lose, and each repair starts the other one, but
- * stays with the one before while TCP does not open.
+ * It may be the only way in, and Cloudflare takes several connectors for one
+ * tunnel. So a running one is restarted only while a second one, started with
+ * the same unit, is connected. `cloudflared` never leaves QUIC once that has
+ * worked, so one that lost its connection is replaced by one over TCP, and that
+ * one, if it is lost in turn, by one that tries both.
  */
 export async function keepPanelTunnel(options: TunnelOptions = {}): Promise<string | null> {
   const paths = pathsOf(options);
   const run = options.run ?? systemRun;
-  let state = readTunnel(paths);
+  const state = readTunnel(paths);
   // An unfinished one with its unit in place may be what the domain points at, so it is kept too.
   if (!state || !(state.ready || existsSync(paths.unitFile))) return null;
   const binary = binaryOf(paths);
   if (!binary) throw new Error("Cloudflare Tunnel: cloudflared is not installed any more; install the cloudflared package again");
   if (!existsSync(paths.tokenFile)) throw new Error("Cloudflare Tunnel: its token is gone; remove the tunnel under Panel access and set it up again");
-  const shown = run("systemctl", ["show", PANEL_TUNNEL_UNIT, "-p", "ActiveState,MainPID,NeedDaemonReload"]).stdout;
-  const now = /^ActiveState=(\S+)$/m.exec(shown)?.[1];
-  if (!now) return null;
-  const save = (changes: Pick<TunnelState, "trial" | "refused" | "waitsFor">) => {
-    const next = { ...state!, ...changes };
-    if (JSON.stringify(next) !== JSON.stringify(state)) saveTunnel(paths, next);
-    state = next;
-  };
-  const pid = /^MainPID=(\d+)$/m.exec(shown)?.[1] ?? "0";
-  // systemd calls it active once it has been connected.
-  const up = now === "active";
-  const reaches = options.reachesEdge ?? reachesEdge;
-  const ready = up ? await connected(pid, options) : null;
-  let lost = ready === false && await reaches();
+  const first = await look(PANEL_TUNNEL_UNIT, options);
+  if (!first.state) return null;
+  const active = first.state === "active";
+  let lost = active && !first.connected;
   if (lost) {
+    // It may just be back.
     await sleepOf(options)(LOST_MS);
-    lost = await connected(pid, options) === false;
+    lost = !(await look(PANEL_TUNNEL_UNIT, options)).connected;
   }
   const have = existsSync(paths.unitFile) ? readFileSync(paths.unitFile, "utf8") : "";
-  const current = unitText(paths, binary);
-  const overTcp = unitText(paths, binary, true);
-  const isCurrent = have === current || have === overTcp;
-  const trial = up && state.trial?.started ? undefined : state.trial;
-  const cutOff = trial !== undefined && !trial.started;
-  const before = trial?.before ?? (have === "" || isCurrent ? undefined : have);
-  const refused = up && isCurrent && !trial ? undefined : state.refused;
-  const write = (text: string) => { if (text !== have || cutOff) writeFileAtomic(paths.unitFile, text, { mode: 0o644, createParent: true }); };
-  let failed = !up && trial?.started === true && have !== before;
-  let unit = lost || (up && have.includes(OVER_TCP)) ? overTcp : current;
-  if (before !== undefined && !lost && (up ? refused === current : failed || !await reaches())) unit = before;
-  if (up && !lost && cutOff && unit === before) {
-    // Either may be what runs, and it is connected; the next start takes the one that is known to work.
-    write(before);
-    systemctl(run, ["daemon-reload"]);
-    save({ trial: undefined, refused, waitsFor: undefined });
+  const unit = unitText(paths, binary, active && lost !== have.includes(OVER_TCP));
+  // One that an earlier repair left: the panel may now be reached through it.
+  const carried = (await look(PANEL_TUNNEL_NEXT_UNIT, options)).connected;
+  const good = have === unit && (active ? !runsDeletedFile(first.pid, paths) : first.state === "activating" && !first.stale);
+  if (good && !carried) {
+    removeNext(paths, systemctlUntil(run));
     return null;
   }
-  const stopped = now === "inactive" || now === "failed" || (!up && /^NeedDaemonReload=yes$/m.test(shown));
-  const outdated = up && runsDeletedFile(pid, paths) && versionOf(binary, run) !== null;
-  if (have === unit && !lost && !stopped && !outdated && !cutOff) {
-    save({ trial, refused, waitsFor: undefined });
-    return null;
-  }
-  if (up && !lost) {
-    const waitsFor = !ready ? undefined : !await reaches() ? `Cloudflare on TCP port ${EDGE_PORT}` : !await startupAnswers(options) ? STARTUP_URL : undefined;
-    save({ trial, refused, waitsFor });
-    if (!ready || waitsFor) return null;
-  }
-  const start = () => {
-    startConnector(run);
-    save({ trial: undefined, refused: unit !== before ? undefined : failed ? current : refused });
-  };
-  // Saved first, so a repair cut off at any point still knows it.
-  save({ trial: before === undefined ? undefined : { before }, refused, waitsFor: undefined });
-  write(unit);
-  try { start(); }
-  catch (error) {
-    if (!up || before === undefined) {
-      if (before !== undefined) save({ trial: { before, started: true } });
-      throw new Error(`Cloudflare Tunnel: ${errorMessage(error)}`);
-    }
-    failed = unit !== before;
-    unit = failed ? before : current;
-    writeFileAtomic(paths.unitFile, unit, { mode: 0o644, createParent: true });
-    try { start(); }
-    catch { throw new Error(`Cloudflare Tunnel: neither its new unit nor the one before connects: ${errorMessage(error)}`); }
-    if (!failed) return "Cloudflare Tunnel: started again";
-    throw new Error(`Cloudflare Tunnel: its new unit did not work, so the one before runs again: ${errorMessage(error)}`);
-  }
-  if (unit === before && have !== before) return "Cloudflare Tunnel: started again with the unit it had before";
-  return `Cloudflare Tunnel: started again${lost ? " over TCP, as it had lost its connection" : ""}`;
+  const problem = active && !carried ? startNext(paths, run, unit) : null;
+  if (problem && lost) throw new Error(`Cloudflare Tunnel: it has lost its connection, and a new one could not be made: ${problem}`);
+  const failure = problem ?? replaceUnit(paths, run, unit, have);
+  if (failure) return `Cloudflare Tunnel: runs as before, as its update did not connect: ${failure}`;
+  return `Cloudflare Tunnel: started again${lost ? ", as it had lost its connection" : ""}`;
+}
+
+/** Disabling Firewall leaves the first connector running; a second one goes unless it may be all there is. */
+export function dropSecondConnector(options: TunnelOptions = {}): void {
+  const paths = pathsOf(options);
+  const run = options.run ?? systemRun;
+  if (!existsSync(paths.nextFile) || run("systemctl", ["is-active", PANEL_TUNNEL_UNIT]).stdout.trim() !== "active") return;
+  removeNext(paths, systemctlUntil(run));
 }
 
 /** After a change to the provider's firewall, which can end the tunnel's UDP: looks at it soon, not at the next repair. */
@@ -814,7 +768,6 @@ export function panelTunnelSummary(options: TunnelOptions = {}): PanelTunnelView
     problems: [
       ...custom !== hostname ? [`CloudPanel's custom domain is ${custom ? `now ${custom}` : "gone"}, and the tunnel still serves ${hostname}. Remove it, then set it up again.`] : [],
       ...old ? [old] : [],
-      ...on && state.waitsFor ? [`The tunnel keeps its old version until this server can reach ${state.waitsFor}.`] : [],
     ],
   };
 }

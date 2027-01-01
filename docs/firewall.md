@@ -189,10 +189,11 @@ deletes the tunnel; it needs Panel access at Open. Disabling Firewall leaves the
 tunnel running, as it may be your only way in, but repair no longer looks after it.
 
 The tunnel uses UDP, or TCP by itself where UDP is blocked. Every 15 minutes repair
-starts it again if it has lost its connection while the server's own still works, or
-if `cloudflared` was upgraded; the panel is then away for a few seconds, or about
-half a minute where UDP is blocked. A connected tunnel keeps its old version while
-`api.cftunnel.com` or TCP port 7844 cannot be reached, and the card says so.
+renews it if it has lost its connection or if `cloudflared` was upgraded. A second
+`cloudflared` carries the panel meanwhile, so the panel stays reachable; only a
+request that takes longer than 5 seconds can be cut off. If the second one cannot
+connect, the running one is left as it is, and
+`journalctl -u clp-addons-reconcile` says why.
 
 ## Hetzner Cloud Firewall
 
