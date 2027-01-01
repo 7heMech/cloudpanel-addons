@@ -2,10 +2,9 @@ import { LOCK_DIR, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../..
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { detectAddresses } from "../../lib/addresses";
 import {
-  cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds, tokenScopePicks,
-  type CloudflareConnectionView, type CloudflareStoreOptions, type TokenScopePicks,
+  cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds,
+  type CloudflareConnectionView, type CloudflareStoreOptions,
 } from "../../lib/cloudflare/store";
-import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -72,8 +71,6 @@ interface FirewallActionOptions {
 
 export interface FirewallCloudflareView {
   connections: CloudflareConnectionView[];
-  templates: TokenTemplates;
-  tokenScopes: TokenScopePicks;
   serverIps: string[];
 }
 
@@ -353,8 +350,6 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   } catch { /* best effort */ }
   return {
     connections,
-    templates: tokenTemplates(),
-    tokenScopes: tokenScopePicks("edge", files),
     serverIps,
   };
 }

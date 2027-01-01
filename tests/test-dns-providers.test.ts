@@ -5,7 +5,7 @@ import { DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS } from "../lib/cloudflare/ed
 import { nearLimit, ProviderError, ProviderHttp, waitClock, type Backoff } from "../lib/provider-http";
 import { MailcowApi } from "../addons/dns/mailcow";
 import { accessView, connectionPermissions, grants, parseResources, readAccess } from "../lib/cloudflare/access";
-import { PERMISSIONS, tokenTemplate } from "../lib/cloudflare/tokens";
+import { PERMISSIONS } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, FakeMailcow, MAILCOW_KEY, policy } from "./fixtures/dns-api";
 
 const USER_TOKEN = "cf-user-token-0123456789abcdef";
@@ -455,7 +455,6 @@ describe("a token's own permissions", () => {
       const view = accessView({ token }, EMPTY_EDGE_DEFAULTS)!;
       expect(view.rows.find((row) => row.label === "Firewall Services: Edit")).toEqual({ label: "Firewall Services: Edit", usedFor: "Cloudflare bans for login jails", held: "no", optional: true });
       expect(connectionPermissions({ token }, EMPTY_EDGE_DEFAULTS).missing).not.toContain("Firewall Services: Edit");
-      expect(tokenTemplate({ dns: true, edge: true }).permissions).not.toContain("Firewall Services: Edit");
       const unreadable = accessView({ token: { owner: "user", accountId: null, readable: false, reason: "no" } }, EMPTY_EDGE_DEFAULTS)!;
       expect(unreadable.rows.at(-1)).toMatchObject({ optional: true, held: "unknown" });
     } finally {
@@ -477,14 +476,11 @@ describe("a token's own permissions", () => {
     expect(gate.map((row) => [row.label, row.optional])).toEqual([
       ["SSL and Certificates: Edit", true], ["Access: Apps and Policies: Edit", true], ["Access: Organizations, Identity Providers, and Groups: Edit", true],
     ]);
-    // Asked for with DNS, for CloudPanel's domain, and still not required.
-    expect(rows.find((row) => row.label === "Config Rules: Edit")).toMatchObject({ held: "no", optional: true });
-    const edgeRows = rows.filter((row) => ["Zone Settings: Edit", "Zone WAF: Edit"].includes(row.label));
+    const edgeRows = rows.filter((row) => ["Zone Settings: Edit", "Config Rules: Edit", "Zone WAF: Edit"].includes(row.label));
     expect(edgeRows.every((row) => row.optional === true)).toBe(true);
     const missing = connectionPermissions({ token }, DEFAULT_EDGE_DEFAULTS).missing;
     for (const label of [...gate, ...edgeRows].map((row) => row.label)) {
       expect(missing).not.toContain(label);
-      expect(tokenTemplate({ dns: true }).permissions).not.toContain(label);
     }
   });
 });

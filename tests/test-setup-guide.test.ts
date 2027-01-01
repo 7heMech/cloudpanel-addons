@@ -516,6 +516,14 @@ describe("a link out of Setup", () => {
     expect(html).toInclude('href="/admin/remote-backup?clp-setup=remote-backups"');
   });
 
+  test("a token to edit opens at Cloudflare, and Setup is told to read it again", () => {
+    const html = setupPanelHtml(view({
+      actions: [actionItem("dns-permissions", { href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true }), actionItem("other", { href: "/addons/dns/" })],
+    }));
+    expect(html).toMatch(/href="https:\/\/dash\.cloudflare\.com\/profile\/api-tokens" target="_blank"[^>]* data-setup-token[^>]*>Edit token ↗</);
+    expect(html.split("data-setup-token")).toHaveLength(2);
+  });
+
   test("so is the button that copies the hostname and opens Custom Domain", () => {
     const html = setupPanelHtml(view({
       guides: ["domain"],

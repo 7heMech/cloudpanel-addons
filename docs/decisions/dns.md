@@ -446,22 +446,36 @@ Cloudflare Access, leaves a link. An error of CloudPanel's shows on the page.
 
 DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
-Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
-URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, Panel access, and the tunnel to the panel. It opens
-with the page's own scope and those of the other enabled addons ticked
-(`tokenScopePicks` in `lib/cloudflare/store.ts`), so an operator who uses one
-addon grants what that one uses. Panel access and the tunnel reach the whole
-Cloudflare account, so they start ticked only from the control that sets them
-up, or when replacing the token of the connection they already use. A scope asks
-for all it can use whatever the settings use today, and the dialog asks to limit
-the token to the server's addresses. Using more later means editing the token,
-so what lacks a permission names it.
+Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`. Its link opens
+Cloudflare's form for a new token with every permission any addon can use
+(`TOKEN_TEMPLATE`), so one token serves them all and turning something on later
+never means editing it. That includes Cloudflare Access and the tunnel, which
+reach the whole account: the token is readable by root only, the dialog asks to
+limit it to the server's addresses, and whoever wants a narrower one takes
+permissions out in Cloudflare's form. What a narrower token lacks is still
+required only once something uses it, and is then named.
+
+A connection's row has **Edit token**, which opens the token at Cloudflare in
+another tab. Its other window, for the name and a replacement, keeps the guide
+to a new token folded, unless the saved one stopped working. The same link stands
+beside what a token lacks in the window of a site or redirect, on a zone in
+Firewall, in Panel access and in Setup's Action needed; it names only the
+missing permissions. Such an error carries `TOKEN_LACKS`, by which a page knows
+it. For half an hour after the link was pressed, `cfAfterTokenEdit` has every
+token read anew each time the page is back in view, through the manager's
+`cloudflare-check`, which also drops what Cloudflare refused before the edit. The
+page's own check follows until its result was shown for what that read said, and
+each time while a token cannot read itself, so what was added counts without
+another click, also when it took several visits or a check failed. It says
+nothing when it succeeds, and never draws over an open window, picked rows or a
+form's field that differs from its saved value (`cfInUse`): it is then due at the
+next return. A search box keeps its text and holds nothing back. A link
+names its check, one of `TOKEN_CHECKS`; no text of a caller becomes code. In a
+redirect's window it does nothing while something typed there is not saved.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
 `redirects`, `edge`, `panelGate`, `panelTunnel`, and `shared`, and purpose. The
-DNS scope also asks for the two rule permissions the panel hostname uses. The
 template URL uses Cloudflare's documented keys plus undocumented dashboard keys
 `config_settings`, `zone_waf`, `dynamic_redirect`, and `argotunnel`; because
 Cloudflare drops unknown keys silently, the dialog also lists every permission by name and shows
@@ -472,8 +486,9 @@ detected server IPs for Client IP Address Filtering. Refusals returning bare
 
 Saving a connection and running a full check verify the token and read its
 policies from `/user/tokens/{id}` or `/accounts/{account}/tokens/{id}`, needing
-API Tokens: Read or Account API Tokens: Read. Partial checks,
-timeouts, 429s and 5xx failures keep the previous read, with the connection's
+API Tokens: Read or Account API Tokens: Read. Partial checks (but for
+[the panel hostname's](#panel-hostname)), timeouts, 429s and 5xx failures keep
+the previous read, with the connection's
 accounts and zones and each site's zone; `withLastRead` in
 `lib/cloudflare/store.ts` decides it for every addon. A token Cloudflare
 refuses or calls inactive keeps none of it. Without self-read permission, the
@@ -503,9 +518,10 @@ locally in `lib/cloudflare/access.ts` with zero page-load API calls:
   shown as "Not added" or unknown and never missing.
 - `connectionPermissions(stored, edge, options)` feeds Setup's Action needed;
   `cloudflareTokenHolds(connectionId, permission, zone)` lets other addons
-  check permissions offline, returning `null` when unknown. **Edit in
-  Cloudflare** links to the owner's token list because Cloudflare has no
-  per-token edit URL.
+  check permissions offline, returning `null` when unknown.
+- `tokenEditUrl` links to a user token's own page by the ID Cloudflare returns
+  when it verifies the token, an address Cloudflare does not document. An
+  account's token, and one read before the ID was kept, link to the list.
 
 Tokens verify before saving. Each site matches the longest active zone across
 connections, ignoring moved, deleted, and deactivated zones. One zone reached

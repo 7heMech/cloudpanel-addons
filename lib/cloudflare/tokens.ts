@@ -20,20 +20,9 @@ export type PermissionConsumer = "dns" | "redirects" | "edge" | "panelGate" | "p
 
 export interface TokenTemplate {
   url: string;
-  permissions: string[];
+  /** What the token is for, with the permissions each purpose takes. */
+  purposes: { why: string; permissions: string[] }[];
 }
-
-/** The Connect Cloudflare dialog's checkboxes, in the order a template key joins them. */
-export const TOKEN_SCOPES = ["dns", "redirects", "edge", "panelGate", "panelTunnel"] as const;
-export type TokenScope = typeof TOKEN_SCOPES[number];
-
-type Subsets<T extends readonly string[]> = T extends readonly [infer Head extends string, ...infer Rest extends string[]]
-  ? Subsets<Rest> | Head | `${Head}+${Subsets<Rest>}`
-  : never;
-
-/** The checked scopes joined with "+" in `TOKEN_SCOPES` order, such as "dns+panelGate". */
-export type TokenTemplateKey = Subsets<typeof TOKEN_SCOPES>;
-export type TokenTemplates = Record<TokenTemplateKey, TokenTemplate>;
 
 export interface PermissionDef {
   key: string;
@@ -56,8 +45,7 @@ const PANEL_TUNNEL = "Firewall's Cloudflare Tunnel to the panel";
 const REDIRECTS = "Redirects";
 
 /**
- * In the order the page lists them. The dialog's DNS scope asks for Zone: Edit
- * before DNS creates zones, so it works later with the token already pasted.
+ * In the order the page lists them, and Cloudflare's form for a new token.
  */
 export const PERMISSIONS = {
   dns: {
@@ -237,50 +225,25 @@ export function listedPermissions(
   return [...required, ...optional];
 }
 
-const EDGE_READ_EXTRAS: { key: string; type: "read" | "edit"; label: string }[] = [
-  { key: "zone", type: "read", label: "Zone: Read" },
-];
-
-const PANEL_GATE_READ_EXTRAS: { key: string; type: "read" | "edit"; label: string }[] = [
-  { key: "zone", type: "read", label: "Zone: Read" },
-  { key: "dns", type: "read", label: "DNS: Read" },
-  { key: "zone_settings", type: "read", label: "Zone Settings: Read" },
-];
+const PURPOSES: Record<PermissionConsumer, string> = {
+  dns: "DNS records and zones",
+  redirects: "Redirects",
+  edge: "SSL mode and WAF",
+  panelGate: "Cloudflare Access",
+  panelTunnel: "Tunnel",
+  shared: "Showing this list",
+};
 
 /**
- * Everything the chosen scopes can use, whatever the settings use today, so
- * a later change of settings never sends the operator back to edit the token.
+ * Cloudflare's form for a new token, filled in with every permission above,
+ * whatever this server uses today: one token serves every addon, and turning
+ * something on later never sends the operator back to edit it.
  */
-export function tokenTemplate(scopes: Partial<Record<TokenScope, boolean>>): TokenTemplate {
-  const { dns, redirects, edge, panelGate, panelTunnel } = scopes;
-  const asked = Object.entries(PERMISSIONS as Record<string, PermissionDef>)
-    .filter(([name, { consumer }]) => consumer === "shared" || scopes[consumer] || (name === "dns" && (redirects || panelTunnel))
-      // For CloudPanel's domain, which DNS proxies from the start.
-      || (dns && (name === "configRules" || name === "redirects")))
-    .map(([, { key, type, label }]) => ({ key, type, label }));
-  const extras = panelGate || panelTunnel ? PANEL_GATE_READ_EXTRAS : edge || redirects ? EDGE_READ_EXTRAS : [];
-  const items = [...extras.filter((extra) => !asked.some((item) => item.key === extra.key)), ...asked];
-  const keys = encodeURIComponent(JSON.stringify(items.map(({ key, type }) => ({ key, type }))));
-  const firewall = edge || panelGate || panelTunnel;
-  const title = [dns, redirects, firewall].filter(Boolean).length > 1
-    ? "CloudPanel Addons"
-    : firewall
-      ? "CloudPanel Firewall"
-      : redirects
-        ? "CloudPanel Redirects"
-        : "CloudPanel DNS";
-  return {
-    url: `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${keys}&accountId=%2A&zoneId=all&name=${encodeURIComponent(title)}`,
-    permissions: items.map((permission) => permission.label),
-  };
-}
-
-/** Templates for every combination of the Connect Cloudflare dialog's scope checkboxes. */
-export function tokenTemplates(): TokenTemplates {
-  const templates: Partial<TokenTemplates> = {};
-  for (let mask = 1; mask < 1 << TOKEN_SCOPES.length; mask++) {
-    const chosen = TOKEN_SCOPES.filter((_, index) => mask & (1 << index));
-    templates[chosen.join("+") as TokenTemplateKey] = tokenTemplate(Object.fromEntries(chosen.map((scope) => [scope, true])));
-  }
-  return templates as TokenTemplates;
-}
+export const TOKEN_TEMPLATE: TokenTemplate = {
+  url: `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${
+    encodeURIComponent(JSON.stringify(Object.values(PERMISSIONS).map(({ key, type }) => ({ key, type }))))
+  }&accountId=%2A&zoneId=all&name=${encodeURIComponent("CloudPanel Addons")}`,
+  purposes: Object.entries(PURPOSES).map(([consumer, why]) => ({
+    why, permissions: Object.values(PERMISSIONS).filter((permission) => permission.consumer === consumer).map(({ label }) => label),
+  })),
+};

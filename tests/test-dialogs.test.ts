@@ -1,7 +1,7 @@
 // What every popup of the addon pages has in common.
 import { describe, expect, test } from "bun:test";
 import { BASE_CLIENT_JS, renderLayout } from "../lib/app-ui";
-import { CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml } from "../lib/cloudflare/connect-dialog";
+import { CLOUDFLARE_CONNECT_JS, cloudflareConnectDialogHtml } from "../lib/cloudflare/connect-dialog";
 import { DIALOGS as DNS_DIALOGS } from "../addons/dns/app/views";
 import DNS_CLIENT from "../addons/dns/app/views.client.js" with { type: "text" };
 import FIREWALL_CLIENT from "../addons/firewall/app/views.client.js" with { type: "text" };
@@ -163,7 +163,7 @@ describe("the DNS connection popup", () => {
   Object.assign(form, { elements: { namedItem: named }, reset() {} });
   const buttons = () => form.querySelectorAll("[data-connect]").map((button) => [button.closest("#dns-provider-powerdns") ? "powerdns" : "cloudflare", button.type, button.disabled, button.textContent]);
   const client = new Function("CLP_ROOT", "document", "dnsOpenStub",
-    `function paintFleetSelection() {}\nfunction paintPicking() {}\nfunction clearDialogError() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
+    `function paintFleetSelection() {}\nfunction paintPicking() {}\nfunction clearDialogError() {}\n${CLOUDFLARE_CONNECT_JS}\n${DNS_CLIENT}\ndnsOpen = dnsOpenStub;\ndnsState = { connections: [{ id: "a", label: "Agency", provider: "powerdns" }], tokens: {}, server: { detected: {} } };\nreturn { dnsEditConnection, dnsSelectProvider };`)(
     document, document, () => {}) as { dnsEditConnection(id: string, provider?: string): void; dnsSelectProvider(provider: string): void };
 
   test("a review of the picked sites keeps them picked until it is applied, and any other review leaves them alone", async () => {
@@ -171,7 +171,7 @@ describe("the DNS connection popup", () => {
     let stopped = 0;
     const review = { data: { review: {} } };
     const page = new Function("CLP_ROOT", "document", "setPicking", "reply",
-      `function paintFleetSelection() {}\nfunction paintPicking() {}\n${CLOUDFLARE_SCOPE_JS}\n${DNS_CLIENT}\ndnsPost = async function () { return reply(); };\nreturn { dnsPickedSent, dnsConfirm };`)(
+      `function paintFleetSelection() {}\nfunction paintPicking() {}\n${CLOUDFLARE_CONNECT_JS}\n${DNS_CLIENT}\ndnsPost = async function () { return reply(); };\nreturn { dnsPickedSent, dnsConfirm };`)(
       document, document, () => { stopped++; }, () => replies.shift()) as { dnsPickedSent(reply: unknown): void; dnsConfirm(): Promise<void> };
     replies.push({ data: {} }, null, review, { data: {} });
     await page.dnsConfirm();

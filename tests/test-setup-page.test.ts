@@ -23,6 +23,7 @@ function open(first: SetupView, hash = "") {
   root.innerHTML = setupPanelHtml(first);
   const notices: string[] = [];
   const posted: unknown[] = [];
+  const tokenChecks: (() => { read: () => Promise<object>; paint: (data: object) => void })[] = [];
   let answer = first;
   const listeners: Record<string, (() => void)[]> = {};
   const globals = {
@@ -31,6 +32,7 @@ function open(first: SetupView, hash = "") {
     location: { hash, pathname: "/addons/setup", search: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
     navigator: {}, history: { replaceState() {} }, localStorage: { setItem() {} }, CSS: { escape: (value: string) => value },
     csrf: () => "tok", clpGuide: { badge() {} },
+    cfAfterTokenEdit: (check: (typeof tokenChecks)[number]) => { tokenChecks.push(check); },
     notify: (message: string) => { notices.push(message); }, announce: () => {},
     repaintView: (holder: El, html: string) => { holder.innerHTML = html; },
     fetch: async (_url: string, init: { body?: string }) => {
@@ -41,7 +43,7 @@ function open(first: SetupView, hash = "") {
   const { setupSavePanelHost } = new Function(...Object.keys(globals), `${SETUP_PAGE_JS}\nreturn { setupSavePanelHost };`)(...Object.values(globals)) as { setupSavePanelHost: (event: unknown) => void };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
   return {
-    page, root, notices, posted, access,
+    page, root, notices, posted, access, tokenChecks,
     get host() { const form = root.querySelector("form")!; return { form, name: form.elements.namedItem("name")!, zone: form.elements.namedItem("zone")! }; },
     /** Fills in a field of CloudPanel's domain and leaves it. */
     fill(field: El, value: string) {
@@ -324,4 +326,22 @@ describe("what Setup says when a guide ends", () => {
     }
     expect(tab.root.querySelector('[data-setup-stop="secure"]')!.attrs.get("aria-label")).toBe("Stop guide: Secure this server");
   });
+});
+
+test("Edit token on Setup draws the page again once the token was read anew", async () => {
+  const lacking = view({ actions: [{ id: "dns-permissions", title: "Token lacks DNS: Edit", reason: "r", href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true, addon: null }] });
+  const tab = open(lacking);
+  await tab.click("[data-setup-token]", view());
+  expect(tab.tokenChecks).toHaveLength(1);
+  expect(tab.root.querySelector("[data-setup-token]")).not.toBeNull();
+  const check = tab.tokenChecks[0]!();
+  // The page's own refresh on coming back started first, and is not drawn once the check has.
+  const before = tab.root.children[0];
+  const refresh = tab.back(view());
+  const reply = check.read();
+  await refresh;
+  expect(tab.root.children[0]).toBe(before!);
+  check.paint(await reply);
+  expect(tab.root.querySelector("[data-setup-token]")).toBeNull();
+  expect(tab.notices).toEqual([]);
 });

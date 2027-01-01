@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectionPermissions } from "../lib/cloudflare/access";
+import { cloudflarePathsFor, saveCloudflareConnection } from "../lib/cloudflare/store";
 import { seededPolicy } from "../addons/dns/presets";
 import { dnsTokenHolds, executeDnsAction, panelSites, type DnsReply, type ProvisionReply, type SiteDnsStatus } from "../addons/dns/action";
 import { detectAddresses, type Addresses } from "../addons/dns/addresses";
@@ -157,6 +158,20 @@ describe("connecting Cloudflare", () => {
   });
 
   // Unconfigured DNS shows only the focused setup card; once connected, the Activity section shows the Change log empty state.
+  test("a connection another addon made is used, without the guide or a token of its own", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "A", name: "example.com", content: "203.0.113.10", proxied: true });
+    const paths = cloudflarePathsFor({ stateDir: join(env.dir, "state"), lockFile: join(env.dir, "dns.lock"), rootUid: process.getuid!() }, "/");
+    const { id } = await saveCloudflareConnection({ token: TOKEN }, { paths, fetch: env.cf.fetch });
+    const state = await env.act("list");
+    expect(state.connections).toMatchObject([{ id, label: "Agency", active: true, zones: 1 }]);
+    const html = dashboardContent(state);
+    expect(html).not.toContain("Set up DNS");
+    expect(html).toContain("Edit token ↗");
+    const checked = await env.act("check");
+    expect(checked.sites.every((site) => site.plan || site.fit?.read)).toBe(true);
+  });
+
   test("first run hides empty sections, and once connected the change log says why it is empty", async () => {
     const env = setup();
     const fresh = await env.act("list");
@@ -539,7 +554,7 @@ describe("what each token holds", () => {
     const reply = await env.connect(SECOND_TOKEN);
     const access = reply.connections[0]!.access!;
     expect(access.reach).toBe("All zones");
-    expect(access.editUrl).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(access.editUrl).toBe(`https://dash.cloudflare.com/profile/api-tokens/${env.cf.tokens.get(SECOND_TOKEN)!.id}`);
     const held = Object.fromEntries(access.rows.map((row) => [row.label, row.detail ?? row.held]));
     expect(held).toMatchObject({ "DNS: Edit": "yes", "Zone: Edit": "yes", "Single Redirect: Edit": "Not on example.org", "API Tokens: Read": "yes" });
     expect(access.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ usedFor: "Redirects, and CloudPanel's domain with port 80 closed", optional: true });
@@ -555,7 +570,7 @@ describe("what each token holds", () => {
     expect(env.cf.calls.length).toBe(calls);
     expect(page.connections[0]!.access).toEqual(access);
     // Single Redirect is Redirects', so DNS lists it as optional rather than as a problem.
-    expect(dashboardContent(page)).not.toContain("Not on every zone: Single Redirect");
+    expect(dashboardContent(page)).not.toContain("Missing on some zones: Single Redirect");
   });
 
   test("lists missing DNS permissions and keeps edge and Panel gate permissions optional", async () => {
