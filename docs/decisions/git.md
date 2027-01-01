@@ -17,6 +17,13 @@ to learn that. The first deployment into a directory that already holds files
 therefore adopts it rather than refusing it: only paths the repository has are
 replaced.
 
+Where the site's [storage](resource-limits.md#our-own-addons) is limited, the new
+commit's files are measured against the ones that are there before the working
+tree is touched, so a site without room keeps the files it has. A file that Git
+LFS or another filter writes counts with the size Git stores, and one with a
+second name frees nothing. The site's user measures them, so root follows no link
+of theirs.
+
 The post-deploy command runs last, in the deployed directory, and its failure
 fails the job with the files already in place. There is no rollback: the way
 back is the previous commit, deployed the same way.

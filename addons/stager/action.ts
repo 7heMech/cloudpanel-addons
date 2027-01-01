@@ -31,9 +31,13 @@ import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonF
 import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
 import { at, existsNoFollow, removeNoFollow } from "../../lib/no-follow";
 import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
+import { failureOf } from "../../lib/site-room";
+import { databaseFiles, mysqlDataDir } from "../../lib/site-storage";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
 import { STAGER_SITE_TYPES } from "../../lib/delegated-addons";
 import { serverRefusal } from "../instatic/app/tags";
+import { newSiteStorage } from "../resource-limits/action";
+import { usedText } from "../resource-limits/storage-rules";
 import { ACCESS_FILE, authorizeDelegatedAction, effectiveAddonAccess, readAccessPolicy } from "../../lib/delegated-access";
 
 export { learnVhostMapContent, renderVhostBodyResult, type VhostMapResult } from "../../lib/site-vhost";
@@ -71,7 +75,8 @@ export interface StagerActionPaths {
   actionBinary: string;
   tempDir: string;
   sqlite3: string;
-  mysqlDir: string;
+  /** Only for a test; the server says where it keeps its databases. */
+  mysqlDir?: string;
   mail?: Partial<CopyMailPaths>;
   accessFile?: string;
   emitReply?: boolean;
@@ -86,7 +91,6 @@ const DEFAULT_STAGER_ACTION_PATHS: StagerActionPaths = {
   panelIdentityFile: PANEL_IDENTITY_PATH,
   nginxVhostDir: DISTRO_NGINX_SITES_DIR,
   instaticDataDir: addonStateDir("instatic"),
-  mysqlDir: "/var/lib/mysql",
   actionBinary: CLI_BIN,
   tempDir: "/tmp",
   sqlite3: "sqlite3",
@@ -1288,13 +1292,16 @@ function importInstaticBundle(
   domain: string,
   targetLabel: string,
   stepLabel: string,
+  /** The site's user, where the instance keeps its files in the site's home. */
+  user = "",
 ): { tables: string; rows: string; media: string } {
   setStep(ctx, stepLabel);
   const output = join(ctx.dir, ".api-out");
   const importCode = instaticPost(ctx, port, domain, join(ctx.dir, "cookies-dst"), "/admin/api/cms/import/archive?strategy=replace", "application/zip", ctx.exportZip, output);
   if (!/^2/.test(importCode)) {
     const kept = ctx.contentBackup ? `; ${ctx.contentBackup} is its content from just before` : "";
-    failJob(ctx, `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}${kept}`);
+    const refused = `${targetLabel} refused the import (HTTP ${importCode}): ${instaticError(output)}`;
+    failJob(ctx, `${user ? failureOf(refused, user) : refused}${kept}`);
   }
   const counts = {
     tables: jsonField(output, "tablesAffected") || "?",
@@ -1650,10 +1657,9 @@ export async function runTarCopy(source: string, reader: string, destination: st
   }
 }
 
-/** What one of a site's databases takes on disk; MySQL spells other characters in its directory's name as @ and a number. */
-function databaseUse(paths: StagerActionPaths, name: string): number {
-  const folder = name.replace(/[^A-Za-z0-9_$]/g, (char) => `@${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
-  return name ? diskUse(join(paths.mysqlDir, folder)) : 0;
+/** What one of a site's databases takes on disk, or 0 when it cannot be measured. */
+function databaseUse(mysqlDir: string, name: string): number {
+  try { return name ? databaseFiles(mysqlDir, name).bytes : 0; } catch { return 0; }
 }
 
 /** What an Instatic site's database and uploads take, in its site user's home or where older versions kept them. */
@@ -1667,6 +1673,12 @@ function instaticUse(paths: StagerActionPaths, user: string, domain: string): nu
 function requireDiskSpace(ctx: { dir: string; step: string; failed: boolean }, needs: DiskNeed[]): void {
   const shortage = diskShortage(needs);
   if (shortage) failJob(ctx, `${shortage}; nothing was changed`);
+}
+
+/** A clone joins the category for new sites, maybe while it is still being filled. */
+function requireNewSiteRoom(ctx: { dir: string; step: string; failed: boolean }, bytes: number): void {
+  const limit = newSiteStorage();
+  if (limit && bytes >= limit) failJob(ctx, `a new site gets too little storage for the copy (${usedText(bytes, limit)}), so raise that or choose another category for new sites in Resource Limits; nothing was changed`);
 }
 
 function unreadNote(unread: number, source: string): string {
@@ -2114,12 +2126,15 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
     setStep(ctx, "checking the disk space");
     if (ctx.srcType === "reverse-proxy") {
       const bytes = instaticUse(paths, ctx.srcUser, ctx.source);
+      requireNewSiteRoom(ctx, bytes);
       requireDiskSpace(ctx, [{ path: dir, bytes }, { path: "/home", bytes }]);
     } else {
-      const database = databaseUse(paths, ctx.srcDb);
+      const mysqlDir = paths.mysqlDir ?? mysqlDataDir();
+      const database = databaseUse(mysqlDir, ctx.srcDb);
       const files = diskUse(join(htdocsOf(ctx.srcUser), ctx.source), [], (command, args) => asSiteUser(ctx.srcUser, command, args));
+      requireNewSiteRoom(ctx, files + database);
       // The dump is compressed, and is there until it has been imported.
-      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: paths.mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
+      requireDiskSpace(ctx, [{ path: "/home", bytes: files }, { path: mysqlDir, bytes: database }, { path: dir, bytes: database / 2 }]);
     }
 
     if (ctx.srcType === "reverse-proxy") {
@@ -2308,7 +2323,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       setStep(ctx, "copying files");
       const sourceDir = `/home/${ctx.srcUser}/htdocs/${ctx.source}`;
       const copied = await runTarCopy(sourceDir, ctx.srcUser, destination, ctx.stgUser);
-      if (copied.code >= 2) failJob(ctx, `copying files failed (tar exit ${copied.code})`);
+      if (copied.code >= 2) failJob(ctx, failureOf(`copying files failed (tar exit ${copied.code})`, ctx.stgUser));
       if (copied.unread) ctx.notes.push(unreadNote(copied.unread, ctx.source));
     }
 
@@ -2325,7 +2340,7 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
       if (!login.ok) failJob(ctx, login.reason);
       const stepUp = instaticStepUp(ctx, ctx.port, ctx.target, join(dir, "cookies-dst"), instaticPassword, "");
       if (!stepUp.ok) failJob(ctx, stepUp.reason);
-      const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`);
+      const { tables, rows, media } = importInstaticBundle(ctx, ctx.port, ctx.target, "the clone", `importing ${ctx.source}'s content into the clone`, ctx.stgUser);
       ctx.notes.push(
         `Publish ${ctx.target} once in its own admin before using it. Until then /_instatic/assets/* answers 404.`,
         `Compare its pages with ${ctx.source}'s. The import reported ${tables} table(s), ${rows} row(s) and ${media} media file(s), but an account without the content.manage capability exports only its own rows, with no error.`,
@@ -2704,8 +2719,8 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   });
   setStep(ctx, "checking the disk space");
   requireDiskSpace(ctx, [
-    { path: htdocsOf(ctx.dstUser), bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
-    { path: ctx.dir, bytes: databaseUse(paths, liveDb) / 2 },
+    { path: htdocsOf(ctx.dstUser), user: ctx.dstUser, bytes: diskUse(ctx.srcRoot, skipped.map((path) => join(ctx.srcRoot, path)), (command, args) => asSiteUser(ctx.srcUser, command, args)) },
+    { path: ctx.dir, bytes: databaseUse(paths.mysqlDir ?? mysqlDataDir(), liveDb) / 2 },
   ]);
 
   // Taken before anything is touched, and taken even though this promote never
@@ -2728,9 +2743,9 @@ async function promoteFiles(ctx: PromoteContext, live: SiteRow): Promise<void> {
   ctx.stageRoot = join(htdocsOf(ctx.dstUser), `.clp-stager-promote-${ctx.id}`);
   jobSet(ctx.dir, "stageRoot", ctx.stageRoot);
   asSiteUser(ctx.dstUser, "rm", ["-rf", "--", ctx.stageRoot]);
-  if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, `could not create ${ctx.stageRoot}; nothing was changed`);
+  if (!asSiteUser(ctx.dstUser, "mkdir", ["-m", "755", "--", ctx.stageRoot]).ok) failJob(ctx, failureOf(`could not create ${ctx.stageRoot}; nothing was changed`, ctx.dstUser));
   const copy = await runTarCopy(ctx.srcRoot, ctx.srcUser, ctx.stageRoot, ctx.dstUser, skipped);
-  if (copy.code >= 2) failJob(ctx, `copying the staging files failed (tar exit ${copy.code})`);
+  if (copy.code >= 2) failJob(ctx, failureOf(`copying the staging files failed (tar exit ${copy.code})`, ctx.dstUser));
   if (copy.unread) ctx.notes.push(unreadNote(copy.unread, ctx.source));
   const roots = liveOwnedRoots(ctx, siteRow(ctx.paths, ctx.target)?.root ?? "");
   const copied = roots.flatMap((root) => PRESERVED_COPIED.map((name) => join(root, name)));
@@ -2774,7 +2789,7 @@ export function copyPreserved(ctx: PromoteContext, copied: PreservedPlace[]): vo
       continue;
     }
     if (!asSiteUser(ctx.dstUser, "cp", ["-P", "--preserve=mode,timestamps", "--", origin, join(ctx.stageRoot, to)]).ok) {
-      failJob(ctx, `could not copy ${ctx.target}'s own ${from}; nothing was changed`);
+      failJob(ctx, failureOf(`could not copy ${ctx.target}'s own ${from}; nothing was changed`, ctx.dstUser));
     }
     ctx.copiedPreserved.push(to);
     logLine(`kept the live site's own ${from}`);
@@ -2836,8 +2851,11 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   setStep(ctx, "checking the disk space");
   // Two bundles are kept with the job, and the live site takes one of them in.
   const staged = instaticUse(paths, ctx.srcUser, ctx.source);
-  const imported = instaticMeta(paths, ctx.target, "storage") === "site-home" ? htdocsOf(ctx.dstUser) : paths.instaticDataDir;
-  requireDiskSpace(ctx, [{ path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) }, { path: imported, bytes: staged }]);
+  const siteHome = instaticMeta(paths, ctx.target, "storage") === "site-home";
+  requireDiskSpace(ctx, [
+    { path: dir, bytes: staged + instaticUse(paths, ctx.dstUser, ctx.target) },
+    siteHome ? { path: htdocsOf(ctx.dstUser), bytes: staged, user: ctx.dstUser } : { path: paths.instaticDataDir, bytes: staged },
+  ]);
 
   setStep(ctx, `signing in to ${ctx.source}`);
   const sourceLogin = instaticLogin(ctx, ctx.srcPort, ctx.source, join(dir, "cookies-src"), email, sourcePassword, sourceMfa, ctx.source);
@@ -2861,7 +2879,7 @@ function promoteInstatic(ctx: PromoteContext, email: string, targetEmail: string
   downloadInstaticBundle(ctx, ctx.dstPort, ctx.target, join(dir, "cookies-dst"), backup, "; nothing was changed");
   ctx.contentBackup = backup;
 
-  const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`);
+  const { tables, rows, media } = importInstaticBundle(ctx, ctx.dstPort, ctx.target, ctx.target, `importing ${ctx.source}'s content into ${ctx.target}`, siteHome ? ctx.dstUser : "");
   ctx.notes.push(
     `Publish ${ctx.target} once in its own admin before trusting it. The import brings no runtime assets.`,
     `The import replaced ${ctx.target}'s content with ${tables} table(s), ${rows} row(s) and ${media} media file(s). Anything written there since the staging copy was taken is only in the content export kept with this job.`,

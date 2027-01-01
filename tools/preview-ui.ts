@@ -121,6 +121,8 @@ import { STEP_UP_PROMPT, weakens } from "../lib/root-locks";
 import { STEP_UP_TTL_MS } from "../manager/step-up";
 import { SCHEDULE_ERROR, validUpdateSchedule, type UpdateSchedule } from "../addons/system-tweaks/updates";
 import type { LockState } from "../lib/root-locks";
+import type { StorageView } from "../addons/resource-limits/storage";
+import { GB, levelOf, usedText } from "../addons/resource-limits/storage-rules";
 import { MEMORY_PROFILES, memoryPlan, type MemoryProfile, type MemorySettings } from "../addons/resource-limits/memory";
 
 const versions: AvailableTags = { tags: ["0.0.19", "0.0.18"], latest: "0.0.19", source: "releases" };
@@ -1197,28 +1199,28 @@ function firewallPreviewState(url: URL) {
  */
 const phpPoolSites: PoolSiteState[] = [
   {
-    domain: "www.example.com", siteUser: "example", phpVersion: "8.3",
+    domain: "www.example.com", siteUser: "example", type: "php", phpVersion: "8.3",
     memoryLimitMb: 256, poolFile: "/etc/php/8.3/fpm/pool.d/www.example.com.conf",
     current: { ...PRESET_CATEGORIES[1]!.profile },
     categoryId: "standard", categoryName: "Standard",
     drifted: false,
   },
   {
-    domain: "shop.example.com", siteUser: "shop", phpVersion: "8.2",
+    domain: "shop.example.com", siteUser: "shop", type: "php", phpVersion: "8.2",
     memoryLimitMb: 256, poolFile: "/etc/php/8.2/fpm/pool.d/shop.example.com.conf",
     current: { ...PRESET_CATEGORIES[2]!.profile },
     categoryId: "pro", categoryName: "Pro",
     drifted: false,
   },
   {
-    domain: "blog.example.com", siteUser: "blog", phpVersion: "8.3",
+    domain: "blog.example.com", siteUser: "blog", type: "php", phpVersion: "8.3",
     memoryLimitMb: 256, poolFile: "/etc/php/8.3/fpm/pool.d/blog.example.com.conf",
     current: { ...STOCK_PROFILE },
     categoryId: null, categoryName: null,
     drifted: false,
   },
   {
-    domain: "a-rather-long-customer-hostname.staging.example.com", siteUser: "longname", phpVersion: "8.1",
+    domain: "a-rather-long-customer-hostname.staging.example.com", siteUser: "longname", type: "php", phpVersion: "8.1",
     memoryLimitMb: 256, poolFile: "/etc/php/8.1/fpm/pool.d/a-rather-long-customer-hostname.staging.example.com.conf",
     current: { ...STOCK_PROFILE },
     categoryId: "lite", categoryName: "Lite",
@@ -1227,20 +1229,66 @@ const phpPoolSites: PoolSiteState[] = [
 ];
 
 const phpMorePoolSites: PoolSiteState[] = ["news", "docs", "store", "events"].map((name, index) => ({
-  domain: `${name}.example.org`, siteUser: name, phpVersion: index % 2 ? "8.2" : "8.3",
+  domain: `${name}.example.org`, siteUser: name, type: "php", phpVersion: index % 2 ? "8.2" : "8.3",
   memoryLimitMb: 256, poolFile: `/etc/php/8.3/fpm/pool.d/${name}.example.org.conf`,
   current: { ...PRESET_CATEGORIES[index % 2]!.profile },
   categoryId: PRESET_CATEGORIES[index % 2]!.id, categoryName: PRESET_CATEGORIES[index % 2]!.name,
   drifted: false,
 }));
 
-/** ?default=off leaves new sites uncategorised; ?empty= drops the fleet; ?many shows search and filter. */
+/** Sites without PHP, which can be in a category for its storage. */
+const storageSites: PoolSiteState[] = [["api.example.com", "nodejs"], ["docs.example.com", "static"]].map(([domain, type]) => ({
+  domain: domain!, siteUser: domain!.split(".")[0]!, type: type!, phpVersion: "", memoryLimitMb: null, poolFile: "", current: null, categoryId: "lite", categoryName: "Lite", drifted: false,
+}));
+
+const PREVIEW_STORAGE = ["counting", "review", "on", "near", "full", "blocked", "open", "problem", "recount", "unsupported", "failed"] as const;
+
+/** ?storage= draws the storage limits: counting, review, on, near, full, blocked, open, problem, recount, unsupported or failed. */
+function storagePreview(state: string, sites: PoolSiteState[], categories = PRESET_CATEGORIES): StorageView {
+  const view: StorageView = { stage: "off", problems: [], job: null, recounting: false, over: [], sites: {} };
+  if (!(PREVIEW_STORAGE as readonly string[]).includes(state)) return view;
+  if (state === "unsupported") return { ...view, unsupported: "They need ext4, or XFS mounted with user quotas. /home is on btrfs." };
+  if (state === "failed") return { ...view, failure: "quotas could not be switched on: the disk is full" };
+  const job = { id: "20261229T010203Z-a1b2c3", state: "running", step: "Counting 2 of 5: shop.example.com", error: "", createdAt: "", startedAt: "", finishedAt: "", completed: 1, total: 5, site: "shop.example.com" };
+  if (state === "counting") return { ...view, stage: "counting", job };
+  const uses: [files: number, databases: number][] = [[2.7, 0.4], [6.4, 0.9], [1.9, 0.3], [2.1, 0.2], [0.05, 0], [1.4, 0]];
+  const open = state === "open";
+  const worst = ["on", "near", "full", "blocked", "review"].indexOf(open ? "blocked" : state);
+  view.stage = state === "review" ? "review" : "on";
+  view.sites = Object.fromEntries(sites.map((site, index) => {
+    const limit = categories.find((category) => category.id === site.categoryId)?.storage ?? 0;
+    const [files, databases] = !limit || index > 1 || worst < 1 ? uses[index % uses.length]!
+      : index === 1 ? [limit * 0.8, limit * 0.045] : [[0.27, 0.04], [0.9, 0.1], [0.95, 0.2], [1.1, 0.08]][Math.min(worst, 4) - 1]!.map((share) => share * limit) as [number, number];
+    const share = limit ? (files + databases) / limit : 0;
+    return [site.domain, { files: files * GB, databases: databases * GB, limit: limit * GB, level: share >= 0.999 ? "full" : share >= 0.8 ? "near" : "ok", blocked: worst === 3 && share > 1.1, ...open && share > 1.1 ? { open: "shop has rights to all databases" } : {} }];
+  }));
+  if (open) view.problems = [`${sites[0]?.domain} is far over the limit, but new data can still be added: shop has rights to all databases.`];
+  if (state === "problem") {
+    view.problems = ["Databases are only counted now, not blocked or unblocked. MySQL did not answer: Connection refused"];
+    const last = sites.at(-1);
+    if (last) Object.assign(view.sites[last.domain]!, { files: null, problem: "its files are not on the disk that holds /home" });
+    if (sites[0]) view.sites[sites[0].domain]!.problem = "the size of its databases could not be read";
+  }
+  if (state === "recount") {
+    Object.assign(view, { recounting: true, job });
+    for (const site of Object.values(view.sites)) site.files = null;
+  }
+  if (state === "review") {
+    view.over = Object.entries(view.sites).filter(([, { level }]) => level === "full")
+      .map(([domain, { files, databases, limit }]) => ({ domain, used: files! + databases!, limit, text: usedText(files! + databases!, limit) }));
+  }
+  return view;
+}
+
+/** ?default=off leaves new sites uncategorised; ?empty= drops the fleet; ?many shows search and filter; ?storage= the storage limits. */
 function resourceLimitsPreviewState(url: URL): ResourceLimitsState {
+  const storage = url.searchParams.get("storage");
+  const sites = url.searchParams.has("empty") ? [] : [...phpPoolSites, ...url.searchParams.has("many") ? phpMorePoolSites : [], ...storage ? storageSites : []];
   return {
     memory: memoryPreviewState(url),
     categories: url.searchParams.has("no-categories") ? [] : PRESET_CATEGORIES,
     defaultCategoryId: url.searchParams.get("default") === "off" ? null : "standard",
-    sites: url.searchParams.has("empty") ? [] : url.searchParams.has("many") ? [...phpPoolSites, ...phpMorePoolSites] : phpPoolSites,
+    sites, storage: storagePreview(storage ?? "", sites),
   };
 }
 
@@ -2928,21 +2976,30 @@ function phpPreviewMutation(path: string, source: URL, body: Record<string, any>
     if (path.endsWith("/memory") && !("error" in state.memory)) state.memory = memoryPreviewState(source, { ...state.memory.settings, ...body });
     else if (path.endsWith("/mysql-restart") && !("error" in state.memory)) state.memory.mysql.pending = false;
     else if (path.endsWith("/default")) state.defaultCategoryId = body.categoryId;
-    else if (path.endsWith("/assign")) {
+    else if (path.endsWith("/storage")) {
+      const over = storagePreview("review", state.sites, state.categories);
+      state.storage = !body.on ? storagePreview("", []) : body.over ? { ...over, stage: "on", over: [] } : over;
+    } else if (path.endsWith("/assign")) {
       const category = state.categories.find((category) => category.id === body.categoryId);
       state.sites.forEach((site) => {
         if (!body.domains.includes(site.domain)) return;
         site.categoryId = category?.id ?? null;
         site.categoryName = category?.name ?? null;
-        site.current = category?.profile ?? STOCK_PROFILE;
+        if (site.current) site.current = category?.profile ?? STOCK_PROFILE;
         site.drifted = false;
       });
     } else if (path.endsWith("/categories/delete")) {
       state.categories = state.categories.filter((category) => category.id !== body.id);
     } else if (path.endsWith("/categories")) {
-      const category = { id: body.id || "preview-category", name: body.name, description: body.description, profile: body.profile };
+      const category = { id: body.id || "preview-category", name: body.name, description: body.description, profile: body.profile, storage: body.storage };
       state.categories = state.categories.filter((entry) => entry.id !== category.id).concat(category);
     } else return null;
+    for (const { domain, categoryId } of state.sites) {
+      const site = state.storage.sites[domain];
+      if (!site) continue;
+      site.limit = (state.categories.find((category) => category.id === categoryId)?.storage ?? 0) * GB;
+      site.level = levelOf(site.limit ? ((site.files ?? 0) + (site.databases ?? 0)) / site.limit : 0);
+    }
     phpChanges = state;
     return Response.json({ ok: true, data: { ...state, failures: [] }, html: resourceLimitsDashboardView(state) });
   }

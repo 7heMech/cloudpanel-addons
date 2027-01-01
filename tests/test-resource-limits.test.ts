@@ -1,3 +1,4 @@
+import { NO_STORAGE } from "./fixtures/storage";
 import { expect, spyOn, test } from "bun:test";
 import CLIENT from "../addons/resource-limits/app/views.client.js" with { type: "text" };
 import { Database } from "bun:sqlite";
@@ -525,14 +526,19 @@ test("a site CloudPanel no longer has stops being carried", async () => {
   }
 });
 
-test("a site with no PHP settings has no pool to assign", async () => {
+test("a site without PHP joins a category for its storage, and no pool is written for it", async () => {
   const box = makeBox();
   try {
     const panel = new Database(box.paths.panelDb);
     panel.query("INSERT INTO site (type, domain_name, user) VALUES ('static', 'static.example.com', 'static');").run();
     panel.close();
-    await expect(assign(box, ["static.example.com"], "standard"))
-      .rejects.toThrow(/no CloudPanel site with PHP settings/);
+    const pools = () => [...new Bun.Glob("**/*.conf").scanSync(box.root)].sort();
+    const before = pools();
+    const state = await assign(box, ["static.example.com"], "standard") as ResourceLimitsState;
+    expect(state.sites.find(({ domain }) => domain === "static.example.com")).toMatchObject({ type: "static", categoryId: "standard", current: null, drifted: false });
+    expect(pools()).toEqual(before);
+    expect(await executeResourceLimitsAction(["reconcile"], options(box))).toMatchObject({ applied: 0, repaired: 0 });
+    await expect(assign(box, ["nowhere.example.com"], "standard")).rejects.toThrow(/no CloudPanel site/);
   } finally {
     rmSync(box.root, { recursive: true, force: true });
   }
@@ -554,7 +560,10 @@ test("only root may change a pool, and only the declared verbs exist", async () 
 });
 
 test("the category dialog shows name, process manager and max children, and the rest under More limits", () => {
-  const html = dashboardView({ memory: { error: "Unavailable" }, categories: [], defaultCategoryId: null, sites: [] });
+  const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: [], defaultCategoryId: null, sites: [] });
+  expect(html).not.toContain("storage-limits");
+  // With the last site gone they can still be switched off.
+  expect(dashboardView({ memory: { error: "Unavailable" }, storage: { ...NO_STORAGE, stage: "on" }, categories: [], defaultCategoryId: null, sites: [] })).toContain("storage-limits");
   const dialog = html.slice(html.indexOf('<dialog id="category-dialog"'));
   const more = dialog.indexOf('<details class="disclosure" id="category-more">');
   expect(more).toBeGreaterThan(0);
@@ -614,11 +623,11 @@ test("Assign waits for a picked site, and Select all turns into Deselect all", (
 });
 
 test("a site is one line: its name, what it runs, its category and what runs now", () => {
-  const html = dashboardView({ memory: { error: "Unavailable" },
+  const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE,
     categories: [],
     defaultCategoryId: null,
     sites: [{
-      domain: "example.com", siteUser: "user", phpVersion: "8.2",
+      domain: "example.com", siteUser: "user", type: "php", phpVersion: "8.2",
       memoryLimitMb: 256, poolFile: "/etc/php/8.2/fpm/pool.d/example.com.conf",
       current: { ...STOCK_PROFILE },
       categoryId: null, categoryName: null, drifted: false,
@@ -633,12 +642,12 @@ test("a site is one line: its name, what it runs, its category and what runs now
 
 test("the page puts the sites first and the default for new sites in the Categories header", () => {
   const sites: PoolSiteState[] = ["a", "b", "c", "d", "e", "f"].map((name, index) => ({
-    domain: `${name}.example.com`, siteUser: name, phpVersion: "8.3",
+    domain: `${name}.example.com`, siteUser: name, type: "php", phpVersion: "8.3",
     memoryLimitMb: 256, poolFile: `/etc/php/8.3/fpm/pool.d/${name}.example.com.conf`,
     current: { ...STOCK_PROFILE }, categoryId: "lite", categoryName: "Lite", drifted: index === 0,
   }));
-  const html = dashboardView({ memory: { error: "Unavailable" }, categories: PRESET_CATEGORIES, defaultCategoryId: "standard", sites });
-  expect(html.indexOf("PHP sites <span")).toBeLessThan(html.indexOf('id="rl-categories"'));
+  const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: PRESET_CATEGORIES, defaultCategoryId: "standard", sites });
+  expect(html.indexOf("Sites <span")).toBeLessThan(html.indexOf('id="rl-categories"'));
   expect(html.indexOf('id="rl-categories"')).toBeLessThan(html.indexOf('id="default-category"'));
   expect(html).toContain("None (CloudPanel&#x27;s limits)");
   expect(html).toContain('<input type="checkbox" value="drifted" data-group="Status" onchange="pickFleetFilter()"> Drifted</label>');
@@ -650,7 +659,7 @@ test("the page puts the sites first and the default for new sites in the Categor
 });
 
 test("a category opens from its row, and its window deletes it but offers no Delete for a new one", async () => {
-  const html = dashboardView({ memory: { error: "Unavailable" }, categories: PRESET_CATEGORIES, defaultCategoryId: null, sites: [] });
+  const html = dashboardView({ memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: PRESET_CATEGORIES, defaultCategoryId: null, sites: [] });
   expect(html.match(/<li class="line" data-category=[^>]*><button class="line-open"[^>]*onclick="openCategoryDialog\(this\)">/g)).toHaveLength(PRESET_CATEGORIES.length);
   expect(html).toContain('id="category-delete" type="button" onclick="deleteCategory()"');
   const row = (category: { id: string }, sites: string) => ({ dataset: { category: JSON.stringify(category), sites } });
@@ -720,7 +729,7 @@ test("a new site whose pool could not be written joins the default on a later pa
 
 test("the card on a site's Settings tab sums the pool up in a line and keeps the rest behind a toggle", () => {
   const html = siteCardHtml({
-    domain: "shop.example.com", siteUser: "shop", phpVersion: "8.3",
+    domain: "shop.example.com", siteUser: "shop", type: "php", phpVersion: "8.3",
     memoryLimitMb: 256, poolFile: "/etc/php/8.3/fpm/pool.d/shop.example.com.conf",
     current: { ...BUSY.profile }, categoryId: "standard", categoryName: "Standard", drifted: false,
   });

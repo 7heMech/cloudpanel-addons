@@ -1,3 +1,4 @@
+import { NO_STORAGE } from "./fixtures/storage";
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { appRequest as request } from "./app-request";
 import { handle as phpHandle } from "../addons/resource-limits/app/index";
@@ -8,7 +9,7 @@ import { PRESET_CATEGORIES } from "../addons/resource-limits/action";
 afterEach(() => mock.restore());
 
 describe("Resource Limits dashboard replies", () => {
-  const state = { memory: { error: "Unavailable" }, categories: PRESET_CATEGORIES, defaultCategoryId: "standard", sites: [], failures: ["unavailable.test"] };
+  const state = { memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: PRESET_CATEGORIES, defaultCategoryId: "standard", sites: [], failures: ["unavailable.test"] };
   for (const [path, method] of [
     ["/api/categories", "saveCategory"], ["/api/categories/delete", "deleteCategory"],
     ["/api/assign", "assign"], ["/api/default", "setDefault"],
@@ -35,7 +36,7 @@ describe("Resource Limits dashboard replies", () => {
 test("Restart MySQL asks root to restart, then repaints from a separate state request", async () => {
   const { handle } = await import("../addons/resource-limits/app");
   const { resourceLimitsService } = await import("../addons/resource-limits/app/service");
-  const state = { categories: [], defaultCategoryId: null, sites: [], memory: { error: "Unavailable" } };
+  const state = { categories: [], defaultCategoryId: null, sites: [], memory: { error: "Unavailable" }, storage: NO_STORAGE };
   const original = { restartMysql: resourceLimitsService.restartMysql, state: resourceLimitsService.state };
   const calls: string[] = [];
   let refuse = false;
@@ -67,7 +68,7 @@ test("Restart MySQL asks root to restart, then repaints from a separate state re
 test("the memory API saves through set-memory and repaints from a separate state request", async () => {
   const { handle } = await import("../addons/resource-limits/app");
   const { resourceLimitsService } = await import("../addons/resource-limits/app/service");
-  const state = { categories: [], defaultCategoryId: null, sites: [], memory: { error: "Unavailable" } };
+  const state = { categories: [], defaultCategoryId: null, sites: [], memory: { error: "Unavailable" }, storage: NO_STORAGE };
   const original = { setMemory: resourceLimitsService.setMemory, state: resourceLimitsService.state };
   const calls: string[] = [];
   resourceLimitsService.setMemory = async (change) => {

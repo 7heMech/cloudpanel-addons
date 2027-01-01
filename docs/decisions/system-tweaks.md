@@ -532,7 +532,9 @@ these three jails and an IP. Legacy shared-Nginx layouts skip the panel jail.
 CloudPanel mails nobody. Four switches email people about their account:
 passwords and email addresses, 2FA and passkeys, administrators, and sign-ins
 from a new browser. The last is off by default; the others start once a test
-from the chosen sender was accepted.
+from the chosen sender was accepted. Once there is a sender, Resource Limits'
+[storage email](resource-limits.md#the-email) goes to the administrators the same
+way, with these switches on or off.
 
 ### Noticing a change
 

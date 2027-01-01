@@ -502,8 +502,12 @@ until Resource Limits is disabled: those releases know neither its config nor
 the MySQL, Redis and OOM drop-ins it leaves, so nothing could change or remove
 them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
 disabled: earlier releases cannot read DNS's saved policy and do not know the
-other two, whose rules and redirects would stay with nothing managing them.
-Updating again reads everything back. Merely moving the restart would not be sufficient:
+other two, whose rules and redirects would stay with nothing managing them. A
+downgrade to 2.5.0 or earlier waits until storage limits are off, since nothing
+there would check them or give a blocked database its rights back. Updating again
+reads everything back, except what such a release does not know and leaves out
+when it saves its policy: each category's storage, and the categories of sites
+without PHP. The refusal says to note them. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`
 immediately before it hands over to the new binary. The browser treats the

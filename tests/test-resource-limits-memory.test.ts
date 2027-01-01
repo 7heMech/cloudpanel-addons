@@ -1,3 +1,4 @@
+import { NO_STORAGE } from "./fixtures/storage";
 import { dashboardView } from "../addons/resource-limits/app/views";
 import { afterEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -342,7 +343,7 @@ test("under a deadline each command gets what is left of it, and none runs once 
 });
 
 test("memory sizing can be off while its profile is saved and Redis has its own matching limit", async () => {
-  const base = { categories: [], defaultCategoryId: null, sites: [] };
+  const base = { categories: [], defaultCategoryId: null, sites: [], storage: NO_STORAGE };
   const plan = memoryPlan(3819, "balanced");
   const memory = {
     settings: { ...DEFAULT_MEMORY }, plan,
@@ -405,7 +406,7 @@ test("what is wrong with a memory setting is in view, not behind its question ma
 });
 
 test("Restart MySQL is offered only while MySQL's settings wait for a restart", () => {
-  const base = { categories: [], defaultCategoryId: null, sites: [] };
+  const base = { categories: [], defaultCategoryId: null, sites: [], storage: NO_STORAGE };
   const plan = memoryPlan(3819, "balanced");
   const view = (mysql: boolean, state: { installed: boolean; inPlace: boolean; pending: boolean }) => dashboardView({ ...base, memory: {
     settings: { ...DEFAULT_MEMORY, mysql }, plan, mysql: state,
@@ -545,7 +546,7 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
   const s = server(8192);
   const memory = { ...memoryStatus(on(), s.options), settings: on() };
   const site = {
-    domain: "shop.example.com", siteUser: "shop", phpVersion: "8.3", poolFile: "pool.conf", memoryLimitMb: 256,
+    domain: "shop.example.com", siteUser: "shop", type: "php", phpVersion: "8.3", poolFile: "pool.conf", memoryLimitMb: 256,
     current: { ...STOCK_PROFILE, maxChildren: 3 }, categoryId: null, categoryName: null, drifted: false,
   };
   const categorised = { ...site, categoryId: "lite", categoryName: "Lite" };
@@ -557,16 +558,16 @@ test("the budget sets PHP's worst case against RAM and names what to fix", async
   expect(memoryCard(memory, [{ ...categorised, memoryLimitMb: 4096 }])).toContain("Lower Lite&#x27;s worker limit");
   const stock = { ...site, current: { ...STOCK_PROFILE } };
   const drifted = { ...stock, domain: "blog.example.com", categoryId: "lite", categoryName: "Lite", drifted: true };
-  expect(memoryCard(memory, [stock])).toContain("1 site can take 63 GB: give it a category in <a href=\"#sites\">PHP sites</a>.");
-  expect(memoryCard(memory, [drifted])).toContain("put it back in its category in <a href=\"#sites\">PHP sites</a>.");
-  expect(memoryCard(memory, [stock, drifted])).toContain(": check their categories in <a href=\"#sites\">PHP sites</a>.");
+  expect(memoryCard(memory, [stock])).toContain("1 site can take 63 GB: give it a category in <a href=\"#sites\">Sites</a>.");
+  expect(memoryCard(memory, [drifted])).toContain("put it back in its category in <a href=\"#sites\">Sites</a>.");
+  expect(memoryCard(memory, [stock, drifted])).toContain(": check their categories in <a href=\"#sites\">Sites</a>.");
   // A pool edited by hand is not on CloudPanel's workers, so it must not hide the category to lower.
   const edited = { ...drifted, current: { ...STOCK_PROFILE, maxChildren: 6 } };
   const standard = { ...site, categoryId: "standard", categoryName: "Standard", memoryLimitMb: 4096 };
   expect(memoryCard(memory, [edited, standard])).toContain("Lower Standard&#x27;s worker limit");
   expect(memoryCard(memory, [edited, standard])).not.toContain("250 workers");
   const loose = { ...site, current: { ...STOCK_PROFILE, maxChildren: 100 } };
-  expect(memoryCard(memory, [loose])).toContain("Give the sites without a category one in <a href=\"#sites\">PHP sites</a>.");
+  expect(memoryCard(memory, [loose])).toContain("Give the sites without a category one in <a href=\"#sites\">Sites</a>.");
   // Services that alone take more than RAM are over by their whole deficit, PHP or not.
   const crowded = { ...memory, varnishMb: memory.plan.ramMb };
   expect(memoryCard(crowded, [])).toContain(">4.5 GB over</span>");

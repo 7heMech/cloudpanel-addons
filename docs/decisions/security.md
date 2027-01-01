@@ -570,7 +570,8 @@ it creates the file, so writing a credential over an existing path left that
 path's old permissions in place until a later `chmod` caught up, with the
 credential already on disk. A file a command is about to write a secret into is
 created with `O_EXCL` rather than truncated, so nothing can leave a symlink at
-that name first.
+that name first. CloudPanel's MySQL master password is never written at all; see
+[Resource Limits](resource-limits.md#mysqls-master-password).
 
 ## PHP session upload progress
 

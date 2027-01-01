@@ -9,7 +9,7 @@
 
 import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -373,6 +373,57 @@ test("a deployment into a subdirectory creates it and stays inside the site", as
     expect(field(dir, "state")).toBe("done");
     expect(existsSync(join(fx.siteDir, "releases", "current", "index.php"))).toBe(true);
     expect(JSON.parse(readFileSync(join(dir, "result.json"), "utf8")).postDeployRan).toBe(false);
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
+test("a site without room for the new commit keeps the files it has, and the job says why", async () => {
+  const fx = fixture();
+  try {
+    await action(fx, ["configure", `--domain=${DOMAIN}`], JSON.stringify({ remote: fx.bare, branch: "main", directory: "", postDeploy: "" }));
+    const run = async (id: string, room: number) => {
+      const dir = queueJob(fx, id);
+      const code = await runGitAction(["run", `--job=${id}`], { ...fx.options, emitReply: false, siteRoom: () => room });
+      return { code, error: existsSync(join(dir, "error")) ? field(dir, "error") : "" };
+    };
+    expect((await run("20260918T140000Z-cccccc", 5000)).code).toBe(0);
+    writeFileSync(join(fx.work, "big.bin"), "x".repeat(3_000_000));
+    writeFileSync(join(fx.work, "index.php"), "<?php echo 'two';\n");
+    git(fx.work, "add", ".");
+    git(fx.work, "commit", "-q", "-m", "second commit");
+    git(fx.work, "push", "-q", fx.bare, "main");
+    const refused = await run("20260918T140001Z-dddddd", 2_000_000);
+    expect(refused.error).toContain("not enough storage left for the site: it needs about 3 MB, and has 2 MB");
+    expect(refused.error).toEndWith("; the site's files were not changed");
+    expect(readFileSync(join(fx.siteDir, "index.php"), "utf8")).toContain("one");
+    expect(existsSync(join(fx.siteDir, "big.bin"))).toBe(false);
+    expect((await run("20260918T140002Z-eeeeee", 4_000_000)).code).toBe(0);
+    expect(readFileSync(join(fx.siteDir, "index.php"), "utf8")).toContain("two");
+
+    // A file cut short since then has to be written again, though no commit changed it.
+    writeFileSync(join(fx.siteDir, "big.bin"), "");
+    expect((await run("20260918T140005Z-bbbbbb", 2_000_000)).error).toContain("it needs about 3 MB, and has 2 MB");
+    expect((await run("20260918T140006Z-cccccc", 4_000_000)).code).toBe(0);
+
+    // A file with a second name elsewhere frees nothing when it is written anew.
+    linkSync(join(fx.siteDir, "big.bin"), join(fx.root, "kept.bin"));
+    writeFileSync(join(fx.work, "big.bin"), "y".repeat(3_000_000));
+    git(fx.work, "commit", "-q", "-a", "-m", "third commit");
+    git(fx.work, "push", "-q", fx.bare, "main");
+    expect((await run("20260918T140007Z-dddddd", 2_000_000)).error).toContain("it needs about 3 MB, and has 2 MB");
+    expect((await run("20260918T140008Z-eeeeee", 4_000_000)).code).toBe(0);
+
+    // Only what a full storage left behind is cleaned up, not what somebody could still get back.
+    writeFileSync(join(fx.siteDir, "index.php"), "<?php echo 'unsaved';\n");
+    git(fx.siteDir, "stash", "-q");
+    const dropped = git(fx.siteDir, "rev-parse", "stash@{0}").trim();
+    git(fx.siteDir, "stash", "drop", "-q");
+    rmSync(fx.bare, { recursive: true });
+    expect((await run("20260918T140009Z-ffffff", 4_000_000)).error).toEndWith("check the URL, the branch and the deploy key");
+    expect(git(fx.siteDir, "cat-file", "-t", dropped).trim()).toBe("commit");
+    expect((await run("20260918T140003Z-ffffff", 0)).error).toStartWith("could not fetch main from the remote: the site's storage is full");
+    expect((await run("20260918T140004Z-aaaaaa", 4_000_000)).error).toEndWith("check the URL, the branch and the deploy key");
   } finally {
     rmSync(fx.root, { recursive: true, force: true });
   }

@@ -23,7 +23,7 @@ import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
 import {
-  ACCOUNT_MAIL_SWITCHES, ADMIN_HELP, administrators, compareAccounts, type AccountMailSwitches, type Fact, type KnownAccounts, type Notice, type Recipient,
+  ACCOUNT_MAIL_SWITCHES, ADMIN_HELP, administrators, compareAccounts, type AccountMailSwitches, type Fact, type KnownAccounts, type Notice, type Recipient, type Words,
 } from "./account-changes";
 import { accountMessage, plain } from "./account-message";
 import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
@@ -316,6 +316,33 @@ function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice
     if (Date.now() >= until) break;
     awaitMailVerdict(ctx.run, mail.id, mail.at, until - Date.now());
   }
+}
+
+/**
+ * For another addon: tells the active administrators, by the way account emails
+ * go. Returns false when none is on its way: while no sender is set up, or when
+ * Postfix did not take it and no timer runs that would try again.
+ */
+export function mailAdministrators(settings: AccountMailSettings, words: Words & { title: string }, options?: AccountMailOptions): boolean {
+  if (!settings.from) return false;
+  const ctx = context(options);
+  const to = readPanelAccounts(ctx.paths.panelDb, Number.MAX_SAFE_INTEGER).accounts
+    .filter((account) => account.active && account.role === "ROLE_ADMIN").map(({ email, timezone }): Recipient => ({ address: email, timezone }));
+  return underLock(ctx, () => {
+    const state = readState(ctx);
+    const mails = queue(ctx, state, settings.from, { ...words, at: ctx.now, to });
+    writeState(ctx, state);
+    handOver(ctx, state, settings.from);
+    const stuck = mails.filter((mail) => mail.message !== undefined);
+    // Its timer runs only while an account email is on.
+    if (active(settings) || !stuck.length) return true;
+    const some = mails.some((mail) => mail.state === "waiting" && mail.message === undefined);
+    // Whoever has it is not told twice, so the rest are given up; with nobody told, the caller tries again.
+    if (some) for (const mail of stuck) { mail.state = "failed"; delete mail.message; }
+    else state.mail = state.mail.filter((mail) => !stuck.includes(mail));
+    writeState(ctx, state);
+    return some;
+  });
 }
 
 // --- The timer -------------------------------------------------------------

@@ -1,10 +1,34 @@
 @import "../../../lib/assets/line-table.css";
 @import "../../../lib/assets/setting-lines.css";
+@import "../../../lib/assets/job-progress.css";
 #rl-categories { --what: 26%; }
 .php-sites { --site-column: .33; }
 .php-sites-table th:nth-child(2) { width: 12%; }
 .php-sites-table th:nth-child(3) { width: 25%; }
 .php-sites-table tr[data-category-id=""] select { color: var(--muted); }
+.with-storage { --site-column: .25; }
+.with-storage th:nth-child(2) { width: 11%; }
+.with-storage th:nth-child(3) { width: 12.5%; }
+.with-storage th:nth-child(5) { width: 16%; }
+.with-storage th:nth-child(6) { width: 14.5%; }
+@media (min-width: 941px) { .storage-in { display: none; } }
+@media (min-width: 941px) and (max-width: 1039px) {
+  .with-storage :is(th:nth-child(2), .line-extra) { display: none; }
+  .with-storage th:nth-child(3) { width: 13.5%; }
+  .with-storage th:nth-child(4) { width: 23%; }
+  .with-storage th:nth-child(5) { width: 19.5%; }
+  .with-storage th:nth-child(6) { width: 19%; }
+}
+@media (max-width: 940px) {
+  .with-storage .line-table tbody tr { grid-template-columns: auto minmax(0, 1fr); }
+  .with-storage .line-table tr > td { grid-column: 1 / -1; }
+  .with-storage .line-table tr > .storage-cell { grid-column: 1; }
+  .with-storage .line-table tr > .databases-cell { grid-column: 2; }
+  .with-storage .line-table tr { position: relative; }
+  .with-storage .line-table td:has(.tip) { position: static; }
+  .with-storage .line-table .tip [role="tooltip"] { top: calc(100% - 4px); left: 16px; width: calc(100% - 32px); }
+}
+@media (max-width: 389px) { .with-storage .line-table tr > :is(.databases-cell:has(.badge), :has(.tone-bad) + .databases-cell) { grid-column: 1; } }
 #category-more { margin-top:20px; padding-top:20px; border-top:1px solid var(--border); }
 #clp-content select:disabled { opacity: .6; cursor: progress; }
 

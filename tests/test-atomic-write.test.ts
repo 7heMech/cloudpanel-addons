@@ -25,6 +25,13 @@ test("writes the content with the mode asked for", () => {
   expect(readdirSync(dir)).toEqual(["secret"]);
 });
 
+test("a write that waits for the disk leaves the file and nothing else", () => {
+  const path = join(fixture(), "kept");
+  writeFileAtomic(path, "one\n", { mode: 0o600, sync: true });
+  writeFileAtomic(path, "two\n", { mode: 0o600, sync: true });
+  expect([readFileSync(path, "utf8"), modeOf(path), readdirSync(root)]).toEqual(["two\n", 0o600, ["kept"]]);
+});
+
 test("replacing a loose file does not leave the secret under its old mode", () => {
   // writeFileSync applies its mode only when it creates the file. Writing over
   // an existing path kept that path's permissions, and the chmod that fixed

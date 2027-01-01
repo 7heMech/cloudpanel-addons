@@ -1,4 +1,4 @@
-import { STOCK_PROFILE, type PoolSiteState } from "../action";
+import { hasPool, STOCK_PROFILE, type PhpSiteState, type PoolSiteState } from "../action";
 import { esc } from "../../../lib/app-http";
 import { RUN_REPAIR } from "../../../lib/notices";
 import { badgeHtml as badge, plural, settingLineHtml, settingListHtml, titleTipHtml, type SettingLine } from "../../../lib/app-ui";
@@ -21,7 +21,7 @@ export function size(mb: number): string {
  * the end when it does not fit. MySQL and Redis are counted at the profile's
  * sizes even while their switch is off.
  */
-function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
+function memoryBudget(state: Memory, sites: PhpSiteState[]): string {
   const { plan } = state;
   const parts = [
     { name: "MySQL", tone: "s1", mb: state.mysql.installed ? plan.bufferPoolMb + plan.tempTableRamMb + plan.maxConnections * CONNECTION_MB : 0 },
@@ -32,7 +32,7 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const servicesMb = parts.reduce((sum, part) => sum + part.mb, 0);
   const leftMb = Math.max(plan.ramMb - servicesMb, 0);
   const counted = sites.filter((site) => site.memoryLimitMb !== null && site.memoryLimitMb > 0);
-  const worst = (site: PoolSiteState) => site.current.maxChildren * site.memoryLimitMb!;
+  const worst = (site: PhpSiteState) => site.current.maxChildren * site.memoryLimitMb!;
   const phpMb = counted.reduce((sum, site) => sum + worst(site), 0);
   const overMb = servicesMb + phpMb - plan.ramMb;
   const over = overMb > 0;
@@ -60,9 +60,9 @@ function memoryBudget(state: Memory, sites: PoolSiteState[]): string {
   const why = servicesMb >= plan.ramMb
     ? esc("The services alone take more than RAM: choose another profile, or give Varnish or Memcached less.")
     : stock.length
-    ? `${plural(stock.length, "site")} can take ${esc(size(stockMb))}: ${fix} in <a href="#sites">PHP sites</a>.`
+    ? `${plural(stock.length, "site")} can take ${esc(size(stockMb))}: ${fix} in <a href="#sites">Sites</a>.`
     : biggest?.[0] ? esc(`Lower ${biggest[0]}'s worker limit, or its sites' memory_limit.`)
-    : biggest ? `Give the sites without a category one in <a href="#sites">PHP sites</a>.` : "";
+    : biggest ? `Give the sites without a category one in <a href="#sites">Sites</a>.` : "";
   const uncounted = sites.length - counted.length;
   const unknown = `${uncounted} ${uncounted === 1 ? "site has" : "sites have"} an unlimited or unreadable memory_limit and ${uncounted === 1 ? "is" : "are"} not counted.`;
   const verdict = over
@@ -109,11 +109,12 @@ function oomMemory(state: Memory): Pick<SettingLine, "below"> {
   return !state.settings.oom || state.oom.inPlace ? {} : { below: statusLine(`${badge("Not applied", "warn")} <span>${RUN_REPAIR}</span>`) };
 }
 
-export function memoryCard(state: ResourceMemoryState, sites: PoolSiteState[]): string {
+export function memoryCard(state: ResourceMemoryState, all: PoolSiteState[]): string {
   if ("error" in state) {
     return `<div class="card lines"><div class="lines-head"><h2>Memory</h2></div><div class="alert" role="alert">${esc(state.error)}</div></div>`;
   }
   const { settings } = state;
+  const sites = all.filter(hasPool);
   const line = (key: "mysql" | "redis" | "oom", options: Omit<SettingLine, "key">) =>
     settingLineHtml({ key: `memory-${key}`, checked: settings[key], onchange: "setMemory(this)", ...options });
   return settingListHtml({

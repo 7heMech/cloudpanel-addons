@@ -23,24 +23,33 @@ import { compareAscii } from "../../lib/compare";
 import {
   resourceMemoryState, restartResourceMysql, setResourceMemory, type ResourceMemoryOptions, type ResourceMemoryState,
 } from "./memory-settings";
-import { openPanelDatabase } from "../../lib/panel-db";
+import { openPanelDatabase, tableColumns } from "../../lib/panel-db";
 import { RESOURCE_LIMITS_VERBS } from "./verbs";
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ActionFailure, replyToAction, failAction, readJsonRequest } from "../../lib/action";
+import { ActionFailure, replyToAction, failAction, readJsonRequest, REPLIED } from "../../lib/action";
 import { errorMessage } from "../../lib/errors";
 import { nameSlug, oneLine } from "../../lib/validate";
 import { runCommand, type CommandResult } from "../../lib/command";
 import { validateDomain } from "../../lib/panel-identity";
 import { withFileLock } from "../../lib/file-lock";
 import type { TmpCleanupOptions } from "../../lib/tmp-cleanup";
+import { standInDomains } from "../../lib/stand-ins";
+import { emitJob, jobIdArgument, watchJob } from "../../lib/job-store";
+import { fatal } from "../../lib/log";
+import {
+  applyStorage, bootStorage, checkStorage, confirmOver, countJobsDir, mailStorage, readCountJob, resumeStorage, runCount, setStorage, storageOn, storageView, withdrawStorage,
+  type StorageLimits, type StorageOptions, type StorageView,
+} from "./storage";
+import { mailNearSites } from "./storage-mail";
+import { GB } from "./storage-rules";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
 
 const POLICY_VERSION = 1;
 
-type ResourceLimitsVerb = keyof typeof RESOURCE_LIMITS_VERBS;
+type ResourceLimitsVerb = Exclude<keyof typeof RESOURCE_LIMITS_VERBS, "run" | "job" | "watch-job">;
 
 /** The process manager modes php-fpm accepts. */
 export const PM_MODES = ["static", "dynamic", "ondemand"] as const;
@@ -88,6 +97,8 @@ export interface PoolCategory {
   name: string;
   description: string;
   profile: PoolProfile;
+  /** GB for a site's files and databases together; 0 is no limit. */
+  storage: number;
 }
 
 /**
@@ -108,37 +119,48 @@ export const PRESET_CATEGORIES: PoolCategory[] = [
     name: "Lite",
     description: "Most sites, and safe across a whole fleet.",
     profile: { ...STOCK_PROFILE, pm: "ondemand", maxChildren: 3, processIdleTimeout: 10, maxRequests: 200, requestTerminateTimeout: 300 },
+    storage: 5,
   },
   {
     id: "standard",
     name: "Standard",
     description: "Sites with steady parallel traffic.",
     profile: { ...STOCK_PROFILE, pm: "ondemand", maxChildren: 8, processIdleTimeout: 10, maxRequests: 200, requestTerminateTimeout: 300 },
+    storage: 10,
   },
   {
     id: "pro",
     name: "Pro",
     description: "Peak concurrency. Every site in it keeps workers running, so assign it sparingly.",
     profile: { ...STOCK_PROFILE, pm: "dynamic", maxChildren: 12, startServers: 2, minSpareServers: 1, maxSpareServers: 3, maxRequests: 200, requestTerminateTimeout: 300 },
+    storage: 20,
   },
 ];
 
 export const DEFAULT_CATEGORY_PROFILE: PoolProfile = { ...PRESET_CATEGORIES[0]!.profile };
+export const DEFAULT_CATEGORY_STORAGE = PRESET_CATEGORIES[0]!.storage;
 
 export interface PoolSiteState {
   domain: string;
   siteUser: string;
+  /** CloudPanel's word for it, such as "php" or "nodejs". */
+  type: string;
+  /** Empty for a site without PHP, as is `poolFile`. */
   phpVersion: string;
   poolFile: string;
   /** CloudPanel PHP Settings; -1 is unlimited, null is unavailable. */
   memoryLimitMb: number | null;
-  /** What the pool file holds now. */
-  current: PoolProfile;
+  /** What the pool file holds now; null for a site without PHP. */
+  current: PoolProfile | null;
   categoryId: string | null;
   categoryName: string | null;
   /** A site whose pool file no longer matches the category it is in. */
   drifted: boolean;
 }
+
+/** A site with a PHP-FPM pool. */
+export type PhpSiteState = PoolSiteState & { current: PoolProfile };
+export const hasPool = (site: PoolSiteState): site is PhpSiteState => site.current !== null;
 
 interface PoolState {
   categories: PoolCategory[];
@@ -149,6 +171,7 @@ interface PoolState {
 
 export interface ResourceLimitsState extends PoolState {
   memory: ResourceMemoryState;
+  storage: StorageView;
 }
 
 /** What a change answers with: the new state, and the sites it could not reach. */
@@ -163,12 +186,16 @@ interface Policy {
   /** Domain to category id. A domain that is absent is in no category. */
   assignments: Record<string, string>;
   knownSiteIds: number[];
+  /** Set once sites without PHP are in `knownSiteIds` too: only PHP sites could be in a category before storage limits. */
+  everySite?: true;
 }
 
 interface SiteRow {
   id: number;
   domain: string;
   user: string;
+  type: string;
+  /** Empty for a site without PHP. */
   phpVersion: string;
   memoryLimitMb: number | null;
 }
@@ -189,6 +216,7 @@ export interface ResourceLimitsActionPaths {
 }
 
 export interface ResourceLimitsActionOptions extends ResourceMemoryOptions {
+  storage?: StorageOptions;
   paths?: Partial<ResourceLimitsActionPaths>;
   input?: string;
   emitReply?: boolean;
@@ -539,26 +567,27 @@ export function phpMemoryLimitMb(value: unknown): number | null {
 }
 
 /**
- * Every site with a PHP-FPM pool, which is every site CloudPanel recorded PHP
- * settings for. The version comes from the same row, because that is what
- * decides which `/etc/php/<version>/fpm/pool.d` the pool file is in.
+ * Every site, without Redirects' stand-ins. One with a PHP-FPM pool has a PHP
+ * version, from the row that decides which `/etc/php/<version>/fpm/pool.d` its
+ * pool file is in.
  */
-function phpSiteRows(db: Database): SiteRow[] {
+function siteRows(db: Database, paths: ResourceLimitsActionPaths): SiteRow[] {
   try {
-    const columns = db.query<{ name: string }, []>("PRAGMA table_info(php_settings)").all();
-    const memoryColumn = columns.some((column) => column.name === "memory_limit") ? "php_settings.memory_limit" : "NULL";
-    return db.query<{ id: number; domain_name: string; user: string; php_version: string; memory_limit: string | null }, []>(
-      `SELECT site.id AS id, site.domain_name AS domain_name, site.user AS user,
+    const memoryColumn = tableColumns(db, "php_settings").has("memory_limit") ? "php_settings.memory_limit" : "NULL";
+    const standIns = standInDomains(undefined, paths.rootUid, db);
+    return db.query<{ id: number; domain_name: string; user: string; type: string; php_version: string | null; memory_limit: string | null }, []>(
+      `SELECT site.id AS id, site.domain_name AS domain_name, site.user AS user, site.type AS type,
               php_settings.php_version AS php_version, ${memoryColumn} AS memory_limit
          FROM site
-         JOIN php_settings ON php_settings.site_id = site.id
+         LEFT JOIN php_settings ON php_settings.site_id = site.id
         ORDER BY site.domain_name;`,
-    ).all().map((row) => ({
+    ).all().filter((row) => !standIns.has(row.domain_name)).map((row) => ({
       id: Number(row.id),
       domain: String(row.domain_name).toLowerCase(),
       user: String(row.user),
-      phpVersion: String(row.php_version),
-      memoryLimitMb: phpMemoryLimitMb(row.memory_limit),
+      type: String(row.type),
+      phpVersion: row.php_version ?? "",
+      memoryLimitMb: row.php_version ? phpMemoryLimitMb(row.memory_limit) : null,
     }));
   } catch (error) {
     failAction(`CloudPanel does not expose its PHP settings: ${errorMessage(error)}`);
@@ -594,6 +623,7 @@ function seededPolicy(): Policy {
     defaultCategoryId: null,
     assignments: {},
     knownSiteIds: [],
+    everySite: true,
   };
 }
 
@@ -609,6 +639,7 @@ function stablePolicy(value: Policy): Policy {
         .sort(([a], [b]) => compareAscii(a, b)),
     ),
     knownSiteIds: [...new Set(value.knownSiteIds.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b),
+    ...value.everySite ? { everySite: true as const } : {},
   };
 }
 
@@ -620,7 +651,19 @@ function parseCategory(value: unknown): PoolCategory {
     name: oneLine(raw.name, "a category name", NAME_MAX, true),
     description: oneLine(raw.description, "a category description", DESCRIPTION_MAX, false),
     profile: parseProfile(raw.profile),
+    // A category saved before there were storage limits has none.
+    storage: parseStorage(raw.storage) ?? 0,
   };
+}
+
+const MAX_STORAGE = 100_000;
+
+function parseStorage(value: unknown): number | null {
+  if (value === undefined) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > MAX_STORAGE) {
+    failAction(`storage must be a whole number of GB up to ${MAX_STORAGE}, or 0 for no limit`);
+  }
+  return value;
 }
 
 function readPolicy(path: string, expectedUid: number): Policy {
@@ -651,7 +694,21 @@ function readPolicy(path: string, expectedUid: number): Policy {
       Object.entries(policy.assignments).map(([domain, id]) => [domain, parseCategoryId(id)]),
     ),
     knownSiteIds: policy.knownSiteIds,
+    ...policy.everySite === true ? { everySite: true as const } : {},
   });
+}
+
+/** Each site's storage limit, from its category. */
+function storageLimits(policy: Policy): StorageLimits {
+  const sizes = new Map(policy.categories.map((category) => [category.id, category.storage * GB]));
+  return new Map(Object.entries(policy.assignments).map(([domain, id]) => [domain, sizes.get(id) ?? 0]));
+}
+
+/** Sites without PHP that were there before they could be in a category are not new, so the default for new sites leaves them. */
+function knowEverySite(policy: Policy, sites: SiteRow[]): void {
+  if (policy.everySite) return;
+  policy.knownSiteIds.push(...sites.filter((site) => !site.phpVersion).map((site) => site.id));
+  policy.everySite = true;
 }
 
 /** The category new sites join, by name, or null for none. */
@@ -659,6 +716,16 @@ export function newSiteCategory(paths: Partial<ResourceLimitsActionPaths> = {}):
   const { policyFile, rootUid } = { ...DEFAULT_RESOURCE_LIMITS_ACTION_PATHS, ...paths };
   const policy = readPolicy(policyFile, rootUid);
   return policy.categories.find((category) => category.id === policy.defaultCategoryId)?.name ?? null;
+}
+
+/** The storage a new site is held to, in bytes; 0 for no limit, or when that cannot be told. */
+export function newSiteStorage(options: Pick<ResourceLimitsActionOptions, "paths" | "storage"> = {}): number {
+  const { policyFile, rootUid } = pathsFor(options);
+  try {
+    if (!storageOn(options.storage)) return 0;
+    const policy = readPolicy(policyFile, rootUid);
+    return (policy.categories.find((category) => category.id === policy.defaultCategoryId)?.storage ?? 0) * GB;
+  } catch { return 0; }
 }
 
 function writePolicy(path: string, policy: Policy, expectedUid: number): void {
@@ -742,6 +809,7 @@ function applyMany(
   const outcome: ApplyOutcome = { changed: new Set(), failed: new Map() };
   const byVersion = new Map<string, { site: SiteRow; profile: PoolProfile }[]>();
   for (const entry of entries) {
+    if (!entry.site.phpVersion) continue;
     const group = byVersion.get(entry.site.phpVersion);
     if (group) group.push(entry);
     else byVersion.set(entry.site.phpVersion, [entry]);
@@ -804,33 +872,34 @@ function readableProfile(poolFile: string, expectedUid: number): PoolProfile {
 }
 
 function stateFor(paths: ResourceLimitsActionPaths, site: SiteRow, policy: Policy): PoolSiteState {
-  const poolFile = poolFileFor(paths, site);
   const assigned = policy.assignments[site.domain];
   const category = assigned ? policy.categories.find((candidate) => candidate.id === assigned) ?? null : null;
-  const current = readableProfile(poolFile, paths.rootUid);
+  const poolFile = site.phpVersion ? poolFileFor(paths, site) : "";
+  const current = poolFile ? readableProfile(poolFile, paths.rootUid) : null;
   return {
     domain: site.domain,
     siteUser: site.user,
+    type: site.type,
     phpVersion: site.phpVersion,
     memoryLimitMb: site.memoryLimitMb,
     poolFile,
     current,
     categoryId: category?.id ?? null,
     categoryName: category?.name ?? null,
-    drifted: category !== null && !sameDirectives(category.profile, current),
+    drifted: category !== null && current !== null && !sameDirectives(category.profile, current),
   };
 }
 
 function requireSite(rows: SiteRow[], domain: string): SiteRow {
   const site = rows.find((row) => row.domain === domain);
-  if (!site) failAction(`no CloudPanel site with PHP settings was found for '${domain}'`);
+  if (!site) failAction(`no CloudPanel site was found for '${domain}'`);
   return site;
 }
 
 function panelSites(paths: ResourceLimitsActionPaths): SiteRow[] {
   const db = openPanelDatabase(paths.panelDb, true);
   try {
-    return phpSiteRows(db);
+    return siteRows(db, paths);
   } finally {
     db.close();
   }
@@ -853,7 +922,12 @@ interface CategoryRequest {
   name: string;
   description: string;
   profile: PoolProfile;
+  /** Null leaves what the category has. */
+  storage: number | null;
 }
+
+/** What every change of limits answers with, less what the page also shows of the server. */
+type PolicyResult = Omit<ResourceLimitsResult, "memory" | "storage">;
 
 /**
  * Create a category, or change one and rewrite every pool assigned to it.
@@ -864,13 +938,16 @@ interface CategoryRequest {
 async function saveCategory(
   paths: ResourceLimitsActionPaths,
   request: CategoryRequest,
+  known: string[],
   command: (command: string, args: string[]) => CommandResult,
-): Promise<Omit<ResourceLimitsResult, "memory">> {
+  options: ResourceLimitsActionOptions,
+): Promise<PolicyResult> {
   return withPolicyLock(paths, async () => {
     const policy = readPolicy(paths.policyFile, paths.rootUid);
     const clash = policy.categories.find((candidate) =>
       candidate.id !== request.id && candidate.name.toLowerCase() === request.name.toLowerCase());
     if (clash) failAction(`a category called '${clash.name}' already exists`);
+    const before = storageLimits(policy);
 
     let id: string;
     if (request.id === null) {
@@ -879,14 +956,16 @@ async function saveCategory(
       if (policy.categories.some((candidate) => candidate.id === id)) {
         failAction(`a category called '${request.name}' already exists`);
       }
-      policy.categories.push({ id, name: request.name, description: request.description, profile: request.profile });
+      policy.categories.push({ id, name: request.name, description: request.description, profile: request.profile, storage: request.storage ?? 0 });
     } else {
       const category = findCategory(policy, request.id);
       id = category.id;
       category.name = request.name;
       category.description = request.description;
       category.profile = request.profile;
+      category.storage = request.storage ?? category.storage;
     }
+    confirmOver(before, storageLimits(policy), known, options.storage);
 
     const sites = panelSites(paths);
     const outcome = applyMany(
@@ -895,6 +974,7 @@ async function saveCategory(
       command,
     );
     writePolicy(paths.policyFile, policy, paths.rootUid);
+    await followStorage(before, policy, options);
     return { ...stateOf(paths, policy, sites), failures: failureLines(outcome) };
   });
 }
@@ -908,9 +988,11 @@ async function deleteCategory(
   paths: ResourceLimitsActionPaths,
   id: string,
   command: (command: string, args: string[]) => CommandResult,
-): Promise<Omit<ResourceLimitsResult, "memory">> {
+  options: ResourceLimitsActionOptions,
+): Promise<PolicyResult> {
   return withPolicyLock(paths, async () => {
     const policy = readPolicy(paths.policyFile, paths.rootUid);
+    const before = storageLimits(policy);
     findCategory(policy, id);
     const sites = panelSites(paths);
     const released = sites.filter((site) => policy.assignments[site.domain] === id);
@@ -925,6 +1007,7 @@ async function deleteCategory(
       if (policy.defaultCategoryId === id) policy.defaultCategoryId = null;
     }
     writePolicy(paths.policyFile, policy, paths.rootUid);
+    await followStorage(before, policy, options);
     return { ...stateOf(paths, policy, sites), failures: failureLines(outcome) };
   });
 }
@@ -933,13 +1016,18 @@ async function assignSites(
   paths: ResourceLimitsActionPaths,
   domains: string[],
   categoryId: string | null,
+  known: string[],
   command: (command: string, args: string[]) => CommandResult,
-): Promise<Omit<ResourceLimitsResult, "memory">> {
+  options: ResourceLimitsActionOptions,
+): Promise<PolicyResult> {
   return withPolicyLock(paths, async () => {
     const policy = readPolicy(paths.policyFile, paths.rootUid);
+    const before = storageLimits(policy);
     const profile = categoryId === null ? STOCK_PROFILE : findCategory(policy, categoryId).profile;
     const sites = panelSites(paths);
     const targets = domains.map((domain) => requireSite(sites, domain));
+    const size = policy.categories.find((category) => category.id === categoryId)?.storage ?? 0;
+    confirmOver(before, new Map([...before, ...targets.map((site): [string, number] => [site.domain, size * GB])]), known, options.storage);
     const outcome = applyMany(paths, targets.map((site) => ({ site, profile })), command);
     for (const site of targets) {
       if (outcome.failed.has(site.domain)) continue;
@@ -951,6 +1039,7 @@ async function assignSites(
       if (!policy.knownSiteIds.includes(site.id)) policy.knownSiteIds.push(site.id);
     }
     writePolicy(paths.policyFile, policy, paths.rootUid);
+    await followStorage(before, policy, options);
     if (outcome.failed.size === targets.length && targets.length > 0) {
       failAction(`no site could be updated: ${failureLines(outcome).join("; ")}`);
     }
@@ -961,7 +1050,7 @@ async function assignSites(
 async function setDefaultCategory(
   paths: ResourceLimitsActionPaths,
   categoryId: string | null,
-): Promise<Omit<ResourceLimitsResult, "memory">> {
+): Promise<PolicyResult> {
   return withPolicyLock(paths, async () => {
     const policy = readPolicy(paths.policyFile, paths.rootUid);
     if (categoryId !== null) findCategory(policy, categoryId);
@@ -969,7 +1058,10 @@ async function setDefaultCategory(
     const sites = panelSites(paths);
     // The sites that exist now are not new sites. Recording them here is what
     // keeps a default from reaching back over a fleet that did not ask for it.
-    if (categoryId !== null) policy.knownSiteIds = sites.map((site) => site.id);
+    if (categoryId !== null) {
+      policy.knownSiteIds = sites.map((site) => site.id);
+      policy.everySite = true;
+    }
     writePolicy(paths.policyFile, policy, paths.rootUid);
     return { ...stateOf(paths, policy, sites), failures: [] };
   });
@@ -996,6 +1088,7 @@ export interface ReconcileResult {
 async function reconcileResourceLimits(
   paths: ResourceLimitsActionPaths = DEFAULT_RESOURCE_LIMITS_ACTION_PATHS,
   command: (command: string, args: string[]) => CommandResult = runCommand,
+  options: ResourceLimitsActionOptions = {},
 ): Promise<ReconcileResult> {
   return withPolicyLock(paths, async () => {
     const policy = readPolicy(paths.policyFile, paths.rootUid);
@@ -1005,6 +1098,7 @@ async function reconcileResourceLimits(
     }
 
     const sites = panelSites(paths);
+    knowEverySite(policy, sites);
     const currentIds = new Set(sites.map((site) => site.id));
     const known = new Set(policy.knownSiteIds.filter((id) => currentIds.has(id)));
     const discovered = sites.filter((site) => !known.has(site.id));
@@ -1043,11 +1137,19 @@ async function reconcileResourceLimits(
     policy.knownSiteIds = sites.filter((site) => !retry.has(site.id)).map((site) => site.id);
     if (JSON.stringify(stablePolicy(policy)) !== JSON.stringify(stablePolicy(before))) {
       writePolicy(paths.policyFile, policy, paths.rootUid);
+      await followStorage(storageLimits(before), policy, options);
     }
 
     if (outcome.failed.size) failAction(`some sites could not be updated: ${failureLines(outcome).join("; ")}`);
     return { discovered: discovered.length, applied, repaired };
   });
+}
+
+/** Only a change of limits is worth a check of its own; the timer sees to the rest. */
+async function followStorage(before: StorageLimits, policy: Policy, options: ResourceLimitsActionOptions): Promise<void> {
+  const after = storageLimits(policy);
+  const named = (limits: StorageLimits) => JSON.stringify([...limits].filter(([, bytes]) => bytes).sort(([a], [b]) => compareAscii(a, b)));
+  if (named(before) !== named(after)) await applyStorage(after, options.storage);
 }
 
 interface ParsedAction {
@@ -1056,7 +1158,7 @@ interface ParsedAction {
 }
 
 const PER_SITE_VERBS: ResourceLimitsVerb[] = ["site"];
-const FLEET_VERBS: ResourceLimitsVerb[] = ["list", "save-category", "delete-category", "assign", "set-default", "reconcile", "set-memory", "restart-mysql"];
+const FLEET_VERBS: ResourceLimitsVerb[] = ["list", "save-category", "delete-category", "assign", "set-default", "reconcile", "set-memory", "restart-mysql", "set-storage", "mail-storage", "withdraw-storage", "resume-storage"];
 
 function parseAction(argv: string[], options: ResourceLimitsActionOptions): ParsedAction {
   const normalized = argv.flatMap((arg) => arg.startsWith("--domain=")
@@ -1064,7 +1166,7 @@ function parseAction(argv: string[], options: ResourceLimitsActionOptions): Pars
     : [arg]);
   const verb = normalized[0] as ResourceLimitsVerb | undefined;
   if (!verb || ![...PER_SITE_VERBS, ...FLEET_VERBS].includes(verb)) {
-    failAction("usage: clp-addons action resource-limits {list|save-category|delete-category|assign|set-default|set-memory|restart-mysql|reconcile} | site --domain <domain>");
+    failAction("usage: clp-addons action resource-limits {list|save-category|delete-category|assign|set-default|set-memory|restart-mysql|set-storage|reconcile} | site --domain <domain> | job --job <id>");
   }
   if (FLEET_VERBS.includes(verb)) {
     if (normalized.length > 1) failAction(`${verb} takes no arguments`);
@@ -1095,6 +1197,7 @@ function categoryRequest(body: Record<string, unknown>): CategoryRequest {
     name: oneLine(body.name, "a category name", NAME_MAX, true),
     description: oneLine(body.description, "a category description", DESCRIPTION_MAX, false),
     profile: parseProfile(body.profile),
+    storage: parseStorage(body.storage),
   };
 }
 
@@ -1116,6 +1219,11 @@ function assignRequest(
   return { domains, categoryId: body.categoryId == null ? null : parseCategoryId(body.categoryId) };
 }
 
+/** The sites whoever asks has seen to be over at once. */
+function knownOver(body: Record<string, unknown>): string[] {
+  return Array.isArray(body.over) ? body.over.filter((domain): domain is string => typeof domain === "string") : [];
+}
+
 export async function executeResourceLimitsAction(
   argv: string[],
   options: ResourceLimitsActionOptions = {},
@@ -1123,23 +1231,36 @@ export async function executeResourceLimitsAction(
   if ((options.processUid ?? process.getuid?.()) !== 0) failAction("Resource limits actions must run as root");
   const paths = pathsFor(options);
   const command = options.run ?? runCommand;
+  const limits = () => storageLimits(readPolicy(paths.policyFile, paths.rootUid));
+  if (argv[0] === "run") return runCount(jobIdArgument(argv.slice(1)), limits, options.storage);
   const { verb, domain } = parseAction(argv, options);
 
-  const complete = (state: PoolState) => ({ ...state, memory: resourceMemoryState(options) });
-  if (verb === "list") return complete(stateOf(paths, readPolicy(paths.policyFile, paths.rootUid)));
-  if (verb === "reconcile") return reconcileResourceLimits(paths, command);
+  const complete = <T extends PoolState>(state: T) => ({ ...state, memory: resourceMemoryState(options), storage: storageView(options.storage) });
+  const current = () => complete(stateOf(paths, readPolicy(paths.policyFile, paths.rootUid)));
+  if (verb === "list") return current();
+  if (verb === "reconcile") return reconcileResourceLimits(paths, command, options);
+  if (verb === "mail-storage") return mailStorage(mailNearSites, options.storage);
+  if (verb === "withdraw-storage") return withdrawStorage(options.storage);
+  if (verb === "resume-storage") return resumeStorage(options.storage);
   if (verb === "site") {
     const policy = readPolicy(paths.policyFile, paths.rootUid);
-    return stateFor(paths, requireSite(panelSites(paths), domain), policy);
+    const site = requireSite(panelSites(paths), domain);
+    if (!site.phpVersion) failAction(`'${domain}' has no PHP settings`);
+    return stateFor(paths, site, policy);
   }
   if (verb === "restart-mysql") return restartResourceMysql(options);
   const body = await requestBody(options);
   if (verb === "set-memory") return setResourceMemory(body, options);
-  if (verb === "save-category") return complete(await saveCategory(paths, categoryRequest(body), command));
-  if (verb === "delete-category") return complete(await deleteCategory(paths, parseCategoryId(body.id), command));
+  if (verb === "set-storage") {
+    if (typeof body.on !== "boolean") failAction("name whether storage limits are on");
+    await setStorage(body.on, knownOver(body), limits(), options.storage);
+    return current();
+  }
+  if (verb === "save-category") return complete(await saveCategory(paths, categoryRequest(body), knownOver(body), command, options));
+  if (verb === "delete-category") return complete(await deleteCategory(paths, parseCategoryId(body.id), command, options));
   if (verb === "assign") {
     const request = assignRequest(body, options);
-    return complete(await assignSites(paths, request.domains, request.categoryId, command));
+    return complete(await assignSites(paths, request.domains, request.categoryId, knownOver(body), command, options));
   }
   if (verb === "set-default") return complete(await setDefaultCategory(paths, body.categoryId == null ? null : parseCategoryId(body.categoryId)));
   verb satisfies never;
@@ -1150,5 +1271,28 @@ export async function runResourceLimitsAction(
   argv: string[],
   options: ResourceLimitsActionOptions = {},
 ): Promise<number> {
-  return replyToAction("resource-limits", options.emitReply !== false, () => executeResourceLimitsAction(argv, options));
+  return replyToAction("resource-limits", options.emitReply !== false, async () => {
+    if (argv[0] !== "job" && argv[0] !== "watch-job") return executeResourceLimitsAction(argv, options);
+    if ((options.processUid ?? process.getuid?.()) !== 0) failAction("Resource limits actions must run as root");
+    const id = jobIdArgument(argv.slice(1));
+    const jobs = countJobsDir(options.storage);
+    const view = () => readCountJob(id, options.storage);
+    if (argv[0] === "job") emitJob(jobs, id, view);
+    else await watchJob(jobs, id, view);
+    return REPLIED;
+  });
+}
+
+const savedLimits = () => storageLimits(readPolicy(DEFAULT_RESOURCE_LIMITS_ACTION_PATHS.policyFile, 0));
+
+/** What the timer runs every minute while storage limits are on. */
+export async function runStorageCheckCommand(argv: string[]): Promise<void> {
+  if (argv.length) fatal("storage-check takes no arguments");
+  await checkStorage(savedLimits);
+}
+
+/** What the boot unit runs, before anything writes as a site's user. */
+export async function runStorageBootCommand(argv: string[]): Promise<void> {
+  if (argv.length) fatal("storage-boot takes no arguments");
+  try { await bootStorage(); } catch (error) { fatal(`storage limits: ${errorMessage(error)}`); }
 }

@@ -16,7 +16,8 @@ import {
   ActionFailure, emitActionOk, failAction, parseActionFlags, parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { runCommand } from "../../lib/command";
-import { diskShortage, diskUse } from "../../lib/disk-space";
+import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
+import { failureOf } from "../../lib/site-room";
 import { validateDomain } from "../../lib/panel-identity";
 import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../../lib/site-user";
 import { isRegularFile, randomSitePassword, readable } from "../../lib/files";
@@ -639,6 +640,9 @@ function listensItself(port: number, domain: string, paths: InstaticActionPaths)
   return readSockets(paths.procDir).some((entry) => entry.state === "listening" && entry.local === socketAddress("127.0.0.1", port) && entry.uid === uid);
 }
 
+/** An instance writes as its site's user, so a full storage keeps it from starting. */
+const unhealthy = (message: string, domain: string, paths: InstaticActionPaths) => failureOf(message, siteUserOf(domain, paths) ?? "");
+
 async function healthCheck(port: number, domain: string, paths: InstaticActionPaths): Promise<boolean> {
   // A site without a published home page answers 404 there, and works.
   let code = "";
@@ -894,9 +898,9 @@ export function makeSnapshot(dir: string, out: string, sources?: SnapshotSources
 }
 
 /** Refuses when there is no room for a copy of an instance's data and uploads in each of `places`. */
-function requireRoomFor(storage: SnapshotSources, places: string[]): void {
+function requireRoomFor(storage: SnapshotSources, places: Omit<DiskNeed, "bytes">[]): void {
   const bytes = diskUse(storage.dataDir) + diskUse(storage.uploadsDir);
-  const shortage = diskShortage(places.map((path) => ({ path, bytes })));
+  const shortage = diskShortage(places.map((place) => ({ ...place, bytes })));
   if (shortage) failAction(`${shortage}; nothing was changed`);
 }
 
@@ -1101,7 +1105,7 @@ async function provisionInstance(
     await startSite(domain, { port, tag }, storage, paths);
 
     step(options.healthStep);
-    if (!(await healthCheck(port, domain, paths))) failAction(`health check failed for ${domain}`);
+    if (!(await healthCheck(port, domain, paths))) failAction(unhealthy(`health check failed for ${domain}`, domain, paths));
 
     const siteUserFinal = siteUserOf(domain, paths) ?? "";
     const metaFile = join(dir, "meta.json");
@@ -1204,7 +1208,8 @@ async function replaceInstance(
   const keepStopped = leaveStopped && !wasSupervised && (before.state === "exited" || before.state === "created");
 
   // Moving older storage copies it once more, into the site user's home.
-  if (updating || storage.legacy) requireRoomFor(storage, storage.legacy ? [dir, dirname(dirname(dirname(destination.dataDir)))] : [dir]);
+  const home = { path: dirname(dirname(dirname(destination.dataDir))), user: siteUserOf(domain, paths) ?? undefined };
+  if (updating || storage.legacy) requireRoomFor(storage, storage.legacy ? [{ path: dir }, home] : [{ path: dir }]);
   await ensureRelease(tag, paths, step);
 
   let rollbackCopy: ReturnType<typeof startRollbackCopy> | undefined;
@@ -1249,7 +1254,7 @@ async function replaceInstance(
     step(`starting ${tag}`);
     await startSite(domain, { port, tag }, destination, paths);
     step("waiting for health check");
-    if (!(await healthCheck(port, domain, paths))) failAction(`health check failed for ${domain} at ${tag}`);
+    if (!(await healthCheck(port, domain, paths))) failAction(unhealthy(`health check failed for ${domain} at ${tag}`, domain, paths));
   } catch (error) {
     const logs = change.phase === "starting" ? siteLogs(domain) : "";
     const problems = stopped ? await undoChange(domain, change, before, storage, paths) : [];
@@ -1552,7 +1557,7 @@ function takeSnapshot(domain: string, paths: InstaticActionPaths, step: (text: s
   const storage = instanceStorage(domain, paths);
   checkStorage(storage);
   // The copy, and the archive made of it.
-  requireRoomFor(storage, [dir, dir]);
+  requireRoomFor(storage, [{ path: dir }, { path: dir }]);
   mkdirSync(join(dir, "snapshots"), { recursive: true });
   chmodSync(join(dir, "snapshots"), 0o700);
   const out = join(dir, "snapshots", `snapshot-${dateStamp()}.tar.gz`);
@@ -1813,7 +1818,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
       copyStorage(incoming, storage, false);
       saveChange(domain, change, "starting", paths);
       await startSite(domain, { port, tag }, storage, paths);
-      if (!(await healthCheck(port, domain, paths))) failAction("health check failed after restoring backup");
+      if (!(await healthCheck(port, domain, paths))) failAction(unhealthy("health check failed after restoring backup", domain, paths));
     } catch (error) {
       const problems = stopped ? await undoChange(domain, change, before, storage, paths) : [];
       if (!stopped && paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);

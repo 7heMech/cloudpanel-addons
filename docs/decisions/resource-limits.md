@@ -9,9 +9,10 @@ PHP Settings form writes `memory_limit` and the other `php.ini` values into the
 site's Nginx vhost as `PHP_VALUE` and never touches the pool. The pool file is
 the PHP configuration this addon owns; `memory_limit` and `upload_max_filesize`
 stay in PHP Settings on the site’s Settings tab in CloudPanel. Server memory policy for MySQL, Redis and
-OOM priorities belongs here because PHP workers share the same RAM. Enabled, it
-turns OOM protection on and leaves service sizing off, and assigns no existing
-PHP site to a category.
+OOM priorities belongs here because PHP workers share the same RAM, and a
+site's storage because it is one more limit of the same category. Enabled, it
+turns OOM protection on, leaves service sizing and storage limits off, and
+assigns no existing site to a category.
 
 The addon owns nine directives: `pm`, `pm.max_children`, `pm.start_servers`,
 `pm.min_spare_servers`, `pm.max_spare_servers`, `pm.process_idle_timeout`,
@@ -29,6 +30,9 @@ it. A fleet is then tuned by deciding once what a busy site is, rather than by
 opening one form per site — which is the whole reason the addon exists, since
 one site at a time is what `nano` already offers.
 
+Every site can be in a category, also one without PHP: its storage limit is for
+all of them, and the PHP limits only write a pool where there is one.
+
 A site in no category is left on whatever CloudPanel wrote. Taking one out of a
 category restores the stock pool byte for byte, because leaving it on numbers
 nothing claims would make every surface lie about what the box is running.
@@ -41,8 +45,10 @@ a size. All three use a 200-request recycle limit. Lite and Standard use
 process-start latency under sustained load, but starts only two workers and
 retains one to three spares. A category is multiplied by every site assigned to
 it, so the page states that multiplication explicitly and describes Pro as a
-sparingly assigned profile. A new operator-created category starts from the Lite
-profile rather than CloudPanel's 250-worker ceiling.
+sparingly assigned profile. Their storage is 5, 10 and 20 GB. A new
+operator-created category starts from the Lite profile rather than CloudPanel's
+250-worker ceiling. A category saved without a storage limit has none, so
+nothing an operator decided earlier gets one by an update.
 
 The presets are ordinary categories: editable, renamable, deletable. They are
 produced on read rather than written at install, so a read never writes, and a
@@ -53,17 +59,19 @@ replace their limits silently.
 ## Panel surfaces
 
 Everything is decided at `/addons/resource-limits/`, split with the shared
-`.section-shell` into Memory (with its combined budget), PHP sites (with a drift
-notice when there is drift), and Categories (with the choice of category for new
-sites in its header). The site table carries selection and a bulk assignment,
-because moving forty sites is the ordinary operation; from six sites it has a
-search and filters for drifted, PHP version and category, and its headings sort.
-Now running shows a site's limits, and whether they are no longer its
-category's. A category's description wraps rather than being cut, as it says
-when to pick it. A site has nothing to open: its category is picked in its row.
+`.section-shell` into Memory (with its combined budget), Sites (with a drift
+notice when there is drift, and the switch for storage limits), and Categories
+(with the choice of category for new sites in its header). The site table carries
+selection and a bulk assignment, because moving forty sites is the ordinary
+operation; from six sites it has a search and filters for drifted, type and
+category, and its headings sort. Now running shows a site's limits, and whether
+they are no longer its category's. While storage limits are on, two more columns
+show a site's storage and how much of it is in databases. A category's description
+wraps rather than being cut, as it says when to pick it. A site has nothing to
+open: its category is picked in its row.
 
-The category editor is a popup showing the name, process manager
-and Max PHP workers, which are what a category is chosen by; idle or spare
+The category editor is a popup showing the name, process manager, Max PHP
+workers and storage, which are what a category is chosen by; idle or spare
 workers, recycling, request timeout, open files and the description sit under
 More limits. Cancel, Escape, or a click on its backdrop dismisses it without
 saving.
@@ -144,7 +152,7 @@ cleanup, and a failed pass is only a warning. System Tweaks owns it; see
 
 Only the root gateway changes a pool. It accepts a fixed verb set, normalizes
 every domain, refuses the panel's own hostname and aliases, and requires each
-site to have PHP settings in CloudPanel's database. `reconcile` is deliberately
+site to be in CloudPanel's database. `reconcile` is deliberately
 not a gateway verb: it walks the whole fleet and belongs to repair.
 
 Categories and assignments live in
@@ -244,8 +252,8 @@ which the confirmation says. Disabling the addon waits for a restart as long
 as it holds the lock. Only the service restarts: a memory change does not touch MariaDB's
 activation socket, whose listeners System Tweaks restarts with it. The
 dynamic `SET GLOBAL innodb_buffer_pool_size` is not used either: it needs a
-login, and Resource Limits does not decrypt the root password the panel stores
-(see [Database exposure](system-tweaks.md#database-exposure)).
+login, and the [master password](#mysqls-master-password) is for storage limits
+alone.
 
 When the file changes, `mysqld --verbose --help` reads back the buffer pool and
 `max_connections` it would start with. A later file or a startup option that
@@ -309,6 +317,284 @@ This is a planning estimate of simultaneous request limits, not RSS or an
 enforced process-memory ceiling. MySQL and Redis are counted at profile sizes
 even while their switches are off, since their current allowances are not known
 without querying the services.
+
+## Storage limits
+
+A category's storage is one number for a site's files and databases together.
+One switch turns the limits on for the server. It is off by default, and until
+then nothing about the disk or MySQL is touched and no timer exists.
+
+| Used | What happens |
+| --- | --- |
+| 80% | The site is yellow, and the administrators get one email. |
+| 100% | The kernel refuses new files. The databases go on, so a shop still takes orders. |
+| 110% | The site's database users lose INSERT, CREATE, ALTER and INDEX. |
+| 120% | They lose UPDATE too. |
+| below 115% | UPDATE comes back. |
+| below 105% | Everything comes back as it was. |
+
+The gaps keep a site at the edge from flapping. UPDATE stays until 120% because
+a full site has to be able to empty itself: signing in to WordPress and moving
+posts to its trash are updates. Triggers, events and
+routines run with the rights of these users, so taking those is enough, and
+temporary tables stay, since they are not in the site's storage. DELETE, DROP
+and SELECT are never taken.
+
+`limitsOf` in `storage-rules.ts` is the only place that says what a site is held
+to. It returns a list, and the fullest entry counts, so a total over several
+sites can join it.
+
+Switching the limits on, putting a site in a category and lowering a limit all
+answer with the sites that would be full at once, by name and size, and go ahead
+only when the request comes back with those names. Raising the limit of a site
+that is over asks nothing.
+
+### What the limit promises
+
+It holds a site that is careless, such as a cache or log that grows, an import
+or old backups, and an ordinary break-in, such as a script that fills
+the disk or a table with spam: files stop at the limit as they are written, and
+databases within a minute or two of 110%.
+
+It is no wall against somebody with a shell or the database password who sets out
+to go around it. A path the site controls decides nothing, a database made to
+match its grant keeps no site from being blocked, and what a removed user left or
+a deleted file still open takes is counted. These gaps are known and nothing
+reports them: a database the panel does not have, tables in MySQL's system
+tablespace or in another `DATA DIRECTORY`, MySQL's temporary tables, undo and
+binary log, files moved out of the way of [the count](#quotas-without-fstab), and
+what grows between two checks. A server with `innodb_file_per_table` off keeps all
+tables where they do not count. What is known to be
+another's never counts against a site and blocks nothing.
+
+### The check
+
+`clp-addons-storage.timer` runs `clp-addons storage-check` every minute, only
+while the switch is on. It reads each user's use from the kernel and the size of
+each database's folder, and sets each site's kernel limit to its storage less
+its databases. That took 35 to 120 ms on staging; 3,000 tables add under 20 ms.
+
+MySQL's files do not shrink when rows are deleted, so before anything is
+blocked, MySQL says how much inside them is free. Files that are under the limit
+with all their free space need no question. Only whole pieces of 1 MB count as
+free, which rows deleted here and there do not leave, and `OPTIMIZE TABLE` needs
+INSERT, so for a blocked site an administrator has to run it. It is asked only about a
+site at 80% or more whose files changed since the last answer, and by the names
+of its tables of 2 MB or more: 8 ms for twenty tables, where a query over 3,000
+takes up to 311 ms. `information_schema_stats_expiry` is 0 for that session, as
+MySQL 8 otherwise answers with sizes up to a day old. `DATA_FREE` is what counts:
+`DATA_LENGTH` is an estimate that lagged far behind in tests.
+
+ALTER and OPTIMIZE write a whole table anew in a `#sql` file beside the old one.
+Those files are left out, so a rebuild blocks nobody. At the moment the new file
+takes the old one's place the table is missing from the sum, so while a rebuild
+runs a smaller size changes nothing either.
+
+The folders are found under the directory the running server works in, since
+CloudPanel puts it in `/home/mysql` on some systems.
+
+An open connection keeps the rights it was opened with, in both directions.
+After a change, a connection of these users that has been idle for 30 seconds is
+closed, and the others when a later check finds them idle. One that is never
+idle is closed after ten checks. Switching off has no check after it, so it
+closes them within five seconds. When MySQL refuses that, the limits still go
+off with a line in the log, and a connection from before keeps the rights it has
+until it ends.
+
+The check fails open. While MySQL does not answer, a folder cannot be read, the
+kernel does not tell a user's use or quotas are off, nothing new is blocked and
+nothing is given back. Files are then held to what MySQL last said of the
+databases, or without that to the part that cannot be free space, and nobody is
+mailed. The page says what is not held, and Setup shows it once it has lasted
+five minutes. What failed is tried again every five minutes, a count every half
+hour, and all but a count at the next check after a repair. A site without a
+limit never waits for any of this: what it lost comes back.
+
+Which disk a site's files are on is read only from what root alone can change: a
+home is followed from `/` through root's own folders and links, up to the first
+folder that others can write, and looked up in the kernel's list of mounts. A
+FUSE mount that a user made is left out of that list, and the home itself is
+never looked into. So a site that puts a link, a closed folder or a mount where
+an FTP user's home or its own was changes nothing. Where the disk cannot be
+told, its limits and rights stay as they are.
+
+An error about one site stops no other. A limit the kernel refuses for one user
+is said by name, and the rest are set. Sites that get rights back come first,
+and the message names the ones MySQL refused. Only a server that does not answer
+at all, or takes too long twice, ends the round.
+
+### Who cannot be blocked
+
+Blocking takes rights from the row that a database user of the site has in
+`mysql.db` for that database. A site past 110% can still grow through anything
+else, so after taking them the check asks MySQL who can still add data: a user
+with rights to all databases, to single tables, through a role or through a
+pattern such as `shop%`, and any other account with rights to this database.
+None of those are touched, as somebody gave them on purpose and they can reach
+further than this site. The page names the site and the reason, Setup too after
+five minutes, and it is looked at again every five minutes.
+
+`_` in a grant matches any character, and CloudPanel does not escape it, so the
+rights to `shop_db` are also rights to `shopxdb`. Where another site in the panel
+has such a database, nothing is taken from that row, and it counts as one that
+cannot be blocked. One the panel does not have changes nothing, since anybody
+with the grant can create it. A new database in the panel makes every blocked
+site be looked at again.
+
+### Quotas without fstab
+
+The kernel's own user quotas stop a write where it happens, with no gap a loop
+could use. On ext4 without the `quota` feature they usually take a line in
+`/etc/fstab` and a reboot, and a mistake in that line keeps a server from
+booting. So the addon does it at run time: it writes an empty journaled quota
+file, `/aquota.user`, remounts the disk with `usrjquota=`, and calls
+`quotactl(2)` itself. `/etc/fstab` is never touched, and the `quota` package is
+not needed, whose own services would act too.
+
+`clp-addons-storage-boot.service` does the remount again at each boot, before
+`local-fs.target` and so before anything writes as a site's user. Nothing waits
+for it to succeed: without it a server boots with quotas off. The file is
+journaled with the disk, so the counts hold across a reboot. After a crash they
+can be too high by files that were deleted but still open: ext4 frees those at
+the first mount, before it knows of our quota file. That is usually a few KB,
+and nothing at boot tells it reliably, as `fsck` may have done it first. After a
+large one, switching the limits off and on counts again.
+
+When quotas were off while sites could write, they are counted again, and the
+limits from before go at once. That the count is missing is saved before quotas
+are switched on, and that it holds only afterwards, so no crash in between can
+make an empty quota file pass for a full one. A kernel that has no `quota_v2`,
+or cannot use the file for another reason, leaves the file and the mount alone;
+only a file the kernel read and found damaged is replaced.
+
+Counting walks the whole disk once, as a background job in the shared job store
+with idle I/O and the lowest CPU priority: 19 seconds for 250,000 files on
+staging. Nobody is held meanwhile. Each home is walked once, also where one lies
+in another or two sites share it, and a file with several names counts once
+wherever they are. The walk sees the disk through a mount of its own, on `/mnt`
+in a private mount namespace, without anything that is mounted on the disk. So a
+site cannot hide files under a mount or hold the walk up with one, and a second
+mount of the disk counts nothing twice. A walk that could not read a part is no
+count. The kernel counts too while it walks, and when a site wrote more than
+64 MB or 1%, all is walked again, as it can have written or moved files
+anywhere, three times at most. Deleted files that are still open are added from
+`/proc`. The count holds only once the disk has it. A count that is
+interrupted, also by a reboot, is started again by the check once the job store
+gives the old one up, about six minutes later.
+
+- **ext4 with the `quota` feature** counts all along, so only the limits are
+  switched on. **XFS** is used when it is already mounted with user quotas; the
+  page says that it takes `uquota` in `/etc/fstab` and a reboot otherwise.
+- **btrfs, ZFS, a container, a read-only disk, a kernel without `quota_v2`**, or
+  quotas something else set up and left off: the page gives the reason, and the
+  switch stays off.
+- Only the users of sites get a limit, and never one below uid 1000, `clp`, or a
+  uid that two sites or two accounts share. A site whose own user is such a one,
+  or one of whose users has a home on another disk, has no limit. Root ignores limits. A limit that somebody else had
+  set is put back when ours goes.
+
+Switching off, disabling the addon and so uninstalling take everything back:
+first the database rights, so that nothing else was changed when MySQL does not
+answer, then the limits, the mount option, the file and the units. While a
+database user cannot get its rights back the limits stay on, and so does the
+addon; the others get theirs. They also stay on while the disk is read-only, as
+its quotas cannot be switched off then. When the addon could not be disabled after the
+limits were off, the next repair switches them on again. An update to a release without storage limits
+waits until they are off.
+
+A panel that suddenly lists no site is being restored, so the check stops and
+changes nothing. When none of the users are left either, the last site was deleted.
+
+### MySQL's master password
+
+Taking rights needs MySQL's administrator, and root cannot sign in over the
+socket. CloudPanel's own `clpctl db:show:master-credentials` gives the login, so
+no format of its database or key is copied here. It is the only use of it in
+these addons, and kept small:
+
+- Only root asks for it, and only when a site near its limit has to be looked at
+  or blocked, or a blocked one gets its rights back. No request carries or
+  returns it.
+- It stays in memory. The `mysql` client gets it as an option file on a
+  descriptor: a `memfd`, which has no name and is gone with the client. It is in
+  no argument, environment variable, log, state file or error.
+- The statements are fixed. Names come from CloudPanel's database, must match a
+  strict pattern and are quoted; one that does not is never blocked, and the
+  page says so.
+- A server on another machine is not used, and its databases are not counted,
+  since they are not on this disk. When such a one is made active while a site
+  here is blocked, the limits cannot be switched off either, and the error says to
+  make the local one active again.
+
+It works with MySQL, Percona and MariaDB. Without it the file limits still hold,
+and the page says that databases are only counted.
+
+What is taken from a user is written to `storage-rights.json` before it is
+taken, with every right the user had, and the disk has it before MySQL is asked,
+so neither a crash nor a power cut in between can lose it. It is forgotten only
+once MySQL has given it back. When the record is damaged, or missing while a site is
+blocked, databases stay as they are and files are held all the same. The page, Setup,
+a repair and switching off then say how to start an empty record and to save the
+database users of the blocked sites again in CloudPanel. MySQL's own change is flushed too before
+it counts as made, as CloudPanel lets MySQL write a commit up to a second later.
+
+A right is given back only while the user still has all we left it. A right that
+somebody gave a blocked user meanwhile stays, and the others come back beside
+it; one that we took and somebody gave back is taken again at the next look at
+the site. Where one we left is missing, somebody changed the user on purpose, and
+nothing is given back over it. That also goes for a user we left nothing, whose
+new rights cannot be told from another choice.
+MySQL drops the row of a user that has no right left, so one that lost its only
+rights is told from one that was removed by whether its account is still there,
+and whether its row would reach another database is asked anew.
+CloudPanel writes a user anew when somebody edits it: with all its rights, they
+are taken again and the old set still holds; with others, those are what counts.
+
+### Extra SSH and FTP users
+
+CloudPanel gives these their own uid, in the group of the site's user, so a
+quota on that user alone would miss their files. An SSH user has a home of its
+own, and an FTP user's is a folder in the site's. They count towards the site,
+and each may add what the site has left. The kernel does not share that rest
+between them, so together they can go over it until the next
+check, for at most a minute.
+
+CloudPanel may leave the files of a user it removes, and Linux gives the uid to the
+next new user, also of another site. So the check remembers whose uid each was, and
+what a removed user left counts for its site until it is deleted. When somebody else
+gets the uid, only what was there before counts for the old site and only the rest for
+the new one, and the log says so, also once the old site is deleted. A site takes its
+files with it, so a new site or user that gets the uid of a deleted site starts with
+all that is there. Users removed while the limits were off are not known.
+
+### Our own addons
+
+What an addon writes as a site's user meets the same limit. Stager's promote and
+Git Deploy's checkout measure first, and refuse with nothing changed when the
+site has no room. A clone is refused when it would fill the storage of the
+category for new sites, which it joins while it is still being copied. That covers an Instatic site that keeps its files in its own
+home, where the import can still outgrow the estimate; it then names the full
+storage. WordPress Tools does so before it unpacks a plugin, also CloudPanel's
+Varnish one. A fetch
+that ran into the limit is cleaned up with `git prune`, as Git leaves the part it
+got behind and would keep the site full. After any other failure nothing is
+pruned, as that also deletes commits nothing points to any more. Any other write that fails while the site has no room
+says that its storage is full. Instatic's snapshots and Stager's database dumps
+are root's own files and count towards no site. CloudPanel's own backups in a
+site's home do.
+
+Panel Tweaks shows the kernel's numbers while there are any, so both pages say
+the same.
+
+### The email
+
+One email, for all sites that passed 80% since the last one, goes to the active
+administrators the way [account emails](system-tweaks.md#account-emails) go, with
+their sender and look. While those have no sender, none is sent. Another one
+about the same site needs a day below 80% in between. It is sent by a unit of its
+own, so neither the check nor a request waits for mail. When Postfix does not
+take it and no account email is on, whose timer would try again, it is due again
+ten minutes later.
 
 ## Renamed from PHP Resources
 

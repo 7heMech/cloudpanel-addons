@@ -20,7 +20,7 @@ import {
 } from "../addons/wp-tools/new-site-plugins";
 import { emptyMainwpState } from "../addons/wp-tools/mainwp";
 import type { DefaultPlugin } from "../addons/wp-tools/new-site-defaults";
-import { inspectPluginZip } from "../addons/wp-tools/plugin-zip";
+import { inspectPluginZip, unpackedBytes } from "../addons/wp-tools/plugin-zip";
 import type { WpCommand } from "../addons/wp-tools/wp-cli";
 import { webVerb } from "../lib/gateway-protocol";
 
@@ -493,6 +493,19 @@ test("one plugin failing does not stop the rest, and the result says which and w
   const result = done.result as NewSiteResult;
   expect(result.plugins.map((plugin) => [plugin.slug, plugin.status])).toEqual([["broken", "failed"], ["woocommerce", "activated"]]);
   expect(result.plugins[0]!.error).toContain("could not unpack");
+});
+
+test("a plugin that does not fit into the site's storage is not unpacked, and the job says why", async () => {
+  const { job } = await act<{ job: WpJobView }>(["new-site", "--domain=new.example.com", "--plugins=woocommerce:1"]);
+  addSite("new.example.com", "newsite");
+  const refused = (await runJob(job.id, { siteRoom: () => 100 })).result as NewSiteResult;
+  expect(refused.plugins).toMatchObject([{ status: "failed", error: expect.stringContaining("the site's storage is full") }]);
+  expect(commands.some((command) => command.stdinBytes)).toBe(false);
+  // What counts is what it unpacks to, which a small zip does not show.
+  const small = zip([{ name: "a/a.php", data: "x".repeat(8 * 1024 * 1024) }]);
+  expect(unpackedBytes(small)).toBe(8 * 1024 * 1024 + 4096);
+  // Each folder takes a block, once, whether or not the zip names it.
+  expect(unpackedBytes(zip([{ name: "a/" , data: "" }, { name: "a/b/c/one.php", data: "x" }, { name: "a/b/two.php", data: "x" }]))).toBe(5 * 4096);
 });
 
 test("a site that existed before the plugins were chosen is left alone", async () => {

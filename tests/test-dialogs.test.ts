@@ -1,3 +1,4 @@
+import { NO_STORAGE } from "./fixtures/storage";
 // What every popup of the addon pages has in common.
 import { describe, expect, test } from "bun:test";
 import { BASE_CLIENT_JS, renderLayout } from "../lib/app-ui";
@@ -21,7 +22,7 @@ const pages: Record<string, string> = {
   netcup: providerReply("netcup", { state: "error", connected: true, error: "x" }).html,
   instatic: instaticView([], { tags: ["0.0.18"], source: "fallback", latest: "0.0.18" }),
   redirects: redirectsView({ redirects: [], connections: [], log: [], automatic: false } as unknown as Parameters<typeof redirectsView>[0]),
-  "resource-limits": resourceLimitsView({ memory: { error: "Unavailable" }, categories: [], defaultCategoryId: null, sites: [] }),
+  "resource-limits": resourceLimitsView({ memory: { error: "Unavailable" }, storage: NO_STORAGE, categories: [], defaultCategoryId: null, sites: [] }),
   smtp: smtpView({ profiles: [], sites: [], skipped: [], defaultProfileId: null } as unknown as Parameters<typeof smtpView>[0]),
   terminal: terminalView([], { granted: false, problem: null }, "admin"),
 };

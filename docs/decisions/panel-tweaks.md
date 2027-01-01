@@ -572,9 +572,13 @@ page.
 
 ## Measured sizes ride the repair timer
 
-A site's size is `du` over its home directory, plus its databases' directories
-under the MySQL data directory, which root can read without asking CloudPanel
-for the master password. The addon's `repair` hook starts the sweep, so
+A site's size is `du` over its home directory, plus the files of its databases'
+directories under the MySQL data directory, which root can read without asking
+CloudPanel for the master password. That directory is where the running server
+works, as CloudPanel puts it in `/home/mysql` on some systems. While
+[storage limits](resource-limits.md#storage-limits) are on, Resource Limits
+counts every site each minute: its numbers are shown instead, so both pages say
+the same, and the sweep walks none of those sites. The addon's `repair` hook starts the sweep, so
 it uses the existing fifteen-minute repair rather than a timer of its own. The
 hook only reads the cached measurement time and, when roughly six hours have
 passed, queues `scan` with `queueAddonPass`: walking every site takes minutes,

@@ -9,12 +9,14 @@ import { join } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { leastRecentlyChecked, pruneFleet } from "./fleet";
-import { runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
+import { requirePluginRoom, runWp, wpReply, type WpOptions, type WpSite } from "./wp-cli";
 import PHP from "./mainwp.php" with { type: "text" };
 import GUARD from "./mainwp-guard.php" with { type: "text" };
 import { GUARD_FILE, HOSTING_TOOLS_LOADER_PHP, LOADER_FILE } from "./hosting-tools";
 
 export const MAINWP_CHILD_PLUGIN = "mainwp-child";
+/** Its zip and what that unpacks to, with some to spare. */
+const CHILD_PLUGIN_BYTES = 20 * 1024 * 1024;
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 /** The status digest of a current guard: this guard, this loader, and no guard from an earlier release. */
 const GUARD_HASH = sha256([sha256(GUARD), sha256(HOSTING_TOOLS_LOADER_PHP), ""].join(" "));
@@ -794,6 +796,7 @@ async function takeSnapshot(pass: Pass, site: WpSite, record: MainwpRecord, stat
 async function downloadChild(pass: Pass, site: WpSite, status: ChildStatus): Promise<void> {
   // A directory WordPress does not list is a broken earlier download.
   const force = status.files ? ["--force"] : [];
+  requirePluginRoom(site, CHILD_PLUGIN_BYTES, pass.options);
   await runWp(pass.run, site, ["plugin", "install", MAINWP_CHILD_PLUGIN, ...force], pass.options, pass.deadline);
 }
 

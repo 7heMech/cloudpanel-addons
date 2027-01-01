@@ -56,7 +56,9 @@ function withFailures(message, failures) {
   };
 }
 
-// `shown`: the page shows the result by itself, so it is only read out.
+// `shown`: the page shows the result by itself, so it is only read out. A change
+// that would fill sites at once is refused with their names, and sent again with
+// those once somebody has seen them.
 // Resolves to `ok`, to `warn` when some sites could not be written, or to false.
 async function send(path, body, done, control, progress, shown) {
   clearNotice();
@@ -76,9 +78,16 @@ async function send(path, body, done, control, progress, shown) {
     return flash.kind;
   } catch (error) {
     finish();
+    const over = error.data && error.data.over;
+    if (over) {
+      hold(false);
+      if (await confirmStorage(over)) {
+        return send(path, Object.assign({}, body, { over: over.map(function (site) { return site.domain; }) }), done, control, progress, shown);
+      }
+    }
     if (control && control.type === 'checkbox') control.checked = !control.checked;
     if (control && control.dataset.current !== undefined) control.value = control.dataset.current;
-    notify(error.message, 'error');
+    if (!over) notify(error.message, 'error');
     // A refusal may carry the page as it is now.
     if (error.data && error.data.html) paintResources(error.data.html);
     hold(false);
@@ -97,7 +106,7 @@ function openCategoryDialog(button) {
   CLP_ROOT.getElementById('category-dialog-title').textContent = category ? 'Edit category' : 'New category';
   CLP_ROOT.getElementById('category-name').value = category ? category.name : '';
   CLP_ROOT.getElementById('category-description').value = category ? category.description : '';
-  writeProfile(category ? category.profile : JSON.parse(dialog.dataset.defaultProfile));
+  writeProfile(category ? Object.assign({ storage: category.storage }, category.profile) : JSON.parse(dialog.dataset.defaultProfile));
   CLP_ROOT.getElementById('category-more').open = false;
   CLP_ROOT.getElementById('category-delete').hidden = !category;
   dialog.showModal();
@@ -112,15 +121,18 @@ async function saveCategory() {
   }
   const profile = readProfile();
   if (!profile) return;
+  const storage = profile.storage;
+  delete profile.storage;
   const id = dialog.dataset.categoryId || null;
   await send('/api/categories', {
     id: id,
     name: name,
     description: CLP_ROOT.getElementById('category-description').value.trim(),
     profile: profile,
+    storage: storage,
   }, id
     ? 'Saved. Every site in this category now runs these limits.'
-    : 'Category created. Assign sites to it in PHP sites.');
+    : 'Category created. Assign sites to it in Sites.');
 }
 
 async function deleteCategory() {
@@ -252,3 +264,5 @@ async function repairDrifted() {
   hold(false);
   notify(flash.message, flash.kind);
 }
+
+followStorage();
