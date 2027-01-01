@@ -503,6 +503,17 @@ function dnsWaits(plan) {
   return plan.held || plan.changes.some(function (change) { return change.waits; });
 }
 
+/** Why changes wait: what they would do to names of others too, else what holds the site's own. */
+function dnsWaitsHtml(plan) {
+  if (plan.problems.length || !dnsWaits(plan)) return '';
+  const reasons = [];
+  if (plan.tunneled) reasons.push('This would take ' + escHtml(plan.tunneled.join(', ')) + ' off the Cloudflare Tunnel. DNS leaves this domain\'s records as they are until you review them.');
+  if (plan.changes.some(function (change) { return change.waits === 'panel'; })) reasons.push('The changes marked below would show this server\'s address at CloudPanel\'s domain, and wait until you review them.');
+  if (!reasons.length) reasons.push(plan.held ? 'CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.'
+    : 'This would lower the domain\'s DMARC or take it from the service that hosts it. DNS leaves it as it is until you review it.');
+  return reasons.map(function (reason) { return '<div class="notice">' + reason + '</div>'; }).join('');
+}
+
 // The site's state and what it needs first, then what will change, then the
 // facts that only describe it.
 function dnsShowSite(domain) {
@@ -529,16 +540,7 @@ function dnsShowSite(domain) {
   }
   else {
     html += planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
-      zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
-    if (!plan.problems.length && plan.changes.some(function (change) { return change.waits === 'panel'; })) {
-      html += '<div class="notice">The changes marked below would show this server\'s address at CloudPanel\'s domain, and wait until you review them.</div>';
-    }
-    else if (plan.held && !plan.problems.length) {
-      html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
-    }
-    else if (dnsWaits(plan) && !plan.problems.length) {
-      html += '<div class="notice">This would lower the domain\'s DMARC or take it from the service that hosts it. DNS leaves it as it is until you review it.</div>';
-    }
+      zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns') + dnsWaitsHtml(plan);
     if (!plan.problems.length && plan.changes.length) {
       html += '<h3 class="dns-section">' + (dnsState.automatic ? 'To change' : 'Differences, not changed until DNS is Automatic') + '</h3>'
         + (plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '')
@@ -676,7 +678,7 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
+    serverIps: dnsState.tokenIps,
   });
   if (!filled) return;
   const form = filled.form;

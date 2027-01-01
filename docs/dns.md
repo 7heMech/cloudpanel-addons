@@ -19,8 +19,9 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
      an addon names what it lacks once it needs it. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard
-     icon, create the token, and paste it back. DNS, Redirects and Firewall
-     share saved Cloudflare connections.
+     icon, create the token, and paste it back. Behind a home router no address is
+     shown: leave the token unlimited, as it would stop working when the address
+     changes. DNS, Redirects and Firewall share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -121,6 +122,34 @@ every record, zone and Mailcow change DNS made, newest first, and what made it.
 When a site is deleted from CloudPanel while DNS manages it, its records stay in
 Cloudflare until you choose **Remove records** or **Keep**; if its zone is deleted
 in Cloudflare, they leave the list on their own. A Mailcow domain is never deleted.
+
+## A server at home
+
+Behind a router no part of the server has the public IPv4, so DNS finds it by
+asking Cloudflare's `1.1.1.1`, and follows it when your provider changes it. With
+Automatic on it asks every 30 seconds and uses a new address once it is found twice in
+a row, so records follow within about a minute; otherwise it asks at each check.
+**Settings → Server addresses** shows the address, and **Activity** what it changed from.
+
+- **A DDNS client** is not needed, and can go on beside DNS: DNS leaves the new
+  address it wrote. An address that is not this server's is put back within 15 minutes
+  while Automatic is on.
+- **To say it yourself**, choose **Edit** and enter the address. What you enter always
+  wins, and does not follow a change.
+- **Through a Cloudflare Tunnel**, a site shows **Waits for review**, and nothing
+  changes until you click it and choose **Review changes**. To leave it on the
+  tunnel, give it a `CNAME` to the tunnel of its own in Cloudflare and set its HTTP
+  role to **DNS-only**. A wildcard `CNAME` is not enough for a site with a Mail role:
+  its mail records end the wildcard for it, and for a site above it. CloudPanel's
+  domain behind such a wildcard waits too, with **Review** under **Settings**.
+- **Through a VPN** on the server the address seen outside is the VPN's, so DNS does
+  not use it. Enter the address under **Edit**.
+- **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If
+  your provider shares one address among customers (carrier-grade NAT), no port
+  can be forwarded, and the `A` records do not lead to the server.
+- **Allow incoming IPv6 too**, if the server has it: most routers block it even where
+  IPv4 ports are forwarded. Allow TCP 80 and 443 to the address under **Server
+  addresses**, or take the `AAAA` rows out of the **Web** profile and delete those records.
 
 ## Domains without a site
 

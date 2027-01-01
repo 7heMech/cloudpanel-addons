@@ -9,7 +9,7 @@ import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
-import { writesOf, type PanelProxy } from "../engine";
+import { offTunnel, writesOf, type PanelProxy } from "../engine";
 import { recordsAndRules } from "../panel-acme";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
@@ -108,8 +108,8 @@ export function siteStatus(site: SiteView, automatic: boolean): { label: string;
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
   const waits = plan.changes.filter((change) => change.waits);
   const waiting = waits.length;
-  if (waits.some((change) => change.waits === "panel")) return { label: "Waits for review", tone: "warn", hint: SHOWS_PANEL };
-  if (waiting) return { label: "Waits for review", tone: "warn", hint: (!plan.held && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
+  const reach = [plan.tunneled && offTunnel(plan.tunneled), waits.some((change) => change.waits === "panel") && SHOWS_PANEL].filter(Boolean).join(". ");
+  if (waiting) return { label: "Waits for review", tone: "warn", hint: reach || (!plan.held && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone && plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };
   if (!plan.zone && pending) return { label: "Zone to create", tone: "warn", hint: "" };
@@ -267,10 +267,26 @@ function syncModeCard(state: DnsState): string {
       <button class="btn${state.automatic ? "" : " btn-primary"}" type="button" onclick="dnsSetAutomatic(${state.automatic ? "false" : "true"})">${state.automatic ? "Switch to Ask first" : "Review and turn on Automatic"}</button></div>`;
 }
 
+const LATE_LOOK_MS = 24 * 60 * 60_000;
+
+/** The IPv4 in use, where it comes from, and what about it needs a look. */
+function ipv4Line({ ipv4, detected, look }: DnsState["server"], now: number): string {
+  const { next, failed, misled, confirmedAt } = look;
+  const used = detected.ipv4;
+  if (ipv4) return address(ipv4, used, "{ipv4}");
+  const name = '<span class="mono">{ipv4}</span>';
+  const once = next && !misled && next.ipv4 !== used && `${esc(next.ipv4)} found once, used when it is found again`;
+  if (!used) return `${name} <span class="tone-warn">${once || `not found${failed ? `: ${esc(failed)}` : ""}. Enter it under Edit`}</span>`;
+  const last = failed && confirmedAt;
+  const late = last && ((misled && next) || now - Date.parse(last) > LATE_LOOK_MS);
+  const wrong = once || (late ? `last found ${esc(last.slice(0, 10))}: ${esc(failed)}` : "");
+  return `${name} ${esc(used)} <span class="hint inline">detected${wrong && ` · <span class="tone-warn">${wrong}</span>`}</span>`;
+}
+
 function serverAddressesCard(state: DnsState): string {
   const { server } = state;
   return `<div class="card split-card" id="dns-server"><div class="dns-setting-main"><h2>Server addresses</h2>
-      ${address(server.ipv4, server.detected.ipv4, "{ipv4}")}<br>${address(server.ipv6, server.detected.ipv6, "{ipv6}")}</div>
+      ${ipv4Line(server, Date.now())}<br>${address(server.ipv6, server.detected.ipv6, "{ipv6}")}</div>
       <button class="btn" type="button" onclick="dnsEditServer()">Edit</button></div>`;
 }
 
@@ -374,7 +390,7 @@ function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolea
   const { plan, customDomain: custom } = host;
   const why = plan?.changes.find((change) => change.action === "note")?.detail;
   const note = why ? ` ${esc(why)}.` : "";
-  if (plan?.changes.some((change) => change.waits)) return `${note}</p><p class="dns-panel-host-next"><button class="btn" type="button" onclick="dnsAdoptPanelHost('${esc(host.name)}')">Review</button>`;
+  if (plan?.changes.some((change) => change.waits)) return `${plan.tunneled ? `${esc(offTunnel(plan.tunneled))}.` : ""}${note}</p><p class="dns-panel-host-next"><button class="btn" type="button" onclick="dnsAdoptPanelHost('${esc(host.name)}')">Review</button>`;
   if ((pending || !plan) && !automatic) return `DNS asks first, so this is written once you turn on Automatic.${note}`;
   if (pending) return `The next check writes these, within 15 minutes.${note}`;
   if (!plan) return "";

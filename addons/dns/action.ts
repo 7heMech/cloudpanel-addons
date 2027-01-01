@@ -12,7 +12,7 @@ import { compareAscii } from "../../lib/compare";
 import { readPanelSites, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { getDomain } from "tldts";
 import {
   ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, readJsonRequest,
@@ -27,10 +27,11 @@ import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } f
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
-import { detectAddresses, type Addresses } from "../../lib/addresses";
+import { detectAddresses, lookFile, NO_LOOK, publicAddresses, readLook, tokenAddresses, type Addresses, type Look } from "../../lib/addresses";
+import { askOutside, isFresh, lookOutside, saveLook, type LookOptions } from "./public-address";
 import {
-  createsZones, DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
-  createsTxt, MOVES_PANEL, writesOf, type RunContext,
+  createsTxt, createsZones, DnsRun, MOVES_PANEL, readiness, writesOf, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords,
+  type PanelSite, type RunContext, type SitePlan,
 } from "./engine";
 import { describePanelRule, recordsAndRules, type Refusals, type RuleRemoval, type TrackedRule } from "./panel-acme";
 import { type ApiFetch, redact } from "../../lib/provider-http";
@@ -45,7 +46,7 @@ import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
 import { PROVIDER_LABELS, type DnsRecord, type ProviderKind, type RecordOp } from "./provider";
 import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./presets";
 import { decisionKey, parseDecisions, type Decisions, type SiteFit } from "./takeover";
-import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
+import { canonical, describeRecord, recordsOwnedBy, renderProfile, sameRecord, ZoneRecordIndex } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
 import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
@@ -121,7 +122,9 @@ export interface DnsActionOptions {
   fetch?: ApiFetch;
   /** Test fixtures may provide sites without a CloudPanel database. */
   sites?: () => PanelSite[];
+  /** Test fixtures may say what was detected, which also stops DNS from looking. */
   addresses?: () => Addresses;
+  look?: LookOptions;
   issue?: Issue;
   now?: () => number;
   /** Test fixtures may stand in for CloudPanel's custom domain and its certificate. */
@@ -207,7 +210,10 @@ export interface DnsState {
   mailcow: MailcowSettings & { hasKey: boolean; linked: boolean; affectedSites: string[] };
   /** SMTP Relay's accounts, which the Mailcow form can be filled from. */
   smtpRelays: SmtpRelayAccount[];
-  server: { ipv4: string; ipv6: string; detected: Addresses };
+  /** `look` is what asking outside for the IPv4 last found. */
+  server: Policy["server"] & { detected: Addresses; look: Look };
+  /** What the page suggests limiting a Cloudflare token to. */
+  tokenIps: string[];
   orphans: { domain: string; zone: string; records: number; rules?: number }[];
   checkedAt: string | null;
   waitUntil: number;
@@ -356,7 +362,20 @@ interface Status {
   createdZones?: Record<string, CreatedZoneRecord>;
   /** How the sites with no role compared with the profiles when last read. */
   fits?: Record<string, SiteFit>;
+  addresses?: Partial<Record<"ipv4" | "ipv6", AddressHistory>>;
 }
+
+/** The address the last check used and the one before it. */
+interface AddressHistory {
+  now: string;
+  was?: string;
+  by: "typed" | "detected";
+  /** What the same source gave before, newest first: the server's own addresses until they changed. */
+  earlier?: string[];
+}
+
+/** Enough changes for DNS to have missed while a provider could not be reached. */
+const EARLIER_ADDRESSES = 5;
 
 interface Pending {
   token: string;
@@ -596,8 +615,94 @@ class Action {
   }
 
   addresses(): Addresses {
-    this.cachedAddresses ??= this.options.addresses?.() ?? detectAddresses();
+    const { interfaces, panel, kernel } = this.options.look ?? {};
+    this.cachedAddresses ??= this.keepIpv6(this.options.addresses?.() ?? detectAddresses(interfaces, panel, this.savedLook(), kernel));
     return this.cachedAddresses;
+  }
+
+  /** Of several IPv6 that reach this server, the one in use stays: first one its records have, then the last check's. */
+  private keepIpv6(found: Addresses): Addresses {
+    const any = found.ipv6Any;
+    if (!any) return found;
+    const last = this.files.status().addresses?.ipv6?.now ?? "";
+    const held = new Set(Object.values(this.files.managed()).flatMap((entry) => entry.records)
+      .map((record) => record.type === "AAAA" ? canonical("AAAA", record.content) : ""));
+    return { ...found, ipv6: [last, ...any].find((address) => any.includes(address) && held.has(address)) ?? (any.includes(last) ? last : found.ipv6) };
+  }
+
+  /** The addresses in use: the operator's own, else what was detected. */
+  private addressesFor({ server }: Policy): Addresses {
+    return {
+      ...this.addresses(),
+      ...server.ipv4 && { ipv4: server.ipv4, unconfirmed: undefined },
+      ...server.ipv6 && { ipv6: server.ipv6 },
+    };
+  }
+
+  private savedLook(): Look {
+    return readLook(lookFile(this.paths.stateDir), this.paths.rootUid);
+  }
+
+  /** Looks for this server's IPv4 where nothing on it says, and remembers the addresses in use. */
+  private async findAddresses(policy: Policy): Promise<void> {
+    const look = this.savedLook();
+    if (this.mustAsk(policy)) {
+      // The gateway's look, which started this check; one more can only fail, and hold up the change.
+      if (!isFresh(look, this.now)) saveLook(this.paths, await lookOutside(this.paths, () => this.now, this.options.look));
+    } else if (!(this.now - Date.parse(look.confirmedAt ?? "") < REVIEW_LIFETIME)) {
+      // Nothing keeps it current now, and no review that is still open shows it.
+      rmSync(lookFile(this.paths.stateDir), { force: true });
+    }
+    this.cachedAddresses = null;
+    const status = this.files.status();
+    const known = this.addressHistory(policy, this.addressesFor(policy));
+    if (JSON.stringify(known) !== JSON.stringify(status.addresses ?? {})) this.files.saveStatus({ ...status, addresses: known });
+  }
+
+  /** Whether only others can tell this server's IPv4. Without a provider nothing is written, so no one is asked. */
+  private mustAsk({ connections, powerdns, server }: Policy): boolean {
+    return !this.options.addresses && Boolean(connections.length || powerdns?.length) && !server.ipv4 && !this.hasPublicIpv4();
+  }
+
+  private hasPublicIpv4(): boolean {
+    return publicAddresses("IPv4", this.options.look?.interfaces).length > 0;
+  }
+
+  /** The saved history with the addresses in use now. */
+  private addressHistory({ server }: Policy, used: Addresses): NonNullable<Status["addresses"]> {
+    const known = { ...this.files.status().addresses };
+    for (const family of ["ipv4", "ipv6"] as const) {
+      const now = used[family];
+      const last = known[family];
+      const by = server[family] ? "typed" : "detected";
+      if (!now || (last?.now === now && last.by === by)) continue;
+      const was = last?.now === now ? last.was : last?.now;
+      const earlier = last && last.by === by && by !== "typed"
+        ? [...new Set([last.now, ...last.earlier ?? []])].filter((address) => address !== now).slice(0, EARLIER_ADDRESSES) : [];
+      known[family] = { now, by, ...was && { was }, ...earlier.length && { earlier } };
+    }
+    return known;
+  }
+
+  /** Looks outside as the IPv4 is left to DNS again, which no check did while it had another, so the review shows what it finds. */
+  async checkOutside(policy: Policy): Promise<void> {
+    if (!this.mustAsk(policy)) return;
+    const answer = await askOutside(this.options.look);
+    if ("failed" in answer) failAction(`This server's IPv4 address was not found: ${answer.failed}`);
+    saveLook(this.paths, { ipv4: answer.ipv4, confirmedAt: new Date(this.now).toISOString() });
+    this.cachedAddresses = null;
+  }
+
+  /** The addresses that took another's place, for a run to say so where it writes the new one. */
+  private moves(policy: Policy, used: Addresses): AddressMove[] {
+    const known = this.addressHistory(policy, used);
+    const { interfaces } = this.options.look ?? {};
+    const present = [...publicAddresses("IPv4", interfaces), ...publicAddresses("IPv6", interfaces)];
+    return (["ipv4", "ipv6"] as const).flatMap((family) => {
+      const to = used[family];
+      const { was, earlier = [] } = known[family] ?? {};
+      return to ? [...new Set([...was ? [was] : [], ...earlier])].map((from) => ({ from, to, gone: earlier.includes(from) && !present.includes(from) })) : [];
+    });
   }
 
   site(domain: string): PanelSite {
@@ -639,8 +744,9 @@ class Action {
 
   run(policy: Policy, secrets = this.files.secrets(), overrides?: Pick<RunContext, "panelOnly" | "panelRefused" | "review">): DnsRun {
     const status = this.files.status();
+    const addresses = this.addressesFor(policy);
     const run = new DnsRun({
-      policy, secrets, sites: this.sites(), addresses: this.addresses(), fetch: this.options.fetch,
+      policy, secrets, sites: this.sites(), addresses, moves: this.moves(policy, addresses), fetch: this.options.fetch,
       backoff: status.backoff,
       panelProxied: this.panelProxied(policy),
       panelShown: this.panelShown(policy, status),
@@ -655,7 +761,8 @@ class Action {
 
   /** Appends what every run wrote, so writes made before a failure are logged too. */
   writeLog(): void {
-    this.files.appendLog(this.runs.flatMap((run) => run.log.splice(0).map((entry) => ({ ...entry, cause: this.cause }))));
+    this.files.appendLog(this.runs.flatMap((run) => run.log.splice(0)
+      .map(({ why, ...entry }) => ({ ...entry, cause: why ? `${this.cause}: ${why}` : this.cause }))));
   }
 
   async rememberBackoff(): Promise<void> {
@@ -937,11 +1044,7 @@ class Action {
       if (!was || (was.http === assigned.http && was.mail === assigned.mail)) continue;
       const profile = composed(next, domain);
       if (!profile) continue;
-      server ??= {
-        ipv4: next.server.ipv4 || this.addresses().ipv4 || null,
-        ipv6: next.server.ipv6 || this.addresses().ipv6 || null,
-        mailcowHost: next.mailcow.host,
-      };
+      server ??= { ...this.addressesFor(next), mailcowHost: next.mailcow.host };
       const records = recordsOwnedBy(profile, domain, entry.zoneName, entry.records, server);
       if (records.length === entry.records.length) continue;
       if (records.length) managed[domain] = { ...entry, records };
@@ -1127,7 +1230,8 @@ class Action {
       zones: [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort(),
       mailcow: { ...policy.mailcow, hasKey: Boolean(secrets.mailcowKey), linked: mailcowLinked, affectedSites: mailcowAffected },
       smtpRelays: smtpRelayAccounts(this.paths.smtpConfig, this.paths.rootUid),
-      server: { ...policy.server, detected: this.addresses() },
+      server: { ...policy.server, detected: this.addresses(), look: this.hasPublicIpv4() ? NO_LOOK : this.savedLook() },
+      tokenIps: tokenAddresses(this.addresses()),
       orphans: Object.entries(managed)
         // A domain in use again can still have the rules from when it was the panel hostname.
         .map(([domain, entry]) => ({
@@ -1200,6 +1304,7 @@ class Action {
   /** Every site: read, write what Automatic writes, and record the result. */
   async check(): Promise<SitePlan[]> {
     const before = this.files.policy();
+    await this.findAddresses(before);
     const policy = this.adoptNewSites(before);
     this.enqueueNewSiteSsl(before, policy);
     const run = this.run(policy);
@@ -1769,6 +1874,10 @@ class Action {
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
+      if (before?.tunneled) {
+        failAction(!delegated ? `That would take ${before.tunneled.join(", ")} off the Cloudflare Tunnel; review ${domain} on the DNS page first`
+          : before.tunneled.some((name) => name !== domain) ? ENDS_WILDCARD : "These DNS changes wait for an administrator's review");
+      }
       const ops = before && !before.problems.length ? run.plannedOps(domain, allowRecordName) : [];
       // A Mail role alone ends its own site's wildcard address by design, and its plan says so.
       const ended = await this.wildcardEnds(run, domain, ops, policy, delegated, !assigned?.http ? [domain] : []);
@@ -1984,9 +2093,15 @@ class Action {
       if (profileTxt.has(`${input.name}|${input.content}`)) {
         failAction("That TXT record is already managed by a DNS role");
       }
-      await run.checkVerificationTxt(domain, input, profileTxt);
+      const { ref, state } = await run.checkVerificationTxt(domain, input, profileTxt);
+      const txt = [createsTxt(input.name)];
+      const tunneled = [...run.takesOffTunnel(txt, new ZoneRecordIndex(ref.zone.name, state.records)).values()].flat();
+      if (tunneled.length) {
+        failAction(delegated ? ENDS_WILDCARD
+          : `That would take ${tunneled.join(", ")} off the Cloudflare Tunnel; at your DNS provider, first give ${tunneled.length === 1 ? "it a CNAME" : "them CNAMEs"} to the tunnel`);
+      }
       // A record under a name a wildcard answers for ends that answer, so each such site gets its own address first.
-      const ended = await this.wildcardEnds(run, domain, [createsTxt(input.name)], policy, delegated);
+      const ended = await this.wildcardEnds(run, domain, txt, policy, delegated);
       if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       await run.addVerificationTxt(domain, input, profileTxt);
       let now = plan;
@@ -2160,6 +2275,7 @@ class Action {
       plan.zone ? null : (run?.creationTarget(plan.domain) ?? null),
       plan.changes,
       plan.problems,
+      plan.tunneled ?? [],
     ]));
   }
 
@@ -2213,8 +2329,9 @@ class Action {
   private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
     const { run, plans } = await this.planReview(before, { policy: next, domains, mailcowKey, panelRefused });
     const blocked = plans.some((plan) => plan.problems.length > 0);
-    const changes = plans.reduce((count, plan) => count + writesOf(plan).length, 0);
+    const changes = plans.reduce((count, plan) => count + writesOf(plan).filter((change) => !change.waits).length, 0);
     const turningOn = !before.automatic;
+    const weaker = plans.filter((plan) => plan.changes.some((change) => change.warning?.includes("DMARC")));
     const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.offer(before, { digest: this.digest(plans, run), domains, policy: next, mailcowKey, panelRefused }, {
       title: turningOn ? "Turn on Automatic" : `Apply to ${plans.length} site${plans.length === 1 ? "" : "s"}`,
@@ -2222,8 +2339,8 @@ class Action {
         ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
         : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
           ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
-          : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
-          ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
+          : ", and kept from then on"}. Records at names a profile does not write are left alone.${weaker.length
+          ? ` DMARC gets weaker or leaves its host on ${weaker.length} site${weaker.length === 1 ? "" : "s"}, listed first.` : ""}${leavesTunnel(plans)}`,
       sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
       blocked,
       confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
@@ -2272,7 +2389,7 @@ class Action {
       ? "DNS cannot prepare this hostname while the problem below remains."
       : !changes.length
         ? `${name} already matches${plan.wildcard ? ` (covered by ${plan.wildcard})` : ""}. Save it as the panel hostname and continue.`
-        : `${changes.length} change${changes.length === 1 ? "" : "s"} will be written for ${name} before CloudPanel requests the certificate.${before.automatic ? "" : " DNS stays in Ask first mode, and no other sites are changed."}`;
+        : `${changes.length} change${changes.length === 1 ? "" : "s"} will be written for ${name} before CloudPanel requests the certificate.${before.automatic ? "" : " DNS stays in Ask first mode, and no other sites are changed."}${leavesTunnel(plans)}`;
     return this.offer(before, { digest: this.digest(plans, run), domains: [name], policy: next, panelOnly: true, panelRefused }, {
       title: `Prepare DNS for ${name}`,
       text,
@@ -2394,19 +2511,19 @@ class Action {
     const { ids, published } = inUse || !entry.records.length ? none : await this.removableRecords(run, entry);
     const rules = policy.panelHost === domain ? [] : await run.ruleRemovals(entry.rules);
     const proxy = !entry.connectionId.startsWith("pdns-");
-    const plans: SitePlan[] = [{
+    const ops = entry.records.filter((tracked) => ids.includes(tracked.id)).map((record) => ({ action: "delete" as const, record, current: record }));
+    const plan: SitePlan = {
       domain, httpProfileId: null, mailProfileId: null, mode: "enforce", zone: null, problems: [], zoneChoices: [], certificateNames: [],
       changes: [
-        ...entry.records.filter((tracked) => ids.includes(tracked.id)).map((tracked) => ({
-          action: "delete" as const, subject: `${tracked.type} ${tracked.name}`, detail: describeRecord(tracked, { proxy }),
-        })),
+        ...ops.map(({ action, record }) => ({ action, subject: `${record.type} ${record.name}`, detail: describeRecord(record, { proxy }) })),
         ...rules.map(({ phase, stays }) => {
           const { subject, detail } = describePanelRule(domain, phase);
           return stays === undefined ? { action: "delete" as const, subject, detail } : { action: "note" as const, subject, detail: `Stays: ${stays}` };
         }),
       ],
-    }];
-    return { run, entry, inUse, ids, published, rules, plans };
+    };
+    run.noteTunnel(plan, ops, plan.changes, new ZoneRecordIndex(entry.zoneName, published));
+    return { run, entry, inUse, ids, published, rules, plans: [plan] };
   }
 
   /** A deleted zone took the records with it: there is nothing left to remove there. */
@@ -2432,7 +2549,7 @@ class Action {
       review: {
         token,
         title: `Remove ${domain}'s ${what}`,
-        text: `${recordsAndRules(ids.length, removing)} in ${entry.zoneName} will be deleted.${skipped ? ` ${skipped} other${skipped === 1 ? " was" : "s were"} changed in ${providerOf(entry)} or ${skipped === 1 ? "is" : "are"} used by another site, and ${skipped === 1 ? "stays" : "stay"}.` : ""} The zone and Mailcow are not touched.`,
+        text: `${recordsAndRules(ids.length, removing)} in ${entry.zoneName} will be deleted.${skipped ? ` ${skipped} other${skipped === 1 ? " was" : "s were"} changed in ${providerOf(entry)} or ${skipped === 1 ? "is" : "are"} used by another site, and ${skipped === 1 ? "stays" : "stay"}.` : ""}${leavesTunnel(plans)} The zone and Mailcow are not touched.`,
         sites: plans,
         blocked: ids.length + removing === 0,
         confirmLabel: `Remove ${what}`,
@@ -2451,6 +2568,7 @@ class Action {
     if (this.digest(plans) !== pending.digest) return this.reviewRemoval(domain);
     this.files.savePending(null);
     this.cause = "Remove records";
+    run.confirm(plans);
     const deleted = new Set<string>();
     const left = <T>(items: T[] | undefined, id: (item: T) => string) => items?.filter((item) => !deleted.has(id(item))) ?? [];
     try {
@@ -2737,6 +2855,12 @@ function providerLabelFor(policy: Policy): string {
   return "your DNS provider";
 }
 
+/** What a review says of the names its changes take off a Cloudflare Tunnel. */
+function leavesTunnel(plans: SitePlan[]): string {
+  const names = [...new Set(plans.flatMap((plan) => plan.tunneled ?? []))];
+  return names.length ? ` It takes ${names.join(", ")} off the Cloudflare Tunnel.` : "";
+}
+
 /** Whether changes of a saved plan wait for a review, or those that do for the panel hostname's. */
 const waits = (plan: SitePlan | undefined, kind?: "panel"): boolean => plan?.changes.some((change) => kind ? change.waits === kind : change.waits) ?? false;
 
@@ -2947,6 +3071,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
   }
   if (verb === "save-server") {
     next.server = { ipv4: ipAddress(body.ipv4, 4, "The IPv4 address"), ipv6: ipAddress(body.ipv6, 6, "The IPv6 address") };
+    if (policy.server.ipv4) await action.checkOutside(next);
     return action.change(next, "Server addresses saved.", "all");
   }
   failAction(`unknown DNS change '${verb}'`);

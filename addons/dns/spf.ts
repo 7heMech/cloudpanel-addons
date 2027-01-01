@@ -93,6 +93,30 @@ function parse(record: string): ParsedSpf {
   return parsed;
 }
 
+/** Whether an SPF record lists `address` itself, however it is written, and not a wider range. */
+export function spfNames(record: string, address: string): boolean {
+  const kind = isIP(address) === 4 ? "ip4" : "ip6";
+  return record.split(/\s+/).some((term) => {
+    const [, named, rest] = /^\+?(ip[46])(:.+)$/i.exec(term) ?? [];
+    if (named?.toLowerCase() !== kind) return false;
+    try { return addressKey(kind, rest!) === addressKey(kind, `:${address}`); } catch { return false; }
+  });
+}
+
+/**
+ * A published SPF with this server's old address changed to its new one, where
+ * the profile names the new one and the record does not yet. Merging alone would
+ * leave the old address, soon someone else's, allowed to send.
+ */
+export function movedSpf(published: string, required: string, moves: readonly { from: string; to: string }[] = []): string {
+  let value = published;
+  for (const { from, to } of moves) {
+    if (!spfNames(required, to) || spfNames(value, to)) continue;
+    value = value.split(/(\s+)/).map((term) => spfNames(term, from) ? term.slice(0, term.indexOf(":") + 1) + to : term).join("");
+  }
+  return value;
+}
+
 function ending(spf: ParsedSpf): string {
   return JSON.stringify([spf.all?.key ?? null, spf.modifiers.map((term) => term.key).sort()]);
 }

@@ -123,7 +123,10 @@ previous pass is still running.
 
 Each addon's `verbs.ts` has zero runtime imports (type-only imports are erased
 at build time) so the root gateway can load its allowlist without importing
-addon code. The gateway allowlist, action verb types, typed service calls, and
+addon code, about 11 MB in a process that always runs. What the gateway looks after
+between two checks is in `cli/gateway-watches.ts`, and comes from a small file of the
+addon for the same reason; it must not block, and starts a check instead of doing its
+work. The gateway allowlist, action verb types, typed service calls, and
 manager caller checks all come from `verbs.ts`. See the
 [Addon API reference](../addon-api.md) for the authoring helpers.
 Tests verify every action dispatcher matches its verb table, and
@@ -969,6 +972,16 @@ truncated (`TC=1`) or none comes. It returns nothing only for a name DNS says
 has no addresses and throws when a lookup fails, so a caller cannot take a dead
 resolver for a hostname that answers no one. [Firewall](firewall.md) is its only
 caller.
+
+## What a server asks outside by itself
+
+Besides the providers an operator connects, two requests, neither by opening a page:
+
+- the [daily update check](releases.md#daily-update-check);
+- [DNS's look for its public IPv4](dns.md#server-addresses), only behind a router and
+  with a provider connected: at each check, as a typed address is taken out, and every
+  30 seconds with Automatic on. Nothing on such a server knows the address, and it can
+  change at any time. Cloudflare's `1.1.1.1` answers, and gets nothing but the request.
 
 ## Live panel data
 

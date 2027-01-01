@@ -135,6 +135,12 @@ GitHub, and from the same Worker only when GitHub cannot answer, with the same
 checksum and provenance checks.
 [Update checks and usage sharing](docs/decisions/releases.md#daily-update-check)
 
+A server behind a router that has DNS on and a provider connected also asks
+Cloudflare's `1.1.1.1` for its public IPv4, every 30 seconds with Automatic on and
+every 15 minutes without, unless you set the address yourself. The request carries
+nothing about the server.
+[Server addresses](docs/decisions/dns.md#server-addresses)
+
 ### Can I uninstall, and what happens when CloudPanel updates?
 
 Every CloudPanel template and master vhost edit saves a pristine baseline copy

@@ -523,6 +523,25 @@ describe("delegated DNS review regressions", () => {
     expect(f.records.find((record) => record.name === "*.alpha.example.com")).toMatchObject({ proxied: false });
   });
 
+  test("a site's own sync does not point it at a name that only an administrator's would put on the tunnel", async () => {
+    const tunnel = "0b0e7a5e-0000.cfargotunnel.com";
+    const f = dnsFixture((policy) => {
+      const web = policy.profiles.find((profile) => profile.id === "web")!;
+      web.records = [["tunnel.{zone}", tunnel], ["{domain}", "tunnel.{zone}"]].map(([name, content]) => ({ ...web.records[0]!, type: "CNAME", name: name!, content: content!, proxied: true }));
+      policy.assignments["alpha.example.com"] = { http: "web", mail: null };
+    });
+    const before = [
+      { id: "c".repeat(32), type: "CNAME", name: "*.example.com", content: tunnel, ttl: 1, proxied: true },
+      { id: "d".repeat(32), type: "A", name: "tunnel.example.com", content: "192.0.2.5", ttl: 1, proxied: true },
+    ];
+    f.records.splice(0, f.records.length, ...structuredClone(before));
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options))
+      .rejects.toThrow("affect records outside this site; ask an administrator to sync DNS");
+    expect(f.records).toEqual(before);
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], f.options);
+    expect(f.records.map(({ name, content }) => `${name} ${content}`).sort()).toEqual([`*.example.com ${tunnel}`, "alpha.example.com tunnel.example.com", `tunnel.example.com ${tunnel}`]);
+  });
+
   test("a site's own changes that would show CloudPanel's domain are left to an administrator, without naming it", async () => {
     const site = "a.panel.alpha.example.com";
     const f = dnsFixture((policy, db) => {
