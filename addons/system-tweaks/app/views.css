@@ -54,7 +54,7 @@ html.dark .st-example-mail li.st-example-new { border-color: #4b9bf0; }
 @media (max-width: 940px) {
   .st-line-note { padding-inline: 16px; }
   :is(.st-reboot-time, .st-schedule) { flex-wrap: wrap; }
-  .st-schedule { justify-content: space-between; gap: 2px 16px; padding-top: 4px; }
+  .st-schedule { justify-content: space-between; gap: 2px 16px; padding-top: 7px; }
   .lines .st-schedule select { margin-block: -11px; }
   .st-sent { grid-template-columns: minmax(0, 1fr) auto; }
 }
