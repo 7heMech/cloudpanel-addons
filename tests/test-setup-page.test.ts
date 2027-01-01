@@ -205,6 +205,17 @@ describe("the name typed for CloudPanel's domain", () => {
     expect(tab.host.zone.value).toBe(".");
   });
 
+  test("is split once, also when what is left ends in another connected domain", async () => {
+    const tab = open(at(["example.com", "example.org"]));
+    tab.fill(tab.host.name, "panel.example.com.example.org");
+    expect([tab.host.name.value, tab.host.zone.value]).toEqual(["panel.example.com", "example.org"]);
+    expect(await tab.save()).toEqual(["panel.example.com.example.org"]);
+    // Typed anew after another name, it is a whole one again.
+    tab.fill(tab.host.name, "other");
+    tab.fill(tab.host.name, "panel.example.com");
+    expect(await tab.save()).toEqual(["panel.example.com"]);
+  });
+
   test("cannot be saved empty", () => {
     for (const zones of [[], ["example.com"]]) expect(open(at(zones)).host.name.hasAttribute("required")).toBe(true);
   });

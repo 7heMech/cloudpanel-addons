@@ -389,6 +389,8 @@ function setupHostSettle(form, chosen) {
   const zone = form.elements.namedItem('zone');
   if (!zone) return;
   const name = setupHostTyped(form);
+  // One already split stays, also when what is left ends in another connected domain.
+  if (form.dataset.setupNamed !== name) delete form.dataset.setupNamed;
   const zones = Array.from(zone.options, function (each) { return each.value; }).filter(function (each) { return each && each !== '.'; });
   const under = zones.filter(function (each) { return name.endsWith('.' + each); }).sort(function (a, b) { return b.length - a.length; })[0];
   // "As typed" was chosen here for a connected domain, so it goes once that is corrected.
@@ -400,7 +402,7 @@ function setupHostSettle(form, chosen) {
   if (zones.includes(name)) {
     if (zone.value !== '.') form.dataset.setupZone = zone.value;
     zone.value = '.';
-  } else if (under) {
+  } else if (under && form.dataset.setupNamed !== name) {
     zone.value = under;
     form.dataset.setupNamed = form.elements.namedItem('name').value = name.slice(0, -under.length - 1);
   } else if (chosen) form.dataset.setupNamed = name;
