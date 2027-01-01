@@ -23,6 +23,8 @@ export interface ProviderCapabilities {
   autoTtl: boolean;
   /** Whether records store per-record comments returned on read. */
   comments: boolean;
+  /** Whether a CNAME can share its name with records that are no address, such as MX and TXT. */
+  cnameBesideOthers: boolean;
 }
 
 export interface DnsAccount {

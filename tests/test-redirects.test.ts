@@ -2100,7 +2100,7 @@ describe("UI layout and setup actions", () => {
       querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? rows
         : sel.includes("th[data-sort]") ? [{ dataset: { sort: "target" }, cellIndex: 1, setAttribute: () => {} }] : [],
     };
-    const { sortFleetBy } = new Function("CLP_ROOT", "window", "plural", `function paintPicking() {}\n${FLEET_ROW_SELECTION_JS}\nreturn { sortFleetBy };`)(root, {}, String);
+    const { sortFleetBy } = new Function("CLP_ROOT", "window", "plural", `const CLP_MOUNT = CLP_ROOT;\nfunction paintPicking() {}\n${FLEET_ROW_SELECTION_JS}\nreturn { sortFleetBy };`)(root, {}, String);
     order = [];
     sortFleetBy("target");
     expect(order).toEqual(["d.example", "b.example", "c.example", "a.example"]);

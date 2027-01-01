@@ -616,6 +616,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       createZone: false,
       autoTtl: false,
       comments: false,
+      cnameBesideOthers: false,
     });
   });
 

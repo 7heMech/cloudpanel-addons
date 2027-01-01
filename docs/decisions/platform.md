@@ -629,12 +629,14 @@ Setup page ask.
 
 `/addons/setup` asks what the administrator wants to do and offers five guides
 from `manager/setup-guides.ts`, Secure this server first, because hardening
-needs no domain or account elsewhere. They are a menu, not a checklist: each is a
-tile that starts the guide, with its title and a dash for each step that applies,
-green once done, and no count of steps, since not picking one leaves nothing
-undone. Those with nothing left to do are below the tiles, under Already set up or
-Skipped. The descriptions are for the first-run pop-up only. A started guide's card
-counts nothing either; each step has its own mark. Setup lists only what is set
+needs no domain or account elsewhere. They are a menu, not a checklist: each is
+one line with its title that starts the guide, without its steps or how many are
+done, since not picking one leaves nothing undone. Those with nothing left to do
+come last and say Already set up or Skipped. The descriptions are for the
+first-run pop-up only. The first started guide is open and the others are
+minimized, which a click on the head of each changes until the page is loaded
+again. A minimized one says how many steps are finished, skipped ones included; an
+open one counts nothing, as each step ends in its own sign. Setup lists only what is set
 up once, so using an addon day to day, such as making a staging copy, is no
 step. Step names show only once their guide is started, one card per started
 guide. A guide names its steps in order by id; a test refuses a step that no
@@ -656,12 +658,12 @@ whose every hostname goes through Cloudflare.
   there leads back to the step, and Setup shows a job that is still running
   above the guides.
 - **A guide ends** when no step in it is open, which includes locked steps
-  behind a skipped one, or on Stop guide. The web server sees the first and
+  behind a skipped one, or on Stop. The web server sees the first and
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
   drop the guide from `guides`, unless the administrator changed something
   meanwhile. A step undone later therefore does not start it again; a real
-  problem belongs in Action needed. It then moves below the tiles, under Already
-  set up, or under Skipped where every step was.
+  problem belongs in Action needed. It then goes last among the other guides, as
+  Already set up, or as Skipped where every step was.
 - **Starting one again** goes on where it was while a step is open. With none
   open it first clears the skips of its steps.
 - **Every step is checked**, and none is marked as done by hand. Where a server
@@ -670,8 +672,8 @@ whose every hostname goes through Cloudflare.
 
 After an action the page is drawn anew and the keyboard focus goes to what
 stands in the control's place: after Skip the guide's next open step, after
-undoing it that step, after Stop guide the guide's tile, and once a guide
-ended its line below the tiles.
+undoing it that step, and after Stop or once a guide ended its line among
+the other guides.
 
 The header has no Setup link of its own, so it never gains or loses an item.
 Setup in the [Addons menu](#shared-interface) has the badge of the header's
@@ -688,9 +690,13 @@ backups lives in `manager/setup.ts`. A step named after the card it opens has
 that card's title, and its button names the addon. A guide also lists every
 prerequisite of its steps, so it can be finished by itself, and `orderSteps`
 places dependent steps directly under their last prerequisite. Blocked steps
-stay visible inline with a lock marker and jump to their prerequisite on click
-instead of opening empty panels. An open step has Skip as a button beside its
-main one; a skip counts in every guide that lists the step. `hostSpecific` steps
+stay visible inline, name their prerequisite and jump to it on click instead of
+opening empty panels, and a skipped step has only Undo. An open step says what its check found and has
+one button; what else it offers, such as Skip, is text beside it, as Stop is
+in the guide's head and Check again at the foot of the page. `why` is one short
+line, shown while the step is open, only for a step someone would get wrong
+without it: what stops working, or when to skip it. A skip counts in every guide
+that lists the step. `hostSpecific` steps
 returning `na` are omitted, unless the check says `listed`: the host is right,
 but the server does not use what the step is for. The Cloudflare edge step needs
 a saved Cloudflare connection, and the Hetzner and netcup ones that or a site
@@ -805,7 +811,7 @@ both are asked again. Root checks the guide names and the administrator, saves
 the guides and what the summary listed, and usage sharing last: that is what
 ends the two steps, and an answer another administrator gave first stays, which
 the pop-up then says. If only that last save fails, the picked guides stay
-started, and a later answer adds to them; Stop guide in Setup ends one.
+started, and a later answer adds to them; Stop in Setup ends one.
 
 The answer names the release and administrator the pop-up was shown for; one
 from before an update or another account's sign-in is refused with a reload
@@ -923,6 +929,20 @@ on `data-show`; rows hidden by search or filters are deselected, except WP
 Tools' Connect all unconnected. Desktop `th[data-sort]` headings sort by text
 or `data-sort-<key>`, placing empty values last and breaking ties by domain;
 active filters and sort survive repaints and apply before the phone 10-row cut.
+
+The search, the filters and the sort are in the address too, as `find`, `show`
+(once per filter) and `sort` (`-` in front for descending), so a reload, Back and a
+shared link open the same list.
+`history.replaceState` writes them, so typing adds no history entry; without a
+search, filter or sort nothing is added, a value the page does not know is dropped,
+and other parameters and the hash stay as they are. Until the script has filtered
+such a list, `is-finding` on `<html>` keeps its rows undrawn. A page mounted in
+CloudPanel's own neither reads nor writes the address, which is the panel's. A new
+query parameter or preview switch must not take one of the three names. A row that
+opens a page hands it the list's address through `sessionStorage`. The page takes it
+once and keeps it in `history.state`, and its link back, marked `data-list-back`
+with the site, goes there. Reached another way, or in another tab, the link opens
+the whole list. The addon pages send no referrer, so that cannot tell.
 
 `SITE_TABLE_JS` is the script of a `.line-table`: opening, picking, sorting and
 searching. Select in the head, offered from two sites, makes a click on a row pick

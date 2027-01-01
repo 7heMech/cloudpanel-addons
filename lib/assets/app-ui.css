@@ -168,9 +168,6 @@ main { width: 100%; max-width: 1200px; margin: 0 auto; padding: 20px clamp(12px,
 .clp-addon-nav-link:hover { color: var(--accent); text-decoration: none; }
 .clp-addon-nav-link[aria-current="page"] { color: var(--text); border-bottom-color: var(--accent); }
 /* Where the header names the page, its line says the rest. */
-.page-lead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; margin-bottom: 20px; }
-.page-lead > p { flex: 1 1 220px; margin: 0; color: var(--muted); }
-.page-lead > .btn { flex-shrink: 0; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 39px; margin-bottom: 20px; }
 .page-heading h1 { margin: 0; overflow-wrap: anywhere; }
 .page-heading > .btn { flex-shrink: 0; }
@@ -665,6 +662,12 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-show > summary > span { overflow: hidden; text-overflow: ellipsis; }
   .split-card { flex-wrap: wrap; }
   .split-card > :last-child { flex-basis: 100%; }
+  /* The switch stays on its name's line, and the note under them has the card's whole width. */
+  :is(.split-card, .pv-row).switch-above { flex-wrap: wrap; gap: 6px 24px; }
+  .switch-above > :first-child { display: contents; }
+  .switch-above > :first-child > * { flex: 1 0 100%; order: 1; margin: 0; }
+  .switch-above > :first-child > :is(h2, h3) { flex: 1 1 0; order: 0; }
+  .switch-above > :last-child { flex: none; }
   .card-header.toolbar > :first-child { flex: 1 1 100%; }
   .toolbar:has([data-short=""]) .when-picked { display: none; }
   .fleet-table tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 12px;

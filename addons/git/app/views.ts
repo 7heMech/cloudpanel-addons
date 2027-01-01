@@ -5,7 +5,7 @@
 
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, JOB_WATCH_JS, SITE_TABLE_JS, fleetFilterHtml, filterWord, pickBoxHtml, tableHeadHtml, valueFilters, jobStateClass,
+  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, JOB_WATCH_JS, SITE_TABLE_JS, fleetFilterHtml, filterWord, pickBoxHtml, tableHeadHtml, valueFilters, jobStateClass, ROTATE_ICON,
   sinceText, whenText,
 } from "../../../lib/app-ui";
 import { siteTypeLabel } from "../../../lib/site-context";
@@ -116,7 +116,7 @@ function statusCard(site: GitSiteStatus, log: string, options: GitSiteViewOption
       ${deployed ? `<div class="git-deployment">
         <div class="git-deployment-state">${job
           ? `<span class="badge ${jobStateClass(job.state)}" id="job-state" data-running="${esc(stateLabel("running"))}" data-done="${esc(stateLabel("done"))}">${esc(stateLabel(job.state))}</span>
-          <span class="hint" id="git-job-meta">${relativeTime(job.startedAt || job.createdAt)} · ${job.startedBy === "push" ? "push" : "manual"}</span>`
+          <span class="hint" id="git-job-meta">${relativeTime(job.startedAt || job.createdAt)} by ${job.startedBy === "push" ? "push" : "hand"}</span>`
           : `<span class="hint">No deployment in the last ${JOB_RETENTION_DAYS} days</span>`}</div>
         ${deployButton}
       </div>` : ""}
@@ -146,7 +146,6 @@ function summary(title: string, hint: string, id = ""): string {
   return `<summary><span class="git-summary-text"><span class="summary-title">${title}</span>${hint ? `<span class="hint"${id ? ` id="${id}"` : ""}>${hint}</span>` : ""}</span></summary>`;
 }
 
-const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
 
 /** Repository, deploy key and push to deploy: each set once, so each is a row that opens. */
 function settingsCard(site: GitSiteStatus, options: GitSiteViewOptions = {}): string {
@@ -155,7 +154,7 @@ function settingsCard(site: GitSiteStatus, options: GitSiteViewOptions = {}): st
   const keyMissing = keyNeeded && !site.publicKey;
   const repository = `
     <details class="disclosure" id="git-repository-settings">
-      ${summary("Repository settings", esc([repositoryName(config.remote), config.branch, config.postDeploy].filter(Boolean).join(" · ")))}
+      ${summary("Repository settings", esc([repositoryName(config.remote), config.branch, config.postDeploy].filter(Boolean).join(", ")))}
       ${repositoryForm(site, options)}
     </details>`;
   const key = keyNeeded ? deployKeySection(site, keyMissing || !site.commit, options) : "";

@@ -318,6 +318,7 @@ export class PowerDnsProvider implements DnsProvider {
       createZone: config.createZones,
       autoTtl: false,
       comments: false,
+      cnameBesideOthers: false,
     };
     this.http = new ProviderHttp("PowerDNS", config.url, { "X-API-Key": apiKey }, fetcher, backoff);
   }

@@ -67,8 +67,8 @@ so new defaults never apply retroactively.
 HTTP profiles cannot enable Mailcow or reference `{mailcow.*}`. Whole-zone
 Cloudflare edge settings belong to
 [Firewall](firewall.md#cloudflare-edge-defaults). When both roles apply,
-`composeProfiles` concatenates their rows so duplicate records and CNAME and
-SPF collisions fail before writing.
+`composeProfiles` concatenates their rows so duplicate records, SPF collisions,
+and a CNAME that cannot share its name fail before writing.
 
 Record rows specify type, `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `SRV`, or `CAA`,
 plus name, content, proxy, TTL, priority for MX and SRV, and an `apex only`
@@ -105,10 +105,22 @@ settings for review.
 
 Ownership comes from rendered names and record kinds, never record comments:
 
-- `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
-  whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
-  siblings such as verification records.
+- `A` and `AAAA` own their type plus any `CNAME` at that name; `MX`, `SRV`, and
+  `CAA` own their type; `TXT` owns only `TXT` of its own kind, SPF or DKIM, and
+  DMARC as below. No mail row owns a `CNAME`, which is what serves the
+  website, such as a tunnel made by hand. Only at a name with an underscore
+  label, such as `s1._domainkey`, where no website is, do any row and a `CNAME`
+  of either role replace each other. Generic `TXT` values are ensured without
+  touching siblings such as verification records.
+- A Mail profile's `CNAME` owns the whole name. An HTTP profile's owns only `A`,
+  `AAAA` and `CNAME` there, so that row never deletes a name's MX, SPF or
+  verification records.
+- A `CNAME` shares its name with mail records only where Cloudflare flattens it,
+  at the zone's own name or proxied, since elsewhere it hides them. For any
+  other, and on PowerDNS, which keeps a `CNAME` alone (`cnameBesideOthers`), the
+  site stops with a problem, unless one role alone writes there and nothing is
+  left to write. If Cloudflare refuses a pair all the same, the addresses the
+  `CNAME` was to replace are put back.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose
@@ -318,6 +330,14 @@ unambiguous lowercase label starting with `a-z` and continuing with `a-z` and
 `2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because Let's Encrypt publishes
 leaf names to Certificate Transparency logs, a random name deters casual
 guessing while [Panel access](firewall.md#panel-access) enforces access control.
+Setup asks only for the name in front of one of the connected domains, with a
+random one filled in while none is saved. A whole name typed or pasted there is
+never saved as another: one under a connected domain is split, and a connected
+domain itself stands as typed. Any other with a dot could be meant either way,
+so Setup has the domain or **As typed** chosen before it saves. A wildcard does
+not spare it: CloudPanel requests its certificate for one exact name. DNS's page
+takes any name, as does Setup, since DNS can create a zone; while no connected
+domain is known or the saved name is outside them, Setup has one plain field.
 Records track as orphans on removal. While this name or CloudPanel's custom
 domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
 row covers it, as addresses in its place would cut the panel off.

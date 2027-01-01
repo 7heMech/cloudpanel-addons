@@ -105,7 +105,7 @@ export interface SetupStep {
   title: string;
   /** The page, and card, that sets it up. */
   href: string;
-  /** One short sentence explaining why this step matters, shown on the Setup page. */
+  /** Only for a step someone would get wrong without it: what stops working, or when to skip it. */
   why?: string;
   /** Step ids that must be done before this step can run; unmet ones lock it inline behind its prerequisite. */
   requires?: string[];

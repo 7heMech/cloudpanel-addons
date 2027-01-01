@@ -69,7 +69,7 @@ export function checkedAgo(iso: string | null, now: number): string {
 
 /** At the right of a page's title: when it was last checked, and a quiet way to check again. */
 export function pageCheckedHtml(iso: string | null, now: number, onclick: string): string {
-  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button class="text-btn" type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
+  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")}&ensp;<button class="text-btn" type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
 }
 
 /** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
@@ -251,8 +251,8 @@ export interface SettingLine {
   onchange?: string;
   /** What sits where the switch would; "" for nothing. */
   control?: string;
-  /** Belongs to the setting above it. */
-  sub?: boolean;
+  /** Belongs to the setting above it, "alone" when no other does. */
+  sub?: boolean | "alone";
   /** Its title is a value, such as an address, so it is not bold. */
   plain?: boolean;
   /** Under the line: what is wrong and what to do. */
@@ -274,7 +274,7 @@ export function settingLineHtml(line: SettingLine): string {
   let control = line.control ?? switchHtml(line, `${id}-switch`);
   if (line.action) control = `<div class="setting-controls">${line.action}${control}</div>`;
   return `
-      <li class="setting${line.sub ? " is-sub" : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
+      <li class="setting${line.sub ? ` is-sub${line.sub === "alone" ? " is-alone" : ""}` : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
         <div class="setting-main"><h3>${titleTipHtml(id, esc(line.title), line.tip)}</h3>${line.note ? `<p>${line.note}</p>` : ""}</div>${state || control ? `
         <div class="setting-side">${state ? `<div class="setting-state">${state}</div>` : ""}${control}</div>` : ""}${line.below ? `
         <div class="setting-below">${line.below}</div>` : ""}${details ? detailsDialogHtml(`${id}-details`, details.title, details.html) : ""}
@@ -287,6 +287,9 @@ export function settingListHtml(card: { id?: string; title: string; bare?: boole
     : `<div class="lines-head"><h2>${card.title}</h2>${card.actions ? `<div class="lines-actions">${card.actions}</div>` : ""}</div>`}${card.note ?? ""}
     <ul class="lines-body${card.bare ? " is-bare" : ""}">${card.rows}</ul></div>`;
 }
+
+/** Puts a new value in place of the one beside it. */
+export const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
 
 /** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
 export function phoneMoreHtml(id: string, label: string): string {

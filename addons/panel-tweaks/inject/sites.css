@@ -134,6 +134,7 @@ html.dark .clp-tweaks-table .clp-tweaks-none, html.dark .clp-tweaks-table a.clp-
 /* A phone's list of controls; a wide screen has them in the toolbar itself. */
 .clp-tweaks-panel { display: contents !important; }
 .clp-tweaks-panel > label:not(.clp-tweaks-sort) { display: contents; }
+.clp-tweaks-finding table.table-sites tbody { visibility: hidden; }
 .clp-tweaks-empty { padding: 25px; color: #9bacb6; }
 /* CloudPanel pads its cells 32px each side, which is comfortable for four
    columns and overflows the 1200px container at six. The table is also given a
