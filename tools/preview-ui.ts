@@ -4,6 +4,7 @@ import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, upda
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView, AddonProgress, ManagerJobView } from "../manager/action";
 import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
+import { tokenAddresses } from "../lib/addresses";
 import { allOffAccessPolicy, defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -393,6 +394,7 @@ function dnsPreviewState(url: URL): DnsState {
   const accounts = connections.flatMap((conn) =>
     conn.id === "cf-3" ? [] : conn.accounts.map((acc) => ({ connectionId: conn.id, accountId: acc.id, label: `${acc.name} (${conn.label})` })),
   );
+  const server = dnsPreviewServer(url.searchParams.get("address"));
   const state: DnsState = {
     automatic, createIn: null, profiles, defaultHttpProfileId: setup ? null : "web", defaultMailProfileId: null,
     sites, connections, accounts,
@@ -401,7 +403,7 @@ function dnsPreviewState(url: URL): DnsState {
       ? { url: "https://mail.example.net", host: "mail.example.net", dkimSource: "example.net", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@example.net", hasKey: true, linked: true, affectedSites: [] }
       : { url: "", host: "", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "", hasKey: false, linked: false, affectedSites },
     smtpRelays: [{ profile: "Mailcow", host: "mail.example.net", username: "relay@example.net" }],
-    server: dnsPreviewServer(url.searchParams.get("address")), tokenIps: ["203.0.113.10", "2001:db8::10"],
+    server, tokenIps: tokenAddresses(server.detected),
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,

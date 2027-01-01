@@ -701,6 +701,24 @@ describe("a server at home", () => {
       expect(published()).toEqual(["CNAME *.example.com"]);
     });
 
+    test("a new site does not follow a name to the tunnel whose own change to it waits", async () => {
+      const { env } = await onWildcard();
+      env.cf.record("example.com", { type: "A", name: "origin.example.com", content: "192.0.2.5", proxied: true });
+      await env.act("save-profile", { name: "Tunnel", role: "http", records: [["origin.{zone}", TUNNEL], ["{domain}", "origin.{zone}"]].map(([name, content]) => (
+        { type: "CNAME", name, content, proxied: true, ttl: 1, priority: null, apexOnly: false })) });
+      await env.act("set-default", { httpProfileId: "tunnel" });
+      env.sites.push(site(3, "new.example.com"));
+      const plan = view(await env.pass(), "new.example.com").plan!;
+      expect(cnames(env)).toEqual([`*.example.com ${TUNNEL}`]);
+      expect(plan.tunneled).toEqual(["new.example.com"]);
+      expect(plan.changes.every((change) => change.waits)).toBe(true);
+      // All of it at once takes nothing off the tunnel.
+      const review = await env.act("assign", { domains: ["new.example.com"], httpProfileId: "tunnel" });
+      expect(review.review!.text).not.toContain("Tunnel.");
+      await env.confirm(review);
+      expect(cnames(env).sort()).toEqual([`*.example.com ${TUNNEL}`, "new.example.com origin.example.com", `origin.example.com ${TUNNEL}`]);
+    });
+
     test("a review names a sibling whose wildcard ends once their empty parent exists", async () => {
       const { env } = await onWildcard();
       env.sites = [site(3, "one.shop.example.com"), site(4, "two.shop.example.com")];
@@ -1271,6 +1289,28 @@ describe("a PC at home with several IPv6", () => {
     const { log } = await env.confirm(await env.act("save-server", { ipv4: "", ipv6: LEASED }));
     expect(env.aaaa()).toEqual(both(LEASED));
     expect(log[0]!.cause).toEndWith(`address changed from ${STABLE} to ${LEASED}`);
+  });
+
+  test("what another name in the zone gets does not take the place of a name's own", async () => {
+    const env = pcAtHome();
+    env.have([[LEASED, "lasting"], [STABLE, "lasting"]]);
+    env.cf.zone("example.org", [...env.cf.accounts.keys()][0]!);
+    env.sites.splice(0, 2, site(1, "example.org"), site(2, "shop.example.com"));
+    await env.act("save-profile", { name: "Both", role: "http", records: ["{domain}", "origin.{zone}"].map((name) => (
+      { type: "AAAA", name, content: "{ipv6}", proxied: true, ttl: 1, priority: null, apexOnly: false })) });
+    // The router lets in this one alone.
+    env.cf.record("example.com", { type: "AAAA", name: "shop.example.com", content: STABLE, proxied: true });
+    await env.running();
+    await env.confirm(await env.act("assign", { domains: ["shop.example.com"], httpProfileId: "both" }));
+    expect(env.aaaa()).toEqual([`origin.example.com ${STABLE}`, `shop.example.com ${STABLE}`]);
+    env.cf.record("example.com", { type: "AAAA", name: "blog.example.com", content: LEASED, proxied: true });
+    env.sites.push(site(3, "blog.example.com"), site(4, "new.example.com"));
+    const reply = await env.pass();
+    expect(reply.server.detected.ipv6).toBe(LEASED);
+    await env.confirm(await env.act("assign", { domains: ["blog.example.com", "new.example.com"], httpProfileId: "both" }));
+    // A name that two sites write is one record for both.
+    expect(problems(await env.pass())).toEqual([]);
+    expect(env.aaaa()).toEqual([`blog.example.com ${LEASED}`, `new.example.com ${LEASED}`, `origin.example.com ${STABLE}`, `shop.example.com ${STABLE}`]);
   });
 
   test("once the one in use is gone its records move, once, and Activity says why", async () => {

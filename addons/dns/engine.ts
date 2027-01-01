@@ -826,25 +826,27 @@ export class DnsRun {
   // -------------------------------------------------------------------------
 
   /**
-   * Of several IPv6 that all reach this server, the one its own names have in
-   * the domain's zone. Another would gain nothing, and the router may let in
-   * that one only.
+   * Of several IPv6 that all reach this server, the one a name has already, or
+   * else one that this server's own names have in the domain's zone. Another
+   * would gain nothing, and the router may let in that one only.
    */
-  private ipv6For(domain: string): string | null {
+  private ipv6For(domain: string): Pick<SiteVars, "ipv6" | "ipv6At"> {
     const { ipv6, ipv6Any } = this.context.addresses;
     const resolved = ipv6Any && this.resolve(domain);
-    const records = resolved?.kind === "zone" && this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id))?.records;
-    if (!records) return ipv6;
-    let held = this.heldIpv6.get(records);
+    const state = resolved?.kind === "zone" ? this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id)) : undefined;
+    if (!state?.records) return { ipv6 };
+    const inUse = (records: DnsRecord[]) => {
+      const published = new Set(records.filter(({ type }) => type === "AAAA").map(({ content }) => canonical("AAAA", content)));
+      return [ipv6, ...ipv6Any!].find((address) => address && published.has(address)) ?? null;
+    };
+    let held = this.heldIpv6.get(state.records);
     if (held === undefined) {
       const names = new Set(this.entries.map((site) => site.domain));
-      const published = new Set(records.filter((record) => record.type === "AAAA"
-        && (names.has(record.name) || names.has(record.name.replace(/^(?:\*|www)\./, ""))))
-        .map((record) => canonical("AAAA", record.content)));
-      held = [ipv6, ...ipv6Any!].find((address) => address && published.has(address)) ?? null;
-      this.heldIpv6.set(records, held);
+      held = inUse(state.records.filter(({ name }) => names.has(name) || names.has(name.replace(/^(?:\*|www)\./, ""))));
+      this.heldIpv6.set(state.records, held);
     }
-    return held ?? ipv6;
+    const { byName } = this.publishedIndexFor(state);
+    return { ipv6: held ?? ipv6, ipv6At: (name) => inUse(byName.get(name) ?? []) };
   }
 
   private vars(domain: string, zoneName: string, profile: Profile | null): SiteVars {
@@ -854,7 +856,7 @@ export class DnsRun {
       domain,
       zone: zoneName,
       ipv4: this.context.policy.server.ipv4 || this.context.addresses.ipv4,
-      ipv6: this.context.policy.server.ipv6 || this.ipv6For(domain),
+      ...(this.context.policy.server.ipv6 ? { ipv6: this.context.policy.server.ipv6 } : this.ipv6For(domain)),
       mailcowHost: this.context.policy.mailcow.host,
       mailcowSelector: this.dkimSelector(profile, state),
       mailcowDkim: profile?.mailcow ? state?.dkim?.txt ?? null : null,
@@ -1111,12 +1113,20 @@ export class DnsRun {
     const parent = zoneDmarc(resolved.ref.zone.name, state.records);
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
     const unseen = new Set(diff.ops.filter((op, index) => this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
-    // A pass that only collects siblings does not use them.
-    const allWait = !out && this.noteTunnel(plan, diff.ops, changes, publishedIndex, webNamesOf(diff.ops));
     const showing = plan.mode === "enforce" ? this.showingPanel(state, diff.ops) : null;
+    const held = diff.ops.map((op) => unseen.has(op.record.name) || Boolean(plan.held && !pointsOwnName(site.domain, op, state.records!)));
+    const goes = (_: unknown, index: number) => !held[index] && !showing?.has(diff.ops[index]!.record.name);
+    const names = webNamesOf(diff.ops);
+    let allWait = false;
+    // A pass that only collects siblings does not use them.
+    if (!out) {
+      this.noteTunnel(plan, diff.ops, changes, publishedIndex, names);
+      // Without the writes that wait anyway, the others can end a tunnel that all of them do not.
+      allWait = this.noteTunnel(plan, diff.ops.filter(goes), changes.filter(goes), publishedIndex, names);
+    }
     const waiting: Waiting = { ops: new Set(), names: new Set(), holds: false };
     for (const [index, op] of diff.ops.entries()) {
-      const holds = allWait || unseen.has(op.record.name) || Boolean(plan.held && !pointsOwnName(site.domain, op, state.records));
+      const holds = allWait || held[index]!;
       // Its review then has the panel hostname in it, and settles the rest too, but for a held site's.
       const waits = showing?.has(op.record.name) ? "panel" : holds;
       plan.changes.push(waits ? { ...changes[index]!, waits } : changes[index]!);
@@ -1271,8 +1281,8 @@ export class DnsRun {
   /** Names in a plan, and in the change that does it, what its operations take off a Cloudflare Tunnel, and says whether all of them wait for that. */
   noteTunnel(plan: SitePlan, ops: RecordOp[], changes: Change[], published: ZoneRecordIndex<DnsRecord>, more?: string[]): boolean {
     const losses = this.takesOffTunnel(ops, published, more);
-    for (const [index, names] of losses) changes[index] = { warning: offTunnel(names), ...changes[index]! };
-    if (losses.size) plan.tunneled = [...losses.values()].flat();
+    for (const [index, names] of losses) changes[index]!.warning ??= offTunnel(names);
+    if (losses.size) plan.tunneled = [...new Set([...plan.tunneled ?? [], ...[...losses.values()].flat()])];
     return this.leavesTunnel(plan);
   }
 
@@ -1671,21 +1681,23 @@ export class DnsRun {
   private async writeEntry(plan: SitePlan, state: ZoneState, unanswered: ProviderError | null, options: EnforceOptions): Promise<void> {
     const entry = this.entries.find((site) => site.domain === plan.domain)!;
     if (entry.panel && !this.leavesTunnel(plan)) await this.writePanelRules(entry.domain, state.ref.zone.name);
-    let ops = this.opsNow(entry, options);
+    let ops = this.opsNow(entry, state, options);
     if (unanswered && ops.length) throw unanswered;
     // Planned again once the answer about the name's rules is in, as what shows it all the same then waits.
-    if (!entry.panel) ops = await this.keepPanel(state, ops, Boolean(options.allowRecordName), () => this.opsNow(entry, options));
+    if (!entry.panel) ops = await this.keepPanel(state, ops, Boolean(options.allowRecordName), () => this.opsNow(entry, state, options));
     await this.applyRecords(state, ops, entry.domain, this.diffs.get(entry.domain));
   }
 
   /** What to write for an entry, planned against live zone records only, so a subdomain site hands off only to a wildcard that is published and unobstructed. */
-  private opsNow(entry: PanelSite, { allowRecordName, onSkippedRecord }: EnforceOptions): RecordOp[] {
+  private opsNow(entry: PanelSite, state: ZoneState, { allowRecordName, onSkippedRecord }: EnforceOptions): RecordOp[] {
     if (this.planSite(entry).problems.length) return [];
-    return this.writable(entry.domain).filter((op) => {
-      const allowed = staysWithin(op, allowRecordName);
-      if (!allowed) onSkippedRecord?.(op);
-      return allowed;
-    });
+    const ops = this.writable(entry.domain);
+    const allowed = ops.filter((op) => staysWithin(op, allowRecordName));
+    if (allowed.length === ops.length) return ops;
+    // Without the others, these can end a tunnel that the whole plan does not.
+    const now = this.takesOffTunnel(allowed, this.publishedIndexFor(state), webNamesOf(allowed)).size ? [] : allowed;
+    for (const op of ops) if (!now.includes(op)) onSkippedRecord?.(op);
+    return now;
   }
 
   private async writePanelRules(domain: string, zone: string): Promise<void> {

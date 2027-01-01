@@ -283,10 +283,10 @@ set by hand first, then by text, so each check picks the same. It reads
 also for a page. When they cannot be read, or none is sure to last, none is chosen.
 
 Every lasting one reaches the server, so the one in use stays until it is gone or
-deprecated: in a zone the one this server's own names have there, whoever wrote it,
-as the router may let in only that one, else the one DNS's records have elsewhere or
-the last check used. A new prefix is therefore followed once the router retires the
-old one or its lifetime ends.
+deprecated: a name keeps the one it has, whoever wrote it, as the router may let in
+only that one. Another name gets the one this server's own names have in its zone,
+else the one DNS's records have elsewhere or the last check used. A new prefix is
+therefore followed once the router retires the old one or its lifetime ends.
 
 **Looking.** Each check, scheduled or by **Check now**, looks once before it
 plans; opening a page never does. `addons/dns/public-address.ts` asks Cloudflare's

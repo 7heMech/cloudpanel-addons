@@ -31,6 +31,8 @@ export interface SiteVars {
   /** Empty when the server has none of that family; null when it could not be told. */
   ipv4: string | null;
   ipv6: string | null;
+  /** The IPv6 a name has already, which its own AAAA row keeps. */
+  ipv6At?: (name: string) => string | null;
   mailcowHost: string;
   /** Null when the profile does not use Mailcow, or the selector is not known yet. */
   mailcowSelector: string | null;
@@ -214,7 +216,7 @@ export function renderProfile(profile: ComposedProfile, vars: SiteVars, skipName
       rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): this server's IPv6 address could not be detected; set it under Server addresses`);
       continue;
     }
-    const content = fill(row.content, vars, sub);
+    const content = fill(row.content, row.type === "AAAA" && vars.ipv6At ? { ...vars, ipv6: vars.ipv6At(name) ?? vars.ipv6 } : vars, sub);
     if (content === null) {
       // Only the DKIM key can be missing at this point; the selector was checked with the name.
       rendered.claims.push({ name, type: "TXT", kind: "dkim" });
