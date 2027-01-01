@@ -271,10 +271,10 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
   return byZone.size ? { indexed: true, byZone } : undefined;
 }
 
-/** The records a planned change adds or removes in a zone. */
 /** As much of a record as tells where a name leads; a planned one has no ID yet. */
 type SeenRecord = Pick<RecordWrite, "type" | "name"> & Partial<Pick<RecordWrite, "content" | "proxied">>;
 
+/** The records a planned change adds or removes in a zone. */
 export interface ZoneDelta {
   added: SeenRecord[];
   removedIds?: ReadonlySet<string>;
