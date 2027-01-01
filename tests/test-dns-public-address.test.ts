@@ -60,6 +60,13 @@ describe("believing an address", () => {
     expect(settle(once, { ipv4: NEW }, START + 30 * MINUTE)).toEqual({ ipv4: NEW, confirmedAt: at(START + 30 * MINUTE) });
   });
 
+  test("what a VPN misled stays so until a look succeeds, and CloudPanel's address, which it misled too, unused", () => {
+    const vpn = settle(NO_LOOK, { failed: "vpn", misled: true }, START);
+    const down = settle(vpn, { failed: "down" }, START + 15 * MINUTE);
+    expect(detect(ROUTER, OLD, { outside: down }, KERNEL).ipv4).toBeNull();
+    expect(settle(down, { ipv4: OLD }, START + 30 * MINUTE).misled).toBeUndefined();
+  });
+
   test("the first address waits as well, but a hostname the operator gave does not", () => {
     expect(settle(NO_LOOK, { ipv4: OLD }, START)).toMatchObject({ ipv4: null, next: { ipv4: OLD } });
     expect(settle(NO_LOOK, { ipv4: OLD }, START, "believe").ipv4).toBe(OLD);
@@ -141,7 +148,7 @@ describe("looking", () => {
   });
 
   test("asks nobody with an address on an interface or typed in, and forgets what it found before", async () => {
-    const saved: SavedLooks = { outside: { ipv4: OLD, confirmedAt: at(START) } };
+    const saved: SavedLooks = { outside: { ipv4: OLD, confirmedAt: at(START - 60 * MINUTE) } };
     const fetch = async () => { throw new Error("asked"); };
     expect(await seen({ interfaces: nic(NEW), fetch }, saved)).toEqual({});
     expect(await seen({ interfaces: nic(NEW, OLD), fetch }, saved)).toEqual({});
@@ -708,6 +715,18 @@ describe("a server at home", () => {
       expect(env.a()).toContain(`other.example.com ${OLD}`);
     });
 
+    test("a name that is off the tunnel between two writes counts, as the second one can fail", async () => {
+      const { env, published } = await onWildcard();
+      await env.act("save-profile", { name: "Tunnel", role: "http", records: ["{domain}", "*.{domain}"].map((name) => (
+        { type: "CNAME", name, content: TUNNEL, proxied: true, ttl: 1, priority: null, apexOnly: false })) });
+      await env.act("set-default", { httpProfileId: "tunnel" });
+      env.sites = [site(3, "one.dev.example.com"), site(4, "dev.example.com")];
+      const file = join(env.dir, "state", "policy.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), knownSiteIds: [3] }));
+      expect(view(await env.pass(), "dev.example.com").plan!.tunneled).toEqual(["one.dev.example.com"]);
+      expect(published()).toEqual(["CNAME *.example.com"]);
+    });
+
     test("a review names a sibling whose wildcard ends once their empty parent exists", async () => {
       const { env } = await onWildcard();
       env.sites = [site(3, "one.shop.example.com"), site(4, "two.shop.example.com")];
@@ -920,6 +939,27 @@ describe("a server at home", () => {
     await env.pass();
     expect(env.a()).toEqual(both("192.0.2.9"));
     expect(env.asked).toBe(asked);
+  });
+
+  test("once it is taken out, DNS looks at once, and the review shows what it found", async () => {
+    const env = home();
+    await env.running();
+    await env.confirm(await env.act("save-server", { ipv4: "192.0.2.9", ipv6: "" }));
+    for (let hour = 0; hour < 5; hour++) await env.pass();
+    env.outside = null;
+    await expect(env.act("save-server", { ipv4: "", ipv6: "" })).rejects.toThrow("IPv4 address was not found: Cloudflare could not be asked");
+    expect((await env.act("list")).server.ipv4).toBe("192.0.2.9");
+    env.outside = NEW;
+    const review = await env.act("save-server", { ipv4: "", ipv6: "" });
+    expect(review.review!.sites[0]!.changes[0]).toMatchObject({ action: "update", detail: expect.stringContaining(NEW) });
+    // A check while the review is open does not forget it.
+    env.now += MINUTE;
+    await env.act("reconcile");
+    await env.confirm(review);
+    expect(env.a()).toEqual(both(NEW));
+    const writes = env.writes();
+    expect(problems(await env.pass())).toEqual([]);
+    expect(env.writes()).toBe(writes);
   });
 
   test("a DDNS hostname is followed, and one that stops resolving keeps its last address", async () => {
@@ -1289,5 +1329,9 @@ test("the page says where the address comes from, and what to do without one", a
   expect(line({ look: { ...found, next: { ipv4: NEW, at: at(START) } } })).toBe(`${OLD} detected · ${NEW} found once, used when the next check finds it too`);
   expect(line({ look: { ...NO_LOOK, failed: "its traffic leaves through wg0, as with a VPN", misled: true }, detected }))
     .toBe("not found: its traffic leaves through wg0, as with a VPN. Enter it, or a DDNS hostname, under Edit");
+  expect(line({ look: { ...NO_LOOK, next: { ipv4: OLD, at: at(START) }, failed: "its traffic leaves through wg0, as with a VPN", misled: true }, detected }))
+    .toStartWith("not found: its traffic leaves through wg0");
+  expect(line({ look: { ...found, next: { ipv4: NEW, at: at(START) }, failed: "its traffic leaves through wg0, as with a VPN", misled: true } }))
+    .toMatch(/^203\.0\.113\.10 detected · last found \S+: its traffic leaves through wg0/);
   expect(line({ look: undefined, detected })).toBe("not found. Enter it, or a DDNS hostname, under Edit");
 });

@@ -25,8 +25,8 @@ const MAX_TRACE_BYTES = 4 * 1024;
 
 /** Less than the time between two checks, so the next one can agree, and more than a line needs to come back. */
 const APART_MS = 10 * 60_000;
-/** A hostname in a review that is still open stays known this long. */
-const KEEP_HOST_MS = 60 * 60_000;
+/** What a review that is still open shows stays known this long. */
+const KEEP_MS = 60 * 60_000;
 
 type Answer = { ipv4: string } | { failed: string; misled?: true };
 
@@ -45,11 +45,11 @@ export interface LookOptions {
   cloudflare?: string[] | null;
 }
 
-/** What `answer` makes of `look`. A hostname the operator gave is believed the first time. */
+/** What `answer` makes of `look`. An address that a review shows is believed the first time. */
 export function settle(look: Look, answer: Answer, now: number, first: "believe" | "wait" = "wait"): Look {
   const { ipv4, confirmedAt, next } = look;
   if ("failed" in answer) {
-    return { ipv4, confirmedAt, ...(next && { next }), failed: answer.failed, ...(answer.misled && { misled: true as const }) };
+    return { ipv4, confirmedAt, ...(next && { next }), failed: answer.failed, ...((answer.misled || look.misled) && { misled: true as const }) };
   }
   const at = new Date(now).toISOString();
   const waited = next?.ipv4 === answer.ipv4 ? now - Date.parse(next.at) : NaN;
@@ -100,7 +100,7 @@ async function readTrace(url: string, ask: ApiFetch): Promise<Map<string, string
   }
 }
 
-async function askOutside(options: LookOptions): Promise<Answer> {
+export async function askOutside(options: LookOptions = {}): Promise<Answer> {
   let connected = false;
   for (const resolver of RESOLVERS) {
     const route = (options.route ?? outgoingRoute)(resolver);
@@ -144,12 +144,13 @@ export async function look(
   server: { ipv4: string; ddns?: string }, saved: SavedLooks, now: number, options: LookOptions = {}, follow = resolveHost,
 ): Promise<SavedLooks> {
   const { ddns } = server;
-  const hosts = Object.fromEntries(Object.entries(saved.hosts ?? {})
-    .filter(([host, { confirmedAt }]) => host !== ddns && now - Date.parse(confirmedAt ?? "") < KEEP_HOST_MS));
+  const recent = ({ confirmedAt }: Look) => now - Date.parse(confirmedAt ?? "") < KEEP_MS;
+  const hosts = Object.fromEntries(Object.entries(saved.hosts ?? {}).filter(([host, known]) => host !== ddns && recent(known)));
   if (!server.ipv4 && ddns) hosts[ddns] = settle(saved.hosts?.[ddns] ?? NO_LOOK, await follow(ddns, options), now, "believe");
   const ask = !server.ipv4 && !ddns && !publicAddresses("IPv4", options.interfaces).length;
+  const known = saved.outside ?? NO_LOOK;
   return {
-    ...(ask && { outside: settle(saved.outside ?? NO_LOOK, await askOutside(options), now) }),
+    ...(ask ? { outside: settle(known, await askOutside(options), now) } : recent(known) && { outside: known }),
     ...(Object.keys(hosts).length && { hosts }),
   };
 }

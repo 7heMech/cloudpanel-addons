@@ -1251,20 +1251,19 @@ export class DnsRun {
   }
 
   /**
-   * The names a Cloudflare Tunnel answers for now and no longer once `ops` are
-   * written, each under the operation that ends it: every site's, the panel's
-   * and `more`. All are compared, as a record can end the tunnel for other names
-   * too: a wildcard's at and below each name above the record that was empty
-   * (RFC 4592), and a CNAME's for those that lead to it.
+   * The names a Cloudflare Tunnel answers for now and not all the while `ops`
+   * are written, as the next one can fail, each under the operation that ends
+   * it: every site's, the panel's and `more`. All are compared, as a record can
+   * end the tunnel for other names too: a wildcard's at and below each name above
+   * the record that was empty (RFC 4592), and a CNAME's for those that lead to it.
    */
   takesOffTunnel(ops: RecordOp[], zone: ZoneRecordIndex<DnsRecord>, more: string[] = []): Map<number, string[]> {
     const losses = new Map<number, string[]>();
     if (!ops.length || ![...zone.byName.values()].some((records) => records.some(isTunnel))) return losses;
     const then = stages(zone, ops);
     for (const name of new Set([...this.entries.map((site) => site.domain), ...this.context.panelDomain ? [this.context.panelDomain] : [], ...more])) {
-      if (!onTunnel(name, zone) || onTunnel(name, then.at(-1)!)) continue;
-      const index = then.findIndex((stage) => !onTunnel(name, stage));
-      losses.set(index, [...losses.get(index) ?? [], name]);
+      const index = onTunnel(name, zone) ? then.findIndex((stage) => !onTunnel(name, stage)) : -1;
+      if (index >= 0) losses.set(index, [...losses.get(index) ?? [], name]);
     }
     return losses;
   }

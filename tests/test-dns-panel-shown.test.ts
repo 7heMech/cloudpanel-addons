@@ -148,7 +148,7 @@ describe("what the panel hostname shows", () => {
         const left = () => (fresh ? ["sub.example.com"] : ["sub.example.com", "*.sub.example.com"]).filter((name) => {
           const wanted = (moved ? MOVED : HERE).map(([type, content]) => ({ type, name, content, proxied: false }));
           const web = records().filter((record) => record.name === name && WEB.has(record.type));
-          const written = web.length === wanted.length && web.every((record) => record.type !== "CNAME" && !record.proxied);
+          const written = web.length === wanted.length && wanted.every(({ type, content }) => web.some((record) => record.type === type && record.content === content && !record.proxied));
           return !written && (rules === "allowed" || !more([...records().filter((record) => !web.includes(record)), ...wanted]).length);
         });
         // What was written last can have settled it.

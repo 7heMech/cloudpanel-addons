@@ -274,10 +274,11 @@ function ipv4Line({ ipv4, ddns, detected, look }: DnsState["server"], now: numbe
   const used = ddns ? look?.ipv4 ?? null : detected.ipv4;
   if (ipv4 || (!look && used)) return address(ipv4, used, "{ipv4}");
   const name = '<span class="mono">{ipv4}</span>';
-  const next = look?.next && look.next.ipv4 !== used && `${esc(look.next.ipv4)} found once, used when the next check finds it too`;
+  const next = look?.next && !look.misled && look.next.ipv4 !== used && `${esc(look.next.ipv4)} found once, used when the next check finds it too`;
   if (!used) return `${name} <span class="tone-warn">${next || `not found${look?.failed ? `: ${esc(look.failed)}` : ""}. Enter it, or a DDNS hostname, under Edit`}</span>`;
-  const late = look?.failed && now - Date.parse(look.confirmedAt ?? "") > LATE_LOOK_MS;
-  const wrong = next || (late ? `last found ${esc(look.confirmedAt!.slice(0, 10))}: ${esc(look.failed!)}` : "");
+  const last = look?.failed && look.confirmedAt;
+  const late = last && ((look.misled && look.next) || now - Date.parse(last) > LATE_LOOK_MS);
+  const wrong = next || (late ? `last found ${esc(last.slice(0, 10))}: ${esc(look.failed!)}` : "");
   return `${name} ${esc(used)} <span class="hint inline">${ddns ? esc(ddns) : "detected"}${wrong && ` · <span class="tone-warn">${wrong}</span>`}</span>`;
 }
 

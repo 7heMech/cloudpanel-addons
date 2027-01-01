@@ -185,10 +185,10 @@ name is tracked anew while a loss there waits.
 A name whose own `CNAME`, or a wildcard's, leads to `*.cfargotunnel.com`, directly or
 over other names in its zone, is served through a Cloudflare Tunnel, and ending that
 would cut it off. One rule covers what DNS writes: `takesOffTunnel` compares which names
-the tunnel answers before and after, for every site, DNS-only domain and panel name in
-the zone and each address a plan writes. So it also finds a mail record that ends a
-wildcard for its own site, one above it, or one beside it under a parent that had no
-records, and a `CNAME` that other names lead to. A plan with such a loss names them, and
+the tunnel answers before and after each operation, for every site, DNS-only domain and
+panel name in the zone and each address a plan writes. So it also finds a mail record
+that ends a wildcard for its own site, one above it, or one beside it under a parent
+that had no records, and a `CNAME` that other names lead to. A plan with such a loss names them, and
 all its changes wait outside a review that did. Meanwhile no certificate is requested.
 It reads a zone by the same functions as the rule for the
 [panel hostname](#panel-hostname): what answers for a name, over which `CNAME`s, now and
@@ -289,8 +289,8 @@ the last check used. A new prefix is therefore followed once the router retires 
 old one or its lifetime ends.
 
 **Looking.** Each check, scheduled or by **Check now**, looks once before it
-plans; no page does. `addons/dns/public-address.ts` asks Cloudflare's
-`/cdn-cgi/trace` at `1.1.1.1`, then `1.0.0.1`: by address, so over IPv4 for
+plans, and saving **Server addresses** does for its review; no page does.
+`addons/dns/public-address.ts` asks Cloudflare's `/cdn-cgi/trace` at `1.1.1.1`, then `1.0.0.1`: by address, so over IPv4 for
 certain and with no name to look up, and with a certificate that covers both. The
 request has an empty `User-Agent` and says nothing about the server. It is made
 only while a provider is connected and rules 1 and 2 give nothing. A hostname is
@@ -299,8 +299,10 @@ resolved through the server's own nameservers instead.
 **Believing.** An address is used once two looks at least ten minutes apart found
 it, so one wrong answer, or a line that switches for a moment, changes nothing. A
 hostname's first address is used at once, as the operator named its source and
-sees the address in the review. A look that fails keeps the last address, and
-never means there is none. These are never believed:
+sees the address in the review, and so is what DNS finds outside as an address or
+hostname is taken out of the field, which is refused when it finds none. A look that
+fails keeps the last address, and never means there is none. What a VPN misled stays
+so until a look succeeds. These are never believed:
 
 - anything while the route to the resolver asked is not over an Ethernet-like
   interface, as with WireGuard, `tun` or `tap`, or the trace says WARP or Gateway:

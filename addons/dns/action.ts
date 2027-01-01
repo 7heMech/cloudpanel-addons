@@ -29,7 +29,7 @@ import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verifi
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, NO_LOOK, publicAddresses, readLooks, serverAddresses, tokenAddresses, type Addresses, type Look, type SavedLooks } from "../../lib/addresses";
-import { look, resolveHost, settle, type LookOptions } from "./public-address";
+import { askOutside, look, resolveHost, settle, type LookOptions } from "./public-address";
 import {
   createsTxt, createsZones, DnsRun, MOVES_PANEL, readiness, writesOf, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords,
   type PanelSite, type RunContext, type SitePlan,
@@ -652,13 +652,17 @@ class Action {
    * is written then.
    */
   private async findAddresses(policy: Policy): Promise<void> {
-    if (!this.options.addresses && (policy.connections.length || policy.powerdns?.length)) {
+    if (this.mayLook(policy)) {
       this.saveLooks(await look(policy.server, this.files.looks(), this.now, this.options.look,
         (host, options) => this.followHost(policy, host, options)));
     }
     const status = this.files.status();
     const known = this.addressHistory(policy, this.addressesFor(policy));
     if (JSON.stringify(known) !== JSON.stringify(status.addresses ?? {})) this.files.saveStatus({ ...status, addresses: known });
+  }
+
+  private mayLook({ connections, powerdns }: Policy): boolean {
+    return !this.options.addresses && Boolean(connections.length || powerdns?.length);
   }
 
   /** The saved history with the addresses in use now. */
@@ -719,6 +723,14 @@ class Action {
     const answer = await this.followHost(policy, host);
     if ("failed" in answer && !before.ipv4) failAction(answer.failed);
     this.saveLooks({ ...looks, hosts: { ...looks.hosts, [host]: settle(before, answer, this.now, "believe") } });
+  }
+
+  /** Looks outside as the IPv4 is left to DNS again, which no check did while it had another, so the review shows what it finds. */
+  async checkOutside(policy: Policy): Promise<void> {
+    if (!this.mayLook(policy) || publicAddresses("IPv4", this.options.look?.interfaces).length) return;
+    const answer = await askOutside(this.options.look);
+    if ("failed" in answer) failAction(`This server's IPv4 address was not found: ${answer.failed}`);
+    this.saveLooks({ ...this.files.looks(), outside: settle(NO_LOOK, answer, this.now, "believe") });
   }
 
   /** The addresses that took another's place, for a run to say so where it writes the new one. */
@@ -3107,6 +3119,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
       ipv4: ddns ? "" : ipAddress(body.ipv4, 4, "The IPv4 address"), ipv6: ipAddress(body.ipv6, 6, "The IPv6 address"), ...ddns && { ddns },
     };
     if (ddns) await action.checkHost(next, ddns);
+    else if (!next.server.ipv4 && (policy.server.ipv4 || policy.server.ddns)) await action.checkOutside(next);
     return action.change(next, "Server addresses saved.", "all");
   }
   failAction(`unknown DNS change '${verb}'`);

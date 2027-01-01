@@ -47,7 +47,7 @@ import { dashboardView as dnsDashboardView, layout as dnsLayout } from "../addon
 import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
 import { dmarcSection } from "../addons/dns/dmarc";
-import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
+import { offTunnel, type SitePlan as DnsSitePlan } from "../addons/dns/engine";
 import type { SiteFit as DnsSiteFit } from "../addons/dns/takeover";
 import { describePanelRule } from "../addons/dns/panel-acme";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
@@ -319,7 +319,7 @@ function dnsPreviewState(url: URL): DnsState {
   ]) : sortSites([
     dnsSite("example.com", "wordpress", "web", "google", plan("example.com", {
       mailProfileId: "google", certificateNames: ["example.com", "www.example.com"],
-      ...url.searchParams.get("panelhost") === "review" && { changes: [{ action: "create", subject: "A *.example.com", detail: "203.0.113.10 · DNS only", waits: "panel" }], ...offTunnel(url) },
+      ...url.searchParams.get("panelhost") === "review" && { changes: [{ action: "create", subject: "A *.example.com", detail: "203.0.113.10 · DNS only", waits: "panel", ...url.searchParams.has("tunnel") && { warning: offTunnel(previewTunnel(url).tunneled!) } }], ...previewTunnel(url) },
     })),
     dnsSite("shop.example.com", "php", "web", "dmarc", plan("shop.example.com", { mailProfileId: "dmarc", changes: [
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
@@ -416,7 +416,7 @@ function dnsPreviewState(url: URL): DnsState {
 const PREVIEW_REFUSED = (permission: string) => `Cloudflare: the token lacks ${permission} for this zone (Authentication error (10000))`;
 
 /** With &tunnel, what waits also takes names off a Cloudflare Tunnel. */
-const offTunnel = (url: URL): Partial<DnsSitePlan> => url.searchParams.has("tunnel") ? { tunneled: ["example.com", "k7m2p9x4.example.com"] } : {};
+const previewTunnel = (url: URL): Partial<DnsSitePlan> => url.searchParams.has("tunnel") ? { tunneled: ["example.com", "k7m2p9x4.example.com"] } : {};
 
 /** ?panelhost=new|waiting|kept|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
 function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, extra: Partial<DnsSitePlan>) => DnsSitePlan, powerdnsOnly = false): DnsState["panelHost"] {
@@ -441,7 +441,7 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   return {
     name,
     problem: stage === "clash" ? `CloudPanel has a site ${name}; remove the panel hostname or delete the site` : null,
-    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...proxied, ...stage === "review" && offTunnel(url) }), panel: true, changes },
+    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...proxied, ...stage === "review" && previewTunnel(url) }), panel: true, changes },
     customDomain: stage === "proxied" ? { name, issued: true } : ["new", "review", "clash"].includes(stage) ? null : { name, issued: false },
   };
 }
@@ -490,7 +490,8 @@ function dnsPreviewReview(state: DnsState): DnsReview {
   const sites = [...warned, ...plans.filter((plan) => !warned.includes(plan))];
   return {
     token: "preview", title: "Turn on Automatic",
-    text: "9 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone. DMARC gets weaker or leaves its host on 1 site, listed first.",
+    text: "9 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone. DMARC gets weaker or leaves its host on 1 site, listed first."
+      + plans.filter((plan) => plan.tunneled).map((plan) => ` It takes ${plan.tunneled!.join(", ")} off the Cloudflare Tunnel.`).join(""),
     sites, blocked: false, confirmLabel: "Apply and turn on Automatic", danger: true,
   };
 }
