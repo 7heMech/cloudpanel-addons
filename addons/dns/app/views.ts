@@ -9,6 +9,7 @@ import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
+import type { PanelProxy } from "../engine";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
@@ -372,6 +373,33 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
 
 const PANEL_SETTINGS_URL = "/admin/settings";
 
+const CUSTOM_DOMAIN_LINK = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
+
+/** What the panel hostname's card says while CloudPanel uses the name without a valid certificate. */
+function panelHostWaiting(proxied: PanelProxy | undefined, thenProxied: boolean): string {
+  if (proxied === "tunnel") return "Proxied, but CloudPanel has no valid certificate.";
+  if (proxied) return `Proxied, but CloudPanel has no valid certificate. If port 80 is open, save the name again under ${CUSTOM_DOMAIN_LINK}: the proxy then stays off until the certificate comes.`;
+  return `Waiting for CloudPanel's certificate${thenProxied ? ", then DNS proxies the name" : ""}. With port 80 closed, it never comes.`;
+}
+
+/** The last line of the panel hostname's card: how it is served, what it waits for, or what to do next. */
+function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolean, isPowerDns: boolean, automatic: boolean): string {
+  const { plan, customDomain: custom } = host;
+  const used = custom?.name === host.name;
+  const served = isPowerDns ? used && custom.issued : host.proxied;
+  if (used && !served) return panelHostWaiting(plan?.proxied, !isPowerDns && automatic);
+  if (pending || !plan) {
+    if (!automatic) return "DNS asks first, so the record is written once you turn on Automatic.";
+    return pending ? "The next check writes these, within 15 minutes." : "";
+  }
+  if (served) {
+    const via = plan.wildcard ? ` via ${esc(plan.wildcard)}` : "";
+    return isPowerDns ? `CloudPanel's custom domain, pointed directly at this server${via}.`
+      : `CloudPanel's custom domain, proxied through Cloudflare${via}. The zone's Full SSL rule keeps Let's Encrypt renewals working.`;
+  }
+  return `Next: enter ${esc(host.name)} under ${CUSTOM_DOMAIN_LINK} in CloudPanel.${isPowerDns ? "" : " DNS proxies it through Cloudflare once CloudPanel has its certificate."}${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
+}
+
 /** A name for CloudPanel itself, pointed here and proxied on Cloudflare once CloudPanel has its certificate. */
 function panelHostCard(state: DnsState): string {
   const host = state.panelHost;
@@ -402,20 +430,8 @@ function panelHostCard(state: DnsState): string {
     const zone = host.plan?.zone;
     const managedBy = zone ? `${(!pending.length && host.plan?.wildcard) || zone.name}${state.connections.length > 1 ? ` · ${zone.connection}` : ""}` : "";
     const line = status.hint || managedBy;
-    const settings = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
-    const custom = host.customDomain;
     const isPowerDns = host.plan?.zone ? host.plan.zone.provider === "powerdns" : !hasCloudflare;
-    const next = hasProblems ? ""
-      : isPowerDns && custom?.name === host.name && custom.issued && !pending.length && host.plan
-        ? `CloudPanel's custom domain, pointed directly at this server${host.plan.wildcard ? ` via ${esc(host.plan.wildcard)}` : ""}.`
-      : isPowerDns && custom?.name === host.name && !custom.issued
-        ? "CloudPanel is getting its certificate."
-      : !isPowerDns && host.proxied && !pending.length && host.plan ? `CloudPanel's custom domain, proxied through Cloudflare${host.plan.wildcard ? ` via ${esc(host.plan.wildcard)}` : ""}. The zone's Full SSL rule keeps Let's Encrypt renewals working.`
-      : !isPowerDns && !host.proxied && custom?.name === host.name ? "CloudPanel is getting its certificate. DNS proxies it through Cloudflare once issued."
-      : pending.length || !host.plan ? (state.automatic ? (pending.length ? "The next check writes these, within 15 minutes." : "") : "DNS asks first, so the record is written once you turn on Automatic.")
-      : isPowerDns
-        ? `Next: enter ${esc(host.name)} under ${settings} in CloudPanel.${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`
-        : `Next: enter ${esc(host.name)} under ${settings} in CloudPanel. DNS proxies it through Cloudflare once CloudPanel has its certificate.${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
+    const next = hasProblems ? "" : panelHostNext(host, pending.length > 0, isPowerDns, state.automatic);
     // Show extra problems only past the first, which is already in the badge hint.
     const extraProblems = host.problem ? planProblems : planProblems.slice(1);
     body = `<div class="dns-panel-host-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${line ? `<span class="hint">${esc(line)}</span>` : ""}</div>

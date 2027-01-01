@@ -168,7 +168,12 @@ block requests that have not passed a Cloudflare Access sign-in.
 
 On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
 Encrypt the moment you save, and a check sent through Cloudflare can fail on the
-zone's SSL settings. Enable **Full SSL for Let's Encrypt checks** under
+zone's SSL settings. The certificate never comes while port 80 is closed to Let's
+Encrypt, and the record shows this server's address until then. If you turn the
+proxy on in Cloudflare yourself, DNS keeps it, also when the certificate expires.
+To get a certificate with the proxy off, with port 80 open, save the name again
+under **Admin → Settings → Custom Domain** with the DNS preparation checkbox
+checked. Enable **Full SSL for Let's Encrypt checks** under
 **Firewall → Cloudflare edge** so CloudPanel's renewals still reach this server
 once the name is proxied. Removing the panel hostname leaves any explicit
 records it still has in your DNS provider, listed with the records of deleted
