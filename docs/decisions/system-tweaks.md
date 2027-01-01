@@ -594,7 +594,10 @@ were told or installed, and once of an urgent one whatever its number, as a fix
 can follow a release that was held back again. Pre-releases are left out, also
 on a server that follows them. What was out before the emails or this switch
 were on is not told, as the header shows it, unless it is marked urgent later.
-The email cannot say what is new, since only the new version knows that. While
+The card has the version here and the new one, so the title names neither, and below it
+stands how to update in CloudPanel and as root. The email cannot say what is new, since
+only the new version knows that, nor link to it, as an email with a link would be the
+one to imitate. While
 CloudPanel's accounts cannot be read it waits, as an administrator may have been
 disabled since. Settings saved without this switch read as on, or as off when
 the other four are off.
@@ -622,12 +625,10 @@ password or a code.
 
 ### The email
 
-The logo stands at the top, then what happened, whose account and on which panel,
-when, the facts, and what to do if it should not have happened, all on one left
-edge. There are two text sizes and no box, button or label. The facts are a
-standing bar, a piece for each: blue is what changed, grey is as before, and
-hollow is what is off or gone. The words say it too, so colour is never the only
-sign. Administrators are named up to three and counted beyond, and a change whose
+The logo stands at the top with the panel's name beside it, below it on a phone
+when the name is long. Then comes what happened, whose account and by whom, the facts
+in a grey card with what changed in bold, what to do if it should not have
+happened, and when, in small. There is no button or link. Administrators are named up to three and counted beyond, and a change whose
 switch is off is left out, not called unchanged. A plain text part says the same.
 
 `account-message.ts` keeps to what mail programs share: tables, inline styles for

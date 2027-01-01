@@ -40,18 +40,23 @@ export interface Recipient { address: string; timezone: string; former?: true }
 /** new: changed just now. same: as before. gone: switched off or removed just now. none: was not there before either. */
 export type Fact = [state: "new" | "same" | "gone" | "none", words: string];
 
+/** Where, and what to do there; `press` is the button's name within `text`, and `command` is typed as it is. */
+export type Way = { where: string } & ({ text: string; press: string } | { command: string });
+
 /** What an email says; the same words to everyone it goes to. */
 export interface Words {
   /** The subject, around the panel's name: "Your password on <panel> was changed". */
   subject: [before: string, after: string];
   heading: string;
-  /** The line under the heading, around the panel's name: "anna on <panel>, changed by leo". */
-  about: [before: string, after: string];
+  /** The line under the heading, such as "anna, changed by leo"; empty for none. The panel stands beside the logo. */
+  about: string;
   facts: Fact[];
   /** What to do when it should not have happened. */
   help?: { ask: string; steps: string[]; aside?: string };
   /** Why somebody gets it who would not expect to. */
   note?: string;
+  /** In place of the facts and the help: one version and the next, and the ways to get there. */
+  release?: { from: string; to: string; urgent: boolean; ways: Way[] };
 }
 
 export interface Notice extends Words {
@@ -208,7 +213,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
     const at = (account: PanelAccount) => account.updatedAt > now - 3600_000 && account.updatedAt <= now ? account.updatedAt : now;
     const by = (user: string, name: string): string =>
       look.events.findLast((candidate) => candidate.name === name && candidate.about === user && candidate.by !== user)?.by ?? "";
-    const line = (done: string, who: string): Words["about"] => [who && `${done} by ${who} on`, ""];
+    const line = (done: string, who: string): string => who && `${done} by ${who}`;
     const others = (what: string, except?: string): Fact => {
       const names = look.accounts.filter((account) => isAdmin(account) && String(account.id) !== except).map(({ user }) => user);
       return ["same", `${names.length} ${what}${names.length === 1 ? "" : "s"}${names.length && names.length <= MAX_NAMED ? `: ${names.join(", ")}` : ""}`];
@@ -236,7 +241,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
         return {
           title: `${one ? one.short : `${list.length} changes`}: ${user}`,
           subject: one ? [`${whose} ${one.what} on`, one.happened] : [`${several} on`, ""], heading: one ? `${whose} ${one.what} ${one.happened}` : several,
-          about: [`${user} on`, who && `, changed by ${who}`],
+          about: who ? `${user}, changed by ${who}` : user,
           facts: factsOf(list, changes, before, account, keys.get(id)!, !unread.has(id)),
         };
       };
@@ -257,7 +262,7 @@ export function compareAccounts(known: KnownAccounts | null, look: Look, on: Acc
     for (const [id, before] of Object.entries(known)) {
       if (!next[id] && before.admin) notices.push(...removed(id, before, "Deleted", now, line("Deleted", by(before.user, "ADMIN_USER_DELETE"))));
     }
-    function removed(id: string, before: KnownAccount, how: string, when: number, about: Words["about"]): Notice[] {
+    function removed(id: string, before: KnownAccount, how: string, when: number, about: string): Notice[] {
       if (!on.admins) return [];
       const base = { title: `Administrator removed: ${before.user}`, about, at: when };
       const gone: Fact = ["gone", how];
@@ -289,7 +294,7 @@ function signIns(known: KnownAccounts | null, next: KnownAccounts, { events, now
     if (!on || !known?.[id] || !seen.length || !isNew) continue;
     notices.push({
       title: `New browser: ${account.user}`, subject: ["Sign-in from a new browser on", ""], heading: "Sign-in from a new browser",
-      about: [`${account.user} on`, ""],
+      about: account.user,
       facts: [
         ["new", telling(event.address) ? `${browser}, ${event.address}` : browser],
         ...account.twoFactor ? [["none", "2FA code not entered yet"] as Fact] : [],

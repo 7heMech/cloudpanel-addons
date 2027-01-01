@@ -323,7 +323,7 @@ function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice
     const state = readState(ctx);
     notice(ctx, state, settings);
     const mails = queue(ctx, state, settings.from, {
-      ...last, about: ["", ""], help: ADMIN_HELP, at: ctx.now, to: administrators(state.known ?? {}, ctx.now),
+      ...last, about: "", help: ADMIN_HELP, at: ctx.now, to: administrators(state.known ?? {}, ctx.now),
     });
     writeState(ctx, state);
     handOver(ctx, state, settings.from, Date.now() + ACCOUNT_MAIL_HANDOVER_MS);
@@ -428,7 +428,7 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
   await setServerSender(wanted, ctx.smtp);
   try {
     const message = accountMessage({
-      subject: ["Account emails work on", ""], heading: "Account emails work", about: ["", ""], facts: [["new", `Sent through ${through(profileId)}`]], at,
+      subject: ["Account emails work on", ""], heading: "Account emails work", about: "", facts: [["new", `Sent through ${through(profileId)}`]], at,
     }, to, { from, panel: ctx.panel, logos: mailLogos() }, id);
     requireSuccess(ctx.run(ctx.paths.sendmail, ["-i", "-f", from, "--", to.address], message), "Postfix did not take the test");
     const verdict = awaitMailVerdict(ctx.run, id, at, locked.options.accountMail?.testWaitMs ?? ACCOUNT_MAIL_TEST_MS);

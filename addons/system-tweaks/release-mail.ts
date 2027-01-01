@@ -1,7 +1,7 @@
 // Which release of the addons administrators are told of, once, and in which words.
 import { isPrerelease } from "../../lib/semver";
 import { isNewerVersion, type SavedAnswer } from "../../lib/update-check";
-import type { Fact, Notice, Recipient } from "./account-changes";
+import type { Notice, Recipient } from "./account-changes";
 
 export interface Release { version: string; urgent: boolean }
 
@@ -29,10 +29,13 @@ export function releaseNotice({ version, urgent }: Release, current: string, to:
   return {
     title: `${urgent ? "Urgent update" : "New version"}: ${version}`,
     subject: [`${urgent ? "Urgent update" : "New version"} ${version} of the addons on`, ""],
-    heading: urgent ? `Urgent update: CloudPanel Addons ${version}` : `CloudPanel Addons ${version} is out`,
-    about: ["", ""],
-    facts: [...urgent ? [["new", "Has an urgent fix"] as Fact] : [], ["same", `This server has ${current}`]],
-    help: { ask: "How to update", steps: ["In CloudPanel, choose Update at the top. The changelog is next to it.", "Or as root, run clp-addons update."] },
+    heading: urgent ? "Urgent update for CloudPanel Addons" : "New version of CloudPanel Addons",
+    about: "",
+    facts: [],
+    release: { from: current, to: version, urgent, ways: [
+      { where: "In CloudPanel", text: "Sign in and click Update at the top", press: "Update" },
+      { where: "As root", command: "clp-addons update" },
+    ] },
     at,
     to,
   };

@@ -79,7 +79,7 @@ test("no administrator left is a number without names", () => {
 
 test("several changes at once are one email that names each", () => {
   const [own] = after([anna, leo, { ...mia, password: "new", twoFactor: "new", email: "mia@new.example" }]).notices;
-  expect(own).toMatchObject({ heading: "3 changes to your account", subject: ["3 changes to your account on", ""], about: ["mia on", ""], to: [{ address: "mia@new.example" }] });
+  expect(own).toMatchObject({ heading: "3 changes to your account", subject: ["3 changes to your account on", ""], about: "mia", to: [{ address: "mia@new.example" }] });
   expect(own!.facts).toEqual([["new", "New password"], ["new", "New address, mia@new.example"], ["new", "2FA on"]]);
 });
 
@@ -110,9 +110,9 @@ test("a new administrator is told to those there were before, whichever way it c
   const second = account(5, "eve", { role: "ROLE_ADMIN" });
   const added = after([...people, mike, second], { events: [event(9, "ADMIN_USER_ADD", "leo", { about: "mike" })] }).notices;
   expect(told(added)).toEqual(["mike is now an administrator > anna@example.com leo@example.com", "eve is now an administrator > anna@example.com leo@example.com"]);
-  expect(added[0]).toMatchObject({ about: ["Added by leo on", ""], facts: [["new", "mike@example.com"], ["same", "3 other administrators: anna, leo, eve"]] });
+  expect(added[0]).toMatchObject({ about: "Added by leo", facts: [["new", "mike@example.com"], ["same", "3 other administrators: anna, leo, eve"]] });
   // Without an event, as after clpctl, nobody is named.
-  expect(added[1]!.about).toEqual(["", ""]);
+  expect(added[1]!.about).toBe("");
   // Many administrators are a number, not a list.
   const crowd = Array.from({ length: 12 }, (_, index) => account(20 + index, `admin${index}`, { role: "ROLE_ADMIN" }));
   const known = compareAccounts(null, { accounts: [...people, ...crowd], events: [], passkeys: () => [], now: NOW }, ALL).known;
@@ -158,7 +158,7 @@ test("a sign-in is told only from a browser the account has not used, and not fr
   expect(after(people, { from: known, events: [login(2, FIREFOX.replaceAll("140", "141"))] }).notices).toEqual([]);
   const seen = after(people, { from: known, events: [login(3, SAFARI), login(4, SAFARI)] });
   expect(told(seen.notices)).toEqual(["Sign-in from a new browser > anna@example.com"]);
-  expect(seen.notices[0]).toMatchObject({ about: ["anna on", ""], facts: [["new", "Safari on iPhone"], ["none", "2FA code not entered yet"]] });
+  expect(seen.notices[0]).toMatchObject({ about: "anna", facts: [["new", "Safari on iPhone"], ["none", "2FA code not entered yet"]] });
   expect(after(people, { from: known, events: [login(3, SAFARI, "203.0.113.9")] }).notices[0]!.facts).toContainEqual(["new", "Safari on iPhone, 203.0.113.9"]);
   expect(after(people, { events: [login(5, FIREFOX)] }).notices).toEqual([]);
   // Off, browsers are still remembered, so switching it on later does not tell of old ones.
@@ -178,7 +178,7 @@ function decoded(message: string): { headers: string; text: string; html: string
 test("text somebody else chose cannot add a header or HTML", () => {
   const name = "x\r\nBcc: victim@example.net\n\n<script>alert(1)</script>\u202e";
   const { headers, text, html } = decoded(accountMessage({
-    subject: [`${name} on`, ""], heading: `${name} is now an administrator`, about: [`Added by ${name} on`, ""], facts: [["new", name]], at: NOW,
+    subject: [`${name} on`, ""], heading: `${name} is now an administrator`, about: `Added by ${name}`, facts: [["new", name]], at: NOW,
   }, { address: "anna@example.com", timezone: "Europe/Berlin" }, { from: "security@example.com", panel: "panel.example.com", logos: null }, "id@example.com", NOW));
   expect(headers).not.toMatch(/^Bcc:/m);
   expect(headers.match(/^Subject: .*/m)![0]).toContain("x Bcc: victim@example.net");
@@ -186,12 +186,12 @@ test("text somebody else chose cannot add a header or HTML", () => {
   expect(headers).toContain("Auto-Submitted: auto-generated");
   expect(html).not.toContain("<script>");
   expect(html).toContain("&lt;script&gt;");
-  expect(text).toContain("\n25 Dec 2026, 14:32 CET\n");
+  expect(text).toContain("\n25 Dec 2026, 14:32 CET · These emails never have links.\n");
   expect(plain("a".repeat(400))).toHaveLength(300);
 });
 
 test("a subject in another script is encoded in short words", () => {
-  const { headers } = decoded(accountMessage({ subject: ["Привет ".repeat(12), ""], heading: "x", about: ["", ""], facts: [], at: NOW },
+  const { headers } = decoded(accountMessage({ subject: ["Привет ".repeat(12), ""], heading: "x", about: "", facts: [], at: NOW },
     { address: "a@example.com", timezone: "nowhere" }, { from: "s@example.com", panel: "panel", logos: null }, "id@example.com", NOW));
   const subject = headers.match(/^Subject: (.*(?:\n .*)*)/m)![1]!;
   expect(subject.split("\n ").every((word) => word.length <= 75 && word.startsWith("=?UTF-8?B?"))).toBe(true);
@@ -208,7 +208,7 @@ const PIXELS = (width: number, height: number, more = 0) => {
 };
 
 test("the logo travels inside the email, and the owner's takes CloudPanel's place", () => {
-  const written = (logos: MailLogos | null) => accountMessage({ subject: ["x on", ""], heading: "x", about: ["anna on", ", changed by leo"], facts: [["new", "New password"], ["gone", "2FA off"]], at: NOW },
+  const written = (logos: MailLogos | null) => accountMessage({ subject: ["x on", ""], heading: "x", about: "anna, changed by leo", facts: [["new", "New password"], ["gone", "2FA off"]], at: NOW },
     { address: "a@example.com", timezone: "Europe/Berlin" }, { from: "s@example.com", panel: "panel.example.com", logos }, "id@example.com", NOW);
   const own = mailLogos(() => null)!;
   expect(own.light.bytes.subarray(1, 4).toString()).toBe("PNG");
@@ -220,9 +220,9 @@ test("the logo travels inside the email, and the owner's takes CloudPanel's plac
   expect(html).toContain('src="cid:logo-dark@account-mail"');
   expect(html).not.toMatch(/https?:|<a /);
   // The panel's name and addresses carry a mark that keeps mail programs from linking them.
-  expect(html).toContain("anna on panel&zwnj;.example&zwnj;.com, changed by leo");
-  expect(html).toMatch(/changed by leo<\/td><\/tr>\n<tr><td class="muted"[^>]*>25 Dec 2026, 14:32 CET<\/td>/);
-  expect(text).toBe("x\nanna on panel.example.com, changed by leo\n25 Dec 2026, 14:32 CET\n\n* New password\n* 2FA off\n\nThese emails never have links.\n");
+  expect(html.match(/panel&zwnj;.example&zwnj;.com/g)).toHaveLength(1);
+  expect(html).toContain("anna, changed by leo");
+  expect(text).toBe("x\nanna, changed by leo\npanel.example.com\n\n* New password\n* 2FA off\n\n25 Dec 2026, 14:32 CET · These emails never have links.\n");
   expect(Math.max(...message.split("\n").map((each) => each.length))).toBeLessThan(200);
 
   const png = PIXELS(1000, 200);
@@ -312,7 +312,7 @@ test("a change is told once, by one look after it, and the state keeps no secret
   b.look();
   expect(b.subjects()).toEqual(["mia@example.com: Your password on panel.example.com was changed"]);
   expect(b.world.mail[0]!.from).toBe("security@example.com");
-  expect(decoded(b.world.mail[0]!.message).text).toContain("\n25 Dec 2026, 14:33 CET\n");
+  expect(decoded(b.world.mail[0]!.message).text).toContain("\n25 Dec 2026, 14:33 CET · ");
   const kept = readFileSync(b.stateFile, "utf8");
   expect(kept).not.toMatch(/h3|"s1"/);
   expect(statSync(b.stateFile).mode & 0o777).toBe(0o600);
@@ -539,7 +539,13 @@ test("a finished release newer than every one told or installed is told, and an 
   for (const answer of [out("2.6.1", true), out("2.6.1"), out("2.7.0")]) expect(untoldRelease(answer, after)).toBeNull();
   expect(withRelease(known, { version: "2.7.0", urgent: true })).toEqual([{ version: "2.7.0", urgent: true }, { version: "2.6.0", urgent: false }]);
   const urgent = releaseNotice({ version: "2.7.0", urgent: true }, "2.6.0", [], NOW);
-  expect([urgent.title, urgent.heading, urgent.facts[0]![1]]).toEqual(["Urgent update: 2.7.0", "Urgent update: CloudPanel Addons 2.7.0", "Has an urgent fix"]);
+  expect([urgent.title, urgent.heading]).toEqual(["Urgent update: 2.7.0", "Urgent update for CloudPanel Addons"]);
+  const written = (urgent: boolean) => decoded(accountMessage(releaseNotice({ version: "2.7.0", urgent }, "2.6.0", [], NOW), { address: "anna@example.com", timezone: "Europe/Berlin" },
+    { from: "security@example.com", panel: "panel.example.com", logos: null }, "id@example.com", NOW)).html;
+  expect(written(true)).toMatch(/<span class="warn"[^>]*>Urgent update<\/span> for CloudPanel Addons<\/h1>/);
+  expect(written(false)).not.toContain('class="warn"');
+  for (const words of ["2&zwnj;.6&zwnj;.0", "<b>2&zwnj;.7&zwnj;.0</b>", "Sign in and click <b>Update</b> at the top", "clp-addons update"]) expect(written(false)).toContain(words);
+  expect(written(false)).not.toMatch(/https?:|<a /);
 });
 
 test("an administrator who has the address another one had is told of a release", () => {
@@ -643,9 +649,9 @@ test("a new release is told to administrators only, one email each, and not to a
   b.look();
   expect(b.subjects().sort()).toEqual(["anna@example.com: New version 2.7.0 of the addons on panel.example.com", "leo@new.example: New version 2.7.0 of the addons on panel.example.com"]);
   const { text } = decoded(b.world.mail[0]!.message);
-  expect(text).toContain("CloudPanel Addons 2.7.0 is out");
-  expect(text).toContain("- This server has 2.6.0");
-  expect(text).toContain("run clp-addons update.");
+  expect(text).toContain("New version of CloudPanel Addons");
+  expect(text).toContain("This server has 2.6.0. New: 2.7.0.");
+  expect(text).toContain("As root: clp-addons update");
 });
 
 test("a release from before the emails or their switch were on is not told", async () => {
