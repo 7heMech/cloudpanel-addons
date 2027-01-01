@@ -9,12 +9,12 @@ import {
   plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
-import { copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
+import { commandBlock, copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
 
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
 import { MAIL_HOST, MAIL_PORT } from "../mail-bridge";
-import { dataElsewhere } from "./container";
+import { DATA_ELSEWHERE, saveAndRemove } from "./container";
 import { FIRST_SERVER_TAG, isNewerThan, serverRefusal, type AvailableTags } from "./tags";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -151,8 +151,8 @@ export function dashboardView(
           ...update ? [button(`askUpdate('${d}','${escJs(i.tag)}')`, `Update to ${esc(latest)}`, "Takes a snapshot first")] : [],
           i.state === "running" ? button(`askStop('${d}')`, "Stop", "Offline until you start it again") : button(`act('${d}','start')`, "Start"),
           button(`act('${d}','restart')`, "Restart", "Offline for a few seconds"),
-          button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"),
-          ...change === "data" ? [] : [button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`)],
+          // For a container with its data elsewhere these would miss that data.
+          ...change === "data" ? [] : [button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"), button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`)],
         ],
         button(`showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs"),
         ...canWrite && canDelete && !running && change !== "data" ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
@@ -161,7 +161,7 @@ export function dashboardView(
         running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${
         failed.map(({ job, what }) => `<div class="alert">${logLink(job, job.error ? `${what}: ${rowText(job.error, i.domain)}` : what)}</div>`).join("")}${
         noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}${
-        change === "data" ? `<div class="notice">${esc(dataElsewhere(i.domain))}</div>`
+        change === "data" ? `<div class="notice"><p>${esc(DATA_ELSEWHERE)}</p>${commandBlock(saveAndRemove(i.domain))}</div>`
         : change ? `<p class="instatic-state">Its container runs another version than recorded, so it stays in Docker. Recreate takes a snapshot, then runs the recorded version.</p>`
         : i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
 
