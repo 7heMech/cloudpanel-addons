@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
@@ -42,7 +42,7 @@ interface Run {
 
 const childScript = String.raw`
 import { mock } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 const root = process.env.CLP_TEST_ROOT;
 writeFileSync(root + "/clp-addons", "#!/bin/sh\necho \"$*\" >> " + root + "/cli-calls\n", { mode: 0o755 });
@@ -202,8 +202,12 @@ console.log(JSON.stringify({
 }));
 `;
 
+const roots: string[] = [];
+afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+
 function fixture(options: { provisioned: boolean; enabled: string[] }): string {
   const root = mkdtempSync(join(tmpdir(), "toggle-test-"));
+  roots.push(root);
   for (const dir of ["etc", "state", "systemd", "cron.d", "libexec", "lock", "run"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }

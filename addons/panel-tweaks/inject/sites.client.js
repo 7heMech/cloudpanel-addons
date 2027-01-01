@@ -444,6 +444,7 @@
     var CERTIFICATE_NAMES = CERTIFICATE_LABELS_JSON;
     var CERTIFICATE_SHORT_NAMES = CERTIFICATE_SHORT_LABELS_JSON;
     var SELF_SIGNED = SELF_SIGNED_JSON;
+    var LETS_ENCRYPT = "2";
 
     function certificateName(type) {
       return CERTIFICATE_NAMES[String(type || "").trim()] || (type ? String(type) : "Certificate");
@@ -493,7 +494,9 @@
       var tone = left !== null && left < 14 ? "warn" : "ok";
       var counted = left < 0 ? "expired" : left >= 730 ? Math.floor(left / 365) + "y" : left + "d";
       var note = left === null ? "" : left < 0 ? "expired" : counted + " left";
-      var short = site.certificate.issuer || shortCertificateName(site.certificate.type);
+      // An imported one of Let's Encrypt's is shortened as CloudPanel's own are.
+      var short = name === CERTIFICATE_NAMES[LETS_ENCRYPT] ? shortCertificateName(LETS_ENCRYPT)
+        : site.certificate.issuer || shortCertificateName(site.certificate.type);
       return show(badge(name, tone, site.certificate.expiresAt || "", note,
         short ? short + " · " + counted : counted), String(left === null ? 2 : left + 100000));
     }
