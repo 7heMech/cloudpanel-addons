@@ -84,6 +84,8 @@ stops it when a package no longer has the text it replaces:
 - `matchesTargetSegment` replaces `minimatch` for the paths in TUF
   delegations. It throws on braces, extglobs, negation and POSIX classes:
   calling such a pattern unmatched would hand the target to a less trusted role.
+- Sigstore's generated messages lose the methods that write JSON and the
+  messages for a verifier's options. Nothing here uses either.
 - `tldts`'s public suffix trie and Sigstore's starting root and trusted keys
   are embedded compressed, without npm's registry keys, which nothing here asks
   for.

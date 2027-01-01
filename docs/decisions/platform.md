@@ -556,9 +556,9 @@ Key layout patterns:
   credential.
 - **Long lists.** On a computer a list over 12 rows with cards below it scrolls in
   a box with a sticky head; a phone cuts one over 10 rows behind a Show all button,
-  via `FLEET_FOOTER_HTML` or `tbody[data-phone-cut]` with `phoneMoreHtml`, but not
-  where the list ends its page (`FLEET_NONE_HTML`). Search, Select all and bulk
-  actions still cover `data-cut` rows.
+  via `FLEET_FOOTER_HTML`, but not where the list ends its page
+  (`FLEET_NONE_HTML`). Search, Select all and bulk actions still cover `data-cut`
+  rows.
 - **Text actions.** `.text-btn` is the one look for an action that is not the main
   one beside it, with `.is-danger` for one that destroys something. It is drawn as
   text and touched at 44px.
