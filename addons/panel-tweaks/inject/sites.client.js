@@ -115,6 +115,13 @@
     }
   }
 
+  // The search, the application and the sort are in the address, under the names
+  // the addons' own lists use, so a reload, Back and a shared link open the same
+  // list. Until it is followed, the rows are not drawn.
+  var asked = new URLSearchParams(location.search);
+  var root = document.documentElement;
+  if (COLUMNS_ON) root.classList.toggle("clp-tweaks-finding", ["find", "show", "sort"].some(function (name) { return asked.has(name); }));
+
   function start() {
     var table = document.querySelector("table.table-sites");
     var tbody = table && table.querySelector("tbody");
@@ -122,13 +129,16 @@
     if (!table || !tbody || !toolbar) {
       // A page whose markup this no longer recognises keeps its own action
       // links, rather than losing them to a menu that will never be built.
-      document.documentElement.classList.remove("clp-tweaks-menu");
+      root.classList.remove("clp-tweaks-menu", "clp-tweaks-finding");
       if (toolbar) toolbar.hidden = true;
       return;
     }
 
     var rows = [];
-    function noToolbar() { toolbar.hidden = true; }
+    function noToolbar() {
+      toolbar.hidden = true;
+      root.classList.remove("clp-tweaks-finding");
+    }
     var bodyRows = tbody.querySelectorAll("tr");
     for (var r = 0; r < bodyRows.length; r++) {
       var row = bodyRows[r];
@@ -270,6 +280,8 @@
 
     var refilter = null;
     var resort = null;
+    var sortedBy = "";
+    var following = false;
     var appHeading;
     var redirectsUrl = null;
 
@@ -291,6 +303,28 @@
       buildColumnPicker(Boolean(tweaks.diskUsage));
       buildDownload(rows, Boolean(tweaks.diskUsage));
       makeSortable(rows);
+      following = true;
+      remember();
+      root.classList.remove("clp-tweaks-finding");
+    }
+
+    // Only what the list follows is written, so an application or a column it
+    // does not have goes, and a list as it comes adds nothing.
+    function remember() {
+      if (!following) return;
+      var mine = new URLSearchParams();
+      var found = {
+        find: document.getElementById("clp-tweaks-search").value.trim(),
+        show: document.getElementById("clp-tweaks-type").value,
+        sort: sortedBy
+      };
+      for (var name in found) if (found[name]) mine.append(name, found[name]);
+      var query = location.search.slice(1).split("&")
+        .filter(function (part) { return part && !/^(find|show|sort)(=|$)/.test(part); })
+        .concat(mine.toString() || []).join("&");
+      if (query === location.search.slice(1)) return;
+      // Safari refuses more than a hundred of these in a short while; the next key press tries again.
+      try { history.replaceState(history.state, "", location.pathname + (query && "?" + query) + location.hash); } catch (error) {}
     }
 
     // The added columns can outgrow the panel's fixed-width container, and a
@@ -928,6 +962,12 @@
         picker.value = seen[chosen] ? chosen : "";
       }
       fillKinds();
+      // What was typed while the page loaded stays.
+      if (asked.has("find") && !search.value) search.value = asked.get("find");
+      if (asked.has("show")) {
+        picker.value = asked.get("show");
+        if (picker.selectedIndex < 0) picker.value = "";
+      }
 
       var empty = document.createElement("div");
       empty.className = "clp-tweaks-empty";
@@ -953,6 +993,7 @@
         // On a phone the filter is behind this button, so it says when one is set.
         options.classList.toggle("clp-tweaks-filtered", Boolean(kind));
         paintCount(shown, total);
+        remember();
       }
 
       search.addEventListener("input", filter);
@@ -999,6 +1040,7 @@
       var sorter = document.getElementById("clp-tweaks-sort");
       var order = {};
       var runs = {};
+      var starts = {};
       // A phone has no headings to tap, so it sorts from a list.
       sorter.addEventListener("change", function () { runs[sorter.value](); });
       for (var i = 0; i < headCells.length; i++) {
@@ -1010,13 +1052,19 @@
         }
         bind(th, i);
       }
+      var wish = asked.get("sort") || "";
+      if (starts[wish.replace(/^-/, "")]) starts[wish.replace(/^-/, "")](wish[0] === "-" ? "desc" : "asc");
 
       function bind(th, index) {
         var listed = { ssl: ["SSL expiry"], disk: ["Largest disk", "desc"], created: ["Newest", "desc"],
           cloudflare: ["Cloudflare", "desc"], varnish: ["Varnish", "desc"] }[th.getAttribute("data-col")] || [th.textContent];
         sorter.add(new Option(listed[0], String(index)));
         runs[index] = function () { run(listed[1] || "asc"); };
+        var key = th.getAttribute("data-col") || "domain";
+        starts[key] = run;
         function run(direction) {
+          sortedBy = (direction === "desc" ? "-" : "") + key;
+          remember();
           order = {};
           order[index] = direction;
           sortBy(direction);

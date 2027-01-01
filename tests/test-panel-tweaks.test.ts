@@ -323,10 +323,21 @@ test("a phone sorts from a list, each choice the way round its name says", () =>
   let choose = () => {};
   const listed: { text: string; value: string }[] = [];
   const sorter = { value: "0", add: (option: { text: string; value: string }) => { listed.push(option); }, addEventListener: (_name: string, run: () => void) => { choose = run; } };
-  new Function("table", "tbody", "document", "Option", "rows", `var resort; ${snippetFunction(sites(), "sortKey")}
-    ${snippetFunction(sites(), "makeSortable")} makeSortable(rows);`)(
-    { querySelectorAll: () => heads }, { appendChild: (el: { domain: string }) => { order.push(el.domain[0]!); } }, { getElementById: () => sorter },
-    class { constructor(public text: string, public value: string) {} }, rows);
+  const at = new URL("https://panel.test/sites?tab=x&show=PHP&sort=-disk#top");
+  const location = { get pathname() { return at.pathname; }, get search() { return at.search; }, get hash() { return at.hash; } };
+  const history = { state: null, replaceState: (_state: unknown, _title: string, url: string) => { at.href = new URL(url, at).href; } };
+  const fields: Record<string, { value: string }> = { "clp-tweaks-search": { value: "" }, "clp-tweaks-type": { value: "WordPress" } };
+  const { remember } = new Function("table", "tbody", "document", "Option", "rows", "location", "history", `var resort, sortedBy = "", following = true, asked = new URLSearchParams(location.search);
+    ${snippetFunction(sites(), "remember")} ${snippetFunction(sites(), "sortKey")}
+    ${snippetFunction(sites(), "makeSortable")} makeSortable(rows); return { remember };`)(
+    { querySelectorAll: () => heads }, { appendChild: (el: { domain: string }) => { order.push(el.domain[0]!); } }, { getElementById: (id: string) => fields[id] ?? sorter },
+    class { constructor(public text: string, public value: string) {} }, rows, location, history) as { remember: () => void };
+  // The sort in the address is followed, and the address then says what the list does.
+  expect([order.join(""), at.search]).toEqual(["bca", "?tab=x&show=WordPress&sort=-disk"]);
+  fields["clp-tweaks-search"]!.value = " a&b ";
+  fields["clp-tweaks-type"]!.value = "";
+  remember();
+  expect(at.href).toBe("https://panel.test/sites?tab=x&find=a%26b&sort=-disk#top");
   expect(listed.map((option) => option.text)).toEqual(["Domain", "SSL expiry", "Largest disk"]);
   const pick = (value: string) => { order = []; sorter.value = value; choose(); return order.join(""); };
   expect(pick("1")).toBe("bca");
