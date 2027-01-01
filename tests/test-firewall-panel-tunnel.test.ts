@@ -290,7 +290,7 @@ describe("setting it up", () => {
 
   test("it says what is missing, and warns of what the tunnel would change for the domain", async () => {
     const lacking = box(["DNS Write", "API Tokens Read"]);
-    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare.");
+    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. Agency's token lacks Cloudflare Tunnel: Edit.");
     const b = box();
     b.cf.settings.set(`${b.zone.id}:always_use_https`, "off");
     const first = await setPanelTunnel(true, undefined, b.options);
@@ -734,7 +734,7 @@ describe("the card", () => {
     const none = box();
     writeFileSync(join(none.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [] }), { mode: 0o600 });
     writeFileSync(join(none.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: {} }), { mode: 0o600 });
-    expect((await card(none)).html).toContain("fwEditCloudflare('', 'panelTunnel')\">Connect Cloudflare</button>");
+    expect((await card(none)).html).toContain("fwEditCloudflare('')\">Connect Cloudflare</button>");
     const lacking = await card(box(["DNS Write", "API Tokens Read"]));
     expect(lacking.html).toContain("lacks Cloudflare Tunnel: Edit");
     expect(lacking.html).toContain('disabled onclick="setPanelTunnel(true)"');

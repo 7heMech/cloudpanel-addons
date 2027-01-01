@@ -189,6 +189,21 @@ export function editSigstoreSource(path: string, source: string): string {
     .replace(SHIMMED_REQUIRE, (_call, name: string) => `require("sigstore-shim:${name}")`);
 }
 
+const VERIFICATION_OPTIONS = `__exportStar(require("./__generated__/sigstore_verification"), exports);\n`;
+const WRITERS = [/^    toJSON\(\w+\) \{\n[^]*?^    \},\n/gm, /^function \w+ToJSON\(\w+\) \{\n[^]*?^\}\n/gm, /^exports\.\w+ToJSON = \w+ToJSON;\n/gm];
+
+/**
+ * Sigstore's generated messages without the half that writes JSON, and without
+ * those for a verifier's options. Nothing here uses either, and CommonJS exports
+ * stay in the binary whether or not anything does.
+ */
+export function editProtobufSource(path: string, source: string): string {
+  if (path.endsWith("/dist/index.js")) return replaceOnce(source, VERIFICATION_OPTIONS, "", path);
+  const edited = WRITERS.reduce((text, writer) => text.replace(writer, ""), source);
+  if (/\btoJSON\b|\b\w+ToJSON\(/.test(edited)) throw new Error(`${path}: a JSON writer is not where the build looks for it`);
+  return edited;
+}
+
 /** Sigstore's TUF client and verifier without Node's streams, `fs/promises`, `util` or minimatch. */
 export async function sigstorePlugin(): Promise<BunPlugin> {
   const seeds = compress(packSeeds(await Bun.file(`${ROOT}/node_modules/@sigstore/tuf/seeds.json`).json() as Seeds));
@@ -197,6 +212,8 @@ export async function sigstorePlugin(): Promise<BunPlugin> {
     setup(build) {
       build.onLoad({ filter: /\/node_modules\/(?:tuf-js|@tufjs\/models|@sigstore\/(?:tuf|verify))\/dist\/.*\.js$/ }, async ({ path }) =>
         ({ contents: editSigstoreSource(path, await Bun.file(path).text()), loader: "js" }));
+      build.onLoad({ filter: /\/@sigstore\/protobuf-specs\/dist\/(?:index|__generated__\/.*)\.js$/ }, async ({ path }) =>
+        ({ contents: editProtobufSource(path, await Bun.file(path).text()), loader: "js" }));
       build.onResolve({ filter: /^sigstore-shim:/ }, ({ path }) => ({ path: path.slice("sigstore-shim:".length), namespace: "sigstore-shim" }));
       build.onLoad({ filter: /.*/, namespace: "sigstore-shim" }, ({ path }) => ({ contents: SHIMS[path]!, loader: "js" }));
       embedFile(build, "sigstore-seeds.zst", seeds);

@@ -53,9 +53,9 @@ import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
   readCloudflareConnections, readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds,
   recordCloudflareReports, removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection,
-  tokenScopePicks, withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
+  withLastRead, withRedactedActionLock, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
-import { tokenTemplates, type PermissionName, type TokenTemplates } from "../../lib/cloudflare/tokens";
+import { type PermissionName } from "../../lib/cloudflare/tokens";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { panelUserUid } from "../../lib/sso-auth";
 import { log } from "../../lib/log";
@@ -210,8 +210,6 @@ export interface DnsState {
   orphans: { domain: string; zone: string; records: number }[];
   checkedAt: string | null;
   waitUntil: number;
-  tokens: TokenTemplates;
-  tokenScopes: TokenScopePicks;
   firewallEnabled?: boolean;
   presets: Preset[];
   /** Newest first. */
@@ -239,13 +237,10 @@ export type DnsReply = DnsState & { review?: Review; notice?: string; error?: st
 /** Local-only state for CloudPanel's Admin → Settings Custom Domain helper. */
 export interface PanelHostHelper {
   connected: boolean;
-  automatic: boolean;
   hasCloudflare: boolean;
   hasPowerDns: boolean;
   zones: string[];
-  zoneProviders: Record<string, ProviderKind>;
   panelHost: string | null;
-  serverIps: { ipv4: string | null; ipv6: string | null };
 }
 
 /** What a site's own pages may show anyone who can open them: its zone, and the nameservers it waits for. */
@@ -1089,8 +1084,6 @@ class Action {
         .map(([domain, entry]) => ({ domain, zone: entry.zoneName, records: entry.records.length })),
       checkedAt: status.checkedAt,
       waitUntil: Math.max(status.backoff.cloudflare, status.backoff.mailcow, status.backoff.powerdns ?? 0),
-      tokens: tokenTemplates(),
-      tokenScopes: tokenScopePicks("dns", { rootUid: this.paths.rootUid }),
       firewallEnabled: existsSync(addonConfigFile("firewall")),
       presets: presetsFor(mailcowLinked),
       log: this.files.log().slice(0, PAGE_LOG),
@@ -1117,38 +1110,15 @@ class Action {
   /** From local state alone, so opening Admin → Settings never reaches any DNS provider or waits for the lock. */
   panelHostHelper(): PanelHostHelper {
     const policy = this.files.policy();
-    const status = this.files.status();
-    const detected = this.addresses();
     const hasCloudflare = policy.connections.length > 0;
     const hasPowerDns = (policy.powerdns?.length ?? 0) > 0;
-    const zones = [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort();
-    const providerByConnection = new Map<string, ProviderKind>([
-      ...policy.connections.map((connection): [string, ProviderKind] => [connection.id, "cloudflare"]),
-      ...(policy.powerdns ?? []).map((connection): [string, ProviderKind] => [connection.id, "powerdns"]),
-    ]);
-    const zoneProviders: Record<string, ProviderKind> = {};
-    for (const connection of status.connections) {
-      const provider = connection.provider ?? providerByConnection.get(connection.id) ?? (connection.id.startsWith("pdns-") ? "powerdns" : "cloudflare");
-      for (const zone of connection.zoneNames ?? []) {
-        if (!zoneProviders[zone]) zoneProviders[zone] = provider;
-      }
-    }
-    for (const [zone, choice] of Object.entries(policy.zoneChoices)) {
-      const chosen = providerByConnection.get(choice.connectionId);
-      if (chosen) zoneProviders[zone] = chosen;
-    }
+    const zones = [...new Set(this.files.status().connections.flatMap((connection) => connection.zoneNames ?? []))].sort();
     return {
       connected: hasCloudflare || hasPowerDns,
-      automatic: policy.automatic,
       hasCloudflare,
       hasPowerDns,
       zones,
-      zoneProviders,
       panelHost: policy.panelHost,
-      serverIps: {
-        ipv4: policy.server.ipv4 || detected.ipv4 || null,
-        ipv6: policy.server.ipv6 || detected.ipv6 || null,
-      },
     };
   }
 
@@ -1336,7 +1306,7 @@ class Action {
 
   /**
    * Run whenever CloudPanel writes a certificate: proxies the panel hostname
-   * once its own certificate is issued, and stops proxying it if that changes.
+   * once its own certificate is issued.
    */
   panelHostDue(): boolean {
     const policy = this.files.policy();
@@ -1355,10 +1325,13 @@ class Action {
     await run.discover();
     await run.load([host]);
     await run.enforce([host]);
-    await this.record(run, run.planAll([host], true), [host]);
-    const provider = run.resolvedProvider(host);
-    if (!provider?.capabilities.proxy) return null;
-    return run.panelProxied ? `${host} is proxied through Cloudflare` : `${host} is no longer proxied`;
+    const plans = run.planAll([host], true);
+    await this.record(run, plans, [host]);
+    const plan = plans.find((candidate) => candidate.domain === host);
+    // What could not be written is on the page, and the next check tries it again.
+    if (!run.resolvedProvider(host)?.capabilities.proxy || !plan || plan.problems.length || plan.changes.some((change) => change.action !== "note")) return null;
+    if (!plan.proxied) return `${host} is not proxied through Cloudflare`;
+    return run.panelProxied ? `${host} is proxied through Cloudflare` : `${host} stays proxied through Cloudflare, without a valid certificate`;
   }
 
   /** `asUser` names a non-administrator, who is told whether DNS is ready but not why. */

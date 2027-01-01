@@ -109,7 +109,7 @@ function measured(state: PanelTweaksState): Pick<SettingLine, "state" | "below">
 function tweakLines(state: PanelTweaksState, category: TweakCopy["category"]): string {
   return COPY.filter((copy) => copy.category === category).map(({ key, title, tip, parent }) => settingLineHtml({
     key, title, tip, checked: state.tweaks[key], onchange: "setTweak(this)",
-    ...(parent ? { sub: true, disabled: !state.tweaks[parent], attrs: ` data-parent="${parent}"` } : {}),
+    ...(parent ? { sub: "alone", disabled: !state.tweaks[parent], attrs: ` data-parent="${parent}"` } : {}),
     ...(key === "diskUsage" ? measured(state) : {}),
   })).join("");
 }

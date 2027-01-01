@@ -19,7 +19,6 @@ import {
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
 import { esc } from "../lib/app-http";
 import { CLIENT_JS, dashboardView } from "../addons/firewall/app/views";
-import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { FakeCloudflare, hexId, policy } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
@@ -1808,7 +1807,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
+      cloudflare: { connections: [{ id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: null }], serverIps: [] },
       cloudflareEdge: view,
     });
     expect(html).not.toContain("fwReviewEdgeZone");
@@ -1951,7 +1950,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
       hetzner: { state: "absent" as const },
       netcup: { state: "absent" as const },
       panelGate: { error: "not read" },
-      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
+      cloudflare: { connections: [], serverIps: [] },
     };
     const unconfigured = dashboardView({
       ...base,
@@ -1989,7 +1988,7 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
         zones: [zone("read.example", "2026-12-24T10:15:00.000Z"), zone("left.example", "2026-12-24T10:00:00.000Z")],
       },
     });
-    expect(partlyRead).toMatch(/2 zones · Checked [^<]*, 1 of them earlier · 245 more to read in the next checks · </);
+    expect(partlyRead).toMatch(/2 zones, checked [^<]*, 1 of them earlier, 245 more to read in the next checks&ensp;</);
     const zonesPage = (zones: EdgeZoneStatus[]) => dashboardView({
       ...base,
       cloudflareEdge: {
@@ -2008,6 +2007,18 @@ describe("Firewall approve-once Cloudflare edge defaults", () => {
     expect(row(sorted, "z.example")).toContain('aria-expanded="false" aria-label="Account and settings of z.example"');
     expect(row(zonesPage([{ ...zone("z.example", ""), error: "Cloudflare: refused" }]), "z.example")).not.toContain("fw-edge-more");
     expect(sorted).toContain('id="fw-edge-review-picked"');
+    // A zone the token has no permission for offers the token, once its connection is known.
+    const refused = (connections: Parameters<typeof dashboardView>[0]["cloudflare"]["connections"]) => dashboardView({
+      ...base, cloudflare: { connections, serverIps: [] },
+      cloudflareEdge: {
+        connected: true, defaults: DEFAULT_EDGE_DEFAULTS, approved: true, approvedAt: null,
+        needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, log: [],
+        zones: [{ ...zone("z.example", ""), status: "error", error: "Cloudflare: the token lacks Zone Settings: Edit for this zone (refused)" }],
+      },
+    });
+    const agency = { id: "cf-1", label: "Agency", active: true, status: "active", accounts: [], zones: 1, error: null, hasToken: true, access: { reach: "All zones", note: null, editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc", rows: [] } };
+    expect(row(refused([agency]), "z.example")).toContain('href="https://dash.cloudflare.com/profile/api-tokens/abc"');
+    expect(row(refused([{ ...agency, access: null }]), "z.example")).not.toContain("Edit token");
     const one = zonesPage([zone("a.example", ""), { ...zone("b.example", ""), status: "needs_review" }]);
     expect(one).toContain("Check now");
     expect(one).not.toContain("fw-edge-zones-picks");
@@ -2761,4 +2772,37 @@ describe("Upgrade migration from DNS profile zone options", () => {
     expect(() => migrateCloudflareEdgeFromDns(() => {}, paths)).toThrow("were not moved to Firewall");
     expect(existsSync(paths.edgeConfig)).toBe(false);
   });
+});
+
+test("coming back from Edit token checks the zones and reads Panel access anew, also when that check fails", async () => {
+  const source = readFileSync(join(import.meta.dir, "../addons/firewall/app/views.client.js"), "utf8");
+  const calls: string[] = [];
+  let refuse = false;
+  const card = { hasAttribute: () => true, querySelector: () => null };
+  const elements: Record<string, object> = { "panel-gate-card": card, "clp-content": {} };
+  const page = new Function("call", "notify", "clearNotice", "repaintView", "CLP_ROOT", "document",
+    `function paintFleetSelection() {}\n${source}\nreturn { loadPanelGate, fwTokenCheck };`)(
+    async (path: string) => {
+      calls.push(path);
+      if (refuse && path === "/api/edge/check") throw new Error("busy");
+      return { html: "<div></div>", data: { notice: "Checked." } };
+    },
+    (message: string) => { calls.push(message); }, () => {}, () => { calls.push("painted"); },
+    { getElementById: (id: string) => elements[id] ?? null, querySelector: () => null, querySelectorAll: () => [] },
+    { readyState: "loading", addEventListener() {} },
+  ) as { loadPanelGate: () => Promise<void>; fwTokenCheck: () => { read: () => Promise<{ failure: Error | null }>; paint: (reply: object) => void } };
+  await page.loadPanelGate();
+  // Read a moment ago, so a repaint alone asks nothing of Cloudflare.
+  calls.length = 0;
+  await page.loadPanelGate();
+  expect(calls).toEqual([]);
+  for (refuse of [false, true]) {
+    const check = page.fwTokenCheck();
+    const reply = await check.read();
+    expect(reply.failure?.message).toBe(refuse ? "busy" : undefined);
+    expect(calls.splice(0)).toEqual(["/api/edge/check", "/api/sites"]);
+    check.paint(reply);
+    await Bun.sleep(0);
+    expect(calls.splice(0)).toEqual(["painted", "/api/panel-gate"]);
+  }
 });

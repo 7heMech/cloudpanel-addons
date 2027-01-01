@@ -84,6 +84,8 @@ stops it when a package no longer has the text it replaces:
 - `matchesTargetSegment` replaces `minimatch` for the paths in TUF
   delegations. It throws on braces, extglobs, negation and POSIX classes:
   calling such a pattern unmatched would hand the target to a less trusted role.
+- Sigstore's generated messages lose the methods that write JSON and the
+  messages for a verifier's options. Nothing here uses either.
 - `tldts`'s public suffix trie and Sigstore's starting root and trusted keys
   are embedded compressed, without npm's registry keys, which nothing here asks
   for.
@@ -366,7 +368,8 @@ repair as it ends, which asks at once because the saved answer is for another
 version; the update does not wait for it, as the notice is gone once the
 installed version is the saved one. The answer goes to `/var/lib/clp-addons/update-check.json`,
 root-owned `0644`, which the manager (user `clp-addons`) reads through the state
-directory's group and the menu reads as root. Neither touches the network, so
+directory's group and the menu and the [account
+emails](system-tweaks.md#new-versions) read as root. None touches the network, so
 a page view never waits on it and each server makes one counted request a day.
 A check that reached nothing keeps the last answer, records `failedAt` and the
 version that asked, and the next try for that version waits an hour, whatever

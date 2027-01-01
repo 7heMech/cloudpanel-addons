@@ -9,9 +9,9 @@ import { CLI_ARTIFACT, packedName } from "../lib/paths";
 import { buildPlugins, isBuildArch } from "./build";
 
 const LIMITS = {
-  x64: { binary: 50_600_000, download: 21_900_000 },
-  arm64: { binary: 52_250_000, download: 21_175_000 },
-  shared: { "embedded texts": 145_100, "CloudPanel page": 19_600, "addon page": 32_300 },
+  x64: { binary: 50_550_000, download: 21_870_000 },
+  arm64: { binary: 52_200_000, download: 21_150_000 },
+  shared: { "embedded texts": 143_500, "CloudPanel page": 19_900, "addon page": 32_220 },
 };
 
 /** What the build plugins make of our pages: every snippet by CloudPanel template, and one addon page. */
@@ -64,6 +64,6 @@ for (const [name, size, limit] of rows) {
 console.log(`heaviest CloudPanel pages: ${panelPages.slice(0, 4).map(({ name, size }) => `${name} ${size}`).join(", ")}`);
 if (!rows[0]![1] || !rows[1]![1]) throw new Error(`no ${binary} with its gzipped copy; run 'bun run build' first`);
 if (rows.some(([, size, limit]) => size > limit)) {
-  console.error("Over a limit. If the growth is worth it, raise that limit in tools/sizes.ts and say why in the pull request.");
+  console.error("Over a limit. Take out what the change repeats or leaves unused first; for what is left, raise that limit in tools/sizes.ts and say why in the pull request.");
   process.exit(1);
 }

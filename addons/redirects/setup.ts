@@ -1,5 +1,5 @@
 import type { ActionNeeded, ActionNeededCheck } from "../../lib/addon-definition";
-import { connectionPermissions, type StoredAccess } from "../../lib/cloudflare/access";
+import { connectionPermissions, tokenFix, type StoredAccess } from "../../lib/cloudflare/access";
 import { readCloudflareStore } from "../../lib/cloudflare/store";
 import { DEFAULT_EDGE_DEFAULTS } from "../../lib/cloudflare/edge";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
@@ -47,8 +47,8 @@ export function permissionActions(state: RedirectsSetupState): ActionNeeded[] {
     if (!missing.length) return [];
     return [{
       title: missing.length > 1 ? "Cloudflare token needs permissions" : "Cloudflare token needs a permission",
-      reason: `${connection.label}'s token lacks ${missing.join(", ")}, which Redirects needs; add ${missing.length > 1 ? "them" : "it"} to the token in Cloudflare`,
-      href: `${PAGE}#redir-connection`,
+      reason: `${connection.label}'s token lacks ${missing.join(", ")}, which Redirects needs`,
+      ...tokenFix(report!, `${PAGE}#redir-connection`),
     }];
   });
 }

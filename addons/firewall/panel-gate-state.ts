@@ -34,6 +34,8 @@ export interface GateState {
   /** What the last look at Cloudflare found wrong, and when. */
   drift?: string[];
   checkedAt?: string;
+  /** What its token lacked then, and where that is edited; the page asks again, since it is the one thing fixed at Cloudflare in a moment. */
+  lacking?: { text: string; editUrl: string };
 }
 
 export function readGate(paths: { stateFile: string; rootUid: number }): GateState {
