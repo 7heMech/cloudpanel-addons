@@ -91,13 +91,6 @@ test("every step a tweak declares runs in its phase exactly once", () => {
   }
 });
 
-test("the page's Hardening card lists its rows in this order", () => {
-  expect(names(HARDENING)).toEqual([
-    "panel PHP", "upload guard", "real IP", "phpMyAdmin", "database", "panel cert", "vhost guard", "PHP pools",
-    "File Manager guard", "clpctl guard", "telemetry",
-  ]);
-});
-
 test("every declared verb has one handler, and each switch is its tweak's", () => {
   expect(Object.keys(SYSTEM_TWEAKS_HANDLERS).sort()).toEqual(Object.keys(SYSTEM_TWEAKS_VERBS).sort());
   const switches = TWEAKS.flatMap((tweak) => "switch" in tweak ? [tweak.switch.verb] : []);

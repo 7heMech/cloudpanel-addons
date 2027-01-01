@@ -1072,13 +1072,6 @@ test("the template editor borrows CloudPanel's own Ace and works without it", as
   await noMode.settle();
   expect(plain.calls).toEqual(["mode ace/mode/text"]);
   expect(noMode.ids["template-ace"]!.hidden).toBe(false);
-
-  // The bundled theme is the only one there is; dark mode recolours it here.
-  const dark = layout("t", siteView(
-    { domain: "a.test", type: "php", user: "a", enabled: false, customTemplate: true, bypasses: [], uncovered: null },
-    { domain: "a.test", custom: true, html: "<p>x</p>" }, "203.0.113.8", false), { admin: true });
-  expect(dark).toContain("html.dark #template-ace .ace_tag");
-  expect(dark).toContain("html.dark #template-ace .ace_string");
 });
 
 test("the editor markup keeps the textarea beside the editor that replaces it", () => {

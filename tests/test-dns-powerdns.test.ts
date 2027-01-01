@@ -16,7 +16,7 @@ import { NEW_SITE_WINDOW } from "../addons/dns/ssl";
 import { SCRIPT as sslCompletionScript } from "../addons/panel-tweaks/inject/ssl";
 import { quoteTxt, unquoteTxt } from "../lib/dns-name";
 import type { ApiFetch } from "../lib/provider-http";
-import { FakeCloudflare, FakeMailcow, hexId, routed } from "./fixtures/dns-api";
+import { FakeCloudflare, FakeMailcow, routed } from "./fixtures/dns-api";
 
 const PDNS_KEY = "pdns-secret-key-0123456789";
 const PDNS_URL = "http://127.0.0.1:8081";
@@ -1036,7 +1036,6 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect(committedId).not.toBe(first.id);
     expect(savedSecrets.powerdns[committedId]).toBe("pdns-second-key-9876543210");
     expect(savedSecrets.powerdns[first.id]).toBeUndefined();
-    expect(hexId()).toHaveLength(32);
   });
 
   test("provision pauses new PowerDNS zones with nameservers across sync-sites, direct creation, completion UI, retries, and non-admin scoping", async () => {

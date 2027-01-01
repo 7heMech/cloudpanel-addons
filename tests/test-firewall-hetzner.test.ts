@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR,
+  connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules,
   parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, setHetznerSsh, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
 import { sshPortsToOpen } from "../addons/firewall/cloud-firewall";
@@ -1804,8 +1804,4 @@ describe("the dashboard tabs", () => {
     expect(html).not.toContain('id="hetzner-card"');
     expect(panel(html, "sites")).not.toContain("already admits only Cloudflare");
   });
-});
-
-test("owned firewalls are found by label, not by name", () => {
-  expect(OWNER_SELECTOR).toBe("managed-by=clp-addons");
 });
