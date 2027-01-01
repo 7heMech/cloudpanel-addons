@@ -748,5 +748,5 @@ test("the page says where MySQL listens, what reaches it, and how to change a de
   expect(socketPending).not.toContain("systemctl restart mysql");
   const unread = dashboardView({ ...state, database: { ...database, running: false, exposed: [], listenersUnknown: "ss failed: ss: command not found" } });
   expect(unread).toContain("Could not check who can reach MySQL.");
-  expect(unread).not.toContain("127.0.0.1 only");
+  expect(unread).not.toContain("only from this server");
 });
