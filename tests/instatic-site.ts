@@ -246,7 +246,7 @@ if (command === 'docker') {
     of(name).pid = process.env.CRASH_AT_START ? 0 : Number(pid);
     state[name] = 'running';
   };
-  const mounts = (name) => JSON.stringify(['data', 'uploads'].map((dir) => ({ Type: 'bind', Source: of(name)[dir], Destination: '/app/' + dir })));
+  const mounts = (name) => JSON.stringify(['data', 'uploads', 'data/instatic.db'].filter((dir) => of(name)[dir]).map((dir) => ({ Type: 'bind', Source: of(name)[dir], Destination: '/app/' + dir })));
   if (args[0] === 'ps') { console.log(Object.keys(state).join('\\n')); process.exit(0); }
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('{{.Name}}'))) {
     const names = args.slice(args.indexOf('-f') + 2);

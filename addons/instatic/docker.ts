@@ -130,7 +130,8 @@ function dirsElsewhere(mounts: string, ...places: Places[]): Dir[] {
     if (Array.isArray(parsed)) listed = parsed;
   } catch {}
   return DIRS.filter((dir) => {
-    const bound = listed.filter((mount) => mount.Destination === `/app/${dir}`);
+    // Also one mounted inside, such as another database in the site's own directory.
+    const bound = listed.filter((mount) => `${mount.Destination}/`.startsWith(`/app/${dir}/`));
     return bound.length !== 1 || bound[0]!.Type !== "bind" || !places.some((place) => place[`${dir}Dir`] === bound[0]!.Source);
   });
 }

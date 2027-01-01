@@ -276,7 +276,7 @@ test("a move systemd refuses to start waits a day too, and none is queued while 
 }));
 
 test("a container with another image or other directories than its record stays in Docker, and the list says so", () => {
-  for (const [changed, change] of [[{}, null], [{ image: "ghcr.io/corebunch/instatic:1.2.0" }, "version"], [{ data: "/srv/custom-data" }, "data"], [{ uploads: "/srv/media" }, "data"]] as const) withFixture((f) => {
+  for (const [changed, change] of [[{}, null], [{ image: "ghcr.io/corebunch/instatic:1.2.0" }, "version"], [{ data: "/srv/custom-data" }, "data"], [{ uploads: "/srv/media" }, "data"], [{ "data/instatic.db": "/srv/current.db" }, "data"]] as const) withFixture((f) => {
     contained(f, "1.1.0");
     remake(f, changed);
     expect(action(f, ["list"]).reply.data.instances[0].containerChange).toBe(change);
