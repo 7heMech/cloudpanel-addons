@@ -869,13 +869,12 @@ function dnsAdoptPanelHost(name) {
 }
 
 async function dnsRemovePanelHost() {
-  const viaWildcard = Boolean(dnsState.panelHost.plan && dnsState.panelHost.plan.wildcard);
   const panelProvider = dnsState.panelHost.plan && dnsState.panelHost.plan.zone && dnsState.panelHost.plan.zone.provider === 'powerdns'
     ? 'PowerDNS'
     : dnsProviderLabel();
   const accepted = await confirmAction({
     title: 'Remove ' + dnsState.panelHost.name + ' from DNS?',
-    text: (viaWildcard ? '' : 'Its records stay in ' + panelProvider + ', listed with those of deleted sites. ') + 'CloudPanel keeps its custom domain.',
+    text: 'What DNS wrote for it stays in ' + panelProvider + ', listed with the records of deleted sites. CloudPanel keeps its custom domain.',
     confirmLabel: 'Remove', danger: true,
   });
   if (accepted) dnsPost('/api/panel-host', { name: null });

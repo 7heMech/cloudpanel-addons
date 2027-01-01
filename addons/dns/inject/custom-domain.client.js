@@ -429,8 +429,11 @@
           showError('Hostname changed after DNS confirmation. Review and save again.');
           return;
         }
-        closeDialog();
-        submitNativeForm();
+        if (confirmData.waitMs) confirmBtn.textContent = 'Waiting for Cloudflare';
+        setTimeout(function () {
+          closeDialog();
+          submitNativeForm();
+        }, confirmData.waitMs || 0);
       }, function (failure) {
         if (!dialog.open || gen !== confirmGen || token !== pendingToken) return;
         showDialogError(failure.message || 'DNS confirmation failed.');

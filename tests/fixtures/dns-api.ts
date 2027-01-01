@@ -62,6 +62,10 @@ export class FakeCloudflare {
   quota: { left: number; of: number } | null = null;
   /** Refuse an update that changes a rule's ref, in case Cloudflare keeps the one a rule has. */
   keepsRefs = false;
+  /** Phases whose rules the token may not read or write. */
+  deniedPhases = new Set<string>();
+  /** The plan's limit of rules in one phase. */
+  maxRules = Infinity;
   /** Per-hostname origin pulls: uploaded certificates, and each hostname's use of one. */
   originCerts = new Map<string, { id: string; zone: string; status: string; certificate: string }>();
   originHosts = new Map<string, { hostname: string; cert_id: string; enabled: boolean; status: string; cert_status: string; polls: number }>();
@@ -391,12 +395,15 @@ export class FakeCloudflare {
       return this.ok({ id: setting[1], value: this.settings.get(key) ?? (setting[1] === "ssl" ? "full" : "off"), editable: true });
     }
     const entrypoint = /^\/rulesets\/phases\/([a-z_]+)\/entrypoint$/.exec(rest);
+    if (entrypoint && this.deniedPhases.has(entrypoint[1]!)) return this.error(403, 10000, "Authentication error");
     if (entrypoint && method === "GET") {
       const ruleset = this.rulesets.get(`${zone.id}:${entrypoint[1]}`);
       return ruleset ? this.ok({ ...ruleset, phase: entrypoint[1], kind: "zone" }) : this.error(404, 10003, `could not find entrypoint ruleset in the '${entrypoint[1]}' phase`);
     }
     if (rest === "/rulesets" && method === "POST") {
       const key = `${zone.id}:${body!.phase}`;
+      if (this.deniedPhases.has(String(body!.phase))) return this.error(403, 10000, "Authentication error");
+      if (this.maxRules < 1) return this.error(400, 20217, `exceeded maximum number of rules in the phase ${body!.phase}`);
       if (this.rulesets.has(key)) return this.error(400, 20217, "A similar configuration with rules already exists and overwriting will have unintended consequences.");
       const ruleset = { id: hexId(), rules: (body!.rules as Record<string, unknown>[]).map((rule) => ({ ...rule, id: hexId() })) };
       this.rulesets.set(key, ruleset);
@@ -407,13 +414,17 @@ export class FakeCloudflare {
       const ruleset = [...this.rulesets.entries()].find(([key, set]) => key.startsWith(zone.id) && set.id === rule[1])?.[1];
       if (!ruleset) return this.error(404, 10003, "ruleset not found");
       if (method === "POST") {
+        if (ruleset.rules.length >= this.maxRules) return this.error(400, 20217, "exceeded maximum number of rules in the phase");
         const id = hexId();
         ruleset.rules.push({ ...body, id, ref: body!.ref ?? id });
       } else if (method === "PATCH") {
         const current = ruleset.rules.find((candidate) => candidate.id === rule[2]);
         if (!current) return this.error(404, 10003, "rule not found");
         if (this.keepsRefs && body!.ref !== undefined && body!.ref !== current.ref) return this.error(400, 20021, "the rule's ref cannot be changed");
-        ruleset.rules = ruleset.rules.map((candidate) => candidate === current ? { ...body, id: rule[2], ref: body!.ref ?? current.ref } : candidate);
+        const { position, ...changed } = body!;
+        const next = { ...changed, id: rule[2], ref: body!.ref ?? current.ref };
+        // Only the end of the list is asked for.
+        ruleset.rules = position ? [...ruleset.rules.filter((candidate) => candidate !== current), next] : ruleset.rules.map((candidate) => candidate === current ? next : candidate);
       } else if (method === "DELETE") {
         if (!ruleset.rules.some((candidate) => candidate.id === rule[2])) return this.error(404, 10003, "rule not found");
         ruleset.rules = ruleset.rules.filter((candidate) => candidate.id !== rule[2]);

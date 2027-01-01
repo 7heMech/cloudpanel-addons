@@ -188,11 +188,11 @@ describe("the Cloudflare token template", () => {
     expect(url.searchParams.get("zoneId")).toBe("all");
     expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
       { key: "dns", type: "edit" }, { key: "zone", type: "edit" }, { key: "account_settings", type: "read" },
+      // For CloudPanel's own domain, proxied from the start.
+      { key: "dynamic_redirect", type: "edit" }, { key: "config_settings", type: "edit" },
       { key: "api_tokens", type: "read" },
     ]);
-    expect(template.permissions).not.toContain("Single Redirect: Edit");
     expect(template.permissions).not.toContain("Zone Settings: Edit");
-    expect(template.permissions).not.toContain("Config Rules: Edit");
 
     const redirectsTemplate = tokenTemplate({ redirects: true });
     const redirectsUrl = new URL(redirectsTemplate.url);
@@ -204,7 +204,7 @@ describe("the Cloudflare token template", () => {
     expect(redirectsTemplate.permissions).toContain("DNS: Edit");
   });
 
-  test("asks for Zone Settings, Config Rules, and WAF only with the Cloudflare edge scope", () => {
+  test("asks for Zone Settings and WAF only with the Cloudflare edge scope", () => {
     const template = tokenTemplate({ dns: true, edge: true });
     const keys = JSON.parse(new URL(template.url).searchParams.get("permissionGroupKeys")!);
     expect(keys).toContainEqual({ key: "zone", type: "edit" });

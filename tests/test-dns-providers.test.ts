@@ -477,7 +477,9 @@ describe("a token's own permissions", () => {
     expect(gate.map((row) => [row.label, row.optional])).toEqual([
       ["SSL and Certificates: Edit", true], ["Access: Apps and Policies: Edit", true], ["Access: Organizations, Identity Providers, and Groups: Edit", true],
     ]);
-    const edgeRows = rows.filter((row) => ["Zone Settings: Edit", "Config Rules: Edit", "Zone WAF: Edit"].includes(row.label));
+    // Asked for with DNS, for CloudPanel's domain, and still not required.
+    expect(rows.find((row) => row.label === "Config Rules: Edit")).toMatchObject({ held: "no", optional: true });
+    const edgeRows = rows.filter((row) => ["Zone Settings: Edit", "Zone WAF: Edit"].includes(row.label));
     expect(edgeRows.every((row) => row.optional === true)).toBe(true);
     const missing = connectionPermissions({ token }, DEFAULT_EDGE_DEFAULTS).missing;
     for (const label of [...gate, ...edgeRows].map((row) => row.label)) {

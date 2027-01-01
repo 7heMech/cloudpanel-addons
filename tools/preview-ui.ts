@@ -49,6 +49,7 @@ import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessVi
 import { dmarcSection } from "../addons/dns/dmarc";
 import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
 import type { SiteFit as DnsSiteFit } from "../addons/dns/takeover";
+import { describePanelRule } from "../addons/dns/panel-acme";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
 import { dashboardView as redirectsDashboardView, layout as redirectsLayout } from "../addons/redirects/app/views";
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
@@ -398,16 +399,25 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   const stage = url.searchParams.get("panelhost") ?? (setup ? null : "new");
   if (!stage || stage === "none" || stage === "adopt") return null;
   const name = "k7m2p9x4.example.com";
-  const record = (_type: string, address: string, proxied: boolean) => powerdnsOnly ? `${address} · TTL 300` : `${address} · ${proxied ? "proxied" : "DNS only"}`;
+  const record = (address: string) => `${address} · ${powerdnsOnly ? "TTL 300" : "proxied"}`;
+  const rules: DnsSitePlan["changes"] = powerdnsOnly ? [] : [
+    { action: "create", ...describePanelRule(name, "http_config_settings") }, { action: "create", ...describePanelRule(name, "http_request_dynamic_redirect") },
+  ];
+  // Also ?panelhost=port80 and public, each without a permission, as kept is.
+  const notes: Record<string, string> = {
+    kept: "Certificate checks can fail at Cloudflare: the Cloudflare token lacks Config Rules: Edit",
+    port80: "The certificate needs port 80 open: the Cloudflare token lacks Single Redirect: Edit",
+    public: "Shows this server's address for now, and the certificate needs port 80 open: the Cloudflare token lacks Config Rules: Edit",
+  };
   const changes: DnsSitePlan["changes"] = stage === "new"
-    ? [{ action: "create", subject: `A ${name}`, detail: record("A", "203.0.113.10", false) }, { action: "create", subject: `AAAA ${name}`, detail: record("AAAA", "2001:db8::10", false) }]
-    : stage === "proxied" ? [] : [];
+    ? [...rules, { action: "create", subject: `A ${name}`, detail: record("203.0.113.10") }, { action: "create", subject: `AAAA ${name}`, detail: record("2001:db8::10") }]
+    : notes[stage] ? [{ action: "note", subject: name, detail: notes[stage] }] : [];
+  const proxied = powerdnsOnly || stage === "public" || stage === "new" ? {} : stage === "proxied" ? { wildcard: "*.example.com", proxied: "wildcard" as const } : { proxied: "record" as const };
   return {
     name,
     problem: stage === "clash" ? `CloudPanel has a site ${name}; remove the panel hostname or delete the site` : null,
-    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...(stage === "proxied" ? { wildcard: "*.example.com" } : stage === "kept" ? { proxied: "record" } : {}) }), panel: true, changes },
-    customDomain: stage === "waiting" || stage === "kept" ? { name, issued: false } : stage === "proxied" ? { name, issued: true } : null,
-    proxied: !powerdnsOnly && stage === "proxied",
+    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...proxied }), panel: true, changes },
+    customDomain: stage === "proxied" ? { name, issued: true } : stage === "new" || stage === "clash" ? null : { name, issued: false },
   };
 }
 

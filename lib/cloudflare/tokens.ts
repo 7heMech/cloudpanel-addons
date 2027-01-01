@@ -76,7 +76,7 @@ export const PERMISSIONS = {
   redirects: {
     key: "dynamic_redirect", type: "edit", label: "Single Redirect: Edit", consumer: "redirects",
     grantedBy: ["Dynamic URL Redirects Write", "Single Redirect Write"],
-    scope: "zone", usedFor: () => null, enables: always(REDIRECTS),
+    scope: "zone", usedFor: () => null, enables: always("Redirects, and CloudPanel's domain with port 80 closed"),
   },
   // Managed by Firewall's Cloudflare edge section; optional for DNS alone.
   zoneSettings: {
@@ -96,7 +96,7 @@ export const PERMISSIONS = {
       if (items.length) return `Cloudflare edge: Full SSL for ${items.join(" and ")}`;
       return edge.cleanup?.some((key) => key !== "skip") ? "Cloudflare edge: removing Full SSL rules" : null;
     },
-    enables: always("Firewall's Cloudflare edge Full SSL rules"),
+    enables: always("Firewall's Full SSL rules, and CloudPanel's domain proxied from the start"),
   },
   waf: {
     key: "zone_waf", type: "edit", label: "Zone WAF: Edit", consumer: "edge",
@@ -254,7 +254,9 @@ const PANEL_GATE_READ_EXTRAS: { key: string; type: "read" | "edit"; label: strin
 export function tokenTemplate(scopes: Partial<Record<TokenScope, boolean>>): TokenTemplate {
   const { dns, redirects, edge, panelGate, panelTunnel } = scopes;
   const asked = Object.entries(PERMISSIONS as Record<string, PermissionDef>)
-    .filter(([name, { consumer }]) => consumer === "shared" || scopes[consumer] || (name === "dns" && (redirects || panelTunnel)))
+    .filter(([name, { consumer }]) => consumer === "shared" || scopes[consumer] || (name === "dns" && (redirects || panelTunnel))
+      // For CloudPanel's domain, which DNS proxies from the start.
+      || (dns && (name === "configRules" || name === "redirects")))
     .map(([, { key, type, label }]) => ({ key, type, label }));
   const extras = panelGate || panelTunnel ? PANEL_GATE_READ_EXTRAS : edge || redirects ? EDGE_READ_EXTRAS : [];
   const items = [...extras.filter((extra) => !asked.some((item) => item.key === extra.key)), ...asked];

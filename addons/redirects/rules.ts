@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import type { CfRule, CfRuleset, RuleWrite } from "../../lib/cloudflare/api";
+import { isPanelAcmeRule } from "../../lib/cloudflare/edge";
 import { redirectHosts, standInHosts } from "../../lib/redirect-domains";
 import { dnsName, REDIRECT_STATUSES, type Redirect, type RedirectStatus } from "./model";
 
@@ -231,6 +232,8 @@ function ruleIndex(rules: CfRule[]): RuleIndex {
     else map.set(key, [at]);
   };
   rules.forEach((rule, at) => {
+    // DNS's rule for Let's Encrypt at the panel hostname redirects no visitor.
+    if (isPanelAcmeRule(rule)) return;
     add(index.refs, rule.ref, at);
     for (const name of namesIn(rule.expression)) add(index.names, name, at);
     const tests = rule.enabled ? hostTests(rule.expression) : [];

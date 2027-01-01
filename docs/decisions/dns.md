@@ -53,7 +53,7 @@ Before diffing, `normalizeRenderedForProvider` strips `proxied` when
 
 Cloudflare-only Proxy controls hide when no Cloudflare connection exists and
 note Cloudflare-only scope when both providers are configured. On non-proxying
-zones, the panel hostname stays unproxied and ignores certificate proxy flips.
+zones, the panel hostname stays unproxied and gets no rules.
 
 ## Profiles and roles
 
@@ -342,20 +342,55 @@ Records track as orphans on removal. While this name or CloudPanel's custom
 domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
 row covers it, as addresses in its place would cut the panel off.
 
-On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
-and serves a CA-issued certificate checked by `lib/panel-custom-domain.ts`,
-then proxy or delete if covered by an unobstructed proxied wildcard. A proxy
-that is on without a valid certificate stays on, whether a person or DNS turned
-it on: a lapsed certificate that turned it off would publish the server's
-address. That holds for the name's own proxied record, which then stays beside a
-wildcard, and, once CloudPanel uses the name, for a proxied wildcard that covers
-it. Only Custom Domain's preparation step turns the proxy off, for a first
-certificate on a server with port 80 open. Direct
-HTTP-01 avoids Flexible SSL redirect loops on initial issuance; later renewals
-rely on Firewall's Cloudflare edge ACME Full SSL rule. The certificate watcher
-runs `sync-panel-host`, reaching Cloudflare only when desired and last proxy
-states differ and skipping under Ask first; its three-second follow-up pass
-catches `/etc/.clp_custom_domain` written right after the cert.
+On Cloudflare the name is proxied from the start, so its record never publishes
+the server's address. CloudPanel requests its certificate by HTTP-01 and redirects
+HTTP to its own self-signed certificate, so behind the proxy the check fails on a
+redirect loop under Flexible, on the certificate under Full (strict), and on a
+closed port 80. `addons/dns/panel-acme.ts` therefore keeps two rules, each for
+`/.well-known/acme-challenge/` at that one host:
+
+- `http_config_settings`: `set_config` with `ssl: "full"`, which accepts any
+  certificate at the origin. The last match wins, so it stands after every
+  enabled rule that sets another mode and is moved to the end when one follows
+  it. None is made where a rule for the whole zone, such as Firewall's, already
+  has that effect.
+- `http_request_dynamic_redirect`: a 302 from HTTP to HTTPS at the edge, so the
+  origin's port 80 is not needed.
+
+Both have the ref `clp_dns_panel_acme_` and a hash of the host. They are created,
+changed and deleted one at a time; Firewall and Redirects skip that prefix
+(`isPanelAcmeRule`), so a rule is no zone default, conflict or redirect there.
+The review lists them before the record, and `enforce` writes them before it.
+
+A rule counts as impossible when the token's policies lack **Config Rules: Edit**
+or **Single Redirect: Edit** and it is not there yet, or Cloudflare answered 400
+or 403. Without the first, or in a zone that is not active, records are unproxied
+until the certificate is there, checked by `lib/panel-custom-domain.ts`, or until
+the rule can be made; without the second they stay proxied. A `note` in the plan,
+one sentence in the review and on the card, says what that means and why. A
+refusal that shows only on writing, such as the limit of rules, stops a confirmed
+review before its record and answers with a new one (`panelRefused` in the
+pending review); a check then writes no new unproxied record either. A timeout or
+5xx is no refusal: nothing is written until the rules can be read and made.
+
+A proxy that is on stays on whatever happens to the rules or the certificate. That
+holds for the name's own proxied record, which then stays beside a wildcard, and,
+once CloudPanel uses the name, for a proxied wildcard that covers it. The
+certificate watcher runs `sync-panel-host`, which reaches Cloudflare only for an
+issued certificate of a name that was last seen unproxied, and never under Ask
+first; its three-second follow-up pass catches `/etc/.clp_custom_domain` written
+right after the cert.
+
+Cloudflare applies a new rule within seconds and does not say when it has done so
+everywhere. A confirmation that wrote one answers `waitMs`, ten seconds, and the
+Custom Domain helper submits CloudPanel's form only after it. The browser waits,
+so `dns.lock` is free meanwhile, and a run that wrote no rule waits for nothing.
+Asking Cloudflare's edge instead would tell of one location, while Let's Encrypt
+checks from several.
+
+The rules are tracked in `managed.json` beside the host's records. Once the
+hostname is removed or another, they are listed and removed with those, and only
+while unchanged.
 
 ### Custom Domain helper on Admin Settings
 
@@ -373,8 +408,8 @@ true }` to `/addons/dns/api/panel-host`, planning only the panel hostname
 against live records in both Automatic and Ask first modes without touching
 other sites or Mailcow. Confirming posts `/addons/dns/api/confirm`, writes only
 the panel hostname without altering `policy.automatic`, and returns zone
-status, nameservers, and `zoneCreated`. If the zone is not `active` or was just
-created, including newly created PowerDNS zones awaiting registrar delegation,
+status, nameservers, `zoneCreated`, and `waitMs`. If the zone is not `active` or
+was just created, including newly created PowerDNS zones awaiting registrar delegation,
 the helper halts CloudPanel's form and renders `lib/nameserver-notice.ts` with
 copy buttons; otherwise it submits CloudPanel's form once.
 
@@ -406,6 +441,7 @@ so what lacks a permission names it.
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
 `redirects`, `edge`, `panelGate`, `panelTunnel`, and `shared`, and purpose. The
+DNS scope also asks for the two rule permissions the panel hostname uses. The
 template URL uses Cloudflare's documented keys plus undocumented dashboard keys
 `config_settings`, `zone_waf`, `dynamic_redirect`, and `argotunnel`; because
 Cloudflare drops unknown keys silently, the dialog also lists every permission by name and shows

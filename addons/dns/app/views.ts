@@ -9,7 +9,8 @@ import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
-import type { PanelProxy } from "../engine";
+import { writesOf, type PanelProxy } from "../engine";
+import { recordsAndRules } from "../panel-acme";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
@@ -376,31 +377,30 @@ const PANEL_SETTINGS_URL = "/admin/settings";
 const CUSTOM_DOMAIN_LINK = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
 
 /** What the panel hostname's card says while CloudPanel uses the name without a valid certificate. */
-function panelHostWaiting(proxied: PanelProxy | undefined, thenProxied: boolean): string {
+function panelHostWaiting(proxied: PanelProxy | undefined, note: string): string {
   if (proxied === "tunnel") return "Proxied, but CloudPanel has no valid certificate.";
-  if (proxied) return `Proxied, but CloudPanel has no valid certificate. If port 80 is open, save the name again under ${CUSTOM_DOMAIN_LINK}: the proxy then stays off until the certificate comes.`;
-  return `Waiting for CloudPanel's certificate${thenProxied ? ", then DNS proxies the name" : ""}. With port 80 closed, it never comes.`;
+  if (proxied) return `Proxied, but CloudPanel has no valid certificate. To request one, save the name again under ${CUSTOM_DOMAIN_LINK}.${note}`;
+  return `Waiting for CloudPanel's certificate.${note || " With port 80 closed, it never comes."}`;
 }
 
 /** The last line of the panel hostname's card: how it is served, what it waits for, or what to do next. */
 function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolean, isPowerDns: boolean, automatic: boolean): string {
   const { plan, customDomain: custom } = host;
+  if ((pending || !plan) && !automatic) return "DNS asks first, so this is written once you turn on Automatic.";
+  if (pending) return "The next check writes these, within 15 minutes.";
+  if (!plan) return "";
+  const why = plan.changes.find((change) => change.action === "note")?.detail;
+  const note = why ? ` ${esc(why)}.` : "";
   const used = custom?.name === host.name;
-  const served = isPowerDns ? used && custom.issued : host.proxied;
-  if (used && !served) return panelHostWaiting(plan?.proxied, !isPowerDns && automatic);
-  if (pending || !plan) {
-    if (!automatic) return "DNS asks first, so the record is written once you turn on Automatic.";
-    return pending ? "The next check writes these, within 15 minutes." : "";
-  }
-  if (served) {
+  if (used && !custom.issued) return panelHostWaiting(plan.proxied, note);
+  if (used) {
     const via = plan.wildcard ? ` via ${esc(plan.wildcard)}` : "";
-    return isPowerDns ? `CloudPanel's custom domain, pointed directly at this server${via}.`
-      : `CloudPanel's custom domain, proxied through Cloudflare${via}. The zone's Full SSL rule keeps Let's Encrypt renewals working.`;
+    return `CloudPanel's custom domain, ${isPowerDns ? "pointed directly at this server" : "proxied through Cloudflare"}${via}.${note}`;
   }
-  return `Next: enter ${esc(host.name)} under ${CUSTOM_DOMAIN_LINK} in CloudPanel.${isPowerDns ? "" : " DNS proxies it through Cloudflare once CloudPanel has its certificate."}${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
+  return `Next: enter ${esc(host.name)} under ${CUSTOM_DOMAIN_LINK} in CloudPanel.${note}${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
 }
 
-/** A name for CloudPanel itself, pointed here and proxied on Cloudflare once CloudPanel has its certificate. */
+/** A name for CloudPanel itself, pointed here and proxied on Cloudflare. */
 function panelHostCard(state: DnsState): string {
   const host = state.panelHost;
   const hasCloudflare = state.connections.some((connection) => connection.provider === "cloudflare");
@@ -425,7 +425,7 @@ function panelHostCard(state: DnsState): string {
     const status = host.problem
       ? { label: "Needs attention", tone: "bad", hint: host.problem }
       : siteStatus({ domain: host.name, type: "panel", httpRole: "site", httpProfileId: "panel-hostname", mailProfileId: null, plan: host.plan, ssl: null }, state.automatic);
-    const pending = host.plan?.changes.filter((change) => change.action !== "note") ?? [];
+    const pending = host.plan ? writesOf(host.plan) : [];
     // This card opens no window, so it names the zone, connection and wildcard itself.
     const zone = host.plan?.zone;
     const managedBy = zone ? `${(!pending.length && host.plan?.wildcard) || zone.name}${state.connections.length > 1 ? ` · ${zone.connection}` : ""}` : "";
@@ -443,7 +443,7 @@ function panelHostCard(state: DnsState): string {
   }
   return `<div class="card" id="dns-panel-host"><div class="card-header"><div><h2>CloudPanel's domain</h2>
       <p class="hint">${hasCloudflare
-        ? "Points a hard-to-guess name at this server so CloudPanel can get a certificate for it, then proxies it through Cloudflare. A wildcard record in the zone can cover it instead."
+        ? "Points a hard-to-guess name at this server, proxied through Cloudflare. A wildcard record in the zone can cover it instead."
         : "Points a hard-to-guess name at this server so CloudPanel can get a certificate for it. A wildcard record in the zone can cover it instead."}</p></div></div>
     <div class="dns-panel-host-body">${adopt}${form}${body}</div></div>`;
 }
@@ -469,9 +469,9 @@ function setupCard(state: DnsState): string {
 function modeBar(state: DnsState): string {
   if (state.automatic || !state.connections.length) return "";
   const plans = state.sites.flatMap((site) => site.plan ? [site.plan] : []);
-  const changes = plans.flatMap((plan) => plan.changes.filter((change) => change.action !== "note"));
+  const changes = plans.flatMap(writesOf);
   const zones = new Set(changes.filter((change) => change.subject.endsWith(" zone")).map((change) => change.detail.split(" ")[0])).size;
-  const busy = plans.filter((plan) => plan.changes.some((change) => change.action !== "note")).length;
+  const busy = plans.filter((plan) => writesOf(plan).length).length;
   const waiting = changes.length
     ? ` ${plural(changes.length - zones, "change")}${zones ? ` and ${plural(zones, "new zone")}` : ""} across ${plural(busy, "site")} are waiting.`
     : "";
@@ -517,7 +517,7 @@ function decideCard(state: DnsState): string {
       const [first] = sites as [SiteView];
       const fit = first.fit!;
       const match = fit.state === "match";
-      const count = fit.changes.filter((change) => change.action !== "note").length;
+      const count = writesOf(fit).length;
       const only = (action: string) => fit.changes.every((change) => change.action === action);
       const verb = only("create") ? "Adds" : only("delete") ? "Removes" : "Changes";
       const listed = sites.slice(0, 2).map((site) => site.domain).join(", ") + (sites.length > 2 ? ` and ${sites.length - 2} more` : "");
@@ -590,7 +590,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const noMatch = state.checkedAt && plain.length && !plain.some((site) => site.httpProfileId || site.mailProfileId || undecided(site)) ? "No site's records match a profile. " : "";
   const checked = `<div class="lines-foot">${noMatch}Drift is checked every 15 minutes.</div>`;
   const orphans = state.orphans.length ? `<div class="card lines"><div class="lines-head"><h2>${titleTipHtml("dns-orphans", "Records of deleted sites", `Their records stay in ${providerName(state)} until you remove them.`)}</h2></div>
-      <ul class="lines-body">${state.orphans.map((orphan) => `<li class="line dns-gone"><strong>${esc(orphan.domain)}</strong><span>${esc(plural(orphan.records, "record"))} in ${esc(orphan.zone)}</span><div>
+      <ul class="lines-body">${state.orphans.map((orphan) => `<li class="line dns-gone"><strong>${esc(orphan.domain)}</strong><span>${recordsAndRules(orphan.records, orphan.rules)} in ${esc(orphan.zone)}</span><div>
           <button class="text-btn" type="button" aria-label="Keep the records of ${esc(orphan.domain)}" onclick="dnsForget('${esc(orphan.domain)}')">Keep</button>
           <button class="text-btn is-danger" type="button" aria-label="Remove records of ${esc(orphan.domain)}" onclick="dnsRemoveRecords('${esc(orphan.domain)}')">Remove records</button></div></li>`).join("")}</ul></div>` : "";
 
