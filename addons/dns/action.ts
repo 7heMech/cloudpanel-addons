@@ -239,13 +239,10 @@ export type DnsReply = DnsState & { review?: Review; notice?: string; error?: st
 /** Local-only state for CloudPanel's Admin → Settings Custom Domain helper. */
 export interface PanelHostHelper {
   connected: boolean;
-  automatic: boolean;
   hasCloudflare: boolean;
   hasPowerDns: boolean;
   zones: string[];
-  zoneProviders: Record<string, ProviderKind>;
   panelHost: string | null;
-  serverIps: { ipv4: string | null; ipv6: string | null };
 }
 
 /** What a site's own pages may show anyone who can open them: its zone, and the nameservers it waits for. */
@@ -1117,38 +1114,15 @@ class Action {
   /** From local state alone, so opening Admin → Settings never reaches any DNS provider or waits for the lock. */
   panelHostHelper(): PanelHostHelper {
     const policy = this.files.policy();
-    const status = this.files.status();
-    const detected = this.addresses();
     const hasCloudflare = policy.connections.length > 0;
     const hasPowerDns = (policy.powerdns?.length ?? 0) > 0;
-    const zones = [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort();
-    const providerByConnection = new Map<string, ProviderKind>([
-      ...policy.connections.map((connection): [string, ProviderKind] => [connection.id, "cloudflare"]),
-      ...(policy.powerdns ?? []).map((connection): [string, ProviderKind] => [connection.id, "powerdns"]),
-    ]);
-    const zoneProviders: Record<string, ProviderKind> = {};
-    for (const connection of status.connections) {
-      const provider = connection.provider ?? providerByConnection.get(connection.id) ?? (connection.id.startsWith("pdns-") ? "powerdns" : "cloudflare");
-      for (const zone of connection.zoneNames ?? []) {
-        if (!zoneProviders[zone]) zoneProviders[zone] = provider;
-      }
-    }
-    for (const [zone, choice] of Object.entries(policy.zoneChoices)) {
-      const chosen = providerByConnection.get(choice.connectionId);
-      if (chosen) zoneProviders[zone] = chosen;
-    }
+    const zones = [...new Set(this.files.status().connections.flatMap((connection) => connection.zoneNames ?? []))].sort();
     return {
       connected: hasCloudflare || hasPowerDns,
-      automatic: policy.automatic,
       hasCloudflare,
       hasPowerDns,
       zones,
-      zoneProviders,
       panelHost: policy.panelHost,
-      serverIps: {
-        ipv4: policy.server.ipv4 || detected.ipv4 || null,
-        ipv6: policy.server.ipv6 || detected.ipv6 || null,
-      },
     };
   }
 

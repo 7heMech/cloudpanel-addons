@@ -576,30 +576,23 @@ describe("the panel hostname", () => {
     const before = await env.act<PanelHostHelper>("panel-host-helper");
     expect(before).toEqual({
       connected: false,
-      automatic: false,
       hasCloudflare: false,
       hasPowerDns: false,
       zones: [],
-      zoneProviders: {},
       panelHost: null,
-      serverIps: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" },
     });
     expect(env.cf.calls.length).toBe(0);
 
     await env.act("save-connection", { token: TOKEN });
-    await env.act("save-server", { ipv4: "198.51.100.7", ipv6: "" });
     await env.act("set-panel-host", { name: "panel.example.com" });
     const callsBeforeHelper = env.cf.calls.length;
     const after = await env.act<PanelHostHelper>("panel-host-helper");
     expect(after).toEqual({
       connected: true,
-      automatic: false,
       hasCloudflare: true,
       hasPowerDns: false,
       zones: ["example.com"],
-      zoneProviders: { "example.com": "cloudflare" },
       panelHost: "panel.example.com",
-      serverIps: { ipv4: "198.51.100.7", ipv6: "2001:db8::10" },
     });
     expect(env.cf.calls.length).toBe(callsBeforeHelper);
   });

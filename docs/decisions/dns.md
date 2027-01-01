@@ -365,8 +365,10 @@ rejects nothing. It warms CSRF via `/addons/dns/api/session` and queries
 `panel-host-helper`, answered from local state without taking `dns.lock` or
 calling providers; with no DNS connection it renders nothing.
 
-When connected, it adds the Random button, a connected-zone `<datalist>`, and a
-preparation checkbox. Submitting with it ticked posts `{ name, prepareOnly:
+When connected, it adds the Random button, a connected-zone `<datalist>`, and
+**Write its DNS record**, ticked for a name in a connected zone, with
+CloudPanel's own Save moved beside it. CloudPanel's line that a record is needed
+shows only while that is off. Submitting with it ticked posts `{ name, prepareOnly:
 true }` to `/addons/dns/api/panel-host`, planning only the panel hostname
 against live records in both Automatic and Ask first modes without touching
 other sites or Mailcow. Confirming posts `/addons/dns/api/confirm`, writes only
@@ -375,6 +377,15 @@ status, nameservers, and `zoneCreated`. If the zone is not `active` or was just
 created, including newly created PowerDNS zones awaiting registrar delegation,
 the helper halts CloudPanel's form and renders `lib/nameserver-notice.ts` with
 copy buttons; otherwise it submits CloudPanel's form once.
+
+`follow-domain.client.js` then takes the browser to the saved domain, with or
+without a DNS connection. CloudPanel answers a save with a redirect to the
+address it was sent from, and removes the previous domain's vhost first, so
+whoever worked there would land on a page that is gone. The script therefore
+sends the form itself, treats a redirect or a lost answer as saved, and goes on
+only once an image loads from the new domain, which takes a trusted certificate
+and CloudPanel behind it. What keeps that from loading, such as a sign-in at
+Cloudflare Access, leaves a link. An error of CloudPanel's shows on the page.
 
 ## Cloudflare connections
 
