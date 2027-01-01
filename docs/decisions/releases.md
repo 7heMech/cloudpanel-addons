@@ -399,7 +399,9 @@ answer within five seconds, falls back to GitHub's releases API as before
 Worker's `/releases/latest` ([Release fallback](#release-fallback)). A custom
 `repo` asks GitHub only. The Worker only decides whether to update: `clp-addons
 update` still resolves, downloads and verifies the release from GitHub, so a
-held-back release is still installed by an explicit `clp-addons update`.
+held-back release is still installed by an explicit `clp-addons update`. **Install update**
+and the menu name the release they show, so a server can be led through one before
+the next.
 
 ## Opt-in addon usage sharing
 
