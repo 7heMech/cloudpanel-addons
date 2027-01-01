@@ -10,7 +10,7 @@ import { errorMessage } from "../../lib/errors";
 import { getDomain } from "tldts";
 import type { Addresses } from "./addresses";
 import type { TokenAccess } from "../../lib/cloudflare/access";
-import { PERMISSIONS } from "../../lib/cloudflare/tokens";
+import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import {
   INACTIVE_ZONES, indexActiveZones, resolveZoneMatch, tokenHoldsPermissions, zoneMapKey, type PlanChange, type PlanLogEntry,
 } from "../../lib/cloudflare/store";
@@ -21,17 +21,19 @@ import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
 import { dmarcLoss, dmarcParentLoss, isDmarcRow, isPublishedDmarc, readDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
+import { deleteRule, describePanelRule, PanelAcmeRules, recordsAndRules, ruleRemoval, type Refusals, type RuleRemoval, type TrackedRule } from "./panel-acme";
 import { PowerDnsProvider } from "./powerdns";
 import {
   PROVIDER_LABELS, type DnsAccount, type DnsProvider, type DnsRecord, type DnsZone, type ProviderKind,
   type RecordOp, type RecordWrite,
 } from "./provider";
 import {
-  canonical, claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, wildcardSource, ZoneRecordIndex,
+  canonical, claimedBy, describeRecord, diffRecords, normalizeRenderedForProvider, renderProfile, sameRecord, ZoneRecordIndex,
   type Claim, type Diff, type Rendered, type SiteVars,
 } from "./records";
+import { isSpf, spfNames } from "./spf";
 import { best, judge, rowsAsPublished, type Comparison, type SiteFit } from "./takeover";
-import { wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
+import { recordsAtInLayers, wildcardSourceLayered, type RecordLayer } from "../../lib/dns-name";
 import {
   isSafeVerificationTxtRecord, MAX_VERIFICATION_TXT_RECORDS, txtRecordKey,
 } from "./verification-txt";
@@ -98,7 +100,20 @@ interface ZoneView {
 export type Change = PlanChange;
 
 /** One write DNS made, for the page's change log. */
-export type LogEntry = PlanLogEntry;
+export interface LogEntry extends PlanLogEntry {
+  /** What the write followed, where the cause of the run does not say it. */
+  why?: string;
+}
+
+/** An address of this server that took another's place. */
+export interface AddressMove {
+  from: string;
+  to: string;
+  /** The server gave `from` up, so an SPF record is to name `to` instead. */
+  gone: boolean;
+}
+
+export type PanelProxy = "record" | "wildcard" | "tunnel";
 
 export interface SitePlan {
   domain: string;
@@ -114,6 +129,8 @@ export interface SitePlan {
   zoneChoices: { zone: string; connectionId: string; zoneId: string; label: string }[];
   /** The names a certificate can be requested for once DNS is in place. */
   certificateNames: string[];
+  /** The names its changes take off a Cloudflare Tunnel, for which all of them wait outside a review. */
+  tunneled?: string[];
   /** A new site whose other changes wait for an administrator's review. */
   held?: true;
   /** The connection DNS would create this entry's zone through, while no connection reaches one. */
@@ -124,9 +141,16 @@ export interface SitePlan {
   wildcard?: string;
   /** Why a matching wildcard in the zone cannot cover this entry (RFC 4592). */
   wildcardBlocked?: string;
+  /** What proxies the panel hostname through Cloudflare now, before this plan's changes. */
+  proxied?: PanelProxy;
+  /** As planned, the panel hostname's record shows this server's address. */
+  shows?: true;
   /** The DMARC the domain has, in a few words, once its zone is read. */
   dmarc?: string;
 }
+
+/** A plan's changes without its notes, which write nothing. */
+export const writesOf = (plan: Pick<SitePlan, "changes">): Change[] => plan.changes.filter((change) => change.action !== "note");
 
 /** Whether DNS has a zone to create through a connection, or is set to put new ones there; until then its token needs no permission for it. */
 export function createsZones(policy: Pick<Policy, "createIn">, plans: Record<string, Pick<SitePlan, "newZoneIn">>, connectionId: string): boolean {
@@ -138,6 +162,8 @@ export interface ManagedRecords {
   zoneName: string;
   connectionId: string;
   records: DnsRecord[];
+  /** The rules for Let's Encrypt of the panel hostname, which the domain is or was. */
+  rules?: TrackedRule[];
 }
 
 export interface RunContext {
@@ -145,11 +171,16 @@ export interface RunContext {
   secrets: Secrets;
   sites: PanelSite[];
   addresses: Addresses;
+  moves?: AddressMove[];
   fetch?: ApiFetch;
   /** When each provider asked to be left alone until, carried between runs. */
   backoff: { cloudflare: number; mailcow: number; powerdns?: number };
   /** Whether CloudPanel serves an issued certificate for the panel hostname, so Cloudflare may proxy it. */
   panelProxied?: boolean;
+  /** What Cloudflare refused of the panel hostname's rules when they were last tried, which the plan then goes without. */
+  panelRefused?: Refusals;
+  /** An administrator agreed that the panel hostname shows this server's address on Cloudflare. */
+  panelShown?: boolean;
   /** CloudPanel's custom domain, whichever entry or profile row covers it. */
   panelDomain?: string;
   /** Each connection's token as the last check read it, for a run that does not read it again. */
@@ -164,12 +195,9 @@ export interface RunContext {
 
 export const PANEL_PROFILE_ID = "panel-hostname";
 
-/**
- * What the panel hostname is held to: its addresses here, proxied only once
- * CloudPanel has its certificate.
- */
-export function panelProfile(proxied: boolean): Profile {
-  const row = (type: "A" | "AAAA", content: string) => ({ type, name: "{domain}", content, proxied, ttl: 1, priority: null, apexOnly: false });
+/** What the panel hostname is held to: its addresses here. Whether they are proxied is for its plan to say. */
+export function panelProfile(): Profile {
+  const row = (type: "A" | "AAAA", content: string) => ({ type, name: "{domain}", content, proxied: false, ttl: 1, priority: null, apexOnly: false });
   return {
     id: PANEL_PROFILE_ID, name: "CloudPanel's domain", role: "http", records: [row("A", "{ipv4}"), row("AAAA", "{ipv6}")], mailcow: false,
   };
@@ -194,11 +222,22 @@ type Resolution =
   | { kind: "unreachable"; reason: string };
 
 const MAILCOW_PLACEHOLDER = /\{mailcow\./;
+/** Why a delegated user may not, without naming CloudPanel's domain. */
+export const MOVES_PANEL = "That would change where another name here leads; ask an administrator to do it";
 const SENDER_PERMISSION = "Mailcow sender permission";
 
-/** A held site's sender permission waits with it, but never holds a site on its own. */
-function holdsSite(change: SitePlan["changes"][number]): boolean {
-  return Boolean(change.waits) && change.subject !== SENDER_PERMISSION;
+interface Waiting {
+  ops: Set<RecordOp>;
+  /** The names of those. */
+  names: Set<string>;
+  /** Some wait for more than what they show of the panel hostname. */
+  holds: boolean;
+}
+
+interface EnforceOptions {
+  createZones?: boolean;
+  allowRecordName?: (name: string) => boolean;
+  onSkippedRecord?: (op: RecordOp) => void;
 }
 
 interface SiblingPlan {
@@ -258,20 +297,95 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
   return byZone.size ? { indexed: true, byZone } : undefined;
 }
 
-/** The records a planned change adds or removes in a zone. */
-export interface ZoneDelta {
-  added: { type: string; name: string }[];
-  removedIds?: ReadonlySet<string>;
-}
+/** A zone as it is, which its index is, or as some operations leave it. A planned record has no ID yet. */
+type Zone = Pick<ZoneRecordIndex<RecordWrite & { id?: string }>, "zone" | "layers">;
+
+/** Whether an operation touches only names that `allowed` accepts. */
+const staysWithin = ({ record, current }: RecordOp, allowed: (name: string) => boolean = () => true): boolean => allowed(record.name) && (!current || allowed(current.name));
+
+/** The write of a TXT record of which only the name matters. */
+export const createsTxt = (name: string): RecordOp => ({ action: "create", record: { type: "TXT", name, content: "", proxied: false, ttl: 1, priority: null } });
 
 const ADDRESS_TYPES = new Set(["A", "AAAA"]);
 /** The records that lead a visitor somewhere. */
 const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
+/** What a change that ends a tunnel for `names` says. */
+export const offTunnel = (names: string[]): string => `Takes ${names.join(", ")} off the Cloudflare Tunnel`;
+
+const isTunnel = ({ type, content }: RecordWrite): boolean => type === "CNAME" && canonical(type, content).endsWith(".cfargotunnel.com");
+
+/** Whether Cloudflare answers for a record's name, so that what it leads to stays hidden. */
+const isHidden = (record: RecordWrite): boolean => record.proxied || isTunnel(record);
+
+/** More than any chain that works; one that is longer is a loop. */
+const MAX_CNAMES = 10;
+
+/** The web records that answer for `name`: its own, or else those of the wildcard that covers it. */
+function answering(name: string, { zone, layers }: Zone): RecordWrite[] {
+  const own = recordsAtInLayers(name, layers);
+  const at = own.length ? own : wildcardSourceLayered(name, zone, layers)?.records ?? [];
+  return at.filter(({ type }) => WEB_TYPES.has(type));
+}
+
+/** What answers for `name`, then for each name in the zone that a CNAME leads on to. */
+function trail(name: string, zone: Zone, hops = MAX_CNAMES): RecordWrite[][] {
+  const at = answering(name, zone);
+  const target = at[0]?.type === "CNAME" ? canonical("CNAME", at[0].content) : "";
+  return hops && (target === zone.zone || target.endsWith(`.${zone.zone}`)) ? [at, ...trail(target, zone, hops - 1)] : [at];
+}
+
+const onTunnel = (name: string, zone: Zone): boolean => trail(name, zone).flat().some(isTunnel);
 
 /** The wildcard that gives `name` an address; one that only carries TXT or MX gives none. */
-function addressWildcard(name: string, zone: string, records: readonly { type: string; name: string }[]): string | null {
-  const source = wildcardSource(name, zone, records);
-  return source?.records.some((record) => WEB_TYPES.has(record.type)) ? source.wildcard : null;
+const addressWildcard = (name: string, zone: Zone): string | undefined => answering(name, zone).find((record) => record.name !== name)?.name;
+
+/** How the panel hostname is written on a provider with a proxy, and what proxies it now. */
+interface PanelProxying {
+  by: PanelProxy | null;
+  proxied: boolean;
+  kept: boolean;
+}
+
+/** What proxies `name` through Cloudflare, if anything does. One proxied record proxies all of its name. */
+function proxiedBy(name: string, zone: Zone): PanelProxy | null {
+  const at = answering(name, zone);
+  if (!at.some(isHidden)) return null;
+  if (at[0]!.name !== name) return "wildcard";
+  return at.some(isTunnel) ? "tunnel" : "record";
+}
+
+/** What anyone can look up for `name`: nothing while Cloudflare answers for it, by its proxy or a tunnel, and what its target shows for a CNAME within the zone. */
+function shownAt(name: string, zone: Zone): string[] {
+  const steps = trail(name, zone);
+  return steps.flat().some(isHidden) ? [] : steps.at(-1)!.map((record) => canonical(record.type, record.content));
+}
+
+/** A zone once `ops` are written, laid over what it holds so that nothing is indexed again. */
+function written({ zone, layers }: Zone, ops: readonly RecordOp[]): Zone {
+  const gone = new Set(ops.map(({ current }) => current?.id));
+  return { zone, layers: [
+    ...layers.map((layer) => ({ ...layer, exclude: ({ id }: { id?: string }) => gone.has(id) })),
+    { kind: "list", records: ops.filter(({ action }) => action !== "delete").map(({ record }) => record) },
+  ] };
+}
+
+const webNamesOf = (ops: readonly RecordOp[]): string[] => ops.filter(({ record }) => WEB_TYPES.has(record.type)).map(({ record }) => record.name);
+
+/** The states a zone goes through while `ops` are written in turn. */
+const stages = (zone: Zone, ops: readonly RecordOp[]): Zone[] => ops.map((_, index) => written(zone, ops.slice(0, index + 1)));
+
+/**
+ * Whether writing `ops` in turn shows something at `name` that the zone does
+ * not: the one rule no write may break for the panel hostname, unless an
+ * administrator agreed.
+ */
+function newlyShows(name: string, zone: Zone, ops: readonly RecordOp[]): boolean {
+  const before = new Set(shownAt(name, zone));
+  return stages(zone, ops).some((then) => shownAt(name, then).some((content) => !before.has(content)));
+}
+
+function withProxy(rendered: Rendered, proxied = false): Rendered {
+  return !proxied ? rendered : { ...rendered, records: rendered.records.map((record) => ({ ...record, proxied: true })) };
 }
 
 export class DnsRun {
@@ -283,15 +397,25 @@ export class DnsRun {
   private activeZonesByName = new Map<string, ZoneRef[]>();
   private readonly zones = new Map<string, ZoneState>();
   private readonly createdZoneInfo = new Map<string, string[]>();
+  /** `ipv6For`'s answer for a zone as last read or written. */
+  private readonly heldIpv6 = new WeakMap<DnsRecord[], string | null>();
   private readonly mail = new Map<string, MailState | { error: string }>();
   private readonly acl = new Map<string, string[] | null | { error: string }>();
   private sourceDkim: MailcowDkim | null | { error: string } | undefined;
   private readonly failures = new Map<string, string[]>();
   private readonly diffs = new Map<string, Diff>();
-  /** `_dmarc` names where a site's plan gives up DMARC nobody was shown, which wait for a review. */
-  private readonly unseenDmarc = new Map<string, Set<string>>();
   /** The DMARC losses an administrator confirmed; null while their review is being planned. */
   private confirmed: Set<string> | null;
+  /** The names an administrator confirmed to take off a Cloudflare Tunnel, whichever site's records do it. */
+  private confirmedOff = new Set<string>();
+  /**
+   * Whether the panel hostname may show this server's address on Cloudflare
+   * where it did not: in a plan for review, and after one that said so was
+   * confirmed. Any other run leaves that for a review.
+   */
+  private mayShow: boolean;
+  /** What of each entry's last plan waits for a review. */
+  private readonly waiting = new Map<string, Waiting>();
   /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
   private readonly protectedNames = new Map<string, string[]>();
   private readonly providers = new Map<string, DnsProvider>();
@@ -307,6 +431,12 @@ export class DnsRun {
   /** CloudPanel's sites, then the DNS-only domains. */
   readonly entries: PanelSite[];
   private readonly panelHost: string | null;
+  /** The panel hostname's rules, once read: in an active Cloudflare zone, and with no tunnel at the name. */
+  private panelRules: PanelAcmeRules | null = null;
+  /** What Cloudflare refused of those rules, whether before this run or in it. */
+  readonly panelRefused: Refusals;
+  /** This run wrote one of those rules, which takes Cloudflare some seconds to apply everywhere. */
+  panelRulesWritten = false;
 
   constructor(private readonly context: RunContext) {
     const siteDomains = new Set(context.sites.map((site) => site.domain));
@@ -323,7 +453,9 @@ export class DnsRun {
     this.powerdnsBackoff = { until: context.backoff.powerdns ?? 0 };
     this.mailcowBackoff = { until: context.backoff.mailcow };
     this.held = new Set(context.policy.held);
+    this.panelRefused = { ...context.panelRefused };
     this.confirmed = context.review ? null : new Set();
+    this.mayShow = Boolean(context.review || context.panelShown);
     const powerdnsConnections = context.policy.powerdns ?? [];
     this.connectionMeta = [
       ...context.policy.connections.map((connection) => ({ id: connection.id, label: connection.label, provider: "cloudflare" as const })),
@@ -355,10 +487,6 @@ export class DnsRun {
     return { ...this.context.secrets.cloudflare };
   }
 
-  get panelProxied(): boolean {
-    return this.context.panelProxied === true;
-  }
-
   backoff(): { cloudflare: number; mailcow: number; powerdns: number } {
     return { cloudflare: this.cloudflareBackoff.until, mailcow: this.mailcowBackoff.until, powerdns: this.powerdnsBackoff.until };
   }
@@ -382,8 +510,12 @@ export class DnsRun {
   // What every connection reaches
   // -------------------------------------------------------------------------
 
-  /** `readTokens` also reads each Cloudflare token's own permissions: on a check of every site and when a connection is saved. */
-  async discover(readTokens = false): Promise<void> {
+  /**
+   * `readTokens` also reads each Cloudflare token's own permissions: on a check
+   * of every site and when a connection is saved. `lacking` reads only those
+   * that lacked one for the panel hostname's rules.
+   */
+  async discover(readTokens: boolean | "lacking" = false): Promise<void> {
     const reports = await Promise.all(this.connectionMeta.map(async (connection): Promise<ConnectionReport & { refs?: ZoneRef[] }> => {
       const report: ConnectionReport = {
         id: connection.id, label: connection.label, provider: connection.provider,
@@ -393,7 +525,7 @@ export class DnsRun {
       if (!provider) {
         return { ...report, error: connection.provider === "powerdns" ? "No API key is saved for this connection" : "No token is saved for this connection" };
       }
-      const checked = await provider.discover(readTokens);
+      const checked = await provider.discover(readTokens === "lacking" ? this.lacksRules(connection.id) : readTokens);
       if (!checked.active) return { ...report, status: checked.status, error: checked.error, ...(checked.transient ? { transient: true } : {}) };
       const zoneNames = [...new Set(checked.zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
       return {
@@ -413,6 +545,13 @@ export class DnsRun {
       if (refs) this.zoneRefs.push(...refs);
       this.connections.push(report);
     }
+  }
+
+  /** Whether a token, as last read, lacked a permission for the panel hostname's rules. */
+  private lacksRules(connectionId: string): boolean {
+    const token = this.context.tokens?.[connectionId];
+    if (!token?.readable) return false;
+    return [token.coverage.configRules, token.coverage.redirects].some((coverage) => coverage && coverage.held !== "yes");
   }
 
   /** Each connection's report, with the permissions Cloudflare refused it during this run. */
@@ -480,11 +619,11 @@ export class DnsRun {
     };
   }
 
-  /** Whether a connection's token holds DNS: Edit on the zone, from its own policies; null when not known. */
-  private writesRecords(ref: ZoneRef): boolean | null {
+  /** Whether a connection's token holds a permission on the zone, DNS: Edit if none is named, from its own policies; null when not known. */
+  private writesRecords(ref: ZoneRef, permission: PermissionName = "dns"): boolean | null {
     if (ref.provider !== "cloudflare") return true;
     const token = this.connections.find((connection) => connection.id === ref.connectionId)?.token ?? this.context.tokens?.[ref.connectionId];
-    return tokenHoldsPermissions(token, { id: ref.zone.id, accountId: ref.zone.account.id }, ["dns"]);
+    return tokenHoldsPermissions(token, { id: ref.zone.id, accountId: ref.zone.account.id }, [permission]);
   }
 
   plannedDomains(): string[] {
@@ -492,7 +631,7 @@ export class DnsRun {
   }
 
   private roleProfiles(domain: string): { http: Profile | null; mail: Profile | null } {
-    if (domain === this.panelHost) return { http: panelProfile(this.context.panelProxied === true), mail: null };
+    if (domain === this.panelHost) return { http: panelProfile(), mail: null };
     const assigned = this.context.policy.assignments[domain];
     const http = assigned?.http ? (this.httpProfilesById.get(assigned.http) ?? null) : null;
     const mail = assigned?.mail ? (this.mailProfilesById.get(assigned.mail) ?? null) : null;
@@ -582,6 +721,15 @@ export class DnsRun {
       ...[...refs.values()].map((ref) => this.loadZone(ref)),
       this.loadMail(mailDomains),
     ]);
+    if (this.panelHost && domains.includes(this.panelHost)) await this.loadPanelRules(this.panelHost);
+  }
+
+  private async loadPanelRules(host: string): Promise<void> {
+    const target = this.zoneStateFor(host);
+    if (this.panelRules || !target?.provider.edge || target.ref.zone.status !== "active" || !target.state.records) return;
+    if (proxiedBy(host, this.publishedIndexFor(target.state)) === "tunnel") return;
+    this.panelRules = new PanelAcmeRules(host, target.ref.zone.id, target.provider.edge, (permission) => this.writesRecords(target.ref, permission), this.panelRefused);
+    await this.panelRules.read();
   }
 
   /** Reads the zones of sites with no role, for `fit`. */
@@ -677,6 +825,30 @@ export class DnsRun {
   // Planning
   // -------------------------------------------------------------------------
 
+  /**
+   * Of several IPv6 that all reach this server, the one a name has already, or
+   * else one that this server's own names have in the domain's zone. Another
+   * would gain nothing, and the router may let in that one only.
+   */
+  private ipv6For(domain: string): Pick<SiteVars, "ipv6" | "ipv6At"> {
+    const { ipv6, ipv6Any } = this.context.addresses;
+    const resolved = ipv6Any && this.resolve(domain);
+    const state = resolved?.kind === "zone" ? this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id)) : undefined;
+    if (!state?.records) return { ipv6 };
+    const inUse = (records: DnsRecord[]) => {
+      const published = new Set(records.filter(({ type }) => type === "AAAA").map(({ content }) => canonical("AAAA", content)));
+      return [ipv6, ...ipv6Any!].find((address) => address && published.has(address)) ?? null;
+    };
+    let held = this.heldIpv6.get(state.records);
+    if (held === undefined) {
+      const names = new Set(this.entries.map((site) => site.domain));
+      held = inUse(state.records.filter(({ name }) => names.has(name) || names.has(name.replace(/^(?:\*|www)\./, ""))));
+      this.heldIpv6.set(state.records, held);
+    }
+    const { byName } = this.publishedIndexFor(state);
+    return { ipv6: held ?? ipv6, ipv6At: (name) => inUse(byName.get(name) ?? []) };
+  }
+
   private vars(domain: string, zoneName: string, profile: Profile | null): SiteVars {
     const mail = this.mail.get(domain);
     const state = mail && !("error" in mail) ? mail : undefined;
@@ -684,7 +856,7 @@ export class DnsRun {
       domain,
       zone: zoneName,
       ipv4: this.context.policy.server.ipv4 || this.context.addresses.ipv4,
-      ipv6: this.context.policy.server.ipv6 || this.context.addresses.ipv6,
+      ...(this.context.policy.server.ipv6 ? { ipv6: this.context.policy.server.ipv6 } : this.ipv6For(domain)),
       mailcowHost: this.context.policy.mailcow.host,
       mailcowSelector: this.dkimSelector(profile, state),
       mailcowDkim: profile?.mailcow ? state?.dkim?.txt ?? null : null,
@@ -782,23 +954,21 @@ export class DnsRun {
     plan: SitePlan,
     rendered: Rendered,
     diff: Diff,
-    published: readonly DnsRecord[],
     allWanted: boolean,
   ): void {
     if (!out || plan.problems.length) return;
-    const waitsAt = (name: string) => Boolean(plan.held)
-      && diff.ops.some((op) => op.record.name === name && !pointsOwnName(site.domain, op, published));
+    const waiting = this.waiting.get(site.domain)?.names;
     const records: RecordWrite[] = [];
     for (const record of diff.wanted) {
-      if (waitsAt(record.name)) continue;
+      if (waiting?.has(record.name)) continue;
       if (record.name.startsWith("*.") || allWanted || !ADDRESS_TYPES.has(record.type)) {
         records.push(record);
       }
     }
     for (const dkim of rendered.waitingDkim) {
-      records.push({ type: "TXT", name: dkim, content: "", proxied: false, ttl: 1, priority: null });
+      records.push(createsTxt(dkim).record);
     }
-    const wildcardClaims = rendered.claims.filter((claim) => claim.name.startsWith("*.") && !waitsAt(claim.name));
+    const wildcardClaims = rendered.claims.filter((claim) => claim.name.startsWith("*.") && !waiting?.has(claim.name));
     out.set(site.domain, { zoneKey, zoneName: rendered.zone, records, wildcardClaims });
   }
 
@@ -825,7 +995,7 @@ export class DnsRun {
       ...site.panel && { panel: true as const },
     };
     this.diffs.delete(site.domain);
-    this.unseenDmarc.delete(site.domain);
+    this.waiting.delete(site.domain);
     this.protectedNames.delete(site.domain);
     if (!profile) return plan;
     if (this.held.has(site.domain)) plan.held = true;
@@ -879,7 +1049,8 @@ export class DnsRun {
         const providerLabel = PROVIDER_LABELS[createProvider.kind];
         plan.changes.push({ action: "create", subject: `${providerLabel} zone`, detail: `${resolved.name} in ${account.name || account.id}; then set its nameservers at the registrar` });
         const zoneKey = `missing:${resolved.name}`;
-        const rendered = render(resolved.name, createProvider);
+        const proxied = Boolean(site.panel && this.context.panelProxied && createProvider.capabilities.proxy);
+        const rendered = withProxy(render(resolved.name, createProvider), proxied);
         const ctx = this.siblingContext(siblings, zoneKey, site.domain);
         // A new zone is empty, so everything the profile wants (other than what a sibling's wildcard covers) is a record to create.
         const diff = diffRecords(rendered, [], {
@@ -889,10 +1060,12 @@ export class DnsRun {
           zoneClaims: ctx?.zoneClaims,
         });
         plan.problems.push(...diff.problems);
+        this.checkConfirmed(diff, new ZoneRecordIndex(resolved.name), plan);
         this.noteWildcard(plan, diff, site.domain);
         this.checkPanelAddress(site, diff, plan);
         for (const op of diff.ops) plan.changes.push(this.recordChange(op, diff, createProvider.capabilities.proxy));
-        this.recordSibling(out, site, zoneKey, plan, rendered, diff, [], allWanted);
+        if (site.panel) this.notePanel(plan, { name: resolved.name, status: "pending" }, createProvider, proxied);
+        this.recordSibling(out, site, zoneKey, plan, rendered, diff, allWanted);
       }
       return plan;
     }
@@ -908,36 +1081,62 @@ export class DnsRun {
     if (state.error) plan.problems.push(state.error);
     const zoneKey = `zone:${key}`;
     const tunneled = this.tunneledPanelNames(state.records);
-    const rendered = render(resolved.ref.zone.name, provider, tunneled);
+    const panel = site.panel ? this.panelProxying(site.domain, state) : null;
+    const rendered = withProxy(render(resolved.ref.zone.name, provider, tunneled), panel?.proxied);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
     const diff = diffRecords(rendered, state.records, {
-      allowWildcard: true,
+      // The name's own record is what tells that its proxy is on, so it stays.
+      allowWildcard: !(panel?.kept && panel.by === "record"),
       publishedIndex,
       siblingLayer: ctx?.siblingLayer,
       zoneRecords: ctx?.zoneRecords,
       zoneClaims: ctx?.zoneClaims,
+      moves: this.spfMoves(site.domain, plan.zone),
     });
     this.diffs.set(site.domain, diff);
     if (!site.panel) plan.dmarc = this.dmarcText(site.domain, resolved.ref.zone.name, publishedIndex, diff);
     if (rendered.skippedNames.length) this.protectedNames.set(site.domain, rendered.skippedNames);
     plan.problems.push(...diff.problems);
+    this.checkConfirmed(diff, publishedIndex, plan);
     this.noteWildcard(plan, diff, site.domain);
-    if (!http && !site.dnsOnly && !site.panel) this.noteWildcardEnds(site.domain, resolved.ref.zone.name, diff, state.records, plan);
+    if (!http && !site.dnsOnly && !site.panel) this.noteWildcardEnds(site.domain, diff, publishedIndex, plan);
     if (!tunneled.has(site.domain)) this.checkPanelAddress(site, diff, plan);
+    if (panel) {
+      this.planPanel(plan, panel, diff, state, provider);
+      this.recordSibling(out, site, zoneKey, plan, rendered, diff, allWanted);
+      return plan;
+    }
     for (const name of rendered.waitingDkim) {
       plan.changes.push({ action: "create", subject: `TXT ${name}`, detail: "Mailcow's DKIM key, once Mailcow holds it" });
     }
     const parent = zoneDmarc(resolved.ref.zone.name, state.records);
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
     const unseen = new Set(diff.ops.filter((op, index) => this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
-    this.unseenDmarc.set(site.domain, unseen);
-    for (const [index, op] of diff.ops.entries()) {
-      const waits = (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
-      plan.changes.push(waits ? { ...changes[index]!, waits: true } : changes[index]!);
+    const showing = plan.mode === "enforce" ? this.showingPanel(state, diff.ops) : null;
+    const held = diff.ops.map((op) => unseen.has(op.record.name) || Boolean(plan.held && !pointsOwnName(site.domain, op, state.records!)));
+    const goes = (_: unknown, index: number) => !held[index] && !showing?.has(diff.ops[index]!.record.name);
+    const names = webNamesOf(diff.ops);
+    let allWait = false;
+    // A pass that only collects siblings does not use them.
+    if (!out) {
+      this.noteTunnel(plan, diff.ops, changes, publishedIndex, names);
+      // Without the writes that wait anyway, the others can end a tunnel that all of them do not.
+      allWait = this.noteTunnel(plan, diff.ops.filter(goes), changes.filter(goes), publishedIndex, names);
     }
-    this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
-    if (site.panel) return plan;
+    const waiting: Waiting = { ops: new Set(), names: new Set(), holds: false };
+    for (const [index, op] of diff.ops.entries()) {
+      const holds = allWait || held[index]!;
+      // Its review then has the panel hostname in it, and settles the rest too, but for a held site's.
+      const waits = showing?.has(op.record.name) ? "panel" : holds;
+      plan.changes.push(waits ? { ...changes[index]!, waits } : changes[index]!);
+      if (!waits) continue;
+      waiting.ops.add(op);
+      waiting.names.add(op.record.name);
+      waiting.holds ||= holds;
+    }
+    this.waiting.set(site.domain, waiting);
+    this.recordSibling(out, site, zoneKey, plan, rendered, diff, allWanted);
     // Only the HTTP role's address rows make a name ready for a certificate; the zone as a whole shows they are in place.
     let httpNames = tunneled.size ? undefined : cached.httpNames;
     if (!httpNames) {
@@ -954,12 +1153,10 @@ export class DnsRun {
     const addresses = diff.wanted.filter((record) => (record.type === "A" || record.type === "AAAA" || record.type === "CNAME") && httpNames.has(record.name));
     const www = `www.${site.domain}`;
     const ownWildcard = `*.${site.domain}`;
-    const wildcardHeld = Boolean(plan.held)
-      && diff.ops.some((op) => op.record.name === ownWildcard && !pointsOwnName(site.domain, op, state.records!));
     let wwwByOwnWildcard = false;
-    if (!wildcardHeld && addresses.some((record) => record.name === ownWildcard)) {
+    if (!waiting.names.has(ownWildcard) && addresses.some((record) => record.name === ownWildcard)) {
       const layers: RecordLayer<RecordWrite>[] = [
-        { kind: "index", index: publishedIndex as unknown as ZoneRecordIndex<RecordWrite> },
+        ...publishedIndex.layers,
         { kind: "list", records: diff.wanted },
       ];
       if (ctx?.siblingLayer) layers.push(ctx.siblingLayer);
@@ -993,16 +1190,140 @@ export class DnsRun {
     }
   }
 
+  /**
+   * Whether the panel hostname is written proxied: once Let's Encrypt gets
+   * through, by its rules, or CloudPanel has its certificate. Else a proxy that
+   * is on is `kept`: turning it off would publish this server's address. A
+   * wildcard is not the name's own proxy until CloudPanel uses the name.
+   */
+  private panelProxying(domain: string, state: ZoneState): PanelProxying {
+    if (!this.providers.get(state.ref.connectionId)!.capabilities.proxy) return { by: null, proxied: false, kept: false };
+    const zone = this.publishedIndexFor(state);
+    const by = proxiedBy(domain, zone);
+    if (this.context.panelProxied || (state.ref.zone.status === "active" && this.passesProxy(domain, by, zone))) return { by, proxied: true, kept: false };
+    const kept = by === "record" || (by === "wildcard" && this.context.panelDomain === domain);
+    return { by, proxied: kept, kept };
+  }
+
+  /** Whether Let's Encrypt gets through. A run for other sites does not read the rules, and goes by what the name has. */
+  private passesProxy(domain: string, by: PanelProxy | null, zone: Zone): boolean {
+    if (this.panelRules) return !this.panelRules.plan().ssl;
+    return by !== null || answering(domain, zone)[0]?.name !== domain;
+  }
+
+  /** The panel hostname's part of its plan: its rules, its records, which can wait for a review, and what to know about them. */
+  private planPanel(plan: SitePlan, { by, proxied }: PanelProxying, diff: Diff, state: ZoneState, provider: DnsProvider): void {
+    if (by) plan.proxied = by;
+    const zone = this.publishedIndexFor(state);
+    const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy));
+    const off = this.noteTunnel(plan, diff.ops, changes, zone, [plan.domain]);
+    const shows = provider.capabilities.proxy && newlyShows(plan.domain, zone, diff.ops);
+    const wait = off || (shows && !this.mayShow && plan.mode === "enforce");
+    if (wait) this.waiting.set(plan.domain, { ops: new Set(diff.ops), names: new Set([plan.domain]), holds: true });
+    this.planPanelRules(plan);
+    for (const change of changes) plan.changes.push(wait ? { ...change, waits: true } : change);
+    if (by !== "tunnel") this.notePanel(plan, state.ref.zone, provider, proxied, shows);
+  }
+
+  private planPanelRules(plan: SitePlan): void {
+    if (!this.panelRules) return;
+    if (this.panelRules.error) plan.problems.push(errorMessage(this.panelRules.error));
+    plan.changes.push(...this.panelRules.plan().ops.map(({ action, subject, detail }) => ({ action, subject, detail })));
+  }
+
+  private notePanel(plan: SitePlan, zone: Pick<DnsZone, "name" | "status">, provider: DnsProvider, proxied: boolean, shows = false): void {
+    if (shows || (!proxied && provider.capabilities.proxy)) plan.shows = true;
+    const detail = shows && proxied ? "Shows this server's address for a moment, until its record is replaced"
+      : this.panelNote(zone, provider, proxied, plan.changes.length > 0);
+    if (detail) plan.changes.push({ action: "note", subject: plan.domain, detail });
+  }
+
+  /** When the panel hostname shows this server's address, or Let's Encrypt needs more than DNS could set up, and why. */
+  private panelNote(zone: Pick<DnsZone, "name" | "status">, provider: DnsProvider, proxied: boolean, writes: boolean): string | null {
+    const shows = "Shows this server's address";
+    if (!provider.capabilities.proxy) return writes ? `${shows}: ${PROVIDER_LABELS[provider.kind]} has no proxy` : null;
+    if (!proxied && zone.status !== "active") return `${shows} until ${zone.name} is active in Cloudflare`;
+    const { ssl, https } = this.panelRules?.plan() ?? {};
+    if (ssl && !proxied) return `${shows} for now, and the certificate needs port 80 open: ${ssl}`;
+    if (ssl) return `Certificate checks can fail at Cloudflare: ${ssl}`;
+    return https ? `The certificate needs port 80 open: ${https}` : null;
+  }
+
   /** Names the panel answers at through a Cloudflare Tunnel: addresses in the tunnel's place would cut the panel off. */
   private tunneledPanelNames(published: DnsRecord[]): Set<string> {
     const kept = new Set<string>();
     for (const name of [this.panelHost, this.context.panelDomain]) {
-      if (name && published.some((record) =>
-        record.type === "CNAME" && record.name === name && record.content.toLowerCase().endsWith(".cfargotunnel.com"))) {
+      if (name && published.some((record) => record.name === name && isTunnel(record))) {
         kept.add(name);
       }
     }
     return kept;
+  }
+
+  /**
+   * The names a Cloudflare Tunnel answers for now and not all the while `ops`
+   * are written, as the next one can fail, each under the operation that ends
+   * it: every site's, the panel's and `more`. All are compared, as a record can
+   * end the tunnel for other names too: a wildcard's at and below each name above
+   * the record that was empty (RFC 4592), and a CNAME's for those that lead to it.
+   */
+  takesOffTunnel(ops: RecordOp[], zone: ZoneRecordIndex<DnsRecord>, more: string[] = []): Map<number, string[]> {
+    const losses = new Map<number, string[]>();
+    if (!ops.length || ![...zone.byName.values()].some((records) => records.some(isTunnel))) return losses;
+    const then = stages(zone, ops);
+    for (const name of new Set([...this.entries.map((site) => site.domain), ...this.context.panelDomain ? [this.context.panelDomain] : [], ...more])) {
+      const index = onTunnel(name, zone) ? then.findIndex((stage) => !onTunnel(name, stage)) : -1;
+      if (index >= 0) losses.set(index, [...losses.get(index) ?? [], name]);
+    }
+    return losses;
+  }
+
+  /** Names in a plan, and in the change that does it, what its operations take off a Cloudflare Tunnel, and says whether all of them wait for that. */
+  noteTunnel(plan: SitePlan, ops: RecordOp[], changes: Change[], published: ZoneRecordIndex<DnsRecord>, more?: string[]): boolean {
+    const losses = this.takesOffTunnel(ops, published, more);
+    for (const [index, names] of losses) changes[index]!.warning ??= offTunnel(names);
+    if (losses.size) plan.tunneled = [...new Set([...plan.tunneled ?? [], ...[...losses.values()].flat()])];
+    return this.leavesTunnel(plan);
+  }
+
+  /** Whether a plan takes a name off a tunnel that no review said. Any record at or below a name can end the tunnel's wildcard there, so all of the plan waits. */
+  private leavesTunnel({ mode, tunneled = [] }: SitePlan): boolean {
+    return mode === "enforce" && this.confirmed !== null && tunneled.some((name) => !this.confirmedOff.has(name));
+  }
+
+  /** Where an SPF record DNS keeps for `domain` still names an address the server gave up. One it never had there, or has beside the new one, may be another server's. */
+  private spfMoves(domain: string, zone: ZoneView | null): { name: string; from: string; to: string }[] {
+    const tracked = this.context.managed?.[domain];
+    if (!tracked || !inZone(tracked, zone)) return [];
+    const spf = tracked.records.filter((record) => record.type === "TXT" && isSpf(record.content));
+    return (this.context.moves ?? []).filter((move) => move.gone)
+      .flatMap(({ from, to }) => spf.filter((record) => spfNames(record.content, from) && !spfNames(record.content, to)).map(({ name }) => ({ name, from, to })));
+  }
+
+  /**
+   * While the last look did not confirm this server's IPv4, DNS puts it nowhere
+   * another address answers now, as a DDNS client may have been there first,
+   * and deletes no such address beside it or under a wildcard; and it puts it
+   * nowhere at all once the look saw another address.
+   */
+  private checkConfirmed(diff: Diff, zone: Zone, plan: SitePlan): void {
+    const { ipv4, unconfirmed } = this.context.addresses;
+    if (!ipv4 || !unconfirmed || plan.problems.length) return;
+    // `203.0.113.1` is not in `203.0.113.10`.
+    const has = (record: RecordWrite | undefined) => record?.content.split(/[^\d.]+/).includes(ipv4) ?? false;
+    const settles = (name: string) => Boolean(diff.covered[name]) || diff.wanted.some((record) => record.type === "A" && record.name === name && has(record));
+    for (const op of diff.ops) {
+      if (op.action === "delete" ? op.record.type !== "A" || has(op.record) || !settles(op.record.name) : !has(op.record) || has(op.current)) continue;
+      const now = op.record.type === "A" ? op.current ?? answering(op.record.name, zone)[0] : undefined;
+      if (unconfirmed.seen) {
+        plan.problems.push(`This server's IPv4 address seems to have changed from ${ipv4} to ${unconfirmed.seen}; DNS follows once it is found again`);
+        return;
+      }
+      if (now && now.content !== ipv4) {
+        plan.problems.push(`${now.name} points to ${now.content} instead of ${ipv4}, and the last check could not tell which is this server's; DNS leaves it until one can`);
+        return;
+      }
+    }
   }
 
   /** Blocks panel hostname preparation when neither an explicit address nor a matching wildcard remains. */
@@ -1017,10 +1338,10 @@ export class DnsRun {
   }
 
   /** Says when a site's mail records end the wildcard that is all that gives it an address, as any record at or below its name does. */
-  private noteWildcardEnds(domain: string, zone: string, diff: Diff, records: DnsRecord[], plan: SitePlan): void {
-    const created = diff.ops.filter((op) => op.action === "create").map((op) => op.record);
-    const source = created.length ? addressWildcard(domain, zone, records) : null;
-    if (!source || addressWildcard(domain, zone, [...records, ...created])) return;
+  private noteWildcardEnds(domain: string, diff: Diff, zone: Zone, plan: SitePlan): void {
+    const created = diff.ops.filter((op) => op.action === "create");
+    const source = created.length ? addressWildcard(domain, zone) : undefined;
+    if (!source || addressWildcard(domain, written(zone, created))) return;
     plan.changes.push({ action: "note", subject: source, detail: `Stops answering for ${domain}, which then has no address; an HTTP role gives it one` });
   }
 
@@ -1036,8 +1357,11 @@ export class DnsRun {
     return { action: op.action, subject, detail: covered ? `${describeRecord(op.record, opts)} · covered by ${covered}` : describeRecord(op.record, opts), ...warning };
   }
 
-  /** Marks the DMARC losses in `plans`, which an administrator was shown and confirmed, as theirs to write. */
+  /** Marks the losses in `plans`, of DMARC or a tunnel, which an administrator was shown and confirmed, as theirs to write. */
   confirm(plans: SitePlan[]): void {
+    const panel = plans.find((plan) => plan.panel);
+    this.mayShow = panel ? Boolean(panel.shows) : Boolean(this.context.panelShown);
+    this.confirmedOff = new Set(plans.flatMap((plan) => plan.tunneled ?? []));
     this.confirmed = new Set(plans.flatMap((plan) => plan.changes.filter((change) => change.warning).map((change) => lossKey(plan.domain, change))));
   }
 
@@ -1052,10 +1376,53 @@ export class DnsRun {
       && own.records.some((record) => record.name === name && isPublishedDmarc(record)));
   }
 
+  /** Whether `ops` of another entry newly show the panel hostname, with no agreement to that, or take its address away while DNS can give it one. */
+  private movesPanel(state: ZoneState, ops: readonly RecordOp[]): boolean {
+    const host = this.panelHost;
+    const { zone: { id }, connectionId, provider } = state.ref;
+    if (!host || this.mayShow || !ops.length || provider === "powerdns" || this.zoneKeyOf(host) !== zoneMapKey(connectionId, id)) return false;
+    const zone = this.publishedIndexFor(state);
+    return newlyShows(host, zone, ops)
+      || (this.context.policy.automatic && answering(host, zone).length > 0 && !answering(host, written(zone, ops)).length);
+  }
+
+  /** The names whose `ops` newly show the panel hostname, which no proxied record of its own can prevent, so they wait; null for none. */
+  private showingPanel(state: ZoneState, ops: readonly RecordOp[]): ReadonlySet<string> | null {
+    if (!this.movesPanel(state, ops)) return null;
+    const host = this.panelHost!;
+    const { by, proxied } = this.panelProxying(host, state);
+    // Until its rules are read, as the write itself does, it may get one.
+    if (by || proxied || (!this.panelRules && state.ref.zone.status === "active")) return null;
+    const names = new Set<string>();
+    const others: RecordOp[] = [];
+    for (const op of ops) {
+      if (newlyShows(host, this.publishedIndexFor(state), [...others, op])) names.add(op.record.name);
+      else others.push(op);
+    }
+    return names;
+  }
+
+  /**
+   * Gives the panel hostname a record of its own before `ops` of another entry
+   * move it, proxied where Let's Encrypt gets through or the name was proxied
+   * already, and answers what to write then. Refuses what moves it all the same.
+   */
+  private async keepPanel(state: ZoneState, ops: RecordOp[], delegated = false, again = () => ops): Promise<RecordOp[]> {
+    if (!this.movesPanel(state, ops)) return ops;
+    if (delegated) failAction(MOVES_PANEL);
+    const host = this.panelHost!;
+    await this.loadPanelRules(host);
+    await this.giveAddresses([host], [host], zoneMapKey(state.ref.connectionId, state.ref.zone.id));
+    const now = again();
+    if (this.movesPanel(state, now)) {
+      failAction(`That would change where ${host} leads; ${this.context.policy.automatic ? "review CloudPanel's domain under DNS's Settings" : "turn on Automatic"} first`);
+    }
+    return now;
+  }
+
   /** The operations of a site's last plan that may be written now. */
-  private writable(domain: string, published: readonly DnsRecord[]): RecordOp[] {
-    const unseen = this.unseenDmarc.get(domain);
-    return this.diffs.get(domain)!.ops.filter((op) => (!this.held.has(domain) || pointsOwnName(domain, op, published)) && !unseen?.has(op.record.name));
+  private writable(domain: string): RecordOp[] {
+    return this.diffs.get(domain)?.ops.filter((op) => !this.waiting.get(domain)?.ops.has(op)) ?? [];
   }
 
   private markClashes(plans: SitePlan[]): void {
@@ -1235,9 +1602,7 @@ export class DnsRun {
       const site = this.entries.find((candidate) => candidate.domain === domain);
       if (!site || this.held.has(domain)) return false;
       this.held.add(domain);
-      const plan = this.planSite(site);
-      // A site whose zone could not be read is held until a check can say what it would change.
-      if (plan.problems.length || plan.changes.some(holdsSite)) return true;
+      if (this.holds(site)) return true;
       this.held.delete(domain);
       return false;
     });
@@ -1247,12 +1612,15 @@ export class DnsRun {
   releaseHeld(): string[] {
     return [...this.held].filter((domain) => {
       const site = this.entries.find((candidate) => candidate.domain === domain);
-      if (!site) return false;
-      const plan = this.planSite(site);
-      if (plan.problems.length || plan.changes.some(holdsSite)) return false;
+      if (!site || this.holds(site)) return false;
       this.held.delete(domain);
       return true;
     });
+  }
+
+  /** Whether a held site has changes that wait for its own review. One whose zone could not be read is held until a check can say what it would change. */
+  private holds(site: PanelSite): boolean {
+    return this.planSite(site).problems.length > 0 || Boolean(this.waiting.get(site.domain)?.holds);
   }
 
   private writeOrder(plan: SitePlan): number {
@@ -1276,7 +1644,7 @@ export class DnsRun {
    */
   async enforce(
     domains: string[],
-    options: { createZones?: boolean; allowRecordName?: (name: string) => boolean; onSkippedRecord?: (op: RecordOp) => void } = {},
+    options: EnforceOptions = {},
   ): Promise<void> {
     const scope = new Set(domains);
     const ready = () => this.planAll(domains)
@@ -1293,7 +1661,6 @@ export class DnsRun {
     const after = ready().filter((plan) => plan.zone);
     await Promise.all([...new Set(after.map(planZoneKey))].map(async (key) => {
       const state = this.zones.get(key)!;
-      const provider = this.providers.get(state.ref.connectionId)!;
       // One zone's writes go in order: wildcard writers first, then explicit/non-address writers (deepest first),
       // then wildcard-blocked explicit sites, then wildcard-covered sites that delete redundant records.
       const ordered = after.filter((candidate) => planZoneKey(candidate) === key)
@@ -1302,28 +1669,42 @@ export class DnsRun {
       let unanswered: ProviderError | null = null;
       for (const plan of ordered) {
         try {
-          // Re-planned against live zone records only so subdomain sites hand off only when a wildcard is already published and unobstructed.
-          const entry = this.entries.find((site) => site.domain === plan.domain)!;
-          const fresh = this.planSite(entry);
-          if (fresh.problems.length) continue;
-          const diff = this.diffs.get(plan.domain)!;
-          const scoped = this.writable(plan.domain, state.records!);
-          const ops = options.allowRecordName
-            ? scoped.filter((op) => {
-                const allowed = options.allowRecordName!(op.record.name)
-                  && (!op.current || options.allowRecordName!(op.current.name));
-                if (!allowed) options.onSkippedRecord?.(op);
-                return allowed;
-              })
-            : scoped;
-          if (unanswered && ops.length) throw unanswered;
-          await this.applyRecords(state, ops, plan.domain, diff);
+          await this.writeEntry(plan, state, unanswered, options);
         } catch (error) {
           if (error instanceof ProviderError && error.unanswered) unanswered = error;
           this.fail(plan.domain, error);
         }
       }
     }));
+  }
+
+  private async writeEntry(plan: SitePlan, state: ZoneState, unanswered: ProviderError | null, options: EnforceOptions): Promise<void> {
+    const entry = this.entries.find((site) => site.domain === plan.domain)!;
+    if (entry.panel && !this.leavesTunnel(plan)) await this.writePanelRules(entry.domain, state.ref.zone.name);
+    let ops = this.opsNow(entry, state, options);
+    if (unanswered && ops.length) throw unanswered;
+    // Planned again once the answer about the name's rules is in, as what shows it all the same then waits.
+    if (!entry.panel) ops = await this.keepPanel(state, ops, Boolean(options.allowRecordName), () => this.opsNow(entry, state, options));
+    await this.applyRecords(state, ops, entry.domain, this.diffs.get(entry.domain));
+  }
+
+  /** What to write for an entry, planned against live zone records only, so a subdomain site hands off only to a wildcard that is published and unobstructed. */
+  private opsNow(entry: PanelSite, state: ZoneState, { allowRecordName, onSkippedRecord }: EnforceOptions): RecordOp[] {
+    if (this.planSite(entry).problems.length) return [];
+    const ops = this.writable(entry.domain);
+    const allowed = ops.filter((op) => staysWithin(op, allowRecordName));
+    if (allowed.length === ops.length) return ops;
+    // Without the others, these can end a tunnel that the whole plan does not.
+    const now = this.takesOffTunnel(allowed, this.publishedIndexFor(state), webNamesOf(allowed)).size ? [] : allowed;
+    for (const op of ops) if (!now.includes(op)) onSkippedRecord?.(op);
+    return now;
+  }
+
+  private async writePanelRules(domain: string, zone: string): Promise<void> {
+    await this.panelRules?.write(({ action, subject, detail }) => {
+      this.panelRulesWritten = true;
+      this.logged([domain], zone, action, subject, detail);
+    });
   }
 
   /**
@@ -1337,24 +1718,35 @@ export class DnsRun {
     const nameSet = new Set(names);
     // Two roles may want the same record, which the first one's write settles.
     const given = new Set<string>();
-    const key = (record: RecordWrite) => `${record.type} ${record.name} ${describeRecord(record)}`;
     for (const plan of this.planAll(domains, true)) {
       if (!scope.has(plan.domain) || plan.mode !== "enforce" || plan.problems.length || !plan.zone) continue;
       const planKey = zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id);
       if (zoneKey && planKey !== zoneKey) continue;
       const state = this.zones.get(planKey);
-      const provider = this.providers.get(plan.zone.connectionId ?? "");
-      const profile = this.profileOf(plan.domain);
-      if (!state?.records || !provider || !profile) continue;
-      const tunneled = this.tunneledPanelNames(state.records);
-      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
-      const diff = diffRecords(rendered, state.records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
-      if (diff.problems.length) continue;
-      const ops = diff.ops
-        .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && nameSet.has(op.record.name) && !given.has(key(op.record)));
-      for (const op of ops) given.add(key(op.record));
-      await this.applyRecords(state, ops, plan.domain, diff);
+      if (state?.records) await this.giveOwnAddresses(plan, state, nameSet, given);
     }
+  }
+
+  private async giveOwnAddresses(plan: SitePlan, state: ZoneState, names: ReadonlySet<string>, given: Set<string>): Promise<void> {
+    const { zone, connectionId } = state.ref;
+    const provider = this.providers.get(connectionId);
+    const profile = this.profileOf(plan.domain);
+    if (!provider || !profile) return;
+    // A proxy this turns on needs them from the start.
+    if (plan.panel && !plan.proxied) await this.writePanelRules(plan.domain, zone.name);
+    const records = state.records!;
+    const key = (record: RecordWrite) => `${record.type} ${record.name} ${describeRecord(record)}`;
+    const planned = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, zone.name, profile), this.tunneledPanelNames(records)), provider);
+    // What proxied the panel hostname until now goes on in its own record.
+    const proxied = plan.panel && (Boolean(plan.proxied) || this.panelProxying(plan.domain, state).proxied);
+    const diff = diffRecords(withProxy(planned, proxied), records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
+    if (diff.problems.length) return;
+    // A CNAME of the panel hostname's makes way for them.
+    const ops = diff.ops
+      .filter((op) => (plan.panel || op.action === "create") && WEB_TYPES.has(op.record.type) && names.has(op.record.name) && !given.has(key(op.record)));
+    if (plan.panel && !this.mayShow && newlyShows(plan.domain, this.publishedIndexFor(state), ops)) return;
+    for (const op of ops) given.add(key(op.record));
+    await this.applyRecords(state, ops, plan.domain, diff);
   }
 
   /** The zone `domain` needs, when no connection has it. */
@@ -1451,13 +1843,21 @@ export class DnsRun {
       onApplied: (op, records) => {
         state.records = records;
         const change = this.recordChange(op, diff, provider.capabilities.proxy);
-        this.logged([domain], state.ref.zone.name, op.action, change.subject, change.detail, change.before);
+        this.logged([domain], state.ref.zone.name, op.action, change.subject, change.detail, change.before, this.followsMove(domain, op));
       },
     });
   }
 
-  private logged(sites: string[], zone: string, action: LogEntry["action"], subject: string, detail: string, before?: string): void {
-    this.log.push({ at: new Date().toISOString(), sites, zone, action, subject, detail, ...before !== undefined && { before } });
+  /** Says so when a record DNS had left as it wanted changes only because this server's address did. */
+  private followsMove(domain: string, { action, record, current }: RecordOp): string | undefined {
+    const had = action === "update" && this.context.managed?.[domain]?.records.find((tracked) => tracked.id === current?.id);
+    if (!had || !sameRecord(had, current!)) return undefined;
+    const move = this.context.moves?.find(({ from, to }) => record.content !== current!.content && record.content === current!.content.replaceAll(from, to));
+    return move && `address changed from ${move.from} to ${move.to}`;
+  }
+
+  private logged(sites: string[], zone: string, action: LogEntry["action"], subject: string, detail: string, before?: string, why?: string): void {
+    this.log.push({ at: new Date().toISOString(), sites, zone, action, subject, detail, ...before !== undefined && { before }, ...why && { why } });
   }
 
   // -------------------------------------------------------------------------
@@ -1479,16 +1879,20 @@ export class DnsRun {
       // One DNS is still to put back stays its own, so a write that failed is tried again rather than reviewed.
       const toPutBack = before.filter((record) => isPublishedDmarc(record) && diff.ops.some((op) => op.record.name === record.name) && !diff.matched.some((current) => current.name === record.name && isPublishedDmarc(current)));
       // Beside a loss that waits for a review, a record that matches is not DNS's own yet.
-      const unseen = this.unseenDmarc.get(plan.domain);
-      const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
-      const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
-      if (!records.length) continue;
+      const waiting = this.waiting.get(plan.domain)?.names;
+      const matched = diff.matched.filter((record) => !waiting?.has(record.name) || !isPublishedDmarc(record));
+      // Until an SPF update is written, the record tells which address DNS had there.
+      const spfToMove = before.filter((record) => record.type === "TXT" && isSpf(record.content) && diff.ops.some((op) => op.action === "update" && op.current!.id === record.id));
+      const records = [...matched, ...toPutBack, ...spfToMove, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
+      const rules = plan.panel ? this.trackedRules(plan.zone, tracked?.rules) : tracked?.rules;
+      if (!records.length && !rules?.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {
         zoneId: plan.zone.id,
         zoneName: plan.zone.name,
         connectionId: state.ref.connectionId,
         records: records.map((record) => ({ ...record })),
+        ...rules?.length && { rules },
       };
     }
     return result;
@@ -1529,10 +1933,16 @@ export class DnsRun {
       && !this.zoneRefs.some((ref) => ref.zone.id === entry.zoneId && (ref.provider === "cloudflare" || ref.connectionId === entry.connectionId));
   }
 
-  logZoneGone(domain: string, entry: ManagedRecords): void {
+  /** What is left of an entry whose zone is gone, which took the records along: rules from when the name was in another zone. */
+  forgetZone(domain: string, entry: ManagedRecords): ManagedRecords | null {
+    const rules = this.standingRules(entry.rules);
     const providerLabel = PROVIDER_LABELS[this.connectionProvider(entry.connectionId)];
     this.logged([domain], entry.zoneName, "delete", `${providerLabel} zone`,
-      `Deleted outside DNS, with the ${entry.records.length === 1 ? "record" : `${entry.records.length} records`} DNS wrote for ${domain}`);
+      `Deleted outside DNS, with the ${recordsAndRules(entry.records.length, (entry.rules?.length ?? 0) - rules.length)} DNS wrote for ${domain}`);
+    const first = rules[0];
+    if (!first) return null;
+    const zoneName = this.zoneRefs.find(({ zone }) => zone.id === first.zoneId)?.zone.name ?? entry.zoneName;
+    return { zoneId: first.zoneId, zoneName, connectionId: first.connectionId, records: [], rules };
   }
 
   private zoneRecord(connectionId: string, zoneId: string, zoneName = ""): DnsZone {
@@ -1547,19 +1957,57 @@ export class DnsRun {
     return provider.listRecords(this.zoneRecord(connectionId, zoneId, zoneName));
   }
 
-  async deleteRecords(domain: string, entry: ManagedRecords, ids: string[], currentRecords?: DnsRecord[]): Promise<void> {
+  async deleteRecords(domain: string, entry: ManagedRecords, ids: string[], published: DnsRecord[], deleted: Set<string>): Promise<void> {
+    // With only rules to remove, the connection of the records can be gone.
+    if (!ids.length) return;
     const provider = this.providers.get(entry.connectionId)!;
     const zone = this.zoneRecord(entry.connectionId, entry.zoneId, entry.zoneName);
-    const published = currentRecords ?? await provider.listRecords(zone);
     const ops: RecordOp[] = ids.map((id) => {
       const tracked = entry.records.find((record) => record.id === id)!;
       return { action: "delete", record: tracked, current: tracked };
     });
+    const state = [...this.zones.values()].find(({ ref }) => ref.zone.id === entry.zoneId);
+    if (state?.records) await this.keepPanel(state, ops);
     await provider.applyRecords(zone, ops, published, {
       onApplied: (op) => {
+        if (op.current) deleted.add(op.current.id);
         this.logged([domain], entry.zoneName, "delete", `${op.record.type} ${op.record.name}`, describeRecord(op.record, { proxy: provider.capabilities.proxy }));
       },
     });
+  }
+
+  /** The panel hostname's rules in its zone, and those it still has in another. */
+  private trackedRules(zone: ZoneView, earlier: TrackedRule[] = []): TrackedRule[] {
+    if (!this.panelRules) return earlier;
+    const here = (rule: TrackedRule) => rule.zoneId === zone.id;
+    const at = { connectionId: zone.connectionId ?? "", zoneId: zone.id };
+    return [...this.standingRules(earlier).filter((rule) => !here(rule)), ...this.panelRules.tracked(earlier.filter(here)).map((rule) => ({ ...rule, ...at }))];
+  }
+
+  /** Those of `rules` whose own zone is still there. */
+  standingRules(rules: TrackedRule[] = []): TrackedRule[] {
+    return rules.filter((rule) => !this.zoneGone(rule));
+  }
+
+  /** What removing `rules` comes to, without those that are gone or were changed. */
+  async ruleRemovals(rules: TrackedRule[] = []): Promise<RuleRemoval[]> {
+    const found = await Promise.all(rules.map((rule) => {
+      const edge = this.providers.get(rule.connectionId)?.edge;
+      if (!edge) return { ...rule, stays: "its Cloudflare connection was removed" };
+      const ref = this.zoneRefs.find(({ connectionId, zone }) => connectionId === rule.connectionId && zone.id === rule.zoneId);
+      return ruleRemoval(edge, rule, (permission) => ref ? this.writesRecords(ref, permission) : null);
+    }));
+    return found.filter((rule) => rule !== null);
+  }
+
+  /** Deletes those of `rules` the token may, adding their IDs to `deleted`. */
+  async deleteRules(domain: string, zoneName: string, rules: RuleRemoval[], deleted: Set<string>): Promise<void> {
+    for (const rule of rules) {
+      if (rule.stays !== undefined || !await deleteRule(this.providers.get(rule.connectionId)!.edge!, rule, rule.rulesetId)) continue;
+      deleted.add(rule.rule.id);
+      const { subject, detail } = describePanelRule(domain, rule.phase);
+      this.logged([domain], zoneName, "delete", subject, detail);
+    }
   }
 
   /** Resolved zone state and provider for `domain`, or null when no unique zone exists. */
@@ -1628,8 +2076,10 @@ export class DnsRun {
     target: { ref: ZoneRef; state: ZoneState & { records: DnsRecord[] }; provider: DnsProvider },
     op: RecordOp,
     profileTxtKeys: ReadonlySet<string>,
+    delegated: boolean,
     comment?: string,
   ): Promise<DnsRecord[]> {
+    await this.keepPanel(target.state, [op], delegated);
     target.state.records = await target.provider.applyRecords(target.ref.zone, [op], target.state.records, {
       ...(comment ? { comment } : {}),
       onApplied: (applied, records) => {
@@ -1663,44 +2113,25 @@ export class DnsRun {
     return diff ? [...Object.keys(diff.covered), ...diff.wanted.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name)] : [];
   }
 
-  /** The records `domain`'s last plan adds or removes in its zone, plus DKIM records waiting for Mailcow's key. */
-  plannedDelta(domain: string, allowRecordName?: (name: string) => boolean): ZoneDelta {
+  /** What `domain`'s last plan writes now in its zone, plus DKIM records waiting for Mailcow's key. */
+  plannedOps(domain: string, allowRecordName?: (name: string) => boolean): RecordOp[] {
     const diff = this.diffs.get(domain);
-    const records = this.zoneStateFor(domain)?.state.records;
-    if (!diff || !records) return { added: [] };
-    const scoped = this.writable(domain, records);
-    const ops = allowRecordName
-      ? scoped.filter((op) => allowRecordName(op.record.name) && (!op.current || allowRecordName(op.current.name)))
-      : scoped;
-    const added: { type: string; name: string }[] = [];
-    const removedIds = new Set<string>();
-    for (const op of ops) {
-      if (op.action === "create") {
-        added.push({ type: op.record.type, name: op.record.name });
-      } else if (op.action === "delete") {
-        if (op.current) removedIds.add(op.current.id);
-      } else if (op.action === "update") {
-        if (op.current) removedIds.add(op.current.id);
-        added.push({ type: op.record.type, name: op.record.name });
-      }
-    }
-    for (const name of diff.waitingDkim) {
-      if (!allowRecordName || allowRecordName(name)) added.push({ type: "TXT", name });
-    }
-    return { added, removedIds };
+    if (!diff || !this.zoneStateFor(domain)?.state.records) return [];
+    return [...this.writable(domain), ...diff.waitingDkim.map(createsTxt)].filter((op) => staysWithin(op, allowRecordName));
   }
 
-  /** Those of `names` that a wildcard in `domain`'s zone gives an address, and that have none once `delta` is applied. */
-  uncoveredBy(domain: string, delta: ZoneDelta, names: string[]): string[] {
-    const target = this.zoneStateFor(domain);
-    const records = target?.state.records;
-    if (!target || !records) return [];
-    const zone = target.ref.zone.name;
-    const removed = delta.removedIds;
-    const kept = removed?.size ? records.filter((record) => !removed.has(record.id)) : records;
-    const after = [...kept, ...delta.added];
-    const addressed = new Set(delta.added.filter((record) => WEB_TYPES.has(record.type)).map((record) => record.name));
-    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name) && addressWildcard(name, zone, records) && !addressWildcard(name, zone, after));
+  /**
+   * Those of `names` that a wildcard in `domain`'s zone gives an address, and
+   * that have none once `ops` are written; the panel hostname also when they
+   * newly show it.
+   */
+  uncoveredBy(domain: string, ops: RecordOp[], names: string[]): string[] {
+    const state = this.zoneStateFor(domain)?.state;
+    if (!state?.records) return [];
+    const zone = this.publishedIndexFor(state);
+    const after = written(zone, ops);
+    return names.filter((name) => (addressWildcard(name, zone) && !answering(name, after).length)
+      || (name === this.panelHost && this.movesPanel(state, ops)));
   }
 
   /** Validates that `record` can be added as a verification TXT for `domain`, without writing. */
@@ -1729,7 +2160,7 @@ export class DnsRun {
     const target = await this.checkVerificationTxt(domain, record, profileTxtKeys);
     const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
     const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
-    return this.applyVerificationTxt(domain, target, { action: "create", record: write }, profileTxtKeys, "Verification TXT via CloudPanel DNS");
+    return this.applyVerificationTxt(domain, target, { action: "create", record: write }, profileTxtKeys, false, "Verification TXT via CloudPanel DNS");
   }
 
   /** Deletes one verification TXT record by provider id after re-checking every safety rule on the live record. */
@@ -1737,6 +2168,7 @@ export class DnsRun {
     domain: string,
     id: string,
     profileTxtKeys: ReadonlySet<string>,
+    delegated: boolean,
   ): Promise<DnsRecord[]> {
     const target = await this.requireSiteZoneRecords(domain);
     const current = target.state.records.find((entry) => entry.id === id);
@@ -1744,7 +2176,7 @@ export class DnsRun {
     if (!isSafeVerificationTxtRecord(current, domain, profileTxtKeys)) {
       failAction("That DNS record cannot be deleted as a verification TXT record");
     }
-    return this.applyVerificationTxt(domain, target, { action: "delete", record: current, current }, profileTxtKeys);
+    return this.applyVerificationTxt(domain, target, { action: "delete", record: current, current }, profileTxtKeys, delegated);
   }
 }
 
@@ -1785,7 +2217,8 @@ export function readiness(plan: SitePlan | undefined): { ready: boolean; reason:
       zone: plan.zone.name, nameServers: plan.zone.nameServers,
     };
   }
-  if (plan.changes.some((change) => change.action !== "note" && !change.waits)) return { ready: false, reason: "Some DNS changes have not been made yet" };
+  if (plan.tunneled) return { ready: false, reason: "Its DNS changes would end a Cloudflare Tunnel's record, and wait for review" };
+  if (writesOf(plan).some((change) => !change.waits)) return { ready: false, reason: "Some DNS changes have not been made yet" };
   if (plan.httpProfileId && !plan.certificateNames.includes(plan.domain)) return { ready: false, reason: "The HTTP role manages no address for this site" };
   return { ready: true, reason: "DNS is in place" };
 }

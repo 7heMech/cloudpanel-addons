@@ -252,7 +252,7 @@ function actionBandHtml(actions: ActionItem[]): string {
     const label = item.label ?? "Fix";
     return `<li class="setup-row" data-setup-action="${esc(item.id)}">
       <div class="setup-title">${esc(item.title)} <span class="setup-owner">${esc(owner)}</span><p>${commandsHtml(item.reason)}</p></div>
-      ${item.href ? `<a class="btn btn-primary setup-end" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>` : ""}
+      ${item.href ? `<a class="btn btn-primary setup-end" href="${esc(returnHref(item.href, actionKey(item.id)))}"${external}${item.cloudflareToken ? ' referrerpolicy="no-referrer" data-setup-token' : ""} aria-label="${esc(label)}: ${esc(item.title)}">${esc(label)}</a>` : ""}
     </li>`;
   }).join("");
   return `<section class="setup-sheet setup-actions" aria-labelledby="setup-actions-title">

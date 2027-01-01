@@ -1,12 +1,13 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createJobDir, createJobLog, diagnostic, failJob, JobFailure, jobCommonFields, jobDir, jobGet, jobSet,
-  jobTimestamp, JOB_ID_RE, listJobIds, newJobId, pruneJobs, queueAddonPass, queueJob, readJobLog,
+  jobTimestamp, JOB_ID_RE, listJobIds, newJobId, pruneJobs, queueAddonPass, queueAddonPassAsync, queueJob, readJobLog,
   MAX_JOB_LOG_BYTES, recordJobFailure, setJobStep, startJobTranscript, startJobUnit,
 } from "../lib/job-store";
+import { runCommandAsync } from "../lib/command";
 import { stdio } from "../lib/stdio";
 
 function withJobsDir<T>(fn: (jobsDir: string) => T): T {
@@ -277,6 +278,30 @@ describe("queueing an addon's periodic pass", () => {
 
   it("reports a pass systemd would not start", () => {
     expect(() => queued([false, false], false)).toThrow("could not queue clp-addon-dns-reconcile");
+  });
+
+  it("starts the same pass without blocking the caller, which systemd refuses while one runs", async () => {
+    const pass = { addon: "dns", verb: "reconcile", description: "DNS pass", runtime: 1800 };
+    const calls: string[][] = [];
+    let exit = 0;
+    const spawned = spyOn(Bun, "spawn").mockImplementation(((args: string[]) => {
+      calls.push(args);
+      return { stdout: new Blob().stream(), stderr: new Blob().stream(), exited: Promise.resolve(exit) };
+    }) as never);
+    try {
+      expect(await queueAddonPassAsync(pass)).toBe(true);
+      exit = 1;
+      expect(await queueAddonPassAsync(pass)).toBe(false);
+    } finally {
+      spawned.mockRestore();
+    }
+    expect(calls[0]).toEqual(queued([false]).calls.find(([command]) => command === "systemd-run")!);
+  });
+
+  it("gives up on a command that hangs or is missing, while the caller goes on", async () => {
+    expect(await runCommandAsync("sleep", ["5"], 20)).toMatchObject({ ok: false });
+    expect(await runCommandAsync("/no/such/command", [], 20)).toMatchObject({ ok: false, exitCode: null });
+    expect(await runCommandAsync("echo", ["hello"], 5_000)).toMatchObject({ ok: true, stdout: "hello\n" });
   });
 });
 

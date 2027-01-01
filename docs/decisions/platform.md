@@ -123,7 +123,10 @@ previous pass is still running.
 
 Each addon's `verbs.ts` has zero runtime imports (type-only imports are erased
 at build time) so the root gateway can load its allowlist without importing
-addon code. The gateway allowlist, action verb types, typed service calls, and
+addon code, about 11 MB in a process that always runs. What the gateway looks after
+between two checks is in `cli/gateway-watches.ts`, and comes from a small file of the
+addon for the same reason; it must not block, and starts a check instead of doing its
+work. The gateway allowlist, action verb types, typed service calls, and
 manager caller checks all come from `verbs.ts`. See the
 [Addon API reference](../addon-api.md) for the authoring helpers.
 Tests verify every action dispatcher matches its verb table, and
@@ -556,9 +559,9 @@ Key layout patterns:
   credential.
 - **Long lists.** On a computer a list over 12 rows with cards below it scrolls in
   a box with a sticky head; a phone cuts one over 10 rows behind a Show all button,
-  via `FLEET_FOOTER_HTML` or `tbody[data-phone-cut]` with `phoneMoreHtml`, but not
-  where the list ends its page (`FLEET_NONE_HTML`). Search, Select all and bulk
-  actions still cover `data-cut` rows.
+  via `FLEET_FOOTER_HTML`, but not where the list ends its page
+  (`FLEET_NONE_HTML`). Search, Select all and bulk actions still cover `data-cut`
+  rows.
 - **Text actions.** `.text-btn` is the one look for an action that is not the main
   one beside it, with `.is-danger` for one that destroys something. It is drawn as
   text and touched at 44px.
@@ -714,7 +717,10 @@ that counts, as nothing is broken and the refusal that needs it says so. It is
 Failed or timed-out checks never raise Action needed items. Each names the
 addon that raised it, or Addons for the manager's own, and links the page and
 card that fixes it as Fix, or under its own `label` when the link is a guide or
-another account's page; one only a root shell fixes has no link. A step-up
+another account's page; one only a root shell fixes has no link. A Cloudflare
+token that lacks a permission links to the token itself, as Edit token;
+`cloudflareToken` has Setup read the tokens again when the administrator comes
+back. A step-up
 notice about the viewer's own account is shown in their own words.
 
 Every check re-runs from local state, so a done step can go back to `todo`
@@ -930,6 +936,20 @@ Tools' Connect all unconnected. Desktop `th[data-sort]` headings sort by text
 or `data-sort-<key>`, placing empty values last and breaking ties by domain;
 active filters and sort survive repaints and apply before the phone 10-row cut.
 
+The search, the filters and the sort are in the address too, as `find`, `show`
+(once per filter) and `sort` (`-` in front for descending), so a reload, Back and a
+shared link open the same list.
+`history.replaceState` writes them, so typing adds no history entry; without a
+search, filter or sort nothing is added, a value the page does not know is dropped,
+and other parameters and the hash stay as they are. Until the script has filtered
+such a list, `is-finding` on `<html>` keeps its rows undrawn. A page mounted in
+CloudPanel's own neither reads nor writes the address, which is the panel's. A new
+query parameter or preview switch must not take one of the three names. A row that
+opens a page hands it the list's address through `sessionStorage`. The page takes it
+once and keeps it in `history.state`, and its link back, marked `data-list-back`
+with the site, goes there. Reached another way, or in another tab, the link opens
+the whole list. The addon pages send no referrer, so that cannot tell.
+
 `SITE_TABLE_JS` is the script of a `.line-table`: opening, picking, sorting and
 searching. Select in the head, offered from two sites, makes a click on a row pick
 it instead of opening it, and shows the count, Select all, Cancel and the page's
@@ -952,6 +972,16 @@ truncated (`TC=1`) or none comes. It returns nothing only for a name DNS says
 has no addresses and throws when a lookup fails, so a caller cannot take a dead
 resolver for a hostname that answers no one. [Firewall](firewall.md) is its only
 caller.
+
+## What a server asks outside by itself
+
+Besides the providers an operator connects, two requests, neither by opening a page:
+
+- the [daily update check](releases.md#daily-update-check);
+- [DNS's look for its public IPv4](dns.md#server-addresses), only behind a router and
+  with a provider connected: at each check, as a typed address is taken out, and every
+  30 seconds with Automatic on. Nothing on such a server knows the address, and it can
+  change at any time. Cloudflare's `1.1.1.1` answers, and gets nothing but the request.
 
 ## Live panel data
 

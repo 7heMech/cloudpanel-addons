@@ -194,9 +194,6 @@ html.dark .card-header { background: var(--surface); }
   .card:has(~ :not(dialog, script, style, template)) .table-scroll:has(> table > tbody > tr:nth-child(13)) thead {
     position: sticky; top: 0; z-index: 2; background: var(--thead, var(--surface)); box-shadow: 0 1px 0 var(--row-border); }
 }
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 30px; }
-.stat .label { font-size: 18px; font-weight: 500; margin-bottom: 5px; }
-.stat .value { font-size: 16px; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-size: 14px; text-transform: uppercase; color: var(--table-heading);
   background: var(--surface); padding: 18px 32px; font-weight: 700; white-space: nowrap; }
@@ -251,7 +248,7 @@ td a:hover { color: var(--accent); }
 /* Above the label: below it, it would look like the field. */
 .label-tip [role="tooltip"] { inset: auto auto calc(100% + 6px) 0; z-index: 7; width: max-content; max-width: 100%; }
 /* A value left at its default reads quieter than one somebody chose. */
-.is-default, td select:has(> option[value=""]:checked) { color: var(--muted); }
+td select:has(> option[value=""]:checked) { color: var(--muted); }
 /* A row's destructive button turns red only when the pointer or focus is on it. */
 td .btn-danger:not(:hover):not(:focus-visible) { color: var(--button-text); border-color: var(--button-border); }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; text-align: center;
@@ -411,13 +408,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 }
 /* Room for a finger around the small button. */
 .copy-button::after { content: ""; position: absolute; inset: -6px; }
-.site-inventory > summary { cursor: pointer; font-size: 18px; font-weight: 600; }
-.site-inventory[open] > summary { margin-bottom: 16px; }
-.addon-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px; }
-.addon-card { display: flex; flex-direction: column; align-items: flex-start; }
-.addon-card .card-header { width: calc(100% + 50px); align-self: stretch; }
-.addon-card p { color: var(--muted); margin: 0 0 25px; }
-.addon-card .btn { margin-top: auto; }
 .clp-addon-footer { background: var(--panel); border-top: 1px solid var(--border); padding: 15px 20px;
   display: flex; justify-content: center; gap: 20px; flex-wrap: wrap; color: var(--muted); font-size: 14px; }
 .clp-addon-footer a { color: var(--muted); }
@@ -445,7 +435,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
    input. Nothing sits under a switch, and that margin is what pushes it off
    the centre line of the buttons or cell text it is aligned with. */
 .switch-field { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; font-weight: 600; }
-.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
 .toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .toolbar-note { color: var(--muted); font-size: 14px; font-weight: 400; }
 /* The count and the buttons for picked rows keep their room while none are, so nothing moves when they show. */
@@ -596,7 +585,7 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
 /* Two cards or two fields side by side still read well on a tablet; it is the
    wide tables above that run out of room first. */
 @media (max-width: 760px) {
-  .form-grid, .addon-grid { grid-template-columns: minmax(0, 1fr); }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
   dialog { --pad: 20px; width: calc(100% - 20px); margin-top: 20px; max-height: calc(100vh - 40px); }
   dialog { max-height: calc(100dvh - 40px); }
 }
@@ -647,7 +636,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .card-header { margin: -20px -20px 20px; padding: 20px; }
   .card-table { padding: 0; }
   .card-table > .card-header { margin: 0; padding: 20px; }
-  .addon-card .card-header { width: calc(100% + 40px); }
   th, td { padding: 16px 20px; }
   /* A phone has no room for five or six columns. The row becomes a block with
      the domain on a line of its own, and every other cell names its column. */
@@ -662,6 +650,12 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-show > summary > span { overflow: hidden; text-overflow: ellipsis; }
   .split-card { flex-wrap: wrap; }
   .split-card > :last-child { flex-basis: 100%; }
+  /* The switch stays on its name's line, and the note under them has the card's whole width. */
+  :is(.split-card, .pv-row).switch-above { flex-wrap: wrap; gap: 6px 24px; }
+  .switch-above > :first-child { display: contents; }
+  .switch-above > :first-child > * { flex: 1 0 100%; order: 1; margin: 0; }
+  .switch-above > :first-child > :is(h2, h3) { flex: 1 1 0; order: 0; }
+  .switch-above > :last-child { flex: none; }
   .card-header.toolbar > :first-child { flex: 1 1 100%; }
   .toolbar:has([data-short=""]) .when-picked { display: none; }
   .fleet-table tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 12px;
@@ -685,7 +679,6 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-table td .badge { white-space: normal; }
   .fleet-table td[data-label]::before { content: attr(data-label); display: block; margin-bottom: 4px;
     color: var(--table-heading); font-size: 12px; font-weight: 700; text-transform: uppercase; }
-  .stats { gap: 20px; }
 }
 @media (max-width: 760px) {
   .section-shell { position: relative; }

@@ -10,7 +10,6 @@
 .dns-provider-tabs { display:inline-flex; gap:4px; padding:3px; margin:0 0 20px; border:1px solid var(--border); border-radius:6px; background:var(--surface); }
 .dns-provider-tab { padding:6px 14px; border:1px solid transparent; border-radius:4px; background:transparent; color:var(--muted); font:500 14px/1.3 inherit; cursor:pointer; }
 .dns-provider-tab[aria-selected="true"] { background:var(--primary); color:#fff; font-weight:600; }
-.dns-pdns-create-wrap { margin-top:20px; }
 p.dns-mixed-note { margin:10px 0 0; }
 .dns-rows.dns-no-proxy .dns-proxy-col { display:none; }
 .dns-taken { display:flex; align-items:center; justify-content:space-between; gap:12px 20px; }
@@ -69,8 +68,6 @@ p.dns-scope { margin:22px 0 6px; }
 .dns-mailcow-value { text-align:right; }
 .dns-mailcow-value strong { display:block; font-weight:600; }
 .dns-mailcow-value .hint { display:block; margin-top:2px; }
-.dns-settings-table td:first-child { width:220px; }
-.dns-settings-table .mono { color:var(--muted); font-size:13px; }
 
 /* The profile editor */
 #dns-dmarc-on { align-items:center; }
@@ -189,3 +186,5 @@ p.dns-dialog-note { margin:20px 0 0; }
   .dns-adopt-bar { flex-direction:column; align-items:stretch; }
   .dns-panel-host-form input { flex:1 1 100%; }
 }
+/* A cause can name two addresses; the time above it keeps its own line. */
+.dns-log-when .hint { width: max-content; max-width: 240px; white-space: normal; }

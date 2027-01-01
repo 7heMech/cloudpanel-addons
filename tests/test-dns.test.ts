@@ -4,9 +4,11 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connectionPermissions } from "../lib/cloudflare/access";
+import { cloudflarePathsFor, saveCloudflareConnection } from "../lib/cloudflare/store";
 import { seededPolicy } from "../addons/dns/presets";
 import { dnsTokenHolds, executeDnsAction, panelSites, type DnsReply, type ProvisionReply, type SiteDnsStatus } from "../addons/dns/action";
 import { detectAddresses, type Addresses } from "../addons/dns/addresses";
+import { NO_LOOK } from "../lib/addresses";
 import { tryAcquireFileLockSync } from "../lib/file-lock";
 import { DNS_ADDON } from "../addons/dns/addon";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
@@ -157,6 +159,20 @@ describe("connecting Cloudflare", () => {
   });
 
   // Unconfigured DNS shows only the focused setup card; once connected, the Activity section shows the Change log empty state.
+  test("a connection another addon made is used, without the guide or a token of its own", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "A", name: "example.com", content: "203.0.113.10", proxied: true });
+    const paths = cloudflarePathsFor({ stateDir: join(env.dir, "state"), lockFile: join(env.dir, "dns.lock"), rootUid: process.getuid!() }, "/");
+    const { id } = await saveCloudflareConnection({ token: TOKEN }, { paths, fetch: env.cf.fetch });
+    const state = await env.act("list");
+    expect(state.connections).toMatchObject([{ id, label: "Agency", active: true, zones: 1 }]);
+    const html = dashboardContent(state);
+    expect(html).not.toContain("Set up DNS");
+    expect(html).toContain("Edit token ↗");
+    const checked = await env.act("check");
+    expect(checked.sites.every((site) => site.plan || site.fit?.read)).toBe(true);
+  });
+
   test("first run hides empty sections, and once connected the change log says why it is empty", async () => {
     const env = setup();
     const fresh = await env.act("list");
@@ -539,10 +555,10 @@ describe("what each token holds", () => {
     const reply = await env.connect(SECOND_TOKEN);
     const access = reply.connections[0]!.access!;
     expect(access.reach).toBe("All zones");
-    expect(access.editUrl).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(access.editUrl).toBe(`https://dash.cloudflare.com/profile/api-tokens/${env.cf.tokens.get(SECOND_TOKEN)!.id}`);
     const held = Object.fromEntries(access.rows.map((row) => [row.label, row.detail ?? row.held]));
     expect(held).toMatchObject({ "DNS: Edit": "yes", "Zone: Edit": "yes", "Single Redirect: Edit": "Not on example.org", "API Tokens: Read": "yes" });
-    expect(access.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ usedFor: "Redirects", optional: true });
+    expect(access.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ usedFor: "Redirects, and CloudPanel's domain with port 80 closed", optional: true });
     // Firewall edge and Panel gate permissions are optional on the DNS page.
     expect(access.rows.find((row) => row.label === "Zone Settings: Edit")?.optional).toBe(true);
     expect(access.rows.find((row) => row.label === "Config Rules: Edit")?.optional).toBe(true);
@@ -555,7 +571,7 @@ describe("what each token holds", () => {
     expect(env.cf.calls.length).toBe(calls);
     expect(page.connections[0]!.access).toEqual(access);
     // Single Redirect is Redirects', so DNS lists it as optional rather than as a problem.
-    expect(dashboardContent(page)).not.toContain("Not on every zone: Single Redirect");
+    expect(dashboardContent(page)).not.toContain("Missing on some zones: Single Redirect");
   });
 
   test("lists missing DNS permissions and keeps edge and Panel gate permissions optional", async () => {
@@ -1673,10 +1689,11 @@ test("an address is detected only when it can be told, and an IPv4 is never take
     eth0: addresses.map((address) => ({ address, family: address.includes(":") ? "IPv6" : "IPv4", internal: false })),
     lo: [{ address: "127.0.0.1", family: "IPv4", internal: true }],
   });
+  const router = { ipv6: () => "", routes: () => "eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0" };
   expect(detectAddresses(nic("46.225.93.37", "2a01:4f8:c2c:7b9::1", "fe80::1"), "")).toEqual({ ipv4: "46.225.93.37", ipv6: "2a01:4f8:c2c:7b9::1" });
-  // Behind NAT, once CloudPanel's cached address has expired.
-  expect(detectAddresses(nic("10.0.0.5"), "")).toEqual({ ipv4: null, ipv6: "" });
-  expect(detectAddresses(nic("10.0.0.5"), "203.0.113.10")).toEqual({ ipv4: "203.0.113.10", ipv6: "" });
+  // Behind NAT, once CloudPanel's cached address has expired and nothing was looked up.
+  expect(detectAddresses(nic("10.0.0.5"), "", NO_LOOK, router)).toEqual({ ipv4: null, ipv6: "", behindRouter: true });
+  expect(detectAddresses(nic("10.0.0.5"), "203.0.113.10", NO_LOOK, router)).toEqual({ ipv4: "203.0.113.10", ipv6: "", behindRouter: true });
   expect(detectAddresses(nic("203.0.113.10", "203.0.113.11", "2001:4860::1", "2001:4860::2"), "")).toEqual({ ipv4: null, ipv6: null });
 });
 
@@ -1821,6 +1838,7 @@ describe("wildcard DNS", () => {
   test("a sibling TXT record or unproxied panel hostname below a covered subdomain keeps explicit records on the subdomain", async () => {
     const env = setup();
     env.sites.push(site(3, "b.example.com"), site(4, "sub.shop.example.com"));
+    env.cf.deniedPhases.add("http_config_settings");
     await env.connect();
     const txtProfile = await env.act("save-profile", {
       name: "Verify",
@@ -1914,6 +1932,8 @@ describe("wildcard DNS", () => {
 
   test("affected() pulls wildcard-covered ancestors when a descendant panel host is added, and keeps orphans when a profile drops rows", async () => {
     const env = setup();
+    // Unproxied, the panel hostname needs a record of its own beside the proxied wildcard.
+    env.cf.deniedPhases.add("http_config_settings");
     await env.connect();
     await env.act("assign", { domains: ["example.com", "shop.example.com"], profileId: "web" });
     await env.automatic();
@@ -1942,6 +1962,7 @@ describe("wildcard DNS", () => {
     env.sites.push(site(3, "a.sub.example.com"));
     env.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
     env.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+    env.cf.deniedPhases.add("http_config_settings");
     await env.connect();
     await env.act("assign", { domains: ["a.sub.example.com"], profileId: "web" });
     await env.automatic();
@@ -1962,6 +1983,7 @@ describe("wildcard DNS", () => {
     env2.sites.push(site(3, "longname.sub.example.com"));
     env2.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
     env2.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+    env2.cf.deniedPhases.add("http_config_settings");
     await env2.connect();
     const web = (await env2.act("list")).profiles.find((profile) => profile.id === "web")!;
     await env2.act("save-profile", { ...web, records: [...web.records, { type: "CAA", name: "{zone}", content: '0 issue "letsencrypt.org"', ttl: 1 }] });

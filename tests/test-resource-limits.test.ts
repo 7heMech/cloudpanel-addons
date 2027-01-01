@@ -594,7 +594,7 @@ test("Assign waits for a picked site, and Select all turns into Deselect all", (
     },
   };
   const fakeDoc = { readyState: "complete", addEventListener: () => {} };
-  const factory = new Function("CLP_ROOT", "document", "window", `${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection };`);
+  const factory = new Function("CLP_ROOT", "document", "window", `const CLP_MOUNT = CLP_ROOT;\n${CLIENT_JS}\nreturn { toggleAllSites, paintFleetSelection };`);
   const client = factory(CLP_ROOT, fakeDoc, { scrollBy() {} });
   client.paintFleetSelection();
   expect(byId["select-all-btn"].textContent).toBe("Select all");

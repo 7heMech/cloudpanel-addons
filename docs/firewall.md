@@ -53,7 +53,9 @@ zones your token reaches are left alone:
   Super Bot Fight Mode and managed WAF rules; Cloudflare cannot skip the free
   Bot Fight Mode)
 
-Connect Cloudflare first, configure the defaults you want, and choose **Review
+Connect Cloudflare first, unless DNS or Redirects already did: the addons share
+connections, and one token serves them all (see [Set up](dns.md#set-up) in DNS).
+Then configure the defaults you want, and choose **Review
 and approve defaults**. Firewall previews every change across those zones and
 writes nothing until you confirm. Once approved, the zones of new sites get
 those defaults automatically without per-site review holds.
@@ -123,11 +125,13 @@ tunnel after the record was proxied, the row says so and offers **Apply**.
 - a custom domain for CloudPanel (**Admin → Settings**), with its record or an
   unobstructed wildcard covering it proxied through Cloudflare (the orange
   cloud), and the zone in SSL mode Full or Full (strict);
-- a Cloudflare connection saved on the **Cloudflare edge** tab or in **DNS**, whose
-  token reaches that zone and holds **SSL and Certificates: Edit**,
-  **Access: Apps and Policies: Edit**, and **Access: Organizations, Identity
-  Providers, and Groups: Edit**, besides **API Tokens: Read**. DNS does not need
-  to be enabled;
+- a Cloudflare connection saved on the **Cloudflare edge** tab, in **DNS** or in
+  **Redirects**, whose token reaches that zone. One made with **Create token in
+  Cloudflare** has every permission; a narrower one needs **SSL and Certificates:
+  Edit**, **Access: Apps and Policies: Edit**, and **Access: Organizations,
+  Identity Providers, and Groups: Edit**, besides **DNS: Read**, **Zone: Read**,
+  **Zone Settings: Read** and **API Tokens: Read**. DNS does not need to be
+  enabled;
 - Cloudflare Zero Trust set up on the account (the free plan is enough).
 
 Panel users added, removed or deactivated are kept in the Access policy within
@@ -174,14 +178,22 @@ works through a tunnel that ends at port 8443, as the one set up here does.
 - a custom domain for CloudPanel, in a Cloudflare zone;
 - a Cloudflare connection whose token holds **Cloudflare Tunnel: Edit** and
   **DNS: Edit** besides **API Tokens: Read**;
-- outgoing port 7844 open.
+- outgoing port 7844 open, at least for TCP, and HTTPS to `api.cftunnel.com`;
+- if `cloudflared` is already installed, version 2026.10.2 or later.
 
 **Set up** shows what changes first: `cloudflared` from Cloudflare's package
 repository, a tunnel in your account, and the domain's DNS record, which moves
 last. It locks nothing by itself: open the panel at its domain afterwards and
 choose **Only through its domain**. **Remove** puts the DNS record back and
 deletes the tunnel; it needs Panel access at Open. Disabling Firewall leaves the
-tunnel running, as it may be your only way in.
+tunnel running, as it may be your only way in, but repair no longer looks after it.
+
+The tunnel uses UDP, or TCP by itself where UDP is blocked. Every 15 minutes repair
+renews it if it has lost its connection or if `cloudflared` was upgraded. A second
+`cloudflared` carries the panel meanwhile, so the panel stays reachable; only a
+request that takes longer than 5 seconds can be cut off. If the second one cannot
+connect, the running one is left as it is, and
+`journalctl -u clp-addons-reconcile` says why.
 
 ## Hetzner Cloud Firewall
 
@@ -294,7 +306,8 @@ policies on the server; disconnecting or disabling Firewall keeps it while
 they may still be there. If the server keeps time with chrony or ntpd
 instead, point it at those two servers yourself. DNS to netcup's resolvers is
 always allowed; another resolver needs DNS over TLS or a rule of your own, as
-does any other UDP the server starts.
+does any other UDP the server starts, except the Cloudflare Tunnel set up here,
+which goes over to TCP after about a minute.
 
 Policies are shared by the servers of one account and are never deleted.
 Setup shows **Action needed** when Firewall has not been able to read netcup

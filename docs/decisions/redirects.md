@@ -56,7 +56,8 @@ When more than one connection reaches the same zone and no zone choice names
 one, Redirects uses a connection whose token is known to grant both `DNS: Edit`
 and `Single Redirect: Edit` there, then one not known to lack either.
 
-External rules (such as rules left by Terraform or OpenTofu) are taken over in
+DNS's rule for Let's Encrypt at the [panel hostname](dns.md#panel-hostname) is
+passed over. Other external rules (such as rules left by Terraform or OpenTofu) are taken over in
 place when exactly one rule quotes the redirect's whole hosts (`http.host eq`,
 `==`, or `in`, optionally excluding `/.well-known/acme-challenge/`). If
 Cloudflare refuses a `ref` change on update, Redirects retries with the rule's
@@ -284,16 +285,16 @@ or reach shared Cloudflare tokens. `reconcile` is root-only and runs through
 `sync-sites` is root-only and run by the new-sites watcher.
 
 In `lib/cloudflare/tokens.ts`, `Single Redirect: Edit` (`dynamic_redirect`)
-belongs to `consumer: "redirects"`. Redirects' token template requires `DNS:
-Edit` (for placeholder records), `Single Redirect: Edit`, `Zone: Read`, and
-`API Tokens: Read`. The shared Connect Cloudflare dialog
-(`lib/cloudflare/connect-dialog.ts`) opens with Redirects' scope and those of
-the other enabled addons ticked. `redirectsUse` in `addons/redirects/setup.ts`
-says which connections Redirects works through: those with a redirect that goes
-through Cloudflare in one of their zones, or already refused `Single Redirect:
-Edit` while there is such a redirect. The page requires both permissions of
-those connections only, and lists them as optional for the rest; Setup's Action
-needed band reports what an active one of them lacks.
+belongs to `consumer: "redirects"`; Redirects also needs `DNS: Edit`, for its
+placeholder records. A new token has both, whichever addon's page it is made on;
+see [Cloudflare connections](dns.md#cloudflare-connections).
+
+`redirectsUse` in `addons/redirects/setup.ts` says which connections Redirects
+works through: those with a redirect that goes through Cloudflare in one of
+their zones, or already refused `Single Redirect: Edit` while there is such a
+redirect. The page requires both permissions of those connections only, and
+lists them as optional for the rest; Setup's Action needed band reports what an
+active one of them lacks.
 
 ## Migration from DNS
 

@@ -99,17 +99,19 @@ describe("when the pop-up is due", () => {
   });
 
   test("once dealt with, only a later release with a newer notice brings it back", () => {
+    // Firewall has a notice in 2.5.0 and none in 2.5.1.
+    const updated = (over: Partial<SetupView> = {}) => view({ usageSharing: sharing(true), enabledAddons: ["firewall"], news: { since: "2.1.3", seen: [] }, ...over });
     const seen = updated({ firstRun: closeFirstRun(undefined, firstRunIds(updated(), "2.5.0"), "2.5.0") });
     expect(seen.firstRun).toMatchObject({ release: "2.5.0", closed: true });
     expect(firstRunPending(seen, "2.5.0")).toBe(false);
     expect(firstRunPending(seen, "2.5.1")).toBe(false);
     expect(firstRunPending({ ...seen, steps: [stepItem("c")], actions: [actionItem("x")] }, "2.5.1")).toBe(false);
-    const newer = { ...seen, enabledAddons: ["dns", "maintenance"] };
+    const newer = { ...seen, enabledAddons: ["firewall", "maintenance"] };
     expect(firstRunPending(newer, "2.5.0")).toBe(false);
     expect(firstRunPending(newer, "2.5.1")).toBe(true);
     expect(updateEntries(newer, "2.5.1").map((entry) => entry.name)).toEqual(["maintenance"]);
     // Dealt with is not read: it can still be shown again.
-    expect(updateEntries(seen, "2.5.0", true).map((entry) => entry.name)).toEqual(["dns", "redirects"]);
+    expect(updateEntries(seen, "2.5.0", true).map((entry) => entry.name)).toEqual(["firewall", "redirects"]);
     expect(firstRunHasItems(seen, "2.5.0")).toBe(true);
     // Disabling an addon across a later release close keeps its earlier seen keys.
     const disabledClosed = closeFirstRun(seen.firstRun, ["redirects@2.5.0"], "2.5.1");
@@ -498,6 +500,14 @@ describe("a link out of Setup", () => {
     }));
     expect(html).toInclude('href="/addons/dns/?a=1&amp;clp-setup=action%3Atoken-scope#card"');
     expect(html).toInclude('href="/admin/remote-backup?clp-setup=remote-backups"');
+  });
+
+  test("a token to edit opens at Cloudflare, and Setup is told to read it again", () => {
+    const html = setupPanelHtml(view({
+      actions: [actionItem("dns-permissions", { href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true }), actionItem("other", { href: "/addons/dns/" })],
+    }));
+    expect(html).toMatch(/href="https:\/\/dash\.cloudflare\.com\/profile\/api-tokens" target="_blank"[^>]* data-setup-token[^>]*>Edit token ↗</);
+    expect(html.split("data-setup-token")).toHaveLength(2);
   });
 
   test("so is the button that copies the hostname and opens Custom Domain", () => {

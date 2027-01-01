@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
-import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -516,6 +515,18 @@ describe("safeguards", () => {
       ok: true, stderr: "", stdout: command === "ss" ? [22, 8080].map((port) => `LISTEN 0 128 0.0.0.0:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\n",
     });
     expect(sshPorts(gateway)).toEqual([22]);
+  });
+
+  test("a second sshd with its own configuration counts, a port a session forwards beside it does not", () => {
+    const run = (command: string): CommandResult => ({
+      ok: true, stderr: "", stdout: command === "ss"
+        ? [[22, 9], [2222, 10], [8080, 11]].map(([port, pid]) => `LISTEN 0 128 0.0.0.0:${port} 0.0.0.0:* users:(("sshd",pid=${pid},fd=3))\n`).join("")
+        : command === "ps"
+          ? "      9 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\n     10 sshd: /usr/sbin/sshd -f /etc/ssh/second [listener] 0 of 10-100 startups\n     11 sshd: site@pts/0\n"
+          : command === "sshd" ? "port 22\n" : "",
+    });
+    expect(sshPorts(run)).toEqual([22, 2222]);
+    expect(sshPortsToOpen(run)).toEqual([22]);
   });
 
   test("an active ssh.socket says SSH's port, which sshd's configuration does not know and sshd -T cannot print before the first login", () => {
@@ -1680,7 +1691,7 @@ describe("off Hetzner Cloud", () => {
       hetzner: { state: "absent" },
       netcup: { state: "absent" },
       cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
-      cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
+      cloudflare: { connections: [], serverIps: [] },
     });
     expect(html).not.toContain('id="hetzner-card"');
     expect(html).not.toContain("Hetzner Cloud Firewall");
@@ -1708,7 +1719,7 @@ describe("the dashboard tabs", () => {
     hetzner,
     netcup: { state: "absent" },
     cloudflareEdge: { connected: false, defaults: { ssl: "strict", alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] },
-    cloudflare: { connections: [], templates: tokenTemplates(), tokenScopes: { page: [], connections: {} }, serverIps: [] },
+    cloudflare: { connections: [], serverIps: [] },
   });
   const tabs = (html: string) => [...html.matchAll(/data-section-tab="([^"]+)">([^<]+)/g)].map((match) => `${match[1]}:${match[2]}`);
   const panel = (html: string, id: string) => html.match(new RegExp(`data-section-panel="${id}"[^>]*>([\\s\\S]*?)</section>`))![1]!;

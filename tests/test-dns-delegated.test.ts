@@ -507,6 +507,63 @@ describe("delegated DNS review regressions", () => {
     expect(f.records.some((record) => record.id === sharedId)).toBe(true);
   });
 
+  test("a site's own sync leaves the wildcard that proxies CloudPanel's domain to an administrator", async () => {
+    const f = dnsFixture((policy) => {
+      policy.panelHost = "panel.alpha.example.com";
+      const web = policy.profiles.find((profile) => profile.id === "web")!;
+      web.records.push({ ...web.records[0]!, name: "*.{domain}", proxied: false });
+    });
+    f.records.push({ id: "c".repeat(32), type: "A", name: "*.alpha.example.com", content: "203.0.113.10", ttl: 1, proxied: true });
+    const records = structuredClone(f.records);
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options))
+      .rejects.toThrow("ask an administrator to do it");
+    expect(f.records).toEqual(records);
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], f.options);
+    expect(f.records.find((record) => record.name === "panel.alpha.example.com")).toMatchObject({ content: "203.0.113.10", proxied: true });
+    expect(f.records.find((record) => record.name === "*.alpha.example.com")).toMatchObject({ proxied: false });
+  });
+
+  test("a site's own sync does not point it at a name that only an administrator's would put on the tunnel", async () => {
+    const tunnel = "0b0e7a5e-0000.cfargotunnel.com";
+    const f = dnsFixture((policy) => {
+      const web = policy.profiles.find((profile) => profile.id === "web")!;
+      web.records = [["tunnel.{zone}", tunnel], ["{domain}", "tunnel.{zone}"]].map(([name, content]) => ({ ...web.records[0]!, type: "CNAME", name: name!, content: content!, proxied: true }));
+      policy.assignments["alpha.example.com"] = { http: "web", mail: null };
+    });
+    const before = [
+      { id: "c".repeat(32), type: "CNAME", name: "*.example.com", content: tunnel, ttl: 1, proxied: true },
+      { id: "d".repeat(32), type: "A", name: "tunnel.example.com", content: "192.0.2.5", ttl: 1, proxied: true },
+    ];
+    f.records.splice(0, f.records.length, ...structuredClone(before));
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options))
+      .rejects.toThrow("affect records outside this site; ask an administrator to sync DNS");
+    expect(f.records).toEqual(before);
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], f.options);
+    expect(f.records.map(({ name, content }) => `${name} ${content}`).sort()).toEqual([`*.example.com ${tunnel}`, "alpha.example.com tunnel.example.com", `tunnel.example.com ${tunnel}`]);
+  });
+
+  test("a site's own changes that would show CloudPanel's domain are left to an administrator, without naming it", async () => {
+    const site = "a.panel.alpha.example.com";
+    const f = dnsFixture((policy, db) => {
+      policy.panelHost = "panel.alpha.example.com";
+      const web = policy.profiles.find((profile) => profile.id === "web")!;
+      web.records.push({ ...web.records[0]!, name: "*.{domain}", proxied: false });
+      db.run("INSERT INTO site VALUES (12, ?, 'php', 'a', '2026-01-01 00:00:00', 1)", [site]);
+    });
+    const refusal = "That would change where another name here leads; ask an administrator to do it";
+    const records = structuredClone(f.records);
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options)).rejects.toThrow(refusal);
+    expect(f.records).toEqual(records);
+
+    const id = "d".repeat(32);
+    f.records.push(
+      { id: "c".repeat(32), type: "A", name: "*.alpha.example.com", content: "203.0.113.10", ttl: 1, proxied: false },
+      { id, type: "TXT", name: `_x.${site}`, content: "token=1", ttl: 300 },
+    );
+    await expect(executeDnsAction(["site-txt-delete", `--domain=${site}`, "--as-user=claire"], { ...f.options, input: JSON.stringify({ id }) })).rejects.toThrow(refusal);
+    expect(f.records.some((record) => record.id === id)).toBe(true);
+  });
+
   test("a record under a wildcard-covered site gives that site an address of its own, and is refused where DNS manages none", async () => {
     const f = dnsFixture((policy, db) => {
       db.run("INSERT INTO site VALUES (12, 'gamma.example.com', 'php', 'gamma', '2026-01-01 00:00:00', 2)");

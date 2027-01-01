@@ -35,7 +35,6 @@ function dnsProfile(id) {
   return dnsState.profiles.find(function (profile) { return profile.id === id; });
 }
 
-function dnsDialogError(dialog, message) { showDialogError(dialog, message, 'dns-dialog-error'); }
 function dnsOpen(id) { return openDialog(id, 'dns-dialog-error'); }
 
 /** Sends a change and repaints from the reply. A review in the reply opens; anything else closes the dialog it came from. */
@@ -47,6 +46,18 @@ function dnsPost(path, body, from) {
     onState: function (data) { dnsState = data; },
     onReview: dnsShowReview,
   });
+}
+
+/** What `cfAfterTokenEdit` runs. */
+function dnsTokenCheck() {
+  return {
+    root: 'dns-root',
+    read: function () { return sendJson('/api/check', {}); },
+    paint: function (reply) {
+      repaintView(CLP_ROOT.getElementById('dns-root'), reply.html);
+      dnsState = reply.data;
+    },
+  };
 }
 
 // --- profiles ---------------------------------------------------------------
@@ -473,7 +484,7 @@ function dnsShowReview(review, notice) {
     ? ' (covered by ' + quietWildcards[0] + ')' : '';
   CLP_ROOT.getElementById('dns-review-sites').innerHTML = busySites.map(function (plan) {
     const blockedNote = !plan.problems.length && plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '';
-    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
+    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
   }).join('') + (quiet ? '<p class="hint">' + plural(quiet, busySites.length ? 'other site' : 'site') + ' already ' + (quiet === 1 ? 'matches' : 'match') + escHtml(quietSuffix) + '.</p>' : '');
   const confirm = CLP_ROOT.getElementById('dns-review-confirm');
   confirm.textContent = review.confirmLabel;
@@ -490,6 +501,17 @@ async function dnsConfirm() {
 
 function dnsWaits(plan) {
   return plan.held || plan.changes.some(function (change) { return change.waits; });
+}
+
+/** Why changes wait: what they would do to names of others too, else what holds the site's own. */
+function dnsWaitsHtml(plan) {
+  if (plan.problems.length || !dnsWaits(plan)) return '';
+  const reasons = [];
+  if (plan.tunneled) reasons.push('This would take ' + escHtml(plan.tunneled.join(', ')) + ' off the Cloudflare Tunnel. DNS leaves this domain\'s records as they are until you review them.');
+  if (plan.changes.some(function (change) { return change.waits === 'panel'; })) reasons.push('The changes marked below would show this server\'s address at CloudPanel\'s domain, and wait until you review them.');
+  if (!reasons.length) reasons.push(plan.held ? 'CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.'
+    : 'This would lower the domain\'s DMARC or take it from the service that hosts it. DNS leaves it as it is until you review it.');
+  return reasons.map(function (reason) { return '<div class="notice">' + reason + '</div>'; }).join('');
 }
 
 // The site's state and what it needs first, then what will change, then the
@@ -517,14 +539,8 @@ function dnsShowSite(domain) {
       : (site.fit && site.fit.state === 'none' && site.fit.note ? '<p>' + escHtml(site.fit.note) + '.</p>' : '') + '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {
-    html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
-      zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
-    if (plan.held && !plan.problems.length) {
-      html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
-    }
-    else if (dnsWaits(plan) && !plan.problems.length) {
-      html += '<div class="notice">This would lower the domain\'s DMARC or take it from the service that hosts it. DNS leaves it as it is until you review it.</div>';
-    }
+    html += planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
+      zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns') + dnsWaitsHtml(plan);
     if (!plan.problems.length && plan.changes.length) {
       html += '<h3 class="dns-section">' + (dnsState.automatic ? 'To change' : 'Differences, not changed until DNS is Automatic') + '</h3>'
         + (plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '')
@@ -662,9 +678,7 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    templates: dnsState.tokens,
-    picks: dnsState.tokenScopes,
-    serverIps: [dnsState.server.detected.ipv4, dnsState.server.detected.ipv6].filter(Boolean),
+    serverIps: dnsState.tokenIps,
   });
   if (!filled) return;
   const form = filled.form;
@@ -674,7 +688,8 @@ function dnsEditConnection(id, preferredProvider) {
   form.elements.namedItem('defaultTtl').value = String(connection && connection.defaultTtl ? connection.defaultTtl : 300);
   form.elements.namedItem('createZones').checked = Boolean(connection && connection.createZones);
   form.elements.namedItem('nameservers').value = connection && connection.nameservers ? connection.nameservers.join('\n') : '';
-  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep the saved key' : 'Paste the PowerDNS API key';
+  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep it' : 'Paste the key';
+  CLP_ROOT.getElementById('dns-pdns-more').open = Boolean(connection);
   const tabs = CLP_ROOT.getElementById('dns-provider-tabs');
   if (tabs) tabs.hidden = Boolean(connection);
   dnsSelectProvider(provider);
@@ -870,13 +885,12 @@ function dnsAdoptPanelHost(name) {
 }
 
 async function dnsRemovePanelHost() {
-  const viaWildcard = Boolean(dnsState.panelHost.plan && dnsState.panelHost.plan.wildcard);
   const panelProvider = dnsState.panelHost.plan && dnsState.panelHost.plan.zone && dnsState.panelHost.plan.zone.provider === 'powerdns'
     ? 'PowerDNS'
     : dnsProviderLabel();
   const accepted = await confirmAction({
     title: 'Remove ' + dnsState.panelHost.name + ' from DNS?',
-    text: (viaWildcard ? '' : 'Its records stay in ' + panelProvider + ', listed with those of deleted sites. ') + 'CloudPanel keeps its custom domain.',
+    text: 'What DNS wrote for it stays in ' + panelProvider + ', listed with the records of deleted sites. CloudPanel keeps its custom domain.',
     confirmLabel: 'Remove', danger: true,
   });
   if (accepted) dnsPost('/api/panel-host', { name: null });

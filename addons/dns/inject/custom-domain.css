@@ -2,7 +2,7 @@
    Uses CloudPanel's own .form-check, .btn, and .alert classes where possible,
    and styles the native <dialog> for both light and html.dark themes. */
 .clp-dns-cd[hidden] { display: none; }
-.clp-dns-cd { margin-top: 10px; }
+.clp-dns-cd { margin-top: 14px; }
 .clp-dns-cd-check { display: flex; align-items: center; gap: 8px; margin: 0; padding: 0; min-height: 0; }
 .clp-dns-cd-check .form-check-input { float: none; margin: 0; flex-shrink: 0; }
 .clp-dns-cd-note { margin-top: 4px; }
@@ -10,7 +10,11 @@
 .clp-dns-cd-feedback { margin-top: 10px; }
 .clp-dns-cd-feedback[hidden] { display: none; }
 .clp-dns-cd-feedback .alert { margin-bottom: 0; }
-.clp-dns-cd-random { white-space: nowrap; }
+/* Inside the field's own border, as text. */
+.clp-dns-cd-random { padding: 0 14px; border: 1px solid #ced4da; border-left: 0; border-radius: 0 4px 4px 0; background: none; color: #6c757d; font-size: 14px; }
+.clp-dns-cd-random:hover { color: inherit; text-decoration: underline; }
+html.dark .clp-dns-cd-random { border-color: var(--clp-border-color, #30363d); background: var(--clp-bg-input); color: #9bacb6; }
+.clp-dns-cd-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 
 /* The shape of the addon pages' popups (lib/assets/app-ui.css), whose styles do not reach this page. */
 .clp-dns-cd-dialog { width: calc(100% - 32px); max-width: 480px; margin-top: 8vh; max-height: calc(92vh - 20px); max-height: calc(92dvh - 20px); padding: 0 24px; overflow: auto;

@@ -37,8 +37,8 @@ only** or **Block SSH login guessing**.
   server only (MySQL restarts; apps on other machines lose access) and SSH
   login guessing, then locks. fail2ban must be installed first (**Install
   fail2ban** under Failed logins). If one cannot be switched on, nothing is
-  locked. Account emails, once set up, are switched on too, except the one
-  about sign-ins.
+  locked. Account emails, once set up, are switched on too, except the
+  ones about sign-ins and new versions.
 - From a root shell or the panel's root terminal: `clp-addons lock
   system-tweaks` locks the switches as they are; off ones can still be switched
   on from the page.
@@ -399,6 +399,9 @@ Emails people when their CloudPanel password, email address, 2FA or passkeys
 change, and administrators when one is added, removed or changed. It works for
 changes made in CloudPanel and with `clpctl`, within about a minute. A change
 undone again before then sends none.
+
+It also emails administrators when a new version of the addons is out: once per
+finished release, and once more if it is marked urgent later.
 
 1. Create a profile in [SMTP Relay](smtp-relay.md) if you have a mail service.
    Without one the emails leave straight from this server, and many land in spam.

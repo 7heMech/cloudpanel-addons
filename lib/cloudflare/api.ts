@@ -63,7 +63,8 @@ export interface CfRuleset {
 /** A record as it is written: what `CfRecord` holds, without the identity Cloudflare gives it. */
 export type RecordWrite = Pick<CfRecord, "type" | "name" | "content" | "proxied" | "ttl" | "priority">;
 
-export type RuleWrite = Omit<CfRule, "id">;
+/** `position` moves the rule among the phase's others: after the named one, or last when empty. */
+export type RuleWrite = Omit<CfRule, "id"> & { position?: { after: string } };
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new ProviderError("Cloudflare", "returned a reply this addon does not understand");
@@ -210,6 +211,11 @@ function parsePolicies(policies: unknown): Grant[] {
   });
 }
 
+/** How every error names a permission Cloudflare refused, so a page can offer to edit the token beside it. */
+export const TOKEN_LACKS = "the token lacks ";
+
+export const tokenOwner = ({ owner, accountId, id }: Verified): TokenOwner => ({ owner, accountId, ...(id ? { tokenId: id } : {}) });
+
 function verified(result: unknown, owner: TokenOwner): Verified {
   const raw = object(result);
   const status = text(raw.status, 40);
@@ -323,7 +329,7 @@ export class CloudflareApi {
       if (!(error instanceof ProviderError) || error.status !== 403) throw error;
       this.refused.add(permission);
       const reason = error.message.replace(/^Cloudflare: /, "");
-      throw new ProviderError("Cloudflare", `the token lacks ${permission} for this zone; add it to the token in Cloudflare (${reason})`, 403);
+      throw new ProviderError("Cloudflare", `${TOKEN_LACKS}${permission} for this zone (${reason})`, 403);
     }
   }
 
@@ -690,7 +696,7 @@ export class CloudflareApi {
       // Cloudflare names the internal permission, which the token form does not show.
       if (!(error instanceof ProviderError) || !/account\.zone\.create/.test(error.message)) throw error;
       this.refused.add(PERMISSIONS.zone.label);
-      throw new ProviderError("Cloudflare", `the token lacks ${PERMISSIONS.zone.label} for this account; edit the token in Cloudflare to add it`, 403);
+      throw new ProviderError("Cloudflare", `${TOKEN_LACKS}${PERMISSIONS.zone.label} for this account`, 403);
     }
   }
 }

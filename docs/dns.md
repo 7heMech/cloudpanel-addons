@@ -13,15 +13,15 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
-   - **Cloudflare.** The boxes ticked are what DNS uses, and what Redirects and
-     Firewall use where they are enabled. Tick another to have one token serve
-     it too. Cloudflare Access and Cloudflare Tunnel reach the whole account,
-     so tick those only to set them up under Firewall. **Create token in
-     Cloudflare** opens Cloudflare's token form with those permissions selected. Check the permissions listed
+   - **Cloudflare.** **Create token in Cloudflare** opens Cloudflare's token
+     form with every permission the addons can use, so one token is enough for
+     DNS, Redirects and Firewall. Remove the ones you do not want it to have:
+     an addon names what it lacks once it needs it. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard
-     icon, create the token, and paste it back. DNS, Redirects and Firewall
-     share saved Cloudflare connections.
+     icon, create the token, and paste it back. Behind a home router no address is
+     shown: leave the token unlimited, as it would stop working when the address
+     changes. DNS, Redirects and Firewall share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -95,12 +95,15 @@ zones. With more than one, choose it under **Settings**, **New zones**.
 Under **Settings**, each Cloudflare connection says which permissions DNS uses
 its token is missing; **Permissions** lists required and optional permissions
 with what uses each. **Zone: Edit** and **Account Settings: Read** are required
-only once DNS has a zone to create there. To add a permission an older or narrower token
-lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
-**API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
-token, cannot inspect its own permissions; until you add it, the row says so and
-**Permissions** lists only what Cloudflare has refused it, if anything. While a token lacks a permission DNS needs,
-**Setup** shows it under **Action needed**.
+only once DNS has a zone to create there. To add a permission an older or
+narrower token lacks, **Edit token** opens it at Cloudflare, on the connection's
+row and wherever a page says what is missing; the page checks it again when you
+come back. For an account-owned token it opens the account's list of tokens. A
+token created without **API Tokens: Read**, or **Account API Tokens: Read** for
+an account-owned token, cannot inspect its own permissions; until you add it,
+the row says so and lists only what Cloudflare has refused it, if anything.
+While a token lacks a permission DNS needs, **Setup** shows it under **Action
+needed**.
 
 ## Everyday use
 
@@ -119,6 +122,34 @@ every record, zone and Mailcow change DNS made, newest first, and what made it.
 When a site is deleted from CloudPanel while DNS manages it, its records stay in
 Cloudflare until you choose **Remove records** or **Keep**; if its zone is deleted
 in Cloudflare, they leave the list on their own. A Mailcow domain is never deleted.
+
+## A server at home
+
+Behind a router no part of the server has the public IPv4, so DNS finds it by
+asking Cloudflare's `1.1.1.1`, and follows it when your provider changes it. With
+Automatic on it asks every 30 seconds and uses a new address once it is found twice in
+a row, so records follow within about a minute; otherwise it asks at each check.
+**Settings → Server addresses** shows the address, and **Activity** what it changed from.
+
+- **A DDNS client** is not needed, and can go on beside DNS: DNS leaves the new
+  address it wrote. An address that is not this server's is put back within 15 minutes
+  while Automatic is on.
+- **To say it yourself**, choose **Edit** and enter the address. What you enter always
+  wins, and does not follow a change.
+- **Through a Cloudflare Tunnel**, a site shows **Waits for review**, and nothing
+  changes until you click it and choose **Review changes**. To leave it on the
+  tunnel, give it a `CNAME` to the tunnel of its own in Cloudflare and set its HTTP
+  role to **DNS-only**. A wildcard `CNAME` is not enough for a site with a Mail role:
+  its mail records end the wildcard for it, and for a site above it. CloudPanel's
+  domain behind such a wildcard waits too, with **Review** under **Settings**.
+- **Through a VPN** on the server the address seen outside is the VPN's, so DNS does
+  not use it. Enter the address under **Edit**.
+- **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If
+  your provider shares one address among customers (carrier-grade NAT), no port
+  can be forwarded, and the `A` records do not lead to the server.
+- **Allow incoming IPv6 too**, if the server has it: most routers block it even where
+  IPv4 ports are forwarded. Allow TCP 80 and 443 to the address under **Server
+  addresses**, or take the `AAAA` rows out of the **Web** profile and delete those records.
 
 ## Domains without a site
 
@@ -141,22 +172,22 @@ directly from CloudPanel's **Admin → Settings → Custom Domain** card or from
 DNS's **Settings** tab:
 
 1. Under **Admin → Settings → Custom Domain**, enter a hostname in a connected
-   zone or choose **Random** to generate an eight-character label. Leave the DNS
-   preparation checkbox checked and save.
-2. Review the planned DNS changes in the confirmation dialog and confirm. When
-   the zone is already active, DNS writes the record (unproxied on Cloudflare
-   until the certificate is issued, or an unobstructed unproxied wildcard), then
+   zone or choose **Random** to generate an eight-character label. Leave **Write its DNS
+   record** checked and save.
+2. Review the planned changes in the confirmation dialog and confirm. On
+   Cloudflare, DNS first writes two rules that let Let's Encrypt's check of this
+   one name through the proxy, then the record, proxied from the start. Then
    CloudPanel saves the custom domain and requests its Let's Encrypt
-   certificate. If the zone is still pending or was just created, DNS writes the
-   record, stops CloudPanel's form, and shows the zone's nameservers with copy
-   buttons; set those nameservers at your registrar, wait for the zone to
-   delegate and become active, then save **Custom Domain** again and confirm the
-   new DNS review.
-3. On Cloudflare zones, seconds after the certificate is issued (when Automatic
-   is on), DNS proxies the name through Cloudflare, or deletes the temporary
-   records if a proxied wildcard in the zone already covers it. On PowerDNS
-   zones, the hostname stays unproxied and hands off immediately when an
-   unobstructed unproxied wildcard already matches.
+   certificate, up to ten seconds later when a rule was new. The page then moves
+   to the new domain once it opens, where you sign in again. If the zone is still
+   pending or was just created, DNS writes the record, stops CloudPanel's form,
+   and shows the zone's nameservers with copy buttons; set those nameservers at
+   your registrar, wait for the zone to delegate and become active, then save
+   **Custom Domain** again and confirm the new DNS review.
+
+A wildcard record in the zone that points at this server can cover the name
+instead: a proxied one on Cloudflare, an unproxied one on PowerDNS, which has no
+proxy.
 
 You can also change or remove the hostname under DNS's **Settings →
 CloudPanel's domain**, or adopt an existing CloudPanel custom domain there.
@@ -166,13 +197,28 @@ Transparency logs, so a random name avoids casual guessing rather than hiding
 the panel on its own. Set Firewall's **Panel access** to Cloudflare Access to
 block requests that have not passed a Cloudflare Access sign-in.
 
-On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
-Encrypt the moment you save, and a check sent through Cloudflare can fail on the
-zone's SSL settings. Enable **Full SSL for Let's Encrypt checks** under
-**Firewall → Cloudflare edge** so CloudPanel's renewals still reach this server
-once the name is proxied. Removing the panel hostname leaves any explicit
-records it still has in your DNS provider, listed with the records of deleted
-sites.
+The two rules take **Config Rules: Edit** and **Single Redirect: Edit** on the
+Cloudflare token, which one made from the link has. With both, port 80 can stay
+closed. The review says when something is missing:
+
+- Without **Config Rules: Edit**, at the zone's limit of rules, or while the zone
+  is not active, the record stays unproxied and shows this server's address. Port
+  80 has to be open for the certificate. Once it is there, or the rule can be
+  made, DNS proxies the name when it is Automatic.
+- Without **Single Redirect: Edit**, the record is proxied, and port 80 has to be
+  open to Cloudflare for the certificate and its renewals.
+
+DNS never turns off a proxy that is on, also when the certificate expires, and
+never shows this server's address on its own where a proxy hid it. If that is all
+it can do, such as after the token lost a permission, the change waits under
+**Settings → CloudPanel's domain** until you choose **Review** and confirm it.
+Once you agreed, DNS keeps the record up to date until the name is proxied.
+
+The rules stay while DNS manages the name, as renewals need them; while DNS is
+Automatic, a check puts a missing one back. After you remove or change the name,
+its records and rules are listed with the records of deleted sites, where
+**Remove records** deletes both. A rule stays listed while the token lacks the
+permission to delete it.
 
 ## Leaving Terraform
 

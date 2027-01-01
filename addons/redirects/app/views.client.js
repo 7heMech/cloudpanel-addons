@@ -21,6 +21,18 @@ function redirPost(path, body, from) {
   });
 }
 
+/** What `cfAfterTokenEdit` runs. */
+function redirTokenCheck() {
+  return {
+    root: 'redir-root',
+    read: function () { return sendJson('/api/check', {}); },
+    paint: function (reply) {
+      repaintView(CLP_ROOT.getElementById('redir-root'), reply.html);
+      redirState = reply.data;
+    },
+  };
+}
+
 function redirShowReview(review, notice) {
   redirReviewToken = review.token || '';
   CLP_ROOT.getElementById('redir-review-heading').textContent = review.title;
@@ -29,7 +41,7 @@ function redirShowReview(review, notice) {
   const quiet = review.sites.length - busyItems.length;
   CLP_ROOT.getElementById('redir-review-sites').innerHTML = busyItems.map(function (plan) {
     return '<section class="redir-review-item"><h3>' + escHtml(plan.domain) + '</h3>' +
-      planProblemsHtml(plan.problems) + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'redir')) + '</section>';
+      planProblemsHtml(plan.problems, planTokenLink(plan.zone, redirState.connections, 'redirects')) + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'redir')) + '</section>';
   }).join('') + (quiet ? '<p class="hint">' + plural(quiet, busyItems.length ? 'other redirect' : 'redirect') + ' already ' + (quiet === 1 ? 'matches' : 'match') + '.</p>' : '');
   const confirm = CLP_ROOT.getElementById('redir-review-confirm');
   confirm.textContent = review.confirmLabel;
@@ -122,7 +134,7 @@ function redirUnsaved() {
 function redirDetailHtml(redirect) {
   const plan = redirect.plan;
   if (!plan) return '';
-  let html = planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, REDIR_CLIPBOARD) +
+  let html = planProblemsHtml(plan.problems, planTokenLink(plan.zone, redirState.connections, 'redirects', true)) + nameserverNoticeHtml(plan.zone, REDIR_CLIPBOARD) +
     zoneChoiceHtml(plan.zoneChoices, 'redir-zone-choice', 'redirChooseZone()', 'redir');
   if (plan.problems.length) return html;
   const review = redirState.automatic && plan.held && (plan.replacedBy || plan.changes.length)
@@ -184,7 +196,9 @@ async function redirFind(button) {
 /** Opens on the first redirect's box, as a phone hides the head of the table with Select all. */
 function redirShowFound(found) {
   redirFound = found.redirects;
-  const notes = planProblemsHtml(found.notes);
+  // A note names no connection, so only the one there is can be offered.
+  const connections = redirState.connections || [];
+  const notes = planProblemsHtml(found.notes, connections.length === 1 ? planTokenLink({ connectionId: connections[0].id }, connections, 'redirects') : '');
   CLP_ROOT.getElementById('redir-found-body').innerHTML = notes + (redirFound.length
     ? '<div class="table-scroll"><table class="fleet-table redir-found-table"><thead><tr><th class="site-select"><input type="checkbox" checked aria-label="Select all" onchange="redirSelectFound(this.checked)"></th>' +
       '<th>Domain</th><th>Redirects to</th><th>Status</th><th>Keep path</th></tr></thead><tbody>' + redirFound.map(function (redirect, index) {
@@ -223,8 +237,6 @@ function redirEditConnection(id) {
   const filled = cfFillConnectionDialog('redir-cf', {
     id: id,
     connection: connection,
-    templates: redirState.tokens,
-    picks: redirState.tokenScopes,
     serverIps: redirState.serverIps,
   });
   if (!filled) return;

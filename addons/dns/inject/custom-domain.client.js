@@ -115,19 +115,8 @@
   function init(data) {
     var zones = Array.isArray(data.zones) ? data.zones.slice() : [];
     var zonesDesc = zones.slice().sort(function (a, b) { return b.length - a.length; });
-    var zoneProviders = data.zoneProviders && typeof data.zoneProviders === 'object' ? data.zoneProviders : {};
     var hasCloudflare = data.hasCloudflare !== undefined ? Boolean(data.hasCloudflare) : !data.hasPowerDns;
     var hasPowerDns = Boolean(data.hasPowerDns);
-    var ips = [];
-    if (data.serverIps && data.serverIps.ipv4) ips.push(data.serverIps.ipv4);
-    if (data.serverIps && data.serverIps.ipv6) ips.push(data.serverIps.ipv6);
-
-    function providerForZone(zoneName) {
-      if (zoneName && zoneProviders[zoneName]) return zoneProviders[zoneName];
-      if (hasCloudflare && !hasPowerDns) return 'cloudflare';
-      if (hasPowerDns && !hasCloudflare) return 'powerdns';
-      return null;
-    }
 
     function connectedProviderLabel() {
       if (hasCloudflare && !hasPowerDns) return 'Cloudflare';
@@ -147,16 +136,15 @@
       input.setAttribute('list', 'clp-dns-zone-list');
     }
 
-    var randomBtn = el('button', 'btn btn-gray clp-dns-cd-random', 'Random');
+    var randomBtn = el('button', 'clp-dns-cd-random', 'Random');
     randomBtn.type = 'button';
-    randomBtn.title = 'Generate an 8-character hostname under your zone';
     group.appendChild(randomBtn);
 
     var checkWrap = el('div', 'form-check clp-dns-cd-check');
     var checkbox = el('input', 'form-check-input');
     checkbox.type = 'checkbox';
     checkbox.id = 'clp-dns-cd-write';
-    var checkLabel = el('label', 'form-check-label', hasCloudflare ? 'Write unproxied DNS record before saving' : 'Write DNS record before saving');
+    var checkLabel = el('label', 'form-check-label', 'Write its DNS record');
     checkLabel.setAttribute('for', 'clp-dns-cd-write');
     checkWrap.appendChild(checkbox);
     checkWrap.appendChild(checkLabel);
@@ -165,7 +153,16 @@
     var feedbackEl = el('div', 'clp-dns-cd-feedback');
     feedbackEl.hidden = true;
 
-    box.appendChild(checkWrap);
+    var panelHint = box.parentNode.querySelector(':scope > .form-text:not([role])');
+    var row = el('div', 'clp-dns-cd-row');
+    row.appendChild(checkWrap);
+    var save = form.querySelector('[type="submit"]');
+    if (save) {
+      var saveRow = save.closest('.row');
+      row.appendChild(save);
+      if (saveRow && !saveRow.querySelector('input, button, a')) saveRow.hidden = true;
+    }
+    box.appendChild(row);
     box.appendChild(noteEl);
     box.appendChild(feedbackEl);
     box.hidden = false;
@@ -267,35 +264,12 @@
 
     function syncFromInput(forceAuto) {
       var clean = normalizeHost(input.value);
-      var matched = clean ? findZone(clean, zonesDesc) : null;
-      var inZone = Boolean(matched);
-      var zoneProvider = providerForZone(matched);
-      var supportsProxy = zoneProvider === 'cloudflare' || (zoneProvider === null && hasCloudflare);
-      var providerLabel = connectedProviderLabel();
-      checkLabel.textContent = supportsProxy ? 'Write unproxied DNS record before saving' : 'Write DNS record before saving';
-      if (forceAuto || lastInZone === null || inZone !== lastInZone) {
-        checkbox.checked = inZone;
-        lastInZone = inZone;
-      }
-      if (!clean) {
-        noteEl.textContent = zones.length === 1
-          ? 'Enter a hostname in ' + zones[0] + ' or choose Random.'
-          : 'Enter a hostname in a connected ' + providerLabel + ' zone to write its DNS record automatically.';
-      } else if (matched) {
-        if (checkbox.checked) {
-          var target = ips.length ? ' pointing to ' + ips.join(' and ') : '';
-          noteEl.textContent = supportsProxy
-            ? 'Plans an unproxied record in ' + matched + target + ' and asks you to confirm before saving.' +
-              (data.automatic ? ' DNS proxies it once the certificate is issued.' : '')
-            : 'Plans a DNS record in ' + matched + target + ' and asks you to confirm before saving.';
-        } else {
-          noteEl.textContent = 'DNS will not be changed before saving CloudPanel’s custom domain.';
-        }
-      } else {
-        noteEl.textContent = checkbox.checked
-          ? clean + ' is not in a connected ' + providerLabel + ' zone. DNS will check whether a zone can be created when you save.'
-          : clean + ' is not in a connected ' + providerLabel + ' zone. Leave unchecked to manage its DNS elsewhere.';
-      }
+      var inZone = Boolean(clean && findZone(clean, zonesDesc));
+      if (forceAuto || inZone !== lastInZone) checkbox.checked = lastInZone = inZone;
+      noteEl.textContent = !clean || inZone ? ''
+        : clean + ' is not in a connected ' + connectedProviderLabel() + ' zone.' + (checkbox.checked ? ' DNS checks whether it can create one.' : '');
+      // CloudPanel's own line asks for the record that DNS is about to write.
+      if (panelHint) panelHint.hidden = checkbox.checked;
     }
 
     function renderReview(review, notice, errorMessage) {
@@ -413,13 +387,15 @@
       var token = pendingToken;
       var gen = confirmGen;
       var confirmedName = pendingName;
+      var dismissed = function () {
+        if (dialog.open && gen === confirmGen && token === pendingToken) return false;
+        showError('DNS confirmation was dismissed. Review and save again.');
+        return true;
+      };
       setDialogBusy(true);
       showDialogError('');
       postJson('/api/confirm', { token: token }).then(function (confirmData) {
-        if (!dialog.open || gen !== confirmGen || token !== pendingToken) {
-          showError('DNS confirmation was dismissed. Review and save again.');
-          return;
-        }
+        if (dismissed()) return;
         if (confirmData && confirmData.review) {
           renderReview(confirmData.review, confirmData.notice, confirmData.error);
           return;
@@ -455,8 +431,12 @@
           showError('Hostname changed after DNS confirmation. Review and save again.');
           return;
         }
-        closeDialog();
-        submitNativeForm();
+        if (confirmData.waitMs) confirmBtn.textContent = 'Waiting for Cloudflare';
+        setTimeout(function () {
+          if (dismissed()) return;
+          closeDialog();
+          submitNativeForm();
+        }, confirmData.waitMs || 0);
       }, function (failure) {
         if (!dialog.open || gen !== confirmGen || token !== pendingToken) return;
         showDialogError(failure.message || 'DNS confirmation failed.');

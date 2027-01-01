@@ -12,14 +12,13 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { ActionFailure, createVerbEmitter, failAction, readJsonRequest, replyToAction, requireRoot } from "../../lib/action";
-import { detectAddresses, type Addresses } from "../../lib/addresses";
+import { detectAddresses, tokenAddresses, type Addresses } from "../../lib/addresses";
 import {
   cloudflareConnectionViews, cloudflarePathsFor, jsonHash, JsonStateDir, readCloudflareConnections,
   readCloudflareSecrets, readCloudflareStatus, readFirewallEdgeNeeds, recordCloudflareReports,
-  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, tokenScopePicks, withRedactedActionLock,
-  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview, type TokenScopePicks,
+  removeCloudflareConnection, requirePendingReview, sameIdList, saveCloudflareConnection, withRedactedActionLock,
+  type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
-import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { issuedForAll } from "../../lib/panel-custom-domain";
 import { readPanelSites } from "../../lib/panel-db";
 import { addonConfigFile, addonStateDir, LOCK_DIR, NGINX_CERTIFICATES_DIR, PANEL_DB } from "../../lib/paths";
@@ -135,8 +134,6 @@ export interface RedirectsState {
   zones: string[];
   checkedAt: string | null;
   waitUntil: number;
-  tokens: TokenTemplates;
-  tokenScopes: TokenScopePicks;
   serverIps: string[];
   log: LogLine[];
 }
@@ -341,8 +338,6 @@ class Action {
     const cf = cloudflareConnectionViews(edge, (id) => ({
       includeDns: false, requireRedirects: redirectsUse(policy, reports.find((report) => report.id === id)),
     }), this.cfPaths);
-    const detected = this.addresses();
-    const serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
     return {
       automatic: policy.automatic,
       redirects: policy.redirects.map((redirect): RedirectView => ({
@@ -354,9 +349,7 @@ class Action {
       zones: cf.zones,
       checkedAt: status.checkedAt,
       waitUntil: cf.backoffUntil,
-      tokens: tokenTemplates(),
-      tokenScopes: tokenScopePicks("redirects", { rootUid: this.paths.rootUid }),
-      serverIps,
+      serverIps: tokenAddresses(this.addresses()),
       log: this.files.log().slice(0, PAGE_LOG),
     };
   }
