@@ -12,7 +12,7 @@ const step = (id: string, state: SetupItem["state"] = "todo", over: Partial<Setu
 const view = (over: Partial<SetupView> = {}): SetupView => ({ off: false, actions: [], steps: [step("login-jails"), step("updates"), step("phpmyadmin")], guides: ["secure"], enabledAddons: ["stager"], ...over });
 
 /** Setup open in a browser tab; `click` presses a button and draws what the server answers then. */
-function open(first: SetupView) {
+function open(first: SetupView, hash = "") {
   const { page, document } = newPage();
   const access = new El("a", page);
   access.attrs.set("id", "clp-access-tab");
@@ -28,7 +28,7 @@ function open(first: SetupView) {
   const globals = {
     CLP_ROOT: document, document,
     window: { matchMedia: () => ({ matches: true }), addEventListener: (type: string, fn: () => void) => { (listeners[type] ??= []).push(fn); }, innerHeight: 900 },
-    location: { hash: "", pathname: "/addons/setup", search: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
+    location: { hash, pathname: "/addons/setup", search: "", hostname: "panel.example", port: "", protocol: "https:", origin: "https://panel.example" },
     navigator: {}, history: { replaceState() {} }, localStorage: { setItem() {} }, CSS: { escape: (value: string) => value },
     csrf: () => "tok", clpGuide: { badge() {} },
     notify: (message: string) => { notices.push(message); }, announce: () => {},
@@ -231,6 +231,39 @@ test("the open step for CloudPanel's domain says what is wrong, and not what its
   expect(line("CloudPanel has no custom domain")).toBeUndefined();
   expect(line("panel.example.com is still on a self-signed certificate", { name: "panel.example.com", issued: false })).toBe("panel.example.com is still on a self-signed certificate");
   expect(line("Could not be checked: timed out")).toBe("Could not be checked: timed out");
+});
+
+describe("minimized guides", () => {
+  const two = (over: Partial<SetupView> = {}) => view({ steps: [step("login-jails"), step("updates"), step("smtp-relay")], guides: ["secure", "mail"], ...over });
+  const shown = (tab: ReturnType<typeof open>) => tab.root.querySelectorAll("[data-setup-guide]").map((guide) => {
+    const isOpen = guide.querySelector("[data-setup-minimize]")!.attrs.get("aria-expanded") === "true";
+    expect([guide.classList.contains("is-min"), Boolean(guide.querySelector("ol")!.hidden)]).toEqual([!isOpen, !isOpen]);
+    return `${guide.dataset.setupGuide} ${isOpen ? "open" : "minimized"}`;
+  });
+
+  test("the first is open, and what a click changes stays when the page is drawn anew", async () => {
+    const tab = open(two());
+    expect(shown(tab)).toEqual(["secure open", "mail minimized"]);
+    await tab.click('[data-setup-minimize="secure"]', two());
+    await tab.click('[data-setup-minimize="mail"]', two());
+    expect(shown(tab)).toEqual(["secure minimized", "mail open"]);
+    await tab.back(two());
+    expect(shown(tab)).toEqual(["secure minimized", "mail open"]);
+  });
+
+  test("the next one opens once the open one is over, and one just started opens", async () => {
+    const tab = open(two());
+    await tab.click('[data-setup-stop="secure"]', two({ guides: ["mail"] }));
+    expect(shown(tab)).toEqual(["mail open"]);
+    await tab.click('[data-setup-minimize="mail"]', two({ guides: ["mail"] }));
+    await tab.click('[data-setup-start="secure"]', two());
+    expect(shown(tab)).toEqual(["secure open", "mail minimized"]);
+  });
+
+  test("a link to a step opens its guide", () => {
+    const tab = open(two(), "#smtp-relay");
+    expect(shown(tab)).toEqual(["secure open", "mail open"]);
+  });
 });
 
 describe("what Setup says when a guide ends", () => {

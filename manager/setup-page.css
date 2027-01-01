@@ -21,7 +21,18 @@ html.dark #setup-page-root {
 .setup-sheet > :is(ol, ul) > li { border-top: 1px solid var(--row-border); }
 .setup-head { display: flex; align-items: center; justify-content: space-between; gap: 4px 24px; min-height: 56px; padding: 8px var(--pad); }
 .setup-head h2 { margin: 0; font-size: 18px; line-height: 24px; }
-.setup-guide-about { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 20px; min-width: 0; }
+/* The whole head opens and minimizes a guide. Minimized, it says how far the guide is in place of its steps. */
+.setup-guide .setup-head { position: relative; justify-content: flex-start; gap: 4px 20px; }
+.setup-guide h2 { min-width: 0; }
+.setup-guide h2 button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.setup-guide h2 button::after { content: ""; position: absolute; inset: 0; }
+.setup-guide h2 button:focus-visible { outline: none; }
+.setup-guide h2 button:focus-visible::after { outline: 2px solid var(--accent); outline-offset: -2px; }
+.setup-guide .setup-head .text-btn { z-index: 1; margin-left: auto; }
+.setup-guide .setup-head svg.setup-end { flex: none; margin-left: -8px; }
+.setup-guide:not(.is-min) .setup-head svg.setup-end { transform: rotate(90deg); }
+.setup-guide:not(.is-min) .setup-progress, .setup-guide.is-min [data-setup-stop] { display: none; }
+.setup-guide.is-min .setup-head svg.setup-end { margin-left: auto; }
 .setup-progress { display: flex; align-items: center; gap: 12px; margin: 0; color: var(--muted); font-size: 13px; line-height: 20px; }
 .setup-segs { display: flex; gap: 3px; }
 .setup-segs i { width: 20px; height: 4px; border-radius: 1px; box-shadow: inset 0 0 0 1px var(--setup-seg-line); }
@@ -46,7 +57,7 @@ button.setup-row { cursor: pointer; }
 button.setup-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 button.setup-row:disabled { opacity: .5; }
 @media (hover: hover) {
-  button.setup-row:enabled:hover { background: var(--setup-tint); }
+  button.setup-row:enabled:hover, .setup-guide.is-min .setup-head:hover { background: var(--setup-tint); }
   button.setup-row:enabled:hover svg.setup-end:not(.is-check) { stroke: var(--text); }
 }
 .setup-step.is-open { background: var(--setup-band); }
@@ -136,9 +147,10 @@ select.setup-host-zone { width: auto; max-width: 100%; text-overflow: ellipsis; 
 
 @media (max-width: 940px) { #setup-page-root { --pad: 16px; } }
 @media (max-width: 760px) {
-  .setup-guide .setup-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding-block: 12px; }
-  .setup-guide-about { display: contents; }
-  .setup-progress { grid-row: 2; grid-column: 1 / -1; }
+  .setup-guide .setup-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; padding-block: 12px; }
+  .setup-guide .setup-head svg.setup-end { grid-area: 1 / 3; }
+  .setup-guide.is-min .setup-head svg.setup-end { grid-row: 1 / span 2; }
+  .setup-progress { grid-row: 2; grid-column: 1; }
   .setup-share { flex-direction: column; }
   .setup-share-actions { align-self: stretch; margin-left: 0; }
   .setup-title code { white-space: normal; }

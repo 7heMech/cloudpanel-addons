@@ -452,7 +452,7 @@ describe("collecting the checklist", () => {
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
     expect(open).toContain('data-setup-stop="secure"');
-    expect(open).toContain("steps finished");
+    expect(open).toContain("</span>1 of 2 steps finished</p>");
     // Enabling is asked on the Addons page alone, which says what it changes.
     expect(open).toContain('<a class="btn btn-primary" href="/addons/?clp-setup=enable%3Alogin-jails#addon-x" aria-label="Enable in Addons: X">Enable in Addons</a>');
     expect(open).toContain("One &lt;b&gt;");
@@ -471,9 +471,9 @@ describe("collecting the checklist", () => {
   test("started guides come first with their steps, in Setup's order, and the rest are under Other guides", () => {
     const layout = (guides: string[]) => {
       const html = setupPanelHtml({ off: false, actions: [], steps: everyStep, guides, enabledAddons: [] });
-      const heads = [...html.matchAll(/<h2 id="setup-(?:guide-title-([\w-]+)|picker-title)">([^<]*)</g)].map((match) => match[1] ?? match[2]);
+      const heads = [...html.matchAll(/<h2 id="setup-(?:guide-title-([\w-]+)|picker-title)">(?:<button[^>]*>)?([^<]*)</g)].map((match) => match[1] ?? match[2]);
       const rest = [...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1]);
-      const unfolded = [...html.matchAll(/<section class="setup-sheet setup-guide"[\s\S]*?<\/section>/g)].map(([guide]) => guide.match(/setup-step [^"]*is-open/g)?.length);
+      const unfolded = [...html.matchAll(/<section class="setup-sheet setup-guide[ "][\s\S]*?<\/section>/g)].map(([guide]) => guide.match(/setup-step [^"]*is-open/g)?.length);
       return { heads, rest, unfolded };
     };
     const all = SETUP_GUIDES.map((guide) => guide.id);

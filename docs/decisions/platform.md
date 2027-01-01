@@ -633,8 +633,10 @@ needs no domain or account elsewhere. They are a menu, not a checklist: each is
 one line with its title that starts the guide, without its steps or how many are
 done, since not picking one leaves nothing undone. Those with nothing left to do
 come last and say Already set up or Skipped. The descriptions are for the
-first-run pop-up only. A started guide's card counts nothing either; each step
-ends in its own sign. Setup lists only what is set
+first-run pop-up only. The first started guide is open and the others are
+minimized, which a click on the head of each changes until the page is loaded
+again. A minimized one says how many steps are finished, skipped ones included; an
+open one counts nothing, as each step ends in its own sign. Setup lists only what is set
 up once, so using an addon day to day, such as making a staging copy, is no
 step. Step names show only once their guide is started, one card per started
 guide. A guide names its steps in order by id; a test refuses a step that no

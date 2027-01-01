@@ -261,23 +261,22 @@ function actionBandHtml(actions: ActionItem[]): string {
 </section>`;
 }
 
-/** A started guide: its steps, the first open one unfolded. */
-function guideCardHtml(view: SetupView, guide: SetupGuide): string {
+/** A started guide: its steps, the first open one unfolded, or minimized how far it is. */
+function guideCardHtml(view: SetupView, guide: SetupGuide, minimized: boolean): string {
   const items = guideItems(view, guide);
   const byId = new Map(items.map((step) => [step.id, step]));
   const openId = items.find((step) => step.state === "todo")?.id;
   const rows = items.map((step) => stepRowHtml(step, guide.id, step.id === openId, byId, view.context)).join("");
   const counted = items.filter((step) => step.state !== "na");
   const settled = counted.filter((step) => step.state === "done" || step.state === "skipped").length;
-  return `<section class="setup-sheet setup-guide" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
+  return `<section class="setup-sheet setup-guide${minimized ? " is-min" : ""}" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
   <div class="setup-head">
-    <div class="setup-guide-about">
-      <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
-      <p class="setup-progress"><span class="setup-segs" aria-hidden="true">${counted.map((step) => `<i class="is-${step.state}"></i>`).join("")}</span>${settled} of ${counted.length} steps finished</p>
-    </div>
+    <h2 id="setup-guide-title-${esc(guide.id)}"><button type="button" data-setup-minimize="${esc(guide.id)}" aria-expanded="${!minimized}" aria-controls="setup-guide-steps-${esc(guide.id)}">${esc(guide.title)}</button></h2>
+    <p class="setup-progress"><span class="setup-segs" aria-hidden="true">${counted.map((step) => `<i class="is-${step.state}"></i>`).join("")}</span>${settled} of ${counted.length} steps finished</p>
     <button class="text-btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
+    ${OPENS}
   </div>
-  <ol>${rows}</ol>
+  <ol id="setup-guide-steps-${esc(guide.id)}"${minimized ? " hidden" : ""}>${rows}</ol>
 </section>`;
 }
 
@@ -370,7 +369,7 @@ export function setupPanelHtml(view: SetupView, release = CLI_VERSION, user = ""
   return `${script}<h1 class="visually-hidden">Setup</h1>
 ${usageShareAskHtml(view.usageSharing)}
 ${actionBandHtml(view.actions)}
-${started.map((guide) => guideCardHtml(view, guide)).join("\n")}
+${started.map((guide, index) => guideCardHtml(view, guide, index > 0)).join("\n")}
 ${guidePickerHtml(rest, started.length > 0)}
 <p class="sr-only" role="status" aria-live="polite" id="setup-announce"></p>
 <div class="setup-foot">${usageShareLineHtml(view.usageSharing)}${started.length || view.actions.length ? '<button class="text-btn" type="button" data-setup-refresh>Check again</button>' : ""}</div>

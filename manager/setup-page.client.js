@@ -50,6 +50,16 @@ function setupSetHash(id) {
   if (history.replaceState) history.replaceState(null, '', id ? '#' + encodeURIComponent(id) : location.pathname + location.search);
 }
 
+function setupMinimized(guide) {
+  return guide.classList.contains('is-min');
+}
+
+function setupSetMinimized(guide, minimized) {
+  guide.classList.toggle('is-min', minimized);
+  guide.querySelector('[data-setup-minimize]').setAttribute('aria-expanded', minimized ? 'false' : 'true');
+  guide.querySelector('ol').hidden = minimized;
+}
+
 function setupSetStepOpen(guide, stepId) {
   clpSetupOpen[guide.dataset.setupGuide] = stepId || '';
   guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
@@ -66,6 +76,7 @@ function setupSetStepOpen(guide, stepId) {
 function setupJumpTo(guide, targetId) {
   const targetRow = guide && setupRow(guide, targetId);
   if (!targetRow) return;
+  setupSetMinimized(guide, false);
   if (targetRow.dataset.setupState === 'blocked') {
     const need = targetRow.querySelector('[data-setup-jump]');
     if (need && need.dataset.setupJump !== targetId) setupJumpTo(guide, need.dataset.setupJump);
@@ -142,7 +153,7 @@ function setupSnapshotDom() {
     guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
       states[row.dataset.setupStep] = row.dataset.setupState;
     });
-    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states };
+    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states, minimized: setupMinimized(guide) };
   });
   return { guides: guides, open: Object.assign({}, clpSetupOpen) };
 }
@@ -205,10 +216,25 @@ function setupInitGuides(before, fromHash) {
     setupSetStepOpen(guide, open);
     if (last) setupAnimateDiff(guide, last);
   });
+  if (before) setupKeepMinimized(before);
   const linked = fromHash && setupGuideOf(fromHash);
+  if (linked) setupSetMinimized(linked, false);
   if (linked && setupRow(linked, fromHash).dataset.setupState === 'blocked') setupJumpTo(linked, fromHash);
   else if (linked) setupSetStepOpen(linked, fromHash);
   setupApplyPasskeyOrigin();
+}
+
+/** As they were before the page was drawn anew, unless the one that was open is over: then the first is, as on a new page. */
+function setupKeepMinimized(before) {
+  const names = Object.keys(before.guides);
+  const wasOpen = names.filter(function (name) { return !before.guides[name].minimized; });
+  const guides = setupGuides();
+  const gone = wasOpen.length && !guides.some(function (guide) { return wasOpen.indexOf(guide.dataset.setupGuide) !== -1; });
+  if (gone) return;
+  guides.forEach(function (guide) {
+    const last = before.guides[guide.dataset.setupGuide];
+    if (last) setupSetMinimized(guide, last.minimized);
+  });
 }
 
 async function setupFetch(url, body, fallbackError) {
@@ -258,6 +284,7 @@ function setupNextFocus(root, place, body) {
   const same = place.control && (row || guide || root).querySelector(place.control);
   if (same && same.getClientRects().length) return same;
   if (!guide) return heading;
+  if (setupMinimized(guide)) return guide.querySelector('[data-setup-minimize]');
   const undone = body && (body.unskip);
   const next = row && (undone || row.dataset.setupState === 'todo') ? row : guide.querySelector('.is-open') || row;
   return (next && next.querySelector('button')) || guide.querySelector('[data-setup-stop]');
@@ -526,6 +553,11 @@ async function setupHandleClick(event) {
     setupJumpTo(guide, jump.dataset.setupJump);
     return;
   }
+  const minimize = event.target.closest && event.target.closest('[data-setup-minimize]');
+  if (minimize) {
+    setupSetMinimized(guide, !setupMinimized(guide));
+    return;
+  }
   const toggle = event.target.closest && event.target.closest('[data-setup-toggle]');
   if (toggle && guide) {
     const id = toggle.dataset.setupToggle;
@@ -594,6 +626,7 @@ async function setupHandleClick(event) {
 function setupShowStarted(name) {
   const guide = CLP_ROOT.getElementById('setup-guide-' + name);
   if (!guide) return;
+  setupSetMinimized(guide, false);
   guide.scrollIntoView({ block: 'start', behavior: setupCalm() ? 'auto' : 'smooth' });
   const head = guide.querySelector('.is-open [data-setup-toggle]');
   if (head) head.focus({ preventScroll: true });
