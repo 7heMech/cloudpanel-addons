@@ -282,7 +282,6 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
 /** As much of a record as tells where a name leads; a planned one has no ID yet. */
 type SeenRecord = Pick<RecordWrite, "type" | "name"> & Partial<Pick<DnsRecord, "id" | "content" | "proxied">>;
 
-/** The records a planned change adds or removes in a zone. */
 /** Whether an operation touches only names that `allowed` accepts. */
 const staysWithin = ({ record, current }: RecordOp, allowed: (name: string) => boolean = () => true): boolean => allowed(record.name) && (!current || allowed(current.name));
 
