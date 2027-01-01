@@ -376,6 +376,15 @@ created, including newly created PowerDNS zones awaiting registrar delegation,
 the helper halts CloudPanel's form and renders `lib/nameserver-notice.ts` with
 copy buttons; otherwise it submits CloudPanel's form once.
 
+`follow-domain.client.js` then takes the browser to the saved domain, with or
+without a DNS connection. CloudPanel answers a save with a redirect to the
+address it was sent from, and removes the previous domain's vhost first, so
+whoever worked there would land on a page that is gone. The script therefore
+sends the form itself, treats a redirect or a lost answer as saved, and goes on
+only once an image loads from the new domain, which takes a trusted certificate
+and CloudPanel behind it. What keeps that from loading, such as a sign-in at
+Cloudflare Access, leaves a link. An error of CloudPanel's shows on the page.
+
 ## Cloudflare connections
 
 DNS, Redirects, and Firewall share root-owned Cloudflare connections under
