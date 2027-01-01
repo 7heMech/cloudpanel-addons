@@ -1521,6 +1521,8 @@ export class DnsRun {
     const provider = this.providers.get(connectionId);
     const profile = this.profileOf(plan.domain);
     if (!provider || !profile) return;
+    // A proxy this turns on needs them from the start.
+    if (plan.panel && !plan.proxied) await this.writePanelRules(plan.domain, zone.name);
     const key = (record: RecordWrite) => `${record.type} ${record.name} ${describeRecord(record)}`;
     const planned = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, zone.name, profile), this.tunneledPanelNames(records)), provider);
     // What proxied the panel hostname until now goes on in its own record.
@@ -1708,10 +1710,16 @@ export class DnsRun {
       && !this.zoneRefs.some((ref) => ref.zone.id === entry.zoneId && (ref.provider === "cloudflare" || ref.connectionId === entry.connectionId));
   }
 
-  logZoneGone(domain: string, entry: ManagedRecords): void {
+  /** What is left of an entry whose zone is gone, which took the records along: rules from when the name was in another zone. */
+  forgetZone(domain: string, entry: ManagedRecords): ManagedRecords | null {
+    const rules = entry.rules?.filter((rule) => !this.zoneGone(rule)) ?? [];
     const providerLabel = PROVIDER_LABELS[this.connectionProvider(entry.connectionId)];
     this.logged([domain], entry.zoneName, "delete", `${providerLabel} zone`,
-      `Deleted outside DNS, with the ${recordsAndRules(entry.records.length, entry.rules?.length)} DNS wrote for ${domain}`);
+      `Deleted outside DNS, with the ${recordsAndRules(entry.records.length, (entry.rules?.length ?? 0) - rules.length)} DNS wrote for ${domain}`);
+    const first = rules[0];
+    if (!first) return null;
+    const zoneName = this.zoneRefs.find(({ zone }) => zone.id === first.zoneId)?.zone.name ?? entry.zoneName;
+    return { zoneId: first.zoneId, zoneName, connectionId: first.connectionId, records: [], rules };
   }
 
   private zoneRecord(connectionId: string, zoneId: string, zoneName = ""): DnsZone {
@@ -1727,6 +1735,8 @@ export class DnsRun {
   }
 
   async deleteRecords(domain: string, entry: ManagedRecords, ids: string[], published: DnsRecord[], deleted: Set<string>): Promise<void> {
+    // With only rules to remove, the connection of the records can be gone.
+    if (!ids.length) return;
     const provider = this.providers.get(entry.connectionId)!;
     const zone = this.zoneRecord(entry.connectionId, entry.zoneId, entry.zoneName);
     const ops: RecordOp[] = ids.map((id) => {

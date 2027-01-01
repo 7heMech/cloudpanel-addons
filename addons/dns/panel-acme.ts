@@ -6,7 +6,7 @@
  * zone is changed.
  */
 import type { CfRule, CfRuleset, RuleWrite } from "../../lib/cloudflare/api";
-import { ACME_EXPRESSION, ACME_PATH, CONFIG_PHASE, laterSslRules, normalizeExpression, PANEL_ACME_REF, sameEdgeRule } from "../../lib/cloudflare/edge";
+import { ACME_EXPRESSION, CONFIG_PHASE, laterSslRules, normalizeExpression, PANEL_ACME_REF, panelAcmeExpressions, sameEdgeRule } from "../../lib/cloudflare/edge";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { jsonHash } from "../../lib/cloudflare/store";
 import { ProviderError } from "../../lib/provider-http";
@@ -44,16 +44,16 @@ export type Refusals = Record<string, string>;
 /** The order they are written in: the first is what the proxy depends on. */
 function panelRules(host: string): [ssl: PanelRule, https: PanelRule] {
   const rule = { ref: PANEL_ACME_REF + jsonHash(host).slice(0, 16), enabled: true, description: `CloudPanel DNS: Let's Encrypt for ${host}` };
-  const check = `http.host eq "${host}" and starts_with(http.request.uri.path, "${ACME_PATH}")`;
+  const [all, http] = panelAcmeExpressions(host);
   return [
     {
       phase: CONFIG_PHASE, permission: "configRules", subject: "Config rule", detail: `Full SSL for Let's Encrypt at ${host}`,
-      wanted: { ...rule, action: "set_config", expression: `(${check})`, action_parameters: { ssl: "full" } },
+      wanted: { ...rule, action: "set_config", expression: all, action_parameters: { ssl: "full" } },
     },
     {
       phase: "http_request_dynamic_redirect", permission: "redirects", subject: "Redirect rule", detail: `HTTPS for Let's Encrypt at ${host}`,
       wanted: {
-        ...rule, action: "redirect", expression: `(not ssl and ${check})`,
+        ...rule, action: "redirect", expression: http,
         action_parameters: { from_value: { status_code: 302, target_url: { expression: 'concat("https://", http.host, http.request.uri.path)' } } },
       },
     },
@@ -201,7 +201,9 @@ export async function ruleRemoval(edge: CloudflareEdgeClient, tracked: TrackedRu
   const permission: RulePermission = phase === CONFIG_PHASE ? "configRules" : "redirects";
   try {
     const ruleset = await edge.entrypoint(zoneId, phase);
-    if (!ruleset?.rules.some((current) => current.id === rule.id && sameEdgeRule(current, rule))) return null;
+    const current = ruleset?.rules.find(({ id }) => id === rule.id);
+    // Another name or ref is how someone makes it theirs.
+    if (!ruleset || !current || current.ref !== rule.ref || current.description !== rule.description || !sameEdgeRule(current, rule)) return null;
     return holds(permission) === false ? { ...tracked, stays: lacks(permission) } : { ...tracked, rulesetId: ruleset.id };
   } catch (error) {
     if (!refusedWith(error, 403)) throw error;

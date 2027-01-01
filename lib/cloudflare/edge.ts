@@ -96,9 +96,16 @@ export const RULE_PHASES: Record<EdgeRuleKey, string> = {
 
 export const ACME_PATH = "/.well-known/acme-challenge/";
 export const ACME_EXPRESSION = `starts_with(http.request.uri.path, "${ACME_PATH}")`;
-/** Begins the ref of each rule DNS keeps for the panel hostname alone, which is neither a zone's default nor a redirect. */
+/** Begins the ref of each rule DNS keeps for the panel hostname alone. */
 export const PANEL_ACME_REF = "clp_dns_panel_acme_";
-export const isPanelAcmeRule = (rule: CfRule): boolean => rule.ref.startsWith(PANEL_ACME_REF);
+/** What those rules match at a host: all of it, or what came by HTTP. */
+export function panelAcmeExpressions(host = ""): [all: string, http: string] {
+  const check = `http.host eq "${host}" and ${ACME_EXPRESSION}`;
+  return [`(${check})`, `(not ssl and ${check})`];
+}
+/** Whether a rule is one of those, neither a zone's default nor a redirect. One edited to match anything else counts as any other. */
+export const isPanelAcmeRule = ({ ref, expression }: CfRule): boolean =>
+  ref.startsWith(PANEL_ACME_REF) && panelAcmeExpressions(expression.split('"')[1]).includes(normalizeExpression(expression));
 const WEBMAIL_EXPRESSION = 'starts_with(http.host, "webmail.")';
 const SKIP_PHASES = ["http_request_sbfm", "http_request_firewall_managed"] as const;
 

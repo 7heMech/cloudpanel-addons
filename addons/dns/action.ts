@@ -1024,8 +1024,9 @@ class Action {
     }
     for (const [domain, entry] of Object.entries(managed)) {
       if (current.has(domain) || !run.zoneGone(entry)) continue;
-      run.logZoneGone(domain, entry);
-      delete managed[domain];
+      const left = run.forgetZone(domain, entry);
+      if (left) managed[domain] = left;
+      else delete managed[domain];
     }
     this.files.saveManaged(managed);
     if (shared && (run.connections.length || domains === "all")) {
@@ -2403,14 +2404,13 @@ class Action {
     return { run, entry, inUse, ids, published, rules, plans };
   }
 
-  /** A deleted zone took the records with it: there is nothing left to remove. */
+  /** A deleted zone took the records with it: there is nothing left to remove there. */
   private forgetGone(run: DnsRun, domain: string, entry: ManagedRecords): DnsReply {
     this.cause = "Remove records";
-    run.logZoneGone(domain, entry);
-    const managed = this.files.managed();
-    delete managed[domain];
-    this.files.saveManaged(managed);
-    return this.reply({ notice: `${entry.zoneName} is no longer in ${providerOf(entry)}, so ${domain}'s records went with it.` });
+    const left = run.forgetZone(domain, entry);
+    this.keepTracked(domain, left ?? entry, [], left?.rules);
+    const stay = left ? ` ${recordsAndRules(0, left.rules!.length)} in ${left.zoneName} can still be removed.` : "";
+    return this.reply({ notice: `${entry.zoneName} is no longer in ${providerOf(entry)}, so ${domain}'s records went with it.${stay}` });
   }
 
   async reviewRemoval(domain: string): Promise<DnsReply> {

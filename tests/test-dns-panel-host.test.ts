@@ -385,6 +385,19 @@ describe("the panel hostname", () => {
       expect(redirectRuleState(redirects, wanted, [NAME])).toEqual({ state: "create" });
     });
 
+    test("edited to match more than its own check, is seen by Firewall and Redirects like any other rule", async () => {
+      const env = await connected();
+      await env.act("confirm", { token: (await prepare(env)).token });
+      const edited = (phase: string, change: object) => ({ id: hexId(), rules: [{ ...env.rules(phase)[0]!, ...change }] as unknown as CfRuleset["rules"] });
+      const config = edited(CONFIG, { expression: "(true)", action_parameters: { ssl: "strict" } });
+      config.rules.unshift(ZONE_WIDE);
+      const settings = { settings: {}, rulesets: { [CONFIG]: config } };
+      expect(planZoneEdge({ ...EMPTY_EDGE_DEFAULTS, acmeFullSsl: true }, settings).conflicts).not.toEqual([]);
+      const redirects = edited(REDIRECT, { expression: `(http.host eq "${NAME}")` });
+      const wanted = parseRedirect({ source: NAME, target: "https://example.org", status: 301, keepPath: false, keepQuery: false });
+      expect(redirectRuleState(redirects, wanted, [NAME]).state).not.toBe("create");
+    });
+
     test("a check puts a missing rule back in Automatic, and only shows it in Ask first", async () => {
       const env = setup();
       await env.automatic();
@@ -833,6 +846,24 @@ describe("the panel hostname", () => {
       });
     });
 
+    test("given a proxied record as its wildcard ends, it has its rules first", async () => {
+      const env = setup();
+      env.unprotected();
+      env.sites.push(site(2, `a.${NAME}`));
+      for (const [type, content] of [["A", "203.0.113.10"], ["AAAA", "2001:db8::10"]] as const) env.cf.record("example.com", { type, name: "*.example.com", content, proxied: false });
+      await env.automatic();
+      const plain = { name: "Plain", role: "http", records: [["A", "{ipv4}"], ["AAAA", "{ipv6}"]].map(([type, content]) => ({ type, name: "{domain}", content, proxied: false })) };
+      const profile = (await env.apply("save-profile", plain)).profiles.find(({ name }) => name === "Plain")!;
+      await env.apply("assign", { domains: [`a.${NAME}`], httpProfileId: profile.id });
+      await env.act("confirm", { token: (await prepare(env)).token });
+      env.cf.deniedPhases.clear();
+      const from = env.cf.calls.length;
+      await executeDnsAction(["site-txt-add", `--domain=a.${NAME}`], { ...env.options, input: JSON.stringify({ name: `_verify.a.${NAME}`, content: "token=1" }) });
+      expect(env.records().filter((record) => record.includes(` ${NAME} `))).toEqual(PROXIED);
+      const own = env.cf.calls.slice(from).filter(({ method, path, body }) => method === "POST" && (path.endsWith("/rulesets") || (body as { name?: string }).name === NAME));
+      expect(own.map(({ path }) => path.split("/").at(-1))).toEqual(["rulesets", "rulesets", "dns_records", "dns_records"]);
+    });
+
     test("a run for another site takes its record as it is, and sees no clash in a profile that writes the same one", async () => {
       for (const unproxied of [false, true]) {
         const env = setup();
@@ -938,6 +969,56 @@ describe("the panel hostname", () => {
       expect(lines(removal).some((line) => line.includes("Config rule"))).toBe(false);
       await env.act("confirm", { token: removal.token });
       expect(env.rules(CONFIG)).toHaveLength(1);
+    });
+
+    test("a rule someone renamed or gave another ref is not removed", async () => {
+      for (const change of [{ description: "Ours now" }, { ref: "theirs" }]) {
+        const env = await connected();
+        await env.act("confirm", { token: (await prepare(env)).token });
+        await env.act("set-panel-host", { name: null });
+        Object.assign(env.rules(CONFIG)[0]!, change);
+        const removal = (await env.act("remove-records", { domain: NAME })).review!;
+        expect(removal.text).toContain("2 records and 1 rule in example.com will be deleted. 1 other was changed");
+        await env.act("confirm", { token: removal.token });
+        expect([env.rules(CONFIG).length, env.rules(REDIRECT).length]).toEqual([1, 0]);
+      }
+    });
+
+    test("its rules alone are removed also when the connection of the records is gone", async () => {
+      const env = setup();
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      await env.act("set-panel-host", { name: null });
+      env.sites.push(site(2, NAME));
+      const file = join(env.dir, "state", "managed.json");
+      const managed = JSON.parse(readFileSync(file, "utf8"));
+      managed[NAME].connectionId = "cf-0000dead";
+      writeFileSync(file, JSON.stringify(managed), { mode: 0o600 });
+      const { review } = await env.act("remove-records", { domain: NAME });
+      await env.act("confirm", { token: review!.token });
+      expect([env.rules(CONFIG), env.rules(REDIRECT)]).toEqual([[], []]);
+      expect((await env.act("list")).orphans).toEqual([]);
+    });
+
+    test("rules from an earlier zone are still offered once the zone of the records is gone", async () => {
+      for (const way of ["check", "remove-records"]) {
+        const env = setup();
+        await env.automatic();
+        await env.apply("set-panel-host", { name: NAME });
+        env.cf.zone(NAME, env.cf.zones[0]!.account.id);
+        await env.act("check");
+        await env.act("set-panel-host", { name: null });
+        expect((await env.act("list")).orphans).toEqual([{ domain: NAME, zone: NAME, records: 2, rules: 4 }]);
+        env.cf.zones.splice(1, 1);
+        const reply = await env.act(way, way === "check" ? undefined : { domain: NAME });
+        expect(reply.log.find(({ detail }) => detail.startsWith("Deleted outside DNS"))!.detail).toBe(`Deleted outside DNS, with the 2 records and 2 rules DNS wrote for ${NAME}`);
+        if (way !== "check") expect(reply.notice).toContain("2 rules in example.com can still be removed.");
+        expect(reply.orphans).toEqual([{ domain: NAME, zone: "example.com", records: 0, rules: 2 }]);
+        const { review } = await env.act("remove-records", { domain: NAME });
+        await env.act("confirm", { token: review!.token });
+        expect([env.rules(CONFIG), env.rules(REDIRECT)]).toEqual([[], []]);
+        expect((await env.act("list")).orphans).toEqual([]);
+      }
     });
 
     test("CloudPanel still waits for a rule written moments before, by a confirmation whose record failed", async () => {

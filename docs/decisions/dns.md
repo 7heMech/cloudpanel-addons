@@ -359,8 +359,10 @@ closed port 80. `addons/dns/panel-acme.ts` therefore keeps two rules, each for
 
 Both have the ref `clp_dns_panel_acme_` and a hash of the host. They are created,
 changed and deleted one at a time; Firewall and Redirects skip that prefix
-(`isPanelAcmeRule`), so a rule is no zone default, conflict or redirect there.
-The review lists them before the record, and `enforce` writes them before it.
+(`isPanelAcmeRule`), so a rule is no zone default, conflict or redirect there,
+unless someone edited it to match more than that host's check.
+The review lists them before the record, and they are written before it, also
+where the end of an unproxied wildcard gives the name its own record.
 
 A rule counts as impossible when the token's policies lack **Config Rules: Edit**
 or **Single Redirect: Edit** and it is not there yet, or Cloudflare answered 400
@@ -415,7 +417,8 @@ would tell of one location, while Let's Encrypt checks from several.
 
 The rules are tracked in `managed.json` beside the host's records, as DNS wrote
 them and with their own zone. Once the hostname is removed or another, they are
-listed and removed with those, and only while unchanged. A site or DNS-only
+listed and removed with those, and only while unchanged, name and ref included.
+Once the zone of the records is gone, rules of an earlier zone stay listed. A site or DNS-only
 domain that takes the name has its own records tracked there, and the rules are
 still offered, alone. A rule the token may not delete stays, as the review says,
 and stays tracked; a removal that fails halfway keeps what is left.
