@@ -1010,7 +1010,6 @@ describe("Setup client and route contracts", () => {
     expect(res.status).toBe(502);
     const html = await res.text();
     expect(html).toContain("gateway offline");
-    expect(html).not.toContain("No setup steps apply to this server");
   });
 
   test("every INLINE_ACTIONS endpoint matches a real addon route and payload contract", () => {

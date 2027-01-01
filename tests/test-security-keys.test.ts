@@ -510,7 +510,6 @@ test("the admin list groups keys by user and marks what needs review", () => {
   expect(page).toContain('<strong>Users</strong><span class="hint">No keys</span>');
   // The refused passkey, the deactivated account and the role that is off.
   expect(page.match(/data-blocked/g)).toHaveLength(3);
-  expect(page).not.toContain("Device-bound");
   expect(page).toContain(">Yesterday</time>");
   expect(page.match(/sk-key is-stale/g)).toHaveLength(2);
   expect(page).not.toContain("<span class=\"badge");

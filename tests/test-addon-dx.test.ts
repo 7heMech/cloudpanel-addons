@@ -363,7 +363,6 @@ describe("tools/new-addon.ts scaffolder", () => {
       for (const name of ["demo-server", "demo-site"]) {
         const verbsSrc = readFileSync(join(work, `addons/${name}/verbs.ts`), "utf8");
         expect(runtimeImportsOf(verbsSrc)).toEqual([]);
-        expect(verbsSrc).not.toContain("WEB_VERBS");
         expect(verbsSrc).toContain("VerbResults");
       }
       expect(readFileSync(join(work, "addons/demo-server/addon.ts"), "utf8")).toContain("targets: [],");

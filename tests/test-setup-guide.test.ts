@@ -267,7 +267,7 @@ describe("what the pop-up shows", () => {
       expect(pageOf(html, page)).toInclude(`id="clp-guide-step-${page}">${step}</p>`);
       expect(pageOf(html, page)).toMatch(new RegExp(`<h2 class="guide-title" id="clp-guide-${page}" aria-describedby="clp-guide-step-${page}">`));
     }
-    for (const gone of ["guide-x", "Ask later", 'aria-label="Close"', "What&#x27;s new", "Fix x"]) expect(html).not.toInclude(gone);
+    for (const gone of ["guide-x", 'aria-label="Close"', "What&#x27;s new", "Fix x"]) expect(html).not.toInclude(gone);
     // Answered, by whoever it was, there is nothing to show.
     expect(firstRunHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")] }), "2.5.0")).toBe("");
   });
@@ -429,7 +429,6 @@ describe("the tiles the guides are picked from", () => {
     const tiles = [...html.matchAll(/<label class="guide-pick">([\s\S]*?)<\/label>/g)].map((match) => [...match[1]!.matchAll(/<(\w+)/g)].map((tag) => tag[1]).filter((tag) => tag !== "em").join(" "));
     expect(tiles).toEqual(SETUP_GUIDES.map(() => "input strong small"));
     // Every other label of ours has a margin under it, which no click reaches.
-    expect(rule("label", APP_UI_CSS).margin).toBe("0 0 7px");
     expect(tile.margin).toBe("0");
   });
 

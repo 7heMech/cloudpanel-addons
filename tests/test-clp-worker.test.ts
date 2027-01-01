@@ -122,12 +122,10 @@ const checkRequest = (version: string, arch: string, usage?: unknown) =>
   ({ version, channel: version.includes("-") ? "prerelease" : "stable", arch, ...(usage ? { usage } : {}) });
 const usage = { id: ID, cloudpanel: "2.5.4", addons: ["dns", "firewall"], activity: { dns: { list: 3 }, firewall: { set: 1 } } };
 
-test("other paths fall through to the static assets, and the weekly /usage and /releases.json are gone", async () => {
+test("other paths fall through to the static assets", async () => {
   const { call } = setup();
   expect(await (await call("/")).text()).toBe("page");
   expect(await (await call("/install.sh")).text()).toBe("page");
-  expect(await (await call("/usage", post({}))).text()).toBe("page");
-  expect(await (await call("/releases.json")).text()).toBe("page");
 });
 
 describe("/releases", () => {

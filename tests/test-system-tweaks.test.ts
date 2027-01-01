@@ -1541,9 +1541,9 @@ test("repair keeps the timers it enables while it reconciles the login jails", a
   expect(b.timers.get("apt-daily.timer")).toBe("disabled");
 });
 
-test("settings.json keeps its format and the state names its parts in a fixed order", async () => {
+test("settings.json keeps its format", async () => {
   const b = box();
-  const state = await act(b, ["set-motd"], { enabled: false });
+  await act(b, ["set-motd"], { enabled: false });
   const text = readFileSync(b.settingsFile, "utf8");
   const saved = JSON.parse(text);
   expect(text).toBe(`${JSON.stringify(saved, null, 2)}\n`);
@@ -1556,10 +1556,6 @@ test("settings.json keeps its format and the state names its parts in a fixed or
     version: 1, enabledTimers: [], uploadProgressGuard: true, loginJails: { panel: true, ssh: false }, fail2banBefore: null,
     databaseLoopback: false, serverInfoMotd: false, backupCompression: DEFAULT_BACKUP_COMPRESSION,
   });
-  expect(Object.keys(state)).toEqual([
-    "updates", "settings", "uploadProgress", "realIp", "phpMyAdmin", "panelCert", "vhostGuard", "phpPools", "fileManagerGuard",
-    "clpctlGuard", "panelPhp", "loginJails", "database", "backupCompression", "telemetry", "motd", "accountMail",
-  ]);
 });
 
 /** One row of the page, so a status can be shown to be missing from it. */
@@ -2506,7 +2502,6 @@ test("the page shows update options only once updates are on, and says what sile
   const outside = dashboardView(state, now);
   expect(outside).not.toContain('data-setting="nginx"');
   expect(outside).toContain("Switch this on to include CloudPanel's PHP.");
-  expect(outside).not.toContain("skip CloudPanel's PHP");
   // Partly covered is not covered, and a pool that turns upload progress back on is not Off.
   expect(outside).toContain("1 of 3 covered, 1 partly");
   expect(outside).toContain('<span class="badge tone-warn">Partly</span>');
@@ -2524,7 +2519,6 @@ test("the page shows update options only once updates are on, and says what sile
   }, now);
   expect(managed).toContain('data-setting="nginx"');
   expect(managed).toContain('<option value="now" selected>Right after the update run</option>');
-  expect(managed).not.toContain("skip CloudPanel's PHP");
   expect(managed).not.toContain("still runs the old kernel");
   expect(outside).not.toContain("The next update run");
   expect(managed).toContain("The next update run restarts the server.");

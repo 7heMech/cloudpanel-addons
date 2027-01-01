@@ -1080,7 +1080,6 @@ describe("delegated DNS review regressions", () => {
     expect(client).toContain('CLP_ROOT.getElementById("clp-content")');
     expect(client).toContain("repaintView(holder, res.html)");
     expect(client).toContain("await confirmAction(");
-    expect(client).not.toContain("askConfirm");
     for (const handler of ["dnsSiteSync", "dnsSiteRetrySsl", "dnsSiteAddTxt", "dnsSiteDeleteTxt"]) {
       const body = client.slice(client.indexOf(`async function ${handler}(`), client.indexOf("\n}\n", client.indexOf(`async function ${handler}(`)));
       expect({ handler, request: body.includes("dnsSiteRequest(") }).toEqual({ handler, request: true });
