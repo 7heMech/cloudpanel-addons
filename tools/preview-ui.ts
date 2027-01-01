@@ -1353,7 +1353,7 @@ function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
   const hours = (count: number) => now - count * 3_600_000;
   const failed = mode === "failed";
   return {
-    password: true, twoFactor: true, admins: true, signIns: false, from: mode === "none" ? "" : "security@example.com",
+    password: true, twoFactor: true, admins: true, signIns: false, updates: true, from: mode === "none" ? "" : "security@example.com",
     profileId: mode === "none" || mode === "relayoff" ? null : "postmark", profiles: mode === "relayoff" ? [] : [{ id: "postmark", name: "Postmark" }, { id: "agency", name: "Agency mailbox" }],
     ...mode === "relayoff" && { relayOff: true as const }, testTo: { admin: "anna@example.com" }, running: mode !== "none", leftover: false, problem: mode === "unread" ? "no such table: user" : "",
     mail: mode === "none" ? [] : [

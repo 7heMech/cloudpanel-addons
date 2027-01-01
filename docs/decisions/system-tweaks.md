@@ -48,8 +48,8 @@ protections.
 
 **Lock settings** runs the single `lock-settings` verb under the settings lock.
 It enables every Hardening and Failed logins switch, including opt-in MySQL
-loopback and the SSH jail, and the account emails that start on once they are
-set up, then sets [root's lock](security.md#root-locks) on
+loopback and the SSH jail, and the account emails but those about sign-ins and
+new versions once they are set up, then sets [root's lock](security.md#root-locks) on
 System Tweaks. It aborts before mutating if the lock file is untrusted or if
 fail2ban is missing or masked. MySQL runs last and only after every other
 switch succeeds so its restart is never wasted on a refused lock. Partial
@@ -529,10 +529,10 @@ these three jails and an IP. Legacy shared-Nginx layouts skip the panel jail.
 
 ## Account emails
 
-CloudPanel mails nobody. Four switches email people about their account:
-passwords and email addresses, 2FA and passkeys, administrators, and sign-ins
-from a new browser. The last is off by default; the others start once a test
-from the chosen sender was accepted.
+CloudPanel mails nobody. Five switches do: passwords and email addresses, 2FA
+and passkeys, administrators, sign-ins from a new browser, and new versions of
+the addons. Sign-ins are off by default; the others start once a test from the
+chosen sender was accepted.
 
 ### Noticing a change
 
@@ -583,6 +583,28 @@ swallow the emails.
 Under root's lock the sender cannot change, but the first one can be set up. An
 administrator can still break delivery inside the mail service itself.
 
+### New versions
+
+The same look reads the saved answer of the [daily update
+check](releases.md#daily-update-check), so nothing more asks the network. A
+held-back release is told early only when the header shows it early too: when
+that check got an answer that knows no holds, such as GitHub's.
+`release-mail.ts` tells each administrator once of a release newer than all that
+were told or installed, and once of an urgent one whatever its number, as a fix
+can follow a release that was held back again. Pre-releases are left out, also
+on a server that follows them. What was out before the emails or this switch
+were on is not told, as the header shows it, unless it is marked urgent later.
+The card has the version here and the new one, so the title names neither, and below it
+stands how to update in CloudPanel and as root. The email cannot say what is new, since
+only the new version knows that, nor link to it, as an email with a link would be the
+one to imitate. While
+CloudPanel's accounts cannot be read it waits, as an administrator may have been
+disabled since. Settings saved without this switch read as on, or as off when
+the other four are off.
+
+The switch keeps the rules of the others: off needs step-up and a last email,
+because without it an intruder could keep a security fix from being noticed.
+
 ### Sending
 
 `sendmail` queues each email in Postfix, which retries for five days. With an
@@ -603,12 +625,10 @@ password or a code.
 
 ### The email
 
-The logo stands at the top, then what happened, whose account and on which panel,
-when, the facts, and what to do if it should not have happened, all on one left
-edge. There are two text sizes and no box, button or label. The facts are a
-standing bar, a piece for each: blue is what changed, grey is as before, and
-hollow is what is off or gone. The words say it too, so colour is never the only
-sign. Administrators are named up to three and counted beyond, and a change whose
+The logo stands at the top with the panel's name beside it, below it on a phone
+when the name is long. Then comes what happened, whose account and by whom, the facts
+in a grey card with what changed in bold, what to do if it should not have
+happened, and when, in small. There is no button or link. Administrators are named up to three and counted beyond, and a change whose
 switch is off is left out, not called unchanged. A plain text part says the same.
 
 `account-message.ts` keeps to what mail programs share: tables, inline styles for

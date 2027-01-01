@@ -1,6 +1,6 @@
 /**
  * Emails people when their CloudPanel account changes, and administrators when
- * one is added. A timer compares CloudPanel's accounts with the last look every
+ * one is added or a new release of the addons is out. A timer compares CloudPanel's accounts with the last look every
  * minute, which sees a change whichever way it was made and never holds one up.
  * See docs/decisions/system-tweaks.md#account-emails.
  */
@@ -19,6 +19,8 @@ import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, ROOT_UID, SYSTEMD_DIR } fro
 import { panelUserUid } from "../../lib/sso-auth";
 import { daemonReload } from "../../lib/systemd";
 import { isTrustedFile, OWNER_ONLY, regularText } from "../../lib/trusted-file";
+import { readSavedAnswer, UPDATE_ANSWER_FILE } from "../../lib/update-check";
+import { CLI_VERSION } from "../../lib/version";
 import { passkeyStore } from "../security-keys/sign-ins";
 import { serverSenderState, setServerSender, type ServerSenderOptions } from "../smtp/action";
 import { smtpAddress } from "../smtp/config";
@@ -29,6 +31,7 @@ import { accountMessage, plain } from "./account-message";
 import { ACCOUNT_MAIL_ANNOUNCE_MS, ACCOUNT_MAIL_HANDOVER_MS, ACCOUNT_MAIL_TEST_MS, COMMAND_MS } from "./limits";
 import { mailLogos } from "./mail-logo";
 import { readPanelAccounts } from "./panel-accounts";
+import { releaseNotice, untoldRelease, withRelease, type Release } from "./release-mail";
 import { tweak, type TweakContext } from "./tweak";
 
 const SERVICE = "clp-addons-account-mail.service";
@@ -62,6 +65,7 @@ const DEFAULT_ACCOUNT_MAIL_PATHS = {
   lockFile: `${LOCK_DIR}/account-mail.lock`,
   panelDb: PANEL_DB,
   securityKeys: addonStateDir("security-keys"),
+  updateAnswer: UPDATE_ANSWER_FILE,
   systemdDir: SYSTEMD_DIR,
   sendmail: "/usr/sbin/sendmail",
   rootUid: ROOT_UID,
@@ -73,6 +77,8 @@ export interface AccountMailOptions {
   now?: () => number;
   /** The panel's name in the emails. */
   panel?: string;
+  /** The addons' own version. */
+  version?: string;
   smtp?: ServerSenderOptions;
   /** How long a test may take to be accepted. */
   testWaitMs?: number;
@@ -88,6 +94,7 @@ type Ctx = TweakContext<Settings, Options>;
 
 const SWITCH_NAMES: Record<(typeof ACCOUNT_MAIL_SWITCHES)[number], string> = {
   password: "Changed passwords and email addresses", twoFactor: "Changed 2FA and passkeys", admins: "Changed administrators", signIns: "Sign-ins from a new browser",
+  updates: "New versions of the addons",
 };
 
 export interface SentMail {
@@ -115,6 +122,8 @@ interface State {
   known: KnownAccounts | null;
   lastEvent: number;
   mail: StoredMail[];
+  /** Releases of the addons that were told, or installed here. */
+  releases?: Release[];
   unreadable?: { since: number; why: string };
 }
 
@@ -149,7 +158,7 @@ const later = (now: number, tries: number) => now + Math.min(HOUR, MINUTE * 2 **
 function context(options: AccountMailOptions = {}) {
   const run = options.run ?? ((command: string, args: string[], input?: string) => runCommand(command, args, COMMAND_MS, undefined, input));
   return {
-    paths: { ...DEFAULT_ACCOUNT_MAIL_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(), smtp: options.smtp,
+    paths: { ...DEFAULT_ACCOUNT_MAIL_PATHS, ...options.paths }, run, now: (options.now ?? Date.now)(), smtp: options.smtp, version: (options.version ?? CLI_VERSION).replace(/^v/, ""),
     panel: options.panel ?? panelCustomDomain([ROOT_UID, panelUserUid() ?? ROOT_UID]) ?? hostname(),
   };
 }
@@ -258,6 +267,20 @@ function look(ctx: Context, state: State, on: AccountMailSwitches): Notice[] {
   return notices;
 }
 
+/** The email about a new release, once there is somebody to tell. The first look only remembers, as does one without `wanted`. While the accounts cannot be read, who is still an administrator is not known, so it waits. */
+function lookForRelease(ctx: Context, state: State, wanted: boolean): Notice[] {
+  const tell = wanted && state.releases !== undefined;
+  let known = state.releases ?? [];
+  if (!known.some(({ version }) => version === ctx.version)) known = withRelease(known, { version: ctx.version, urgent: false });
+  state.releases = known;
+  if (tell && state.unreadable) return [];
+  const release = untoldRelease(readSavedAnswer(ctx.paths.updateAnswer, ctx.paths.rootUid), ctx.version, known);
+  const to = administrators(state.known ?? {}, ctx.now).filter(({ former }) => !former);
+  if (!release || (tell && !to.length)) return [];
+  state.releases = withRelease(known, release);
+  return tell ? [releaseNotice(release, ctx.version, to, ctx.now)] : [];
+}
+
 function check(ctx: Context, state: State, settings: AccountMailSettings): void {
   notice(ctx, state, settings);
   handOver(ctx, state, settings.from);
@@ -266,7 +289,7 @@ function check(ctx: Context, state: State, settings: AccountMailSettings): void 
 }
 
 function notice(ctx: Context, state: State, settings: AccountMailSettings): void {
-  for (const each of look(ctx, state, settings)) queue(ctx, state, settings.from, each);
+  for (const each of [...look(ctx, state, settings), ...lookForRelease(ctx, state, settings.updates)]) queue(ctx, state, settings.from, each);
   writeState(ctx, state);
 }
 
@@ -280,10 +303,13 @@ export function checkAccounts(settings: AccountMailSettings, options?: AccountMa
 /** Starts from the accounts as they are, so nothing from before it was on is told. */
 function startAfresh(ctx: Context): void {
   underLock(ctx, () => {
-    let mail: StoredMail[] = [];
-    try { mail = readState(ctx).mail; } catch { /* replaced below */ }
-    const state = { ...emptyState(), mail };
-    look(ctx, state, { password: false, twoFactor: false, admins: false, signIns: false });
+    const state = emptyState();
+    try {
+      const { mail, releases } = readState(ctx);
+      Object.assign(state, { mail, releases });
+    } catch { /* replaced below */ }
+    look(ctx, state, { password: false, twoFactor: false, admins: false, signIns: false, updates: false });
+    lookForRelease(ctx, state, false);
     writeState(ctx, state);
   });
 }
@@ -297,7 +323,7 @@ function lastWord(ctx: Context, settings: AccountMailSettings, last: Pick<Notice
     const state = readState(ctx);
     notice(ctx, state, settings);
     const mails = queue(ctx, state, settings.from, {
-      ...last, about: ["", ""], help: ADMIN_HELP, at: ctx.now, to: administrators(state.known ?? {}, ctx.now),
+      ...last, about: "", help: ADMIN_HELP, at: ctx.now, to: administrators(state.known ?? {}, ctx.now),
     });
     writeState(ctx, state);
     handOver(ctx, state, settings.from, Date.now() + ACCOUNT_MAIL_HANDOVER_MS);
@@ -402,7 +428,7 @@ async function setSender(locked: Ctx, sender: { from: string; profileId: string 
   await setServerSender(wanted, ctx.smtp);
   try {
     const message = accountMessage({
-      subject: ["Account emails work on", ""], heading: "Account emails work", about: ["", ""], facts: [["new", `Sent through ${through(profileId)}`]], at,
+      subject: ["Account emails work on", ""], heading: "Account emails work", about: "", facts: [["new", `Sent through ${through(profileId)}`]], at,
     }, to, { from, panel: ctx.panel, logos: mailLogos() }, id);
     requireSuccess(ctx.run(ctx.paths.sendmail, ["-i", "-f", from, "--", to.address], message), "Postfix did not take the test");
     const verdict = awaitMailVerdict(ctx.run, id, at, locked.options.accountMail?.testWaitMs ?? ACCOUNT_MAIL_TEST_MS);
@@ -488,10 +514,12 @@ export function accountMailNeeds(settings: AccountMailSettings, options?: Accoun
 }
 
 export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: AccountMailState }>()({
-  defaults: { accountMail: { password: true, twoFactor: true, admins: true, signIns: false, from: "" } },
+  defaults: { accountMail: { password: true, twoFactor: true, admins: true, signIns: false, updates: true, from: "" } },
   read(stored, settings) {
     const own = (stored.accountMail ?? {}) as Record<string, unknown>;
     for (const key of ACCOUNT_MAIL_SWITCHES) if (typeof own[key] === "boolean") settings.accountMail[key] = own[key];
+    // Saved before there were emails about new versions: with every other one off, they stay off too.
+    if (typeof own.updates !== "boolean") settings.accountMail.updates = ACCOUNT_MAIL_SWITCHES.some((key) => key !== "updates" && settings.accountMail[key]);
     try { settings.accountMail.from = own.from ? smtpAddress(own.from) : ""; } catch { /* never set up */ }
   },
   state: ({ options, settings }) => ({ accountMail: accountMailState(settings.accountMail, options.accountMail) }),
@@ -519,7 +547,7 @@ export const ACCOUNT_MAIL_TWEAK = tweak<Settings, Options, { accountMail: Accoun
       return ctx.state();
     },
   },
-  // Sign-ins stay as they are, and without a sender there is nothing to switch on.
+  // Sign-ins and new versions stay as they are, and without a sender there is nothing to switch on.
   lockOn: {
     verb: "set-account-mail",
     run: (ctx) => { if (ctx.settings.accountMail.from) setSwitches(ctx, { password: true, twoFactor: true, admins: true }); },
