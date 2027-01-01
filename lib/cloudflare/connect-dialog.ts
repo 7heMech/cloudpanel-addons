@@ -159,7 +159,7 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
         <input id="${p}-connection-token" name="token" type="password" autocomplete="new-password" spellcheck="false"></div>
       <button class="btn" type="submit" data-connect>Connect</button>
     </div>
-    <details class="cf-perms"><summary>What the permissions are for</summary>
+    <details class="dialog-more"><summary>What the permissions are for</summary>
       <dl>${TOKEN_TEMPLATE.purposes.map(({ why, permissions }) => `<dt>${esc(why)}</dt><dd>${esc(permissions.join(", "))}</dd>`).join("")}</dl></details>`;
 }
 

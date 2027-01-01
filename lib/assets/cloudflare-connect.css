@@ -11,14 +11,14 @@
 .dialog-field { display: flex; align-items: flex-end; gap: 10px; margin-top: 20px; }
 .dialog-field .form-field { flex: 1; }
 [id$="-connection-dialog"] { max-width: 560px; }
-:is(.cf-perms, .pdns-more) { margin-top: 16px; color: var(--muted); }
-:is(.cf-perms, .pdns-more) summary { cursor: pointer; }
-:is(.cf-perms, .pdns-more) summary:hover { color: var(--text); }
-.pdns-more > .form-grid { margin-top: 14px; }
-.cf-new-token:not([open]) ~ .cf-perms { display: none; }
-.cf-perms dl { display: grid; grid-template-columns: 2fr 3fr; gap: 6px 16px; margin: 10px 0 0; font-size: 13px; }
-.cf-perms dt { color: var(--text); }
-.cf-perms dd { margin: 0; }
+.dialog-more { margin-top: 16px; color: var(--muted); }
+.dialog-more summary { cursor: pointer; }
+.dialog-more summary:hover { color: var(--text); }
+.dialog-more > :not(summary) { margin: 12px 0 0; }
+.cf-new-token:not([open]) ~ .dialog-more { display: none; }
+.dialog-more dl { display: grid; grid-template-columns: 2fr 3fr; gap: 6px 16px; font-size: 13px; }
+.dialog-more dt { color: var(--text); }
+.dialog-more dd { margin: 0; }
 .cf-field .cf-name { flex: 0 1 180px; }
 /* A new one takes its account's name; Rename changes it. */
 .cf-new-token.is-only + .cf-field .cf-name { display: none; }

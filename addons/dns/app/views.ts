@@ -753,7 +753,7 @@ export const DIALOGS = `
       <div class="form-grid" id="dns-pdns-ns-field" hidden>
         ${field("dns-pdns-ns", "Nameservers", '<textarea id="dns-pdns-ns" name="nameservers" rows="2" placeholder="ns1.example.net&#10;ns2.example.net"></textarea>', "", true)}
       </div>
-      <details class="pdns-more" id="dns-pdns-more"><summary>More options</summary><div class="form-grid">
+      <details class="dialog-more" id="dns-pdns-more"><summary>More options</summary><div class="form-grid">
         ${field("dns-pdns-label", "Name", '<input id="dns-pdns-label" name="pdnsLabel" maxlength="40" autocomplete="off" placeholder="Primary NS">')}
         ${field("dns-pdns-server", "Server ID", '<input id="dns-pdns-server" name="serverId" maxlength="64" autocomplete="off" placeholder="localhost">')}
         ${field("dns-pdns-ttl", "TTL of rows on Auto, in seconds", '<input id="dns-pdns-ttl" name="defaultTtl" type="number" min="60" max="86400" inputmode="numeric" value="300">')}
