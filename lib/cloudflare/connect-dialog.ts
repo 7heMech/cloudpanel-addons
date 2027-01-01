@@ -148,12 +148,8 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
   const p = esc(options.prefix);
   const external = 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
   return `<details class="cf-new-token" id="${p}-token-step" open><summary>Create a new token</summary>
-      <ol class="dialog-steps">
-        <li>Keep the permissions and <strong>All zones</strong> as filled in</li>
-        <li id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}>In Client IP Address Filtering, allow
-          <span class="cf-ips"><strong id="${p}-token-ips"></strong><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></span></li>
-        <li>Continue to summary → Create Token</li>
-      </ol>
+      <p class="cf-ips" id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}>In Client IP Address Filtering, allow
+        <strong id="${p}-token-ips"></strong><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></p>
       <div class="dialog-link"><a class="btn btn-primary" id="${p}-token-link" href="${esc(TOKEN_TEMPLATE.url)}" ${external} autofocus>Create token in Cloudflare ↗</a></div>
     </details>
     <div class="dialog-field cf-field">

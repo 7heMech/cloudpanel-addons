@@ -11,9 +11,6 @@
 .dialog-field { display: flex; align-items: flex-end; gap: 10px; margin-top: 20px; }
 .dialog-field .form-field { flex: 1; }
 [id$="-connection-dialog"] { max-width: 560px; }
-.dialog-steps { margin: 0 0 22px; padding-left: 16px; color: var(--muted); }
-.dialog-steps li + li { margin-top: 6px; }
-.dialog-steps strong { color: var(--text); }
 :is(.cf-perms, .pdns-more) { margin-top: 16px; color: var(--muted); }
 :is(.cf-perms, .pdns-more) summary { cursor: pointer; }
 :is(.cf-perms, .pdns-more) summary:hover { color: var(--text); }
@@ -25,7 +22,8 @@
 .cf-field .cf-name { flex: 0 1 180px; }
 /* A new one takes its account's name; Rename changes it. */
 .cf-new-token.is-only + .cf-field .cf-name { display: none; }
-.cf-ips strong { overflow-wrap: anywhere; }
+.cf-ips { margin: 0 0 16px; color: var(--muted); }
+.cf-ips strong { color: var(--text); overflow-wrap: anywhere; }
 .cf-ips .dns-clip { margin: -4px 0 -4px 4px; vertical-align: middle; }
 .dns-copy { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .dns-copy code { overflow-wrap: anywhere; }
