@@ -399,7 +399,7 @@ for.
 
 CloudPanel records a certificate's type, not its issuer, so a Cloudflare origin
 certificate and a public authority's are both "imported" to it.
-`lib/certificate-name.ts` reads the one the panel stored: `CF Origin` for
+`lib/certificate-issuer.ts` reads the one the panel stored: `CF Origin` for
 Cloudflare's, because a browser reaching the origin directly rejects it exactly
 as it rejects the self-signed placeholder, else the authority's organisation
 rather than its common name -- `ZeroSSL`, not `ZeroSSL RSA Domain Secure Site CA`. Only an imported certificate is read: a
