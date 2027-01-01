@@ -662,6 +662,12 @@ pre { background: var(--bg); border: 1px solid var(--border); border-radius: 4px
   .fleet-show > summary > span { overflow: hidden; text-overflow: ellipsis; }
   .split-card { flex-wrap: wrap; }
   .split-card > :last-child { flex-basis: 100%; }
+  /* The switch stays on its name's line, and the note under them has the card's whole width. */
+  :is(.split-card, .pv-row).switch-above { flex-wrap: wrap; gap: 6px 24px; }
+  .switch-above > :first-child { display: contents; }
+  .switch-above > :first-child > * { flex: 1 0 100%; order: 1; margin: 0; }
+  .switch-above > :first-child > :is(h2, h3) { flex: 1 1 0; order: 0; }
+  .switch-above > :last-child { flex: none; }
   .card-header.toolbar > :first-child { flex: 1 1 100%; }
   .toolbar:has([data-short=""]) .when-picked { display: none; }
   .fleet-table tr { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px 12px;

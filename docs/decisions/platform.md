@@ -930,6 +930,20 @@ Tools' Connect all unconnected. Desktop `th[data-sort]` headings sort by text
 or `data-sort-<key>`, placing empty values last and breaking ties by domain;
 active filters and sort survive repaints and apply before the phone 10-row cut.
 
+The search, the filters and the sort are in the address too, as `find`, `show`
+(once per filter) and `sort` (`-` in front for descending), so a reload, Back and a
+shared link open the same list.
+`history.replaceState` writes them, so typing adds no history entry; without a
+search, filter or sort nothing is added, a value the page does not know is dropped,
+and other parameters and the hash stay as they are. Until the script has filtered
+such a list, `is-finding` on `<html>` keeps its rows undrawn. A page mounted in
+CloudPanel's own neither reads nor writes the address, which is the panel's. A new
+query parameter or preview switch must not take one of the three names. A row that
+opens a page hands it the list's address through `sessionStorage`. The page takes it
+once and keeps it in `history.state`, and its link back, marked `data-list-back`
+with the site, goes there. Reached another way, or in another tab, the link opens
+the whole list. The addon pages send no referrer, so that cannot tell.
+
 `SITE_TABLE_JS` is the script of a `.line-table`: opening, picking, sorting and
 searching. Select in the head, offered from two sites, makes a click on a row pick
 it instead of opening it, and shows the count, Select all, Cancel and the page's
