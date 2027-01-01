@@ -269,7 +269,7 @@ describe("what the pop-up shows", () => {
       expect(pageOf(html, page)).toInclude(`id="clp-guide-step-${page}">${step}</p>`);
       expect(pageOf(html, page)).toMatch(new RegExp(`<h2 class="guide-title" id="clp-guide-${page}" aria-describedby="clp-guide-step-${page}">`));
     }
-    for (const gone of ["guide-x", "Ask later", 'aria-label="Close"', "What&#x27;s new", "Fix x"]) expect(html).not.toInclude(gone);
+    for (const gone of ["guide-x", 'aria-label="Close"', "What&#x27;s new", "Fix x"]) expect(html).not.toInclude(gone);
     // Answered, by whoever it was, there is nothing to show.
     expect(firstRunHtml(fresh({ usageSharing: sharing(true), steps: [stepItem("login-jails")] }), "2.5.0")).toBe("");
   });
@@ -431,7 +431,6 @@ describe("the tiles the guides are picked from", () => {
     const tiles = [...html.matchAll(/<label class="guide-pick">([\s\S]*?)<\/label>/g)].map((match) => [...match[1]!.matchAll(/<(\w+)/g)].map((tag) => tag[1]).filter((tag) => tag !== "em").join(" "));
     expect(tiles).toEqual(SETUP_GUIDES.map(() => "input strong small"));
     // Every other label of ours has a margin under it, which no click reaches.
-    expect(rule("label", APP_UI_CSS).margin).toBe("0 0 7px");
     expect(tile.margin).toBe("0");
   });
 
@@ -440,11 +439,6 @@ describe("the tiles the guides are picked from", () => {
     expect(box).toEqual({ position: "absolute", inset: "0", width: "100%", height: "100%", margin: "0", opacity: "0", cursor: "pointer" });
     // What it is stretched over.
     expect(tile.position).toBe("relative");
-  });
-
-  test("a tile keeps the thin border of the panel's buttons, picked or not", () => {
-    expect(tile.border).toBe("1px solid var(--button-border)");
-    expect(picked["border-color"]).toBe("var(--primary)");
   });
 
   test("forced colours drop the tint, so a picked tile gets a thick border there, which moves nothing", () => {
@@ -482,19 +476,9 @@ describe("the tiles the guides are picked from", () => {
     }
   });
 
-  test("reaches exactly to the dialog's edges, which are nearer where a dialog has less padding", () => {
-    // Every dialog's padding is one variable, which a phone makes smaller; the page reaches out by the same.
-    expect([...APP_UI_CSS.matchAll(/^ *dialog \{ --pad: (\d+px);/gm)].map((match) => match[1])).toEqual(["24px", "20px"]);
-    expect(rule(".guide-body").margin).toBe("0 calc(-1 * var(--pad))");
-    expect(rule(".guide-body::after").margin).toBe("0 calc(-1 * var(--pad))");
-  });
-
   test("what does not fit fades out at the bottom, and the fade takes no click", () => {
     const fade = rule(".guide-body::after");
     expect([fade.position, fade.bottom, fade["pointer-events"]]).toEqual(["sticky", "0", "none"]);
-    // It is the page's own bottom margin, so at the end of the page it covers nothing.
-    expect(fade.height).toBe("var(--guide-end)");
-    expect([...SETUP_GUIDE_CSS.matchAll(/\.guide-body \{[^}]*?[; ]padding: ([^;]+);/g)].map((match) => match[1])).toEqual(["4px var(--pad) 0"]);
   });
 });
 

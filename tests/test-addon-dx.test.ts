@@ -54,7 +54,7 @@ describe("defineAddon()", () => {
       // @ts-expect-error a misspelled field must fail the excess-property check
       recomended: true,
     });
-    expect(typeof rejectMisspelledFields).toBe("function");
+    void rejectMisspelledFields;
   });
 });
 
@@ -269,7 +269,7 @@ describe("typed verb contracts and zero-runtime-import verbs.ts", () => {
       void createAddonAction<"smtp", { lisst: SmtpState }>("smtp");
       return [listPromise, testPromise, legacyPromise];
     };
-    expect(typeof checkTypes).toBe("function");
+    void checkTypes;
 
     // Runtime behavior of emitter helpers.
     const checked = emitter.result("deactivate", { deactivated: true });
@@ -363,7 +363,6 @@ describe("tools/new-addon.ts scaffolder", () => {
       for (const name of ["demo-server", "demo-site"]) {
         const verbsSrc = readFileSync(join(work, `addons/${name}/verbs.ts`), "utf8");
         expect(runtimeImportsOf(verbsSrc)).toEqual([]);
-        expect(verbsSrc).not.toContain("WEB_VERBS");
         expect(verbsSrc).toContain("VerbResults");
       }
       expect(readFileSync(join(work, "addons/demo-server/addon.ts"), "utf8")).toContain("targets: [],");

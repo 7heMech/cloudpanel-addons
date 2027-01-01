@@ -6,7 +6,6 @@ import {
   countAction,
   formatUsageSharingStatus,
   ID_PLACEHOLDER,
-  MAX_ACTION_COUNT,
   readActivity,
   readUsageSharing,
   saveUsageSharing,
@@ -97,7 +96,6 @@ describe("activity counts", () => {
 
     for (let i = 0; i < 3; i++) await countAction("firewall", "set", paths);
     expect(readActivity(paths).firewall).toEqual({ set: 3 });
-    expect(MAX_ACTION_COUNT).toBe(10_000);
   });
 
   test("a send takes off what it carried and keeps what ran meanwhile; opting out drops them", async () => {

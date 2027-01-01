@@ -128,7 +128,7 @@ describe("the instatic dashboard", () => {
   test("links to an instance whose site is present or unknown", () => {
     for (const panelSite of [true, null]) {
       const html = dashboardView([{ ...INSTANCE, panelSite }], TAGS);
-      expect(html).not.toInclude("deleted</span>");
+      expect(html).not.toInclude("Deleted</span>");
       expect(html).toInclude('href="https://inst.example.com"');
     }
   });

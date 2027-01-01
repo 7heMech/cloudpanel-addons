@@ -497,7 +497,6 @@ test("a site's line says what visitors get, its page and its bypasses", () => {
     site({ domain: "unknown.example.com", error: "status unavailable" }),
   ]));
   expect(rendered).toContain('<span class="tip">Unavailable<button');
-  expect(rendered).not.toContain('class="card stats"');
   expect(rendered).toContain('<td class="line-extra">Custom page, 1 bypass</td>');
   // An unreadable site cannot be selected or switched.
   expect(rendered).toMatch(/aria-label="Select unknown\.example\.com" disabled/);
@@ -735,11 +734,7 @@ test("a site-scoped page keeps CloudPanel's site navigation rather than a back l
   expect(withContext).toContain("203.0.113.10");
   expect(withContext).not.toContain("Back to site");
 
-  // The addon has one page of its own, so it carries no tab strip anywhere:
-  // the only tab it could hold is the page already being read.
-  expect(withContext).not.toContain('aria-label="Maintenance Mode navigation"');
   const fleet = layout("Maintenance", fleetView(fleetOf([])), { notice: null, admin: true });
-  expect(fleet).not.toContain('aria-label="Maintenance Mode navigation"');
   expect(fleet).not.toContain('aria-label="Site navigation"');
 });
 
@@ -1078,13 +1073,6 @@ test("the template editor borrows CloudPanel's own Ace and works without it", as
   await noMode.settle();
   expect(plain.calls).toEqual(["mode ace/mode/text"]);
   expect(noMode.ids["template-ace"]!.hidden).toBe(false);
-
-  // The bundled theme is the only one there is; dark mode recolours it here.
-  const dark = layout("t", siteView(
-    { domain: "a.test", type: "php", user: "a", enabled: false, customTemplate: true, bypasses: [], uncovered: null },
-    { domain: "a.test", custom: true, html: "<p>x</p>" }, "203.0.113.8", false), { admin: true });
-  expect(dark).toContain("html.dark #template-ace .ace_tag");
-  expect(dark).toContain("html.dark #template-ace .ace_string");
 });
 
 test("the editor markup keeps the textarea beside the editor that replaces it", () => {

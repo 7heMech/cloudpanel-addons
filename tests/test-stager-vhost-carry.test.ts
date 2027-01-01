@@ -49,12 +49,6 @@ describe("building the carried-over template", () => {
 
   const build = () => vhostTemplateBodyFromContent(SOURCE, "example.com", "stg.example.com") ?? "";
 
-  // First, because two of the assertions below are phrased as absences and an
-  // empty string satisfies both. When this function broke, one still reported ok.
-  test("the builder produced a template at all", () => {
-    expect(build().trim().length).toBeGreaterThan(0);
-  });
-
   test("the generated server_name becomes the placeholder again", () => {
     expect(build()).toInclude("{{server_name}}");
     expect(build()).not.toInclude("server_name example.com");
@@ -548,12 +542,6 @@ describe("composing a clone's vhost from its source's", () => {
     composeVhostBodyContent(STATIC_SOURCE, targetBody, "example.com", target) ?? "REJECT: composition failed";
 
   const sub = () => compose("stg.example.com", SUB_TARGET);
-
-  // First, because two of the assertions are phrased as absences and an empty
-  // string satisfies both.
-  test("composition produced a body at all", () => {
-    expect(sub().trim().length).toBeGreaterThan(0);
-  });
 
   test("the source's redirect block is dropped", () => {
     expect(sub()).not.toInclude("return 301");

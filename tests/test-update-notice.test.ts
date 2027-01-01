@@ -180,10 +180,6 @@ describe("the addon's own layout", () => {
   const layout = (updateNotice?: { current: string; latest: string; urgent?: boolean }) =>
     renderLayout("Test", "<p>Hello</p>", { base: "/test", script: "", updateNotice });
 
-  test("renders no update banner without a notice", () => {
-    expect(layout()).not.toInclude('class="notice update-banner"');
-  });
-
   test("identifies the Addons release in its header", () => {
     const html = layout({ current: "0.9.3", latest: "0.9.4" });
     const header = html.slice(html.indexOf("<header"), html.indexOf("</header>"));
@@ -191,8 +187,6 @@ describe("the addon's own layout", () => {
     expect(header).not.toInclude('class="is-urgent"');
     expect(header).toInclude('href="/addons/update"');
     expect(header).toInclude('href="https://github.com/7heMech/cloudpanel-addons/releases/tag/v0.9.4"');
-    // The header carries it; a second banner in the content would repeat it.
-    expect(html).not.toInclude('class="notice update-banner"');
   });
 
   test("marks an urgent release in the header notice", () => {

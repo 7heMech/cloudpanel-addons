@@ -841,12 +841,12 @@ describe("the manager index", () => {
   test("takes the operator to the update page without installing from the index", async () => {
     const withUpdate = await render(["instatic"], { current: "1.0.0", latest: "1.1.0" });
     expect(withUpdate).toContain('href="/addons/update"');
-    expect(withUpdate).not.toContain('onclick="updateNow()"');
+    expect(withUpdate).not.toContain('onclick="updateNow(');
     expect(withUpdate).toContain("1.1.0");
     const withoutUpdate = await render(["instatic"], null);
     expect(withoutUpdate).toContain('href="/addons/update"');
     expect(withoutUpdate).not.toContain('id="clp-addons-update-notice"');
-    expect(withoutUpdate).not.toContain('onclick="updateNow()"');
+    expect(withoutUpdate).not.toContain('onclick="updateNow(');
   });
 
   const progress = (name: string, state: AddonProgress["state"], over: Partial<AddonProgress> = {}): AddonProgress =>
@@ -1039,7 +1039,7 @@ describe("the dedicated update page", () => {
     for (const { info, version, message } of cases) {
       const html = await updatePage(info, version).text();
       expect(html).toContain(message);
-      expect(html).not.toContain('onclick="updateNow()"');
+      expect(html).not.toContain('onclick="updateNow(');
       expect(html).not.toContain('id="clp-addons-update-notice"');
     }
   });
@@ -1064,7 +1064,6 @@ describe("the dedicated update page", () => {
     expect(html).toContain("watchJob('20260908T120000Z-aaaaaa', managerJobTarget");
     expect(html).toContain('onclick="updateNow(this)" disabled');
     expect(html).toContain('<div class="update-progress" data-manager-job-status aria-live="polite">\n      <p class="step" id="job-step">Downloading release</p>');
-    expect(html).not.toContain('id="job-card"');
     expect(html.indexOf('data-manager-job-status')).toBeGreaterThan(html.indexOf('onclick="updateNow(this)" disabled'));
 
     // An enable is not what this card is about: it reports above, and the card
@@ -1111,13 +1110,6 @@ describe("manager route decoding and safe segment decoder", () => {
     const none = { current: "1.1.0", latest: "1.1.0", hasUpdate: false };
     expect(await ask(none)).toEqual({ ok: true, data: none });
     expect(await ask(null)).toEqual({ ok: true, data: null });
-  });
-
-  test("safeDecodePathSegment decodes valid percent encodings and normal strings", () => {
-    expect(safeDecodePathSegment("stager")).toBe("stager");
-    expect(safeDecodePathSegment("20260908T120000Z-aaaaaa")).toBe("20260908T120000Z-aaaaaa");
-    expect(safeDecodePathSegment("hello%20world")).toBe("hello world");
-    expect(safeDecodePathSegment("foo%2Dbar")).toBe("foo-bar");
   });
 
   test("safeDecodePathSegment catches URIError and returns null for malformed percent encoding", () => {

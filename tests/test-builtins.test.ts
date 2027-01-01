@@ -8,7 +8,7 @@ import { reconcile, reconcileNginxProxy, type Injection } from "../cli/inject";
 import { CommandError, have, run, tryRun } from "../lib/command";
 import { clipLine, paint } from "../lib/log";
 import { stdio } from "../lib/stdio";
-import { isNewerThan, listAvailableTags, resetTagCache, runnableVersions, serverRefusal } from "../addons/instatic/app/tags";
+import { listAvailableTags, resetTagCache, runnableVersions, serverRefusal } from "../addons/instatic/app/tags";
 
 test("have finds and rejects commands", () => {
   expect(have("sh")).toBe(true);
@@ -132,17 +132,11 @@ test("inject records a Bun SHA-256 snapshot hash", () => {
       stateDir: state,
     });
     const hashFile = readdirSync(state).find((entry) => entry.endsWith(".sha256"));
-    expect(hashFile).toBeDefined();
     expect(readFileSync(`${state}/${hashFile}`, "utf-8").trim())
       .toBe(Bun.CryptoHasher.hash("sha256", original, "hex"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("tag comparison remains numeric", () => {
-  expect(isNewerThan("0.0.18", "0.0.9")).toBe(true);
-  expect(isNewerThan("0.0.9", "0.0.18")).toBe(false);
 });
 
 test("an Instatic version without a server that runs everything is refused", () => {

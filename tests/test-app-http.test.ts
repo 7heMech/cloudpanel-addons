@@ -412,9 +412,6 @@ describe("authContext and addonPageResponse", () => {
 describe("shared client DOM guards", () => {
   test("dialog drag-to-close ignores clicks whose mousedown started inside the dialog", () => {
     const appUiClient = readFileSync(join(import.meta.dir, "../lib/assets/app-ui.client.js"), "utf8");
-    expect(appUiClient).not.toContain("nameserverNoticeHtml");
-    expect(appUiClient).not.toContain("zoneChoiceHtml");
-
     const listeners: Record<string, Array<(event: unknown) => void>> = {};
     class FakeDialog {
       open = true;

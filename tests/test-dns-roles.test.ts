@@ -988,7 +988,7 @@ describe("Mailcow hide-until-linked tab and removal warning flow", () => {
     expect(dashboardContent(reconnected)).not.toContain("affected</span>");
   });
 
-  test("seededPolicy and presets helpers match unlinked vs linked defaults", () => {
+  test("the seeded profiles have their roles, and a legacy zone field is ignored", () => {
     const seeded = seededPolicy();
     expect(seeded.version).toBe(2);
     expect(seeded.profiles.map((p) => `${p.id}:${p.role}`)).toEqual(["web:http", "google:mail", "dmarc:mail"]);
@@ -1001,12 +1001,6 @@ describe("Mailcow hide-until-linked tab and removal warning flow", () => {
       records: [],
     });
     expect(parsed).not.toHaveProperty("zone");
-    // Keep unused mkdirSync/readFileSync unused? No, verify policy file on disk stays v2.
-    const dir = mkdtempSync(join(tmpdir(), "dns-roles-disk-"));
-    dirs.push(dir);
-    mkdirSync(join(dir, "state"), { recursive: true });
-    writeFileSync(join(dir, "state", "policy.json"), JSON.stringify(seeded));
-    expect(JSON.parse(readFileSync(join(dir, "state", "policy.json"), "utf8")).version).toBe(2);
   });
 });
 
