@@ -387,13 +387,15 @@
       var token = pendingToken;
       var gen = confirmGen;
       var confirmedName = pendingName;
+      var dismissed = function () {
+        if (dialog.open && gen === confirmGen && token === pendingToken) return false;
+        showError('DNS confirmation was dismissed. Review and save again.');
+        return true;
+      };
       setDialogBusy(true);
       showDialogError('');
       postJson('/api/confirm', { token: token }).then(function (confirmData) {
-        if (!dialog.open || gen !== confirmGen || token !== pendingToken) {
-          showError('DNS confirmation was dismissed. Review and save again.');
-          return;
-        }
+        if (dismissed()) return;
         if (confirmData && confirmData.review) {
           renderReview(confirmData.review, confirmData.notice, confirmData.error);
           return;
@@ -429,8 +431,12 @@
           showError('Hostname changed after DNS confirmation. Review and save again.');
           return;
         }
-        closeDialog();
-        submitNativeForm();
+        if (confirmData.waitMs) confirmBtn.textContent = 'Waiting for Cloudflare';
+        setTimeout(function () {
+          if (dismissed()) return;
+          closeDialog();
+          submitNativeForm();
+        }, confirmData.waitMs || 0);
       }, function (failure) {
         if (!dialog.open || gen !== confirmGen || token !== pendingToken) return;
         showDialogError(failure.message || 'DNS confirmation failed.');

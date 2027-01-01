@@ -53,8 +53,8 @@ export interface PlanChange {
   before?: string;
   /** What gets worse, shown before anything is written. */
   warning?: string;
-  /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold. */
-  waits?: true;
+  /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold; `panel` where it would show this server's address at CloudPanel's domain. */
+  waits?: true | "panel";
 }
 
 export interface PlanLogEntry {

@@ -482,7 +482,7 @@ async function setupSavePanelHostName(name, source) {
       }
       const confirmed = await setupFetch('/addons/dns/api/confirm', { token: review.token }, 'Could not apply DNS change');
       if (confirmed.data && confirmed.data.review) {
-        throw new Error('The DNS plan changed before confirmation. Open DNS to review it.');
+        throw new Error(confirmed.data.error || 'The DNS plan changed before confirmation. Open DNS to review it.');
       }
       notify((confirmed.data && confirmed.data.notice) || ('DNS points ' + name + ' at this server.'), 'ok');
     } else {

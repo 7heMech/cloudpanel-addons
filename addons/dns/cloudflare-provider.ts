@@ -35,13 +35,7 @@ export class CloudflareDnsProvider implements DnsProvider {
   constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
     this.token = token;
     this.api = new CloudflareApi(token, fetcher, backoff);
-    this.edge = {
-      entrypoint: (zoneId, phase) => this.api.entrypoint(zoneId, phase),
-      createEntrypoint: (zoneId, phase, rules) => this.api.createEntrypoint(zoneId, phase, rules),
-      addRule: (zoneId, phase, rulesetId, rule) => this.api.addRule(zoneId, phase, rulesetId, rule),
-      updateRule: (zoneId, phase, rulesetId, ruleId, rule) => this.api.updateRule(zoneId, phase, rulesetId, ruleId, rule),
-      deleteRule: (zoneId, phase, rulesetId, ruleId) => this.api.deleteRule(zoneId, phase, rulesetId, ruleId),
-    };
+    this.edge = this.api;
   }
 
   async discover(readTokens = false): Promise<ProviderCheckResult> {
