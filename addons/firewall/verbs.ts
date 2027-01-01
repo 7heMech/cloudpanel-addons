@@ -28,6 +28,7 @@ export const FIREWALL_VERBS = {
   "panel-gate-cleanup": { web: false, why: "run by disable for what Cloudflare still has of Cloudflare Access and to reopen 8443 at Hetzner or netcup; the pass repair queues does the same" },
   "provider-sync": { web: false, why: "the pass repair queues for Cloudflare, Hetzner and netcup" },
   "panel-tunnel": { web: "admin" },
+  "tunnel-check": { web: false, why: "queued after a change at Hetzner or netcup, whose firewall can end the tunnel's UDP" },
   "edge-check": { web: "admin" },
   "edge-save": { web: "admin", stepUp: "lower" },
   "edge-confirm": { web: "admin", stepUp: "lower" },
