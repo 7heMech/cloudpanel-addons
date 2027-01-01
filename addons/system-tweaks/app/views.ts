@@ -161,13 +161,12 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings, now: number
     })
     : "";
   const every = (value: UpdateSettings["schedule"], label: string) => `<option value="${value}"${settings.schedule === value ? " selected" : ""}>${label}</option>`;
-  const options = status.installed && status.managed ? [
-    settingLine({
-      key: "schedule", title: "Schedule", sub: true, state: nextRun(status),
-      control: `<select id="update-schedule" aria-label="Update schedule" data-current="${settings.schedule}" onchange="setUpdateSchedule(this)">
+  const chosen = status.installed && status.managed;
+  const schedule = chosen ? `<select id="update-schedule" aria-label="Update schedule" data-current="${settings.schedule}" onchange="setUpdateSchedule(this)">
               ${every("hourly", "Every hour")}${every("6h", "Every 6 hours")}${every("daily", "Once a day")}
-            </select>`,
-    }),
+            </select>` : "";
+  const next = nextRun(status);
+  const options = chosen ? [
     updateOption("nginx", "Nginx", settings),
     updateOption("database", "MySQL", settings, { tip: "An update restarts it, so sites lose their database for a moment." }),
     updateOption("panel", "CloudPanel", settings),
@@ -176,7 +175,7 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings, now: number
     key: "enabled",
     title: "Install updates automatically",
     tip: "The system's security updates and every CloudPanel PHP version.",
-    state: status.managed ? "" : nextRun(status),
+    state: schedule ? `<div class="st-schedule">${next ? `<span>${next}</span>` : ""}${schedule}</div>` : next,
     checked: status.managed,
     onchange: "setUpdates(this)",
     ...(status.installed ? {} : { control: `<button class="btn btn-primary" type="button" onclick="installUpdates(this)">Install it</button>` }),

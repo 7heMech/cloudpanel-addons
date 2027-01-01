@@ -499,7 +499,7 @@ test("the addon page keeps switches beside wrapping labels on a phone", () => {
   const page = panelTweaksDashboardView({ tweaks: { ...DEFAULT_TWEAKS }, diskMeasuredAt: "", measuring: null, redirectsUrl: null, sites: [] });
   expect(page).toContain("CloudPanel mobile layout");
   expect(page).not.toContain("What it adds");
-  expect(page).toContain('<li class="setting is-sub" id="tweak-diskUsage" data-parent="sitesTable">');
+  expect(page).toContain('<li class="setting is-sub is-alone" id="tweak-diskUsage" data-parent="sitesTable">');
   expect(page).toContain("Measure now");
   expect(page).not.toContain("<h2>Measured sizes</h2>");
   // The Sites switches come first with their preview under them; the whole-panel

@@ -70,10 +70,10 @@ locked, `rm /etc/clp-addons/locks.json`, then lock those addons again. If
    minutes when apt is busy.
 2. Switch on **Install updates automatically**. It runs every hour by default,
    from `apt-daily.timer` and `apt-daily-upgrade.timer`, and installs the
-   distro's security updates and every PHP version CloudPanel ships. Its options
-   appear under it: choose **Every hour**, **Every 6 hours**, or **Once a day**
-   under **Schedule**; Nginx is included by default; MySQL and CloudPanel itself
-   only if you switch them on.
+   distro's security updates and every PHP version CloudPanel ships. Choose
+   **Every hour**, **Every 6 hours**, or **Once a day** beside the switch. Under
+   it, Nginx is included by default; MySQL and CloudPanel itself only if you
+   switch them on.
 3. Open **Repositories** to see every apt source and whether it is covered. An
    uncovered source still needs `apt upgrade`.
 

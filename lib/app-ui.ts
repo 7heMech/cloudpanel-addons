@@ -251,8 +251,8 @@ export interface SettingLine {
   onchange?: string;
   /** What sits where the switch would; "" for nothing. */
   control?: string;
-  /** Belongs to the setting above it. */
-  sub?: boolean;
+  /** Belongs to the setting above it, "alone" when no other does. */
+  sub?: boolean | "alone";
   /** Its title is a value, such as an address, so it is not bold. */
   plain?: boolean;
   /** Under the line: what is wrong and what to do. */
@@ -274,7 +274,7 @@ export function settingLineHtml(line: SettingLine): string {
   let control = line.control ?? switchHtml(line, `${id}-switch`);
   if (line.action) control = `<div class="setting-controls">${line.action}${control}</div>`;
   return `
-      <li class="setting${line.sub ? " is-sub" : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
+      <li class="setting${line.sub ? ` is-sub${line.sub === "alone" ? " is-alone" : ""}` : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
         <div class="setting-main"><h3>${titleTipHtml(id, esc(line.title), line.tip)}</h3>${line.note ? `<p>${line.note}</p>` : ""}</div>${state || control ? `
         <div class="setting-side">${state ? `<div class="setting-state">${state}</div>` : ""}${control}</div>` : ""}${line.below ? `
         <div class="setting-below">${line.below}</div>` : ""}${details ? detailsDialogHtml(`${id}-details`, details.title, details.html) : ""}

@@ -14,7 +14,7 @@
 .st-state { text-align: right; white-space: nowrap; }
 .st-line-name { color: var(--text); font-size: 15px; font-weight: 600; }
 .st-locked { display: inline-flex; align-items: center; gap: 7px; }
-.st-reboot-time { display: flex; align-items: center; gap: 0 12px; }
+:is(.st-reboot-time, .st-schedule) { display: flex; align-items: center; gap: 0 16px; }
 .lines input[type="time"], .lines input[type="time"]:hover { width: auto; min-height: 0; height: 32px; padding: 0 2px; border: 0; background: none; color: var(--text); font-size: 14px; box-shadow: none; }
 .lines input[type="time"]::-webkit-calendar-picker-indicator { display: none; }
 #clp-content select:disabled { opacity: .6; cursor: progress; }
@@ -53,6 +53,8 @@ html.dark .st-example-mail li.st-example-new { border-color: #4b9bf0; }
 }
 @media (max-width: 940px) {
   .st-line-note { padding-inline: 16px; }
-  .st-reboot-time { flex-wrap: wrap; }
+  :is(.st-reboot-time, .st-schedule) { flex-wrap: wrap; }
+  .st-schedule { justify-content: space-between; gap: 2px 16px; padding-top: 10px; }
+  .lines .st-schedule select { margin-block: -11px; }
   .st-sent { grid-template-columns: minmax(0, 1fr) auto; }
 }

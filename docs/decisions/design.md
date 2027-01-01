@@ -58,8 +58,11 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A row whose window holds all that can be done is one line, two or three on a
   phone, that ends in an arrow and has no button. Deleting is in the window, at
   the left.
-- A setting that belongs to the one above it is indented, is not bold, and its
-  separating line starts where its name does.
+- A setting that belongs to the one above it is indented and is not bold. Several
+  have separating lines, which start where their names do. One alone has none: it
+  stands closer and hangs on a thin line from the setting above.
+- A setting's switch is level with its name, also with more words below the name.
+  How often it runs is chosen right before the switch, not in a row of its own.
 - On a phone a setting's control stays beside its name and its state goes below.
 - A setting that is a long text has Edit beside its switch, which opens the text in
   a window. Pictures stay on the page, under their setting, to be compared.
