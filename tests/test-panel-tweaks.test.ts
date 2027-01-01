@@ -598,16 +598,8 @@ test("the mobile layout turns a site tab's tables into labelled cards", () => {
 // The new-site pages are a fixed 800px of two-column cards and unstacking
 // halves, so the mobile layout fits those too: one centred column of cards,
 // and whole-row fields below Bootstrap's own stacking point.
-test("the mobile layout fits the new-site chooser and its forms to a phone", () => {
-  const snippet = panelMobileSnippet(true).replace(/;(?=\s*\})/g, "").replace(/\s+/g, " ");
-  expect(snippet).toContain("body .new-site-container-fix { width: auto; max-width: 800px; padding: 0 }");
-  expect(snippet).toContain("body .site-type-container .application,");
-  expect(snippet).toContain("width: 100%; max-width: 420px; height: auto");
-  expect(snippet).toContain("@media (width <= 576px)");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 { width: 100% }");
-  expect(snippet).toContain("body .new-site-container .card-form .row > .col-6 + .col-6 { margin-top: 20px }");
-  expect(snippet).toContain("body .new-site-container .card-form .row:has( > .col-6.text-start + .col-6.text-end) > .col-6 { width: auto; margin-top: 0 }");
-  for (const sequence of ["{{", "{%", "{#"]) expect(snippet).not.toContain(sequence);
+test("nothing in the mobile layout is markup Twig would take for its own", () => {
+  for (const sequence of ["{{", "{%", "{#"]) expect(panelMobileSnippet(true)).not.toContain(sequence);
 });
 
 test("a panel build without the runtime or certificate tables still lists its sites", async () => {

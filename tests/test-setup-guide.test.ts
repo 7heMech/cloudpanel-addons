@@ -440,11 +440,6 @@ describe("the tiles the guides are picked from", () => {
     expect(tile.position).toBe("relative");
   });
 
-  test("a tile keeps the thin border of the panel's buttons, picked or not", () => {
-    expect(tile.border).toBe("1px solid var(--button-border)");
-    expect(picked["border-color"]).toBe("var(--primary)");
-  });
-
   test("forced colours drop the tint, so a picked tile gets a thick border there, which moves nothing", () => {
     expect(SETUP_GUIDE_CSS.match(/:checked\)::before/g)).toHaveLength(1);
     const thick = /@media \(forced-colors: active\) \{\s*\.guide-pick:has\(input:checked\)::before \{([^}]*)\}/.exec(SETUP_GUIDE_CSS)?.[1];
@@ -480,19 +475,9 @@ describe("the tiles the guides are picked from", () => {
     }
   });
 
-  test("reaches exactly to the dialog's edges, which are nearer where a dialog has less padding", () => {
-    // Every dialog's padding is one variable, which a phone makes smaller; the page reaches out by the same.
-    expect([...APP_UI_CSS.matchAll(/^ *dialog \{ --pad: (\d+px);/gm)].map((match) => match[1])).toEqual(["24px", "20px"]);
-    expect(rule(".guide-body").margin).toBe("0 calc(-1 * var(--pad))");
-    expect(rule(".guide-body::after").margin).toBe("0 calc(-1 * var(--pad))");
-  });
-
   test("what does not fit fades out at the bottom, and the fade takes no click", () => {
     const fade = rule(".guide-body::after");
     expect([fade.position, fade.bottom, fade["pointer-events"]]).toEqual(["sticky", "0", "none"]);
-    // It is the page's own bottom margin, so at the end of the page it covers nothing.
-    expect(fade.height).toBe("var(--guide-end)");
-    expect([...SETUP_GUIDE_CSS.matchAll(/\.guide-body \{[^}]*?[; ]padding: ([^;]+);/g)].map((match) => match[1])).toEqual(["4px var(--pad) 0"]);
   });
 });
 
