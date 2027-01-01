@@ -94,6 +94,8 @@ function undecided(site: SiteView): boolean {
 }
 
 /** What one site's DNS amounts to, in a word and a line. */
+const SHOWS_PANEL = "Would show this server's address at CloudPanel's domain";
+
 export function siteStatus(site: SiteView, automatic: boolean): { label: string; tone: string; hint: string } {
   const plan = site.plan;
   if (!site.httpProfileId && !site.mailProfileId) {
@@ -106,6 +108,7 @@ export function siteStatus(site: SiteView, automatic: boolean): { label: string;
   if (plan.problems.length) return { label: "Needs attention", tone: "bad", hint: plan.problems[0]! };
   const waits = plan.changes.filter((change) => change.waits);
   const waiting = waits.length;
+  if (waits.some((change) => change.waits === "panel")) return { label: "Waits for review", tone: "warn", hint: SHOWS_PANEL };
   if (waiting) return { label: "Waits for review", tone: "warn", hint: (!plan.held && waits.find((change) => change.warning)?.warning) || `Its address is in place; ${plural(waiting, "change")} reach${waiting === 1 ? "es" : ""} further` };
   const pending = plan.changes.filter((change) => change.action !== "note").length;
   if (plan.zone && plan.zone.status !== "active") return { label: `Zone ${plan.zone.status}`, tone: "warn", hint: "Set its nameservers at the registrar" };

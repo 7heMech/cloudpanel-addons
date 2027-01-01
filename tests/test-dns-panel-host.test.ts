@@ -838,6 +838,83 @@ describe("the panel hostname", () => {
         });
       });
 
+      /** The name is saved without that agreement, as when the review after a refusal is left. */
+      const saved = (env: Env) => {
+        const file = join(env.dir, "state", "policy.json");
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), panelHost: NAME }), { mode: 0o600 });
+      };
+
+      test("nor by a new site's unproxied wildcard: that alone waits, says why, and is written with the same agreement", async () => {
+        for (const from of ["card", "site"]) {
+          const env = await automatic((fresh) => fresh.unprotected());
+          saved(env);
+          const wild = { name: "Wild", role: "http", records: ["{domain}", "*.{domain}"].map((name) => ({ type: "A", name, content: "{ipv4}", proxied: false })) };
+          const profile = (await env.apply("save-profile", wild)).profiles.find(({ name }) => name === "Wild")!;
+          await env.act("set-default", { role: "http", profileId: profile.id });
+          env.sites.push({ ...site(9, "example.com"), createdAt: START });
+          await env.act("sync-sites");
+          expect(env.records()).toEqual(["A example.com 203.0.113.10"]);
+          await waits(env, []);
+          const html = dashboardContent(await env.act("list"));
+          expect(html).toContain("Would show this server&#x27;s address at CloudPanel&#x27;s domain");
+          const reply = from === "card" ? await env.act("set-panel-host", { name: NAME })
+            : await env.act("assign", { domains: ["example.com"], httpProfileId: profile.id });
+          expect(reply.review!.sites.map(({ domain }) => domain).sort()).toEqual(["example.com", NAME]);
+          await env.act("confirm", { token: reply.review!.token });
+          expect(env.records()).toContain("A *.example.com 203.0.113.10");
+          expect((await env.act("check")).sites.find(({ domain }) => domain === "example.com")!.plan!.changes).toEqual([]);
+        }
+      });
+
+      test("nor by deleting its own record elsewhere, as a wildcard here covers it", async () => {
+        const env = await automatic((fresh) => { fresh.unprotected(); wildcard(fresh, false); });
+        env.cf.record("example.com", { type: "A", name: NAME, content: "198.51.100.9", proxied: false });
+        saved(env);
+        await waits(env, [`A ${NAME} 198.51.100.9`]);
+        await agree(env);
+        expect(addresses(env)).toEqual([]);
+      });
+
+      test("nor for a moment, as a CNAME makes way for its proxied record", async () => {
+        const env = await automatic((fresh) => wildcard(fresh, false));
+        env.cf.record("example.com", { type: "CNAME", name: NAME, content: "other.example.net", proxied: false });
+        saved(env);
+        await waits(env, [`CNAME ${NAME} other.example.net`]);
+        expect((await env.act("list")).panelHost!.plan!.changes.at(-1)!.detail).toBe("Shows this server's address for a moment, until its record is replaced");
+        await agree(env);
+        expect(addresses(env)).toEqual(PROXIED);
+        expect(JSON.parse(readFileSync(join(env.dir, "state", "status.json"), "utf8")).panelShown).toBeNull();
+      });
+
+      test("nor by deleting the TXT record that kept a wildcard from it", async () => {
+        for (const lacking of [true, false]) {
+          const env = await automatic((fresh) => {
+            wildcard(fresh, false);
+            fresh.sites.push(site(2, `a.${NAME}`));
+            if (lacking) fresh.unprotected();
+          });
+          const txt = env.cf.record("example.com", { type: "TXT", name: `_verify.a.${NAME}`, content: '"token=1"' });
+          saved(env);
+          const removal = executeDnsAction(["site-txt-delete", `--domain=a.${NAME}`], { ...env.options, input: JSON.stringify({ id: txt.id }) });
+          if (lacking) await expect(removal).rejects.toThrow(`That would change where ${NAME} leads`);
+          else await removal;
+          expect(addresses(env)).toEqual(lacking ? [] : PROXIED);
+          expect(env.records().some((record) => record.startsWith("TXT"))).toBe(lacking);
+        }
+      });
+
+      test("nor by removing the records of a deleted site below it", async () => {
+        const env = await automatic((fresh) => { wildcard(fresh, false); fresh.sites.push(site(2, `a.${NAME}`)); fresh.unprotected(); });
+        await env.apply("assign", { domains: [`a.${NAME}`], httpProfileId: "web" });
+        saved(env);
+        env.sites.pop();
+        await env.act("check");
+        const records = env.records();
+        const { review } = await env.act("remove-records", { domain: `a.${NAME}` });
+        await expect(env.act("confirm", { token: review!.token })).rejects.toThrow(`That would change where ${NAME} leads`);
+        expect(env.records()).toEqual(records);
+      });
+
       test("a proxied wildcard that ends leaves the name a proxied record", async () => {
         const env = await confirmed((fresh) => { wildcard(fresh, true); fresh.sites.push(site(2, `a.${NAME}`)); });
         env.unprotected();
@@ -998,6 +1075,29 @@ describe("the panel hostname", () => {
       await env.act("confirm", { token: review!.token });
       expect([env.rules(CONFIG), env.rules(REDIRECT)]).toEqual([[], []]);
       expect((await env.act("list")).orphans).toEqual([]);
+    });
+
+    test("rules of a zone that was deleted and added again are dropped", async () => {
+      for (const managed of [true, false]) {
+        const env = setup();
+        await env.automatic();
+        await env.apply("set-panel-host", { name: NAME });
+        const again = () => {
+          const { account } = env.cf.zones.shift()!;
+          env.cf.zone("example.com", account.id);
+        };
+        // While DNS manages the name, or once its records are in a zone of their own and it is removed.
+        if (managed) again();
+        else env.cf.zone(NAME, env.cf.zones[0]!.account.id);
+        await env.act("check");
+        await env.act("set-panel-host", { name: null });
+        if (!managed) again();
+        const removal = (await env.act("remove-records", { domain: NAME })).review!;
+        expect(removal.text).toStartWith("2 records and 2 rules in");
+        expect(removal.text).not.toContain("changed in");
+        expect(removal.sites[0]!.changes.filter(({ action }) => action === "note")).toEqual([]);
+        expect((await env.act("confirm", { token: removal.token })).orphans).toEqual([]);
+      }
     });
 
     test("rules from an earlier zone are still offered once the zone of the records is gone", async () => {

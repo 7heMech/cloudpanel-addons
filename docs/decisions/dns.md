@@ -382,23 +382,28 @@ and its changes wait as below. A run that is not for the name does not read its
 rules, and takes its record as proxied or not as it is. A timeout or 5xx is no
 refusal: nothing is written until the rules can be read and made.
 
-No run but a confirmed review shows the server's address at the name on
-Cloudflare where it was not shown: a new unproxied record, other content in one,
-or a proxy turned off (`showsUnasked`). Those changes wait, with the record's
-others, and the card offers the review, again with those sites. An administrator agrees by confirming a
-plan whose record is unproxied. `panelShown` in `status.json` keeps the name for
+Without an administrator's agreement, no write shows anything at the name on
+Cloudflare that it did not show before. `newlyShows` in `addons/dns/engine.ts`
+is that one rule: it applies a plan's operations in turn and compares what
+answers for the name, its own records or else a wildcard's, where a proxy or a
+tunnel shows nothing. Every plan and write goes by it, and
+`tests/test-dns-panel-shown.test.ts` goes over what a zone can hold, looking
+after every request. The name's own changes then wait together, and the card
+offers the review. An administrator agrees by confirming a plan that shows it. `panelShown` in `status.json` keeps the name for
 that, so checks can follow a changed server address and put the record back. It
 ends once the name is proxied, a proxied plan is confirmed, or the hostname
 changes. What a provider without a proxy shows is no such agreement. 2.5.0 kept no
 such thing: what it left unproxied on Cloudflare, by records of its own or a
 wildcard, counts as agreed to, which the first run saves.
 
-Where a proxied wildcard covers the name, a write for another entry can take that
-away: the wildcard loses its proxy or is deleted, or a record below the name ends
-it. Without that agreement, `keepPanelProxy` first gives the name its own proxied
-record, whatever its rules or certificate, as the proxy was on already. If that
-fails, the other write is not made either. `wildcardEnds` counts the same for a
-site's own sync, which a delegated user is then refused.
+A write for another entry can do that too, or leave the name with no address: a
+wildcard is added, deleted or loses its proxy, or a record below the name comes
+or goes. `keepPanel` first gives the name its own record: proxied if the rules can
+be made, or if it was proxied already. Where that cannot be, a site's records that
+show the name wait (`waits: "panel"`), its others are written, and its page and
+the card offer one review of both. If the record fails for now, or the write is a
+verification TXT record or a removal, that write is refused. A delegated user's
+always is, without naming the hostname.
 
 A proxy that is on stays on whatever happens to the rules or the certificate. That
 holds for the name's own proxied record, which then stays beside a wildcard, and,

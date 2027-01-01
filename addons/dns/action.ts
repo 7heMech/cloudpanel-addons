@@ -30,7 +30,7 @@ import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
 import { detectAddresses, type Addresses } from "../../lib/addresses";
 import {
   createsZones, DnsRun, readiness, zoneMapKey, type ConnectionReport, type LogEntry, type ManagedRecords, type PanelSite, type SitePlan,
-  writesOf, type RunContext, type ZoneDelta,
+  createsTxt, MOVES_PANEL, writesOf, type RunContext,
 } from "./engine";
 import { describePanelRule, recordsAndRules, type Refusals, type RuleRemoval, type TrackedRule } from "./panel-acme";
 import { type ApiFetch, redact } from "../../lib/provider-http";
@@ -42,7 +42,7 @@ import {
   MAX_DOMAINS, MAX_PROFILES, type HttpRole, type MailcowSettings, type Policy, type PowerDnsConnection, type Profile, type ProfileRole, type Secrets,
 } from "./model";
 import { parsePowerDnsApiKey, PowerDnsProvider } from "./powerdns";
-import { PROVIDER_LABELS, type DnsRecord, type ProviderKind } from "./provider";
+import { PROVIDER_LABELS, type DnsRecord, type ProviderKind, type RecordOp } from "./provider";
 import { mailcowSeededProfile, presetsFor, seededPolicy, type Preset } from "./presets";
 import { decisionKey, parseDecisions, type Decisions, type SiteFit } from "./takeover";
 import { describeRecord, recordsOwnedBy, renderProfile, sameRecord } from "./records";
@@ -1769,9 +1769,9 @@ class Action {
       let skippedOutside = 0;
       const allowRecordName = delegated ? this.siteRecordGuard(domain, policy, true).ownRecordName : undefined;
       const before = run.planAll([domain], true).find((plan) => plan.domain === domain);
-      const delta = before && !before.problems.length ? run.plannedDelta(domain, allowRecordName) : { added: [] };
+      const ops = before && !before.problems.length ? run.plannedOps(domain, allowRecordName) : [];
       // A Mail role alone ends its own site's wildcard address by design, and its plan says so.
-      const ended = await this.wildcardEnds(run, domain, delta, policy, delegated, !assigned?.http ? [domain] : []);
+      const ended = await this.wildcardEnds(run, domain, ops, policy, delegated, !assigned?.http ? [domain] : []);
       if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       const beforeLog = run.log.length;
       await run.enforce([domain], allowRecordName ? {
@@ -1914,7 +1914,7 @@ class Action {
   }
 
   /**
-   * The names whose wildcard address ends once `delta` is applied in `domain`'s
+   * The names whose wildcard address ends once `ops` are written in `domain`'s
    * zone, and the domains whose roles then give them one of their own. Refuses
    * when no role does, except at `expected` when no other domain or panel name
    * relies on that name, and for a delegated caller when it is not `domain`'s own.
@@ -1922,13 +1922,13 @@ class Action {
   private async wildcardEnds(
     run: DnsRun,
     domain: string,
-    delta: ZoneDelta,
+    ops: RecordOp[],
     policy: Policy,
     delegated: boolean,
     expected: string[] = [],
   ): Promise<{ names: string[]; owners: string[] }> {
     const zoneKey = run.zoneKeyOf(domain);
-    if (!zoneKey || (!delta.added.length && !delta.removedIds?.size)) return { names: [], owners: [] };
+    if (!zoneKey || !ops.length) return { names: [], owners: [] };
     const sameZone = run.entries.map((entry) => entry.domain).filter((candidate) => run.zoneKeyOf(candidate) === zoneKey);
     const webByDomain = new Map(sameZone.map((candidate) => [candidate, run.webNames(candidate)]));
     const panel = new Set(this.panelNames(policy));
@@ -1938,7 +1938,7 @@ class Action {
       ...panel,
       ...[...webByDomain.values()].flat(),
     ])];
-    const names = run.uncoveredBy(domain, delta, candidates);
+    const names = run.uncoveredBy(domain, ops, candidates);
     if (!names.length) return { names: [], owners: [] };
 
     const claimedByOther = (name: string) => panel.has(name)
@@ -1967,7 +1967,7 @@ class Action {
     const kept = new Set(givers.flatMap(given));
     const lost = needed.filter((name) => !kept.has(name));
     if (lost.length) {
-      failAction(delegated ? ENDS_WILDCARD
+      failAction(delegated ? lost.every((name) => name === policy.panelHost) ? MOVES_PANEL : ENDS_WILDCARD
         : `That would end the wildcard DNS record that serves ${lost.join(", ")}; give ${lost.length === 1 ? "it an address" : "them addresses"} in DNS first`);
     }
     return { names: [...kept], owners: givers.filter((plan) => given(plan).length).map((plan) => plan.domain) };
@@ -1986,7 +1986,7 @@ class Action {
       }
       await run.checkVerificationTxt(domain, input, profileTxt);
       // A record under a name a wildcard answers for ends that answer, so each such site gets its own address first.
-      const ended = await this.wildcardEnds(run, domain, { added: [{ type: "TXT", name: input.name }] }, policy, delegated);
+      const ended = await this.wildcardEnds(run, domain, [createsTxt(input.name)], policy, delegated);
       if (ended.names.length) await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
       await run.addVerificationTxt(domain, input, profileTxt);
       let now = plan;
@@ -2009,7 +2009,7 @@ class Action {
     const policy = this.files.policy();
     return this.providerWork(domain, delegated, async () => {
       const { run, plan } = await this.verificationRun(domain, policy, delegated);
-      await run.deleteVerificationTxt(domain, id, run.profileTxtKeys());
+      await run.deleteVerificationTxt(domain, id, run.profileTxtKeys(), delegated);
       const detail = this.buildSiteDetail(site, policy, plan, run, delegated, true);
       return { detail, notice: "Removed verification TXT record." };
     });
@@ -2180,14 +2180,17 @@ class Action {
   /** The panel hostname, with the sites its record bears on, while that waits for a review. */
   panelWaiting(policy: Policy): string[] {
     const host = policy.panelHost;
-    const waits = host && policy.automatic && this.files.status().plans[host]?.changes.some((change) => change.waits);
-    return waits ? this.wildcardAffected(policy, policy, [host]) : [];
+    const { plans } = this.files.status();
+    if (!host || !policy.automatic || !waits(plans[host])) return [];
+    return [...new Set([...this.wildcardAffected(policy, policy, [host]), ...this.domainsOf(policy).filter((domain) => waits(plans[domain], "panel"))])];
   }
 
-  /** Those of `domains` with changes that wait for a review of their own. */
+  /** Those of `domains` with changes that wait for a review, with the panel hostname where that is what they wait for. */
   waitingForReview(policy: Policy, domains: string[]): string[] {
+    if (!policy.automatic) return [];
     const { plans } = this.files.status();
-    return policy.automatic ? domains.filter((domain) => policy.assignments[domain] && plans[domain]?.changes.some((change) => change.waits)) : [];
+    const waiting = domains.filter((domain) => policy.assignments[domain] && waits(plans[domain]));
+    return policy.panelHost && waiting.some((domain) => waits(plans[domain], "panel")) ? [...waiting, policy.panelHost] : waiting;
   }
 
   private async tryRefresh(domains: string[] | "all"): Promise<void> {
@@ -2381,11 +2384,13 @@ class Action {
 
   private async removable(domain: string): Promise<Removable> {
     const policy = this.files.policy();
-    const { entry, inUse } = this.leftover(domain, policy);
+    const { entry: tracked, inUse } = this.leftover(domain, policy);
     const run = this.run(policy);
-    await run.discover(entry.rules ? "lacking" : false);
+    await run.discover(tracked.rules ? "lacking" : false);
+    if (!inUse && run.zoneGone(tracked)) return { run, entry: tracked, inUse, ids: [], published: [], rules: [], plans: [], gone: true };
+    // Rules went with their zone, also where that was added again.
+    const entry = { ...tracked, rules: run.standingRules(tracked.rules) };
     const none = { run, entry, inUse, ids: [], published: [], rules: [], plans: [] };
-    if (!inUse && run.zoneGone(entry)) return { ...none, gone: true };
     const { ids, published } = inUse || !entry.records.length ? none : await this.removableRecords(run, entry);
     const rules = policy.panelHost === domain ? [] : await run.ruleRemovals(entry.rules);
     const proxy = !entry.connectionId.startsWith("pdns-");
@@ -2731,6 +2736,9 @@ function providerLabelFor(policy: Policy): string {
   if (pdns && !cf) return PROVIDER_LABELS.powerdns;
   return "your DNS provider";
 }
+
+/** Whether changes of a saved plan wait for a review, or those that do for the panel hostname's. */
+const waits = (plan: SitePlan | undefined, kind?: "panel"): boolean => plan?.changes.some((change) => kind ? change.waits === kind : change.waits) ?? false;
 
 /** Which tokens to read again for `domains`: with the panel hostname among them, one that lacked what its rules take, as that may have been added since. */
 const panelTokens = (policy: Policy, domains: string[]): "lacking" | false => policy.panelHost && domains.includes(policy.panelHost) ? "lacking" : false;

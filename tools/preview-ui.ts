@@ -299,7 +299,10 @@ function dnsPreviewState(url: URL): DnsState {
     dnsSite("docs.example.com", "static", null, null, null),
     brandDomain("powerdns"),
   ]) : sortSites([
-    dnsSite("example.com", "wordpress", "web", "google", plan("example.com", { mailProfileId: "google", certificateNames: ["example.com", "www.example.com"] })),
+    dnsSite("example.com", "wordpress", "web", "google", plan("example.com", {
+      mailProfileId: "google", certificateNames: ["example.com", "www.example.com"],
+      ...url.searchParams.get("panelhost") === "review" && { changes: [{ action: "create", subject: "A *.example.com", detail: "203.0.113.10 · DNS only", waits: "panel" }] },
+    })),
     dnsSite("shop.example.com", "php", "web", "dmarc", plan("shop.example.com", { mailProfileId: "dmarc", changes: [
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
       { action: "create", subject: "AAAA shop.example.com", detail: "2001:db8::10 · proxied" },
@@ -3684,7 +3687,7 @@ const server = Bun.serve({
           advanced: "dnsEditProfile('web', 'http');document.getElementById('dns-advanced').click()",
           new: "dnsEditProfile('', 'http')", "new-mail": "dnsEditProfile('', 'mail')",
           review: `dnsShowReview(${JSON.stringify(dnsPreviewReview(dnsState))})`,
-          site: "dnsShowSite('shop.example.com')", "mail-site": "dnsShowSite('mail.example.org')",
+          waits: "dnsShowSite('example.com')", site: "dnsShowSite('shop.example.com')", "mail-site": "dnsShowSite('mail.example.org')",
           pending: "dnsShowSite('new-client.example.org')", choose: "dnsShowSite('a-rather-long-customer-hostname.staging.example.net')",
           connection: "dnsEditConnection('', 'cloudflare')", powerdns: "dnsEditConnection('', 'powerdns')",
           mailcow: "dnsEditMailcow()", server: "dnsEditServer()",

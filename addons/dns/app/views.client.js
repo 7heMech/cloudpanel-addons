@@ -530,7 +530,10 @@ function dnsShowSite(domain) {
   else {
     html += planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
       zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
-    if (plan.held && !plan.problems.length) {
+    if (!plan.problems.length && plan.changes.some(function (change) { return change.waits === 'panel'; })) {
+      html += '<div class="notice">The changes marked below would show this server\'s address at CloudPanel\'s domain, and wait until you review them.</div>';
+    }
+    else if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
     }
     else if (dnsWaits(plan) && !plan.problems.length) {
