@@ -238,7 +238,7 @@ runs on it and that release's own `min`. Putting the installed release back is n
 refused.
 
 - `update` reads the range of the release it is about to install.
-- Releases 1.4.0 to 2.5.0 do not refuse, so the new binary they hand over to checks
+- Releases 1.4.0 to 2.5.1 do not refuse, so the new binary they hand over to checks
   its own `min` before it changes anything, and they roll back. Earlier ones cannot
   roll back, so nothing stops an update from them.
 - `install`, which `install.sh` runs, checks before the binary puts itself in
@@ -277,10 +277,10 @@ Addons page and the optional guides under `/addons/setup` (left out while root
 has Setup off). It recommends no addon.
 
 An older release cannot read all that a newer one saved, so `install` refuses to
-replace a newer one. Releases up to 2.5.0 do not, so with `--version` the script
+replace a newer one. Releases up to 2.5.1 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
 which checks what can go back and keeps the replaced binary for a rollback. Without
-`--version` the script does not compare, so while the latest release is 2.5.0 or
+`--version` the script does not compare, so while the latest release is 2.5.1 or
 older it replaces a newer pre-release.
 
 `install` takes the installed release from the artifact manifest, not from the
@@ -506,6 +506,13 @@ the MySQL, Redis and OOM drop-ins it leaves, so nothing could change or remove
 them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
 disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
+A downgrade below 2.6, its pre-releases not included, is refused while an Instatic
+site has a unit of its own or a change under way, also with Instatic disabled: those
+releases would start a container beside the site's own server, on the same data. This
+is checked before the download and again before the binary is replaced. A failed
+update can put 2.5 back without asking, so while any update runs, or once its own
+binary was replaced, an action refuses right before it takes a site off Docker or
+makes one. It notes the change first, so either it or the downgrade sees the other.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`

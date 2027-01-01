@@ -2,10 +2,12 @@
 // from Docker, and what an operation that fails goes back to.
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, utimesSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { siteEnvironment } from "../addons/instatic/systemd";
+import { changedByHand } from "../addons/instatic/app/container";
 import { FIRST_SERVER_TAG } from "../addons/instatic/app/tags";
+import { acquireFileLockSync } from "../lib/file-lock";
 import { action, domain, fixture, installCommands, key, listens, ownUnit, place, rows, runIn, serve, supervised, transitions } from "./instatic-site";
 
 type Fixture = ReturnType<typeof fixture>;
@@ -25,6 +27,13 @@ function withFixture(body: (f: Fixture) => void): void {
 function contained(f: Fixture, tag: string): void {
   installCommands(f);
   writeFileSync(f.meta, JSON.stringify({ ...recorded(f), tag }));
+}
+
+/** Has the site's container be another than its record says. */
+function remake(f: Fixture, changed: Record<string, string>): void {
+  const file = join(f.root, "containers.json.details");
+  const details = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...details, [site]: { ...details[site], ...changed } }));
 }
 
 const queueMoves = (f: Fixture) => runIn(f, "console.log(String(instatic.queueMoves(options)));").stdout;
@@ -233,6 +242,142 @@ test("a move a reboot ended before its turn is queued again, and one another com
   const result = action(f, ["run", "--job", waiting.id]);
   expect(result.reply, result.stderr).toMatchObject({ ok: true });
   expect([waiting.get("state"), transitions(result.calls.slice(seen))]).toEqual(["done", []]);
+}));
+
+test("a move refused before the site was touched is tried again a day later", () => {
+  for (const legacy of [false, true]) {
+    const f = fixture(legacy);
+    f.db.close();
+    try {
+      contained(f, "1.1.0");
+      expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
+      expect(queueMoves(f)).toBe("1");
+      const seen = action(f, ["status", "--domain", domain]).calls.length;
+      const [job] = jobs(f);
+      // Docker does not answer, or older storage has no room to be copied.
+      const result = action(f, ["run", "--job", job!.id], legacy ? { DISK_FREE: "1000" } : { DOCKER_DOWN: "1" });
+      expect([result.reply.ok, job!.get("state"), transitions(result.calls.slice(seen))]).toEqual([false, "failed", []]);
+      expect(queueMoves(f)).toBe("0");
+      const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
+      utimesSync(join(f.paths.jobsDir, job!.id, "state"), yesterday, yesterday);
+      expect(queueMoves(f)).toBe("1");
+      expect(jobs(f).map((entry) => entry.get("state")).sort()).toEqual(["failed", "queued"]);
+    } finally { f.cleanup(); }
+  }
+});
+
+test("a container with another image or other directories than its record stays in Docker, and the list says so", () => {
+  for (const changed of [{}, { image: "ghcr.io/corebunch/instatic:1.2.0" }, { data: "/srv/custom-data" }, { uploads: "/srv/media" }, { "data/instatic.db": "/srv/current.db" }] as Record<string, string>[]) withFixture((f) => {
+    contained(f, "1.1.0");
+    remake(f, changed);
+    const other = Object.keys(changed).length > 0;
+    expect(action(f, ["list"]).reply.data.instances[0].changed).toBe(other);
+    expect(queueMoves(f)).toBe(other ? "0" : "1");
+  });
+});
+
+test("repair sets up mail that failed in the move, and leaves the site running and one with mail alone", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  expect(queueMoves(f)).toBe("1");
+  const moved = action(f, ["run", "--job", jobs(f)[0]!.id], { FAIL_MAIL: "1" });
+  expect(moved.reply.ok).toBe(true);
+  expect(recorded(f).mailFailed).toBe(true);
+  let seen = moved.calls.length;
+  const retry = (env: Record<string, string> = {}) => {
+    const { calls } = runIn(f, "await instatic.settleSites(options);", env);
+    const made = calls.slice(seen);
+    seen = calls.length;
+    return [made.filter((call) => call[0] === "runuser").length, transitions(made)];
+  };
+  expect(retry({ FAIL_MAIL: "1" })).toEqual([1, []]);
+  expect(retry()).toEqual([1, []]);
+  expect([recorded(f).mailFailed, recorded(f).mailConnected]).toEqual([undefined, true]);
+  expect(retry()).toEqual([0, []]);
+}));
+
+test("while clp-addons is being updated, or once it was replaced, no site leaves Docker or is made", () => {
+  for (const replaced of [false, true]) withFixture((f) => {
+    contained(f, "1.1.0");
+    expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
+    expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
+    expect(queueMoves(f)).toBe("1");
+    const [job] = jobs(f);
+    const operation = (note: string) => acquireFileLockSync(join(f.paths.lockDir, "operation.lock"), 1, "held", { note });
+    const exe = join(f.paths.procDir, "self", "exe");
+    mkdirSync(join(exe, ".."));
+    if (replaced) symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
+    const update = replaced ? null : operation("update\n");
+    const seen = action(f, ["status", "--domain", domain]).calls.length;
+    for (const argv of [["run", "--job", job!.id], ["recreate", "--domain", domain], ["recreate", "--domain", domain, "--from-backup"]]) {
+      const result = action(f, argv);
+      expect(result.reply).toMatchObject({ ok: false, error: expect.stringContaining("clp-addons is being updated") });
+      expect([running(f), supervised(f), ownUnit(f), left(f), transitions(result.calls.slice(seen))]).toEqual(["running", true, null, [], []]);
+    }
+    expect(job!.get("untouched")).toBe("yes");
+    update?.release();
+    rmSync(exe, { force: true });
+    // Another operation, as the repair that queued the move.
+    const repair = operation("repair\n");
+    expect(action(f, ["recreate", "--domain", domain]).reply.ok).toBe(true);
+    repair.release();
+  });
+});
+
+test("a container changed by hand is never replaced or deleted, and what refuses says how to go on", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
+  expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
+  remake(f, { data: place(f, "custom-data") });
+  let seen = action(f, ["status", "--domain", domain]).calls.length;
+  const as = () => [running(f), supervised(f), ownUnit(f), left(f), jobs(f)];
+  for (const argv of [["recreate", "--domain", domain], ["recreate", "--domain", domain, "--from-backup"], UPDATE, [...UPDATE, "--async"], ["delete", "--domain", domain, "--confirm", domain]]) {
+    const result = action(f, argv);
+    expect(result.reply, argv.join(" ")).toMatchObject({ ok: false, error: changedByHand(domain) });
+    expect(transitions(result.calls.slice(seen))).toEqual([]);
+    expect(as()).toEqual(["running", true, null, [], []]);
+    seen = action(f, ["status", "--domain", domain]).calls.length;
+  }
+  // What the message asks for.
+  writeFileSync(join(f.root, "containers.json"), "{}");
+  expect(action(f, ["recreate", "--domain", domain]).reply.ok).toBe(true);
+  expect([running(f), recorded(f).runtime, rows(f.dbFile)]).toEqual(["running", "systemd", ["committed in WAL"]]);
+  // The version it ran can have changed what the recorded one reads.
+  expect(readdirSync(join(f.state, "snapshots"))).toEqual([expect.stringMatching(/^pre-migration-1\.1\.0-/)]);
+}));
+
+test("a container replaced by hand while an update prepares is left running", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  const result = action(f, UPDATE, { REMAKE_AT_DF: place(f, "custom-data") });
+  expect(result.reply.error).toContain(changedByHand(domain));
+  expect([running(f), supervised(f), ownUnit(f), left(f)]).toEqual(["running", true, null, []]);
+  expect(result.calls.filter(([command, verb]) => command === "docker" && ["stop", "rm"].includes(verb!))).toEqual([]);
+}));
+
+test("a container with a directory mounted only below its data counts as changed by hand", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  remake(f, { dataAt: "data/other" });
+  expect(action(f, ["delete", "--domain", domain, "--confirm", domain]).reply).toMatchObject({ ok: false, error: changedByHand(domain) });
+  expect(running(f)).toBe("running");
+}));
+
+test("a container that is gone when a killed recreate is undone is named, not taken for back", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  interrupted(f, ["recreate", "--domain", domain], "after:docker stop");
+  writeFileSync(join(f.root, "containers.json"), "{}");
+  expect(repair(f).stderr).toContain(`Docker does not show ${site}; if it is gone, recreate the site`);
+  expect([supervised(f), ownUnit(f)]).toEqual([false, null]);
+}));
+
+test("repair adds no mail setup to a restored site, whose backup had what it had", () => withFixture((f) => {
+  serve(f);
+  expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
+  expect(action(f, ["recreate", "--domain", domain, "--from-backup"], { FAIL_MAIL: "1" }).reply.ok).toBe(true);
+  expect(recorded(f).mailFailed).toBe(true);
+  const seen = action(f, ["status", "--domain", domain]).calls.length;
+  const setups = runIn(f, "await instatic.settleSites(options);").calls.slice(seen).filter((call) => call[0] === "runuser");
+  // It still changes a connector's port, without a sender to add one for.
+  expect(setups.map((call) => call.at(-1))).toEqual([f.dbFile]);
+  expect(recorded(f).mailFailed).toBeUndefined();
 }));
 
 test("a version without a server of its own stays in Docker until it is updated or recreated", () => withFixture((f) => {
@@ -469,7 +614,7 @@ test("repair starts a site left stopped, not one stopped on purpose, and stops s
 test("a site whose rollback failed is not moved, and starts as its container alone", () => withFixture((f) => {
   contained(f, "1.1.0");
   expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
-  expect(action(f, UPDATE, { FAIL_RUN: "1", FAIL_SECOND_STOP: "1" }).reply.error).toContain("could not be stopped");
+  expect(action(f, UPDATE, { FAIL_RUN: "1", FAIL_SECOND_STOP: "1" }).reply.error).toMatch(/could not be stopped: .*; its container stays stopped, .* start the site in Instatic CMS/s);
   expect(ownUnit(f)).not.toBeNull();
   expect(queueMoves(f)).toBe("0");
   const result = action(f, ["start", "--domain", domain]);

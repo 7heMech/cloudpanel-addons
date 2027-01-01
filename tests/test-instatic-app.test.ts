@@ -57,6 +57,21 @@ describe("Instatic dashboard replies", () => {
   });
 });
 
+test("a site whose container is not as recorded says that it stays in Docker", () => {
+  const site: InstanceView = { domain: "pages.example.com", port: 39000, tag: "1.1.0", siteUser: "pages", createdAt: "", state: "running", docker: true };
+  const available = { tags: ["1.1.0"], latest: "1.1.0", source: "releases" as const };
+  const newer = { tags: ["1.2.0", "1.1.0"], latest: "1.2.0", source: "releases" as const };
+  const plain = instaticView([site], available, []);
+  expect(plain).not.toContain("stays in Docker");
+  const other = instaticView([{ ...site, changed: true }], newer, []);
+  expect(other).toContain(", stays in Docker: its container was changed by hand</td>");
+  expect(other).toContain("docker rm -f instatic-pages.example.com");
+  // Nothing replaces or deletes it, so the row has the way out instead.
+  const orphan = instaticView([{ ...site, changed: true, panelSite: false }], newer, []);
+  expect([orphan.includes("docker rm -f instatic-pages.example.com"), orphan.includes("askDelete('pages")]).toEqual([true, false]);
+  for (const offered of ["askUpdate('pages", "'recreate')", "takeSnapshot('pages", "askDelete('pages", "data-behind"]) expect([instaticView([site], newer, []).includes(offered), other.includes(offered)], offered).toEqual([true, false]);
+});
+
 describe("the New site page", () => {
   test("reads only the version list, so it cannot fail on a port lookup", async () => {
     const list = spyOn(instaticService, "listInstances");
