@@ -56,13 +56,10 @@ test("provision requires a session and the mutation guard before requesting root
 test("panel-host-helper returns local helper state over GET /api/panel-host-helper", async () => {
   const payload = {
     connected: true,
-    automatic: false,
     hasCloudflare: true,
     hasPowerDns: false,
     zones: ["example.com"],
-    zoneProviders: { "example.com": "cloudflare" as const },
     panelHost: "panel.example.com",
-    serverIps: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" },
   };
   const helper = spyOn(dnsService, "panelHostHelper").mockResolvedValue({ ok: true, data: payload });
   const response = await handle(new Request("http://127.0.0.1/api/panel-host-helper"), "/api/panel-host-helper", undefined, undefined, ADMIN_AUTH);

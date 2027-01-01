@@ -365,8 +365,10 @@ rejects nothing. It warms CSRF via `/addons/dns/api/session` and queries
 `panel-host-helper`, answered from local state without taking `dns.lock` or
 calling providers; with no DNS connection it renders nothing.
 
-When connected, it adds the Random button, a connected-zone `<datalist>`, and a
-preparation checkbox. Submitting with it ticked posts `{ name, prepareOnly:
+When connected, it adds the Random button, a connected-zone `<datalist>`, and
+**Write its DNS record**, ticked for a name in a connected zone, with
+CloudPanel's own Save moved beside it. CloudPanel's line that a record is needed
+shows only while that is off. Submitting with it ticked posts `{ name, prepareOnly:
 true }` to `/addons/dns/api/panel-host`, planning only the panel hostname
 against live records in both Automatic and Ask first modes without touching
 other sites or Mailcow. Confirming posts `/addons/dns/api/confirm`, writes only

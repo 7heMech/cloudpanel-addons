@@ -867,14 +867,12 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       nameservers: ["ns1.example.net", "ns2.example.net"],
     });
     const helper = await env.act<{
-      connected: boolean; automatic: boolean; hasCloudflare: boolean; hasPowerDns: boolean;
-      zones: string[]; zoneProviders: Record<string, string>;
+      connected: boolean; hasCloudflare: boolean; hasPowerDns: boolean; zones: string[];
     }>("panel-host-helper");
     expect(helper.connected).toBe(true);
     expect(helper.hasCloudflare).toBe(false);
     expect(helper.hasPowerDns).toBe(true);
     expect(helper.zones).toEqual(["example.com"]);
-    expect(helper.zoneProviders).toEqual({ "example.com": "powerdns" });
 
     const ipv4Only = await env.act("save-profile", {
       name: "IPv4 only",
