@@ -2194,37 +2194,42 @@ class Action {
     }
   }
 
-  private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
-    const run = this.run(next, this.secretsWith(mailcowKey), { review: true, panelRefused });
-    await run.discover(panelTokens(next, domains));
+  /** What a review shows, planned the same way again when it is confirmed. */
+  private async planReview(before: Policy, { policy, domains, panelOnly, mailcowKey, panelRefused }: Omit<Pending, "token" | "expiresAt" | "base" | "digest"> & { policy: Policy }): Promise<{ run: DnsRun; plans: SitePlan[] }> {
+    const run = this.run(policy, this.secretsWith(mailcowKey), { review: true, panelOnly, panelRefused });
+    await run.discover(panelTokens(policy, domains));
+    if (panelOnly) return { run, plans: await this.planPanelHost(run, before, policy, domains[0]!) };
     await run.load(domains);
-    const plans = run.planAll(domains).filter((plan) => domains.includes(plan.domain));
+    return { run, plans: run.planAll(domains).filter((plan) => domains.includes(plan.domain)) };
+  }
+
+  private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
+    const { run, plans } = await this.planReview(before, { policy: next, domains, mailcowKey, panelRefused });
     const blocked = plans.some((plan) => plan.problems.length > 0);
-    const token = blocked ? "" : randomBytes(24).toString("hex");
-    this.files.savePending(blocked ? null : {
-      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before), digest: this.digest(plans, run), domains, policy: next, mailcowKey, panelRefused,
-    });
     const changes = plans.reduce((count, plan) => count + writesOf(plan).length, 0);
     const turningOn = !before.automatic;
     const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
-    return this.reply({
-      notice,
-      ...(error ? { error } : {}),
-      review: {
-        token,
-        title: blocked ? "Resolve these first" : turningOn ? "Turn on Automatic" : `Apply to ${plans.length} site${plans.length === 1 ? "" : "s"}`,
-        text: blocked
-          ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
-          : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
-            ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
-            : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
-            ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
-        sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
-        blocked,
-        confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
-        danger: warned.length > 0 || plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
-      },
-    });
+    return this.offer(before, { digest: this.digest(plans, run), domains, policy: next, mailcowKey, panelRefused }, {
+      title: turningOn ? "Turn on Automatic" : `Apply to ${plans.length} site${plans.length === 1 ? "" : "s"}`,
+      text: blocked
+        ? "This cannot be applied while a site below has a problem. Fix it, or take the site out of its profile."
+        : `${changes} change${changes === 1 ? "" : "s"} will be made now${turningOn
+          ? ". From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own"
+          : ", and kept from then on"}. Records at names a profile does not write are left alone.${warned.length
+          ? ` DMARC gets weaker or leaves its host on ${warned.length} site${warned.length === 1 ? "" : "s"}, listed first.` : ""}`,
+      sites: [...warned, ...plans.filter((plan) => !warned.includes(plan))],
+      blocked,
+      confirmLabel: turningOn ? "Apply and turn on Automatic" : "Apply",
+      danger: warned.length > 0 || plans.some((plan) => plan.changes.some((change) => change.action === "delete")),
+    }, notice, error);
+  }
+
+  /** Shows a review, and keeps what confirming it does unless a problem blocks it. */
+  private offer(before: Policy, pending: Omit<Pending, "token" | "expiresAt" | "base">, review: Omit<Review, "token">, notice?: string, error?: string): DnsReply {
+    const { blocked } = review;
+    const token = blocked ? "" : randomBytes(24).toString("hex");
+    this.files.savePending(blocked ? null : { ...pending, token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before) });
+    return this.reply({ notice, ...(error ? { error } : {}), review: { ...review, token, ...(blocked ? { title: "Resolve these first" } : {}) } });
   }
 
   /**
@@ -2252,35 +2257,23 @@ class Action {
    * is what Cloudflare refused when the last such review was written.
    */
   async preparePanelHost(before: Policy, next: Policy, name: string, notice?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
-    const run = this.run(next, this.files.secrets(), { review: true, panelOnly: true, panelRefused });
-    await run.discover(panelTokens(next, [name]));
-    const plans = await this.planPanelHost(run, before, next, name);
+    const { run, plans } = await this.planReview(before, { policy: next, domains: [name], panelOnly: true, panelRefused });
     const plan = plans[0];
     const blocked = !plan || plan.problems.length > 0;
-    const token = blocked ? "" : randomBytes(24).toString("hex");
-    this.files.savePending(blocked ? null : {
-      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before), digest: this.digest(plans, run),
-      domains: [name], policy: next, panelOnly: true, panelRefused,
-    });
     const changes = plan ? writesOf(plan) : [];
     const text = blocked
       ? "DNS cannot prepare this hostname while the problem below remains."
       : !changes.length
         ? `${name} already matches${plan.wildcard ? ` (covered by ${plan.wildcard})` : ""}. Save it as the panel hostname and continue.`
         : `${changes.length} change${changes.length === 1 ? "" : "s"} will be written for ${name} before CloudPanel requests the certificate.${before.automatic ? "" : " DNS stays in Ask first mode, and no other sites are changed."}`;
-    return this.reply({
-      notice,
-      ...(error ? { error } : {}),
-      review: {
-        token,
-        title: blocked ? "Resolve these first" : `Prepare DNS for ${name}`,
-        text,
-        sites: plans,
-        blocked,
-        confirmLabel: changes.length ? "Write DNS and save" : "Continue",
-        danger: changes.some((change) => change.action === "delete"),
-      },
-    });
+    return this.offer(before, { digest: this.digest(plans, run), domains: [name], policy: next, panelOnly: true, panelRefused }, {
+      title: `Prepare DNS for ${name}`,
+      text,
+      sites: plans,
+      blocked,
+      confirmLabel: changes.length ? "Write DNS and save" : "Continue",
+      danger: changes.some((change) => change.action === "delete"),
+    }, notice, error);
   }
 
   /** How long a rule written just now still takes, whichever run wrote it. */
@@ -2294,15 +2287,11 @@ class Action {
     const pending = requirePendingReview(this.files.pending(), token, current, this.now);
     if (pending.removal) return this.confirmRemoval(pending);
     const next = parsePolicy(pending.policy);
-    const { domains, panelOnly = false, mailcowKey } = pending;
+    const { domains, panelOnly, mailcowKey } = pending;
     const again = (before: Policy, notice: string, error?: string, panelRefused = pending.panelRefused) => panelOnly
       ? this.preparePanelHost(before, next, domains[0]!, notice, error, panelRefused)
       : this.review(before, next, domains, notice, mailcowKey, error, panelRefused);
-    const run = this.run(next, this.secretsWith(mailcowKey), { review: true, panelOnly, panelRefused: pending.panelRefused });
-    await run.discover(panelTokens(next, domains));
-    const plans = panelOnly
-      ? await this.planPanelHost(run, current, next, domains[0]!)
-      : (await run.load(domains), run.planAll(domains, false).filter((plan) => domains.includes(plan.domain)));
+    const { run, plans } = await this.planReview(current, { ...pending, policy: next });
     if (this.digest(plans, run) !== pending.digest) {
       return again(current, `${providerLabelFor(next)}${panelOnly ? "" : " or Mailcow"} changed after the plan was shown. This is the plan now.`);
     }
@@ -2738,7 +2727,7 @@ function providerLabelFor(policy: Policy): string {
 const panelTokens = (policy: Policy, domains: string[]): "lacking" | false => policy.panelHost && domains.includes(policy.panelHost) ? "lacking" : false;
 
 /** Why a confirmed review of the panel hostname needs another: what it said is not done, or something it did not say holds. */
-function panelUnfinished(shown: SitePlan, after: SitePlan | undefined, panelOnly: boolean): string | null {
+function panelUnfinished(shown: SitePlan, after: SitePlan | undefined, panelOnly?: boolean): string | null {
   const note = (plan: SitePlan | undefined) => plan?.changes.find((change) => change.action === "note")?.detail;
   const surprise = note(after) && note(after) !== note(shown);
   if (!panelOnly && !surprise) return null;
