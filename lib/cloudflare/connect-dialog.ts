@@ -147,20 +147,24 @@ export function cloudflareConnectionAttention(
 export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions, "onSubmit"> & { ipsHidden?: boolean }): string {
   const p = esc(options.prefix);
   const external = 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
-  return `<details class="cf-new-token" id="${p}-token-step" open><summary>Create a new token</summary><div class="dialog-link">
-      <p class="cf-line hint">One token for every addon. Keep All zones.</p>
-      <details class="cf-perms"><summary>For DNS, redirects, SSL, WAF, Access and tunnels</summary><p>${esc(TOKEN_TEMPLATE.permissions.join(", "))}</p></details>
-      <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="cf-line hint">In Client IP Address Filtering, allow only this server:</p>
-        <div class="dns-copy cf-ips"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
-      <a class="btn" id="${p}-token-link" href="${esc(TOKEN_TEMPLATE.url)}" ${external} autofocus>Create token in Cloudflare ↗</a>
-    </div></details>
+  return `<details class="cf-new-token" id="${p}-token-step" open><summary>Create a new token</summary>
+      <ol class="dialog-steps">
+        <li>Keep the permissions and <strong>All zones</strong> as filled in</li>
+        <li id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}>In Client IP Address Filtering, allow
+          <span class="cf-ips"><strong id="${p}-token-ips"></strong><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></span></li>
+        <li>Continue to summary → Create Token</li>
+      </ol>
+      <div class="dialog-link"><a class="btn btn-primary" id="${p}-token-link" href="${esc(TOKEN_TEMPLATE.url)}" ${external} autofocus>Create token in Cloudflare ↗</a></div>
+    </details>
     <div class="dialog-field cf-field">
       <div class="form-field cf-name"><label for="${p}-connection-label">Name (optional)</label>
         <input id="${p}-connection-label" name="label" maxlength="40" autocomplete="off" placeholder="The account names" autofocus></div>
       <div class="form-field"><label for="${p}-connection-token">API token</label>
         <input id="${p}-connection-token" name="token" type="password" autocomplete="new-password" spellcheck="false"></div>
-      <button class="btn btn-primary" type="submit" data-connect>Connect</button>
-    </div>`;
+      <button class="btn" type="submit" data-connect>Connect</button>
+    </div>
+    <details class="cf-perms"><summary>What the permissions are for</summary>
+      <dl>${TOKEN_TEMPLATE.purposes.map(({ why, permissions }) => `<dt>${esc(why)}</dt><dd>${esc(permissions.join(", "))}</dd>`).join("")}</dl></details>`;
 }
 
 /** Shared Connect Cloudflare `<dialog>`: one token with every permission the addons can use. */
@@ -249,6 +253,8 @@ function cfFillConnectionDialog(prefix, opts) {
   if (ipWrap) ipWrap.hidden = !ips.length;
   CLP_ROOT.getElementById(prefix + '-connection-heading').textContent = connection ? 'Edit ' + connection.label : 'Connect Cloudflare';
   form.querySelectorAll('[data-connect]').forEach(function (button) { button.textContent = connection ? 'Save' : 'Connect'; });
+  // While the guide is open its link is the main button.
+  form.querySelector('.cf-field [data-connect]').classList.toggle('btn-primary', !step.open);
   return { dialog: dialog, form: form, token: token };
 }
 `;

@@ -223,12 +223,12 @@ test("the Connect Cloudflare dialog leads to a new token, and folds that guide w
   expect(html).not.toContain('type="checkbox"');
   expect(html.replaceAll("&amp;", "&")).toContain(`id="x-token-link" href="${TOKEN_TEMPLATE.url}"`);
 
-  const connect = { textContent: "" };
+  const connect = { textContent: "", main: false, classList: { toggle: (_name: string, on: boolean) => { connect.main = on; } } };
   const guide = { open: true, only: false, classList: { toggle: (_name: string, on: boolean) => { guide.only = on; } } };
   const fields: Record<string, object> = { id: {}, label: {}, token: {} };
   const nodes: Record<string, object> = {
     "x-connection-dialog": {},
-    "x-connection-form": { reset() {}, elements: { namedItem: (name: string) => fields[name] }, querySelectorAll: () => [connect] },
+    "x-connection-form": { reset() {}, elements: { namedItem: (name: string) => fields[name] }, querySelector: () => connect, querySelectorAll: () => [connect] },
     "x-token-step": guide, "x-connection-heading": {},
   };
   const fill = new Function("CLP_ROOT", `${CLOUDFLARE_CONNECT_JS}\nreturn cfFillConnectionDialog;`)(
@@ -236,12 +236,12 @@ test("the Connect Cloudflare dialog leads to a new token, and folds that guide w
   ) as (prefix: string, opts: object) => unknown;
   const shown = (connection?: object) => {
     fill("x", { id: connection ? "cf-a" : "", connection });
-    return [guide.open, guide.only, connect.textContent];
+    return [guide.open, guide.only, connect.textContent, connect.main];
   };
-  expect(shown()).toEqual([true, true, "Connect"]);
-  expect(shown({ label: "Agency", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } })).toEqual([false, false, "Save"]);
+  expect(shown()).toEqual([true, true, "Connect", false]);
+  expect(shown({ label: "Agency", access: { editUrl: "https://dash.cloudflare.com/profile/api-tokens/abc" } })).toEqual([false, false, "Save", true]);
   // A token that stopped working has nothing to edit, so a new one is what is left.
-  expect(shown({ label: "Agency", access: null })).toEqual([true, false, "Save"]);
+  expect(shown({ label: "Agency", access: null })).toEqual([true, false, "Save", false]);
 });
 
 /** A page whose person leaves for Cloudflare and comes back. */

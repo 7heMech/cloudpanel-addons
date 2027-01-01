@@ -189,7 +189,9 @@ test("the Cloudflare token form is a user token's, for any account and every zon
     { key: "zone_waf", type: "edit" }, { key: "ssl_and_certificates", type: "edit" }, { key: "access", type: "edit" },
     { key: "access_acct", type: "edit" }, { key: "argotunnel", type: "edit" }, { key: "api_tokens", type: "read" },
   ]);
-  expect(TOKEN_TEMPLATE.permissions).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label));
+  // Every permission the form fills in has its reason beside it.
+  expect(TOKEN_TEMPLATE.purposes.flatMap(({ permissions }) => permissions).sort()).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label).sort());
+  expect(TOKEN_TEMPLATE.purposes.every(({ permissions }) => permissions.length > 0)).toBe(true);
 });
 
 describe("a CNAME row at a name that holds other records", () => {

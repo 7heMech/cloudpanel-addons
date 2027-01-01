@@ -683,7 +683,8 @@ function dnsEditConnection(id, preferredProvider) {
   form.elements.namedItem('defaultTtl').value = String(connection && connection.defaultTtl ? connection.defaultTtl : 300);
   form.elements.namedItem('createZones').checked = Boolean(connection && connection.createZones);
   form.elements.namedItem('nameservers').value = connection && connection.nameservers ? connection.nameservers.join('\n') : '';
-  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep the saved key' : 'Paste the PowerDNS API key';
+  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep it' : 'Paste the key';
+  CLP_ROOT.getElementById('dns-pdns-more').open = Boolean(connection);
   const tabs = CLP_ROOT.getElementById('dns-provider-tabs');
   if (tabs) tabs.hidden = Boolean(connection);
   dnsSelectProvider(provider);

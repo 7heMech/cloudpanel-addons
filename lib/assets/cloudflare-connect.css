@@ -11,14 +11,22 @@
 .dialog-field { display: flex; align-items: flex-end; gap: 10px; margin-top: 20px; }
 .dialog-field .form-field { flex: 1; }
 [id$="-connection-dialog"] { max-width: 560px; }
-p.cf-line { margin: 0 0 7px; }
-.cf-perms { margin: 0 0 12px; color: var(--muted); }
-.cf-perms summary { cursor: pointer; }
-.cf-perms summary:hover { color: var(--text); }
-.cf-perms p { margin: 4px 0 0; color: var(--text); }
+.dialog-steps { margin: 0 0 22px; padding-left: 16px; color: var(--muted); }
+.dialog-steps li + li { margin-top: 6px; }
+.dialog-steps strong { color: var(--text); }
+:is(.cf-perms, .pdns-more) { margin-top: 16px; color: var(--muted); }
+:is(.cf-perms, .pdns-more) summary { cursor: pointer; }
+:is(.cf-perms, .pdns-more) summary:hover { color: var(--text); }
+.pdns-more > .form-grid { margin-top: 14px; }
+.cf-new-token:not([open]) ~ .cf-perms { display: none; }
+.cf-perms dl { display: grid; grid-template-columns: 2fr 3fr; gap: 6px 16px; margin: 10px 0 0; font-size: 13px; }
+.cf-perms dt { color: var(--text); }
+.cf-perms dd { margin: 0; }
 .cf-field .cf-name { flex: 0 1 180px; }
-.dns-copy.cf-ips { margin: 0 0 16px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 4px; font-size: 13px; }
-.cf-ips .dns-clip { margin-left: auto; padding: 7px; }
+/* A new one takes its account's name; Rename changes it. */
+.cf-new-token.is-only + .cf-field .cf-name { display: none; }
+.cf-ips strong { overflow-wrap: anywhere; }
+.cf-ips .dns-clip { margin: -4px 0 -4px 4px; vertical-align: middle; }
 .dns-copy { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
 .dns-copy code { overflow-wrap: anywhere; }
 .dns-clip { display: inline-flex; flex-shrink: 0; padding: 4px; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; }
@@ -123,7 +131,7 @@ p.cf-line { margin: 0 0 7px; }
 @media (max-width: 760px) {
   .cf-field { flex-wrap: wrap; gap: 14px 10px; }
   .cf-field .cf-name { flex: 0 0 100%; }
-  .cf-ips .dns-clip { margin-block: -4px; padding: 14px; }
+  .cf-ips .dns-clip { margin: -14px 0 -14px -6px; padding: 14px; }
   .dns-setting-row { flex-direction: column; align-items: stretch; }
   .dns-setting-row > .actions { flex-wrap: wrap; }
   .dns-checklist > li, .redir-checklist > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px 14px; align-items: start; }

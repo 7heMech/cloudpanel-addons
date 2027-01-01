@@ -9,9 +9,6 @@
 .cf-off-only:has(input:checked) { color: var(--link); font-weight: 600; }
 .cf-off-only:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 .hz-fw-name { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
-.dialog-steps { margin: 0 0 22px; padding-left: 16px; color: var(--muted); }
-.dialog-steps li + li { margin-top: 6px; }
-.dialog-steps strong { color: var(--text); }
 /* Under a field or button: how it goes, or in its place what went wrong. */
 .dialog-note { margin-top: 8px; color: var(--muted); }
 .dialog-note p { margin: 0; }
