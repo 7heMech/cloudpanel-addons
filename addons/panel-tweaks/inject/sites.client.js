@@ -1040,7 +1040,8 @@
       var sorter = document.getElementById("clp-tweaks-sort");
       var order = {};
       var runs = {};
-      var starts = {};
+      var wish = asked.get("sort") || "";
+      var start = null;
       // A phone has no headings to tap, so it sorts from a list.
       sorter.addEventListener("change", function () { runs[sorter.value](); });
       for (var i = 0; i < headCells.length; i++) {
@@ -1052,8 +1053,7 @@
         }
         bind(th, i);
       }
-      var wish = asked.get("sort") || "";
-      if (starts[wish.replace(/^-/, "")]) starts[wish.replace(/^-/, "")](wish[0] === "-" ? "desc" : "asc");
+      if (start) start();
 
       function bind(th, index) {
         var listed = { ssl: ["SSL expiry"], disk: ["Largest disk", "desc"], created: ["Newest", "desc"],
@@ -1061,7 +1061,7 @@
         sorter.add(new Option(listed[0], String(index)));
         runs[index] = function () { run(listed[1] || "asc"); };
         var key = th.getAttribute("data-col") || "domain";
-        starts[key] = run;
+        if (wish.replace(/^-/, "") === key) start = function () { run(wish[0] === "-" ? "desc" : "asc"); };
         function run(direction) {
           sortedBy = (direction === "desc" ? "-" : "") + key;
           remember();

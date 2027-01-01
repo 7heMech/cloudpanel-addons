@@ -375,14 +375,20 @@ test("a row's page leads back to the list it was opened from, once, and only fro
     };
     const location = { pathname: "/addons/maintenance/", search: "?find=shop&show=live", hash: "#sites" };
     const history = { get state() { return step.state; }, replaceState: (state: unknown) => { step.state = state; } };
-    new Function("CLP_ROOT", "document", "window", "sessionStorage", "location", "history", `${mounted ? "const CLP_MOUNT = CLP_ROOT;\n" : ""}${SITE_TABLE_JS}`)(
+    repainted = new Function("CLP_ROOT", "document", "window", "sessionStorage", "location", "history", `${mounted ? "const CLP_MOUNT = CLP_ROOT;\n" : ""}${SITE_TABLE_JS}\nreturn linkBackToList;`)(
       root, { addEventListener() {} }, { addEventListener() {} }, sessionStorage, location, history);
     return (keys = {}) => heard[0]!({ target: { closest: () => ({ textContent: "shop.test" }) }, ...keys });
   };
+  let repainted = () => {};
   const back = (step: { state: unknown }, site = "shop.test", pathname = "/addons/maintenance/") => {
     const link = { dataset: { listBack: site }, pathname, href: pathname };
     open(link, step);
-    return link.href;
+    // A repaint brings the link as the server wrote it.
+    const first = link.href;
+    link.href = pathname;
+    repainted();
+    expect(link.href).toBe(first);
+    return first;
   };
   const list = "/addons/maintenance/?find=shop&show=live#sites";
   const click = open(null, { state: null });

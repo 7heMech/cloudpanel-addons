@@ -327,11 +327,12 @@ test("a phone sorts from a list, each choice the way round its name says", () =>
   const location = { get pathname() { return at.pathname; }, get search() { return at.search; }, get hash() { return at.hash; } };
   const history = { state: null, replaceState: (_state: unknown, _title: string, url: string) => { at.href = new URL(url, at).href; } };
   const fields: Record<string, { value: string }> = { "clp-tweaks-search": { value: "" }, "clp-tweaks-type": { value: "WordPress" } };
-  const { remember } = new Function("table", "tbody", "document", "Option", "rows", "location", "history", `var resort, sortedBy = "", following = true, asked = new URLSearchParams(location.search);
+  const load = () => new Function("table", "tbody", "document", "Option", "rows", "location", "history", `var resort, sortedBy = "", following = true, asked = new URLSearchParams(location.search);
     ${snippetFunction(sites(), "remember")} ${snippetFunction(sites(), "sortKey")}
     ${snippetFunction(sites(), "makeSortable")} makeSortable(rows); return { remember };`)(
     { querySelectorAll: () => heads }, { appendChild: (el: { domain: string }) => { order.push(el.domain[0]!); } }, { getElementById: (id: string) => fields[id] ?? sorter },
     class { constructor(public text: string, public value: string) {} }, rows, location, history) as { remember: () => void };
+  const { remember } = load();
   // The sort in the address is followed, and the address then says what the list does.
   expect([order.join(""), at.search]).toEqual(["bca", "?tab=x&show=WordPress&sort=-disk"]);
   fields["clp-tweaks-search"]!.value = " a&b ";
@@ -345,6 +346,13 @@ test("a phone sorts from a list, each choice the way round its name says", () =>
   expect(pick("0")).toBe("abc");
   // Choosing the same one again does not turn it round, as a heading does.
   expect(pick("0")).toBe("abc");
+  // An address nobody here wrote leaves the list as it is, and does not stop the script.
+  for (const odd of ["__proto__", "constructor", "-"]) {
+    order = [];
+    at.search = `?sort=${odd}`;
+    expect(load).not.toThrow();
+    expect([odd, order.join("")]).toEqual([odd, ""]);
+  }
 });
 
 // Which columns a screen has room for is a question about the screen, so the
