@@ -797,7 +797,7 @@ export const DIALOGS = `
   <dialog id="dns-server-dialog" class="dialog-wide" aria-labelledby="dns-server-heading"><form id="dns-server-form" onsubmit="dnsSaveServer(event)">
     ${dialogHeaderHtml("dns-server-heading", "Server addresses")}
     <div class="form-grid">
-      ${field("dns-server-ipv4", "IPv4 or DDNS hostname", '<input id="dns-server-ipv4" name="ipv4" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus>', "Leave empty to use the detected address. A hostname is looked up at every check.")}
+      ${field("dns-server-ipv4", "IPv4 or DDNS hostname", '<input id="dns-server-ipv4" name="ipv4" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus>', "Leave empty to use the detected address.")}
       ${field("dns-server-ipv6", "IPv6", '<input id="dns-server-ipv6" name="ipv6" autocomplete="off">', "Leave empty to use the detected address. Without one, AAAA rows are left out and stale AAAA records removed.")}
     </div>
     ${dialogSubmitHtml("Save")}
