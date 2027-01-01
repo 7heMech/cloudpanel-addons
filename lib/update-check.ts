@@ -125,6 +125,14 @@ export function savedUpdate(currentVersion: string = CLI_VERSION, file = UPDATE_
   return { current, latest: saved.latest, hasUpdate, ...(hasUpdate && saved.urgent ? { urgent: true } : {}) };
 }
 
+/**
+ * What the panel's button and the menu install: the release they show, which
+ * the check may hold behind the newest one, so that none is skipped.
+ */
+export function shownRelease(update: CliUpdateInfo | null = savedUpdate()): string[] {
+  return update?.hasUpdate ? [`--version=v${update.latest}`] : [];
+}
+
 async function askWorker(body: CheckRequest, fetcher: typeof fetch): Promise<CheckAnswer | null> {
   try {
     const res = await fetcher(CHECK_URL, {

@@ -10,7 +10,7 @@ import { applyDisable, applyEnable } from "./toggle";
 import { cmdUpdate } from "./update";
 import { clipLine, log, paint } from "../lib/log";
 import { captureKeys, readKeys, stdio } from "../lib/stdio";
-import { savedUpdate, type CliUpdateInfo } from "../lib/update-check";
+import { savedUpdate, shownRelease, type CliUpdateInfo } from "../lib/update-check";
 
 const KEYS = "↑/↓ move · Space toggle · Enter apply · s status · r repair · u update · q quit";
 const QUIT_KEYS = ["q", "\x1b", "\x03", "\x04"];
@@ -156,7 +156,7 @@ export async function cmdMenu(): Promise<void> {
           // just replaced, so it ends here.
           view.release();
           stdio.out("\n");
-          await cmdUpdate([]);
+          await cmdUpdate(shownRelease(state.update));
           return;
         default:
           if (key === null || QUIT_KEYS.includes(key)) return;

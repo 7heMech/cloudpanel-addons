@@ -48,7 +48,7 @@ async function cmdAction(argv: string[]): Promise<number> {
       import("../lib/operation-lock"),
     ]);
     /**
-     * `update` is `clp-addons update` with no arguments: the same resolver,
+     * `update` is `clp-addons update` to the release the page shows: the same resolver,
      * checksum and provenance verification and installer, so the panel's button
      * has no download path of its own to get right.
      */
@@ -56,7 +56,7 @@ async function cmdAction(argv: string[]): Promise<number> {
       enable: async (name) => (await import("./toggle")).applyEnable(name),
       disable: async (name, check) => (await import("./toggle")).applyDisable(name, check),
       update: async (beforeManagerRestart, onStep, onProgress) =>
-        (await import("./update")).cmdUpdate([], { beforeManagerRestart, onStep, onProgress }),
+        (await import("./update")).cmdUpdate((await import("../lib/update-check")).shownRelease(), { beforeManagerRestart, onStep, onProgress }),
       // Short: this one answers a live request from the panel, so it refuses and
       // names the operation in the way rather than making the page wait it out.
       reconcile: () => withOperationLockSync("reconcile", () => {
