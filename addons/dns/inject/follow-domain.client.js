@@ -65,8 +65,11 @@
     var body = new FormData(form);
     say('CloudPanel is getting a certificate for ', domain, '.');
     setBusy(true);
-    // An answer that got lost, as when Cloudflare stops waiting, says nothing about the save.
-    fetch(form.action, { method: 'POST', body: body, credentials: 'same-origin', redirect: 'manual' }).then(errorIn).catch(function () { return ''; }).then(function (error) {
+    // An answer that got lost or never comes, as when Cloudflare stops waiting, says nothing about the save.
+    Promise.race([
+      fetch(form.action, { method: 'POST', body: body, credentials: 'same-origin', redirect: 'manual' }).then(errorIn).catch(function () { return ''; }),
+      new Promise(function (resolve) { setTimeout(resolve, 120000, ''); }),
+    ]).then(function (error) {
       if (!error) {
         say('Waiting for ', domain, ' to open.');
         return follow(domain, TRIES);

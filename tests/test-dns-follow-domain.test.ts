@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import FOLLOW from "../addons/dns/inject/follow-domain.client.js" with { type: "text" };
 
 /** Saves `name` on CloudPanel's page at panel.example.com; `loads` says each time whether the new domain opens. */
-async function save(name: string, reply: () => Promise<unknown>, loads: () => boolean) {
+async function save(name: string, reply: () => Promise<unknown>, loads: () => boolean, hangs = false) {
   const seen = { url: "", said: [] as string[], sent: 0, native: true };
   const status = {
     className: "", text: "", setAttribute() {}, appendChild(node: { textContent: string }) { this.text += node.textContent; },
@@ -22,7 +22,7 @@ async function save(name: string, reply: () => Promise<unknown>, loads: () => bo
   class Image { onload = () => {}; onerror = () => {}; set src(_url: string) { seen.said.push(status.text); if (loads()) this.onload(); else this.onerror(); } }
   class DOMParser { parseFromString(html: string) { return { querySelectorAll: () => html ? [{ textContent: ` ${html} ` }] : [] }; } }
   const location = { hostname: "panel.example.com", assign: (url: string) => { seen.url = url; } };
-  const later = (run: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => { if (ms < 10_000) queueMicrotask(() => run(...args)); };
+  const later = (run: (...args: unknown[]) => void, ms: number, ...args: unknown[]) => { if (ms < 10_000 || (hangs && ms > 10_000)) queueMicrotask(() => run(...args)); };
   const fetch = (_url: string, init: { redirect: string }) => { seen.sent++; expect([init.redirect, button.disabled]).toEqual(["manual", true]); return reply(); };
   new Function("document", "location", "Image", "DOMParser", "FormData", "fetch", "setTimeout", FOLLOW)(document, location, Image, DOMParser, class {}, fetch, later);
   submit({ preventDefault: () => { seen.native = false; } });
@@ -43,6 +43,7 @@ test("a saved custom domain is opened once it answers, not before", async () => 
 test("an answer that got lost is followed too, and a domain that never opens leaves the page where it is", async () => {
   expect((await save("new.example.com", () => Promise.reject(new Error("gone")), () => true)).url).toBe("https://new.example.com/admin/settings");
   expect((await save("new.example.com", answers(""), () => true)).url).toBe("https://new.example.com/admin/settings");
+  expect((await save("new.example.com", () => new Promise(() => {}), () => true, true)).url).toBe("https://new.example.com/admin/settings");
   const closed = await save("new.example.com", saved, () => false);
   expect([closed.url, closed.shown, closed.busy]).toEqual(["", "new.example.com does not open from here yet.", false]);
 });
