@@ -20,8 +20,7 @@ export type PermissionConsumer = "dns" | "redirects" | "edge" | "panelGate" | "p
 
 export interface TokenTemplate {
   url: string;
-  /** What the token is for, with the permissions each purpose takes. */
-  purposes: { why: string; permissions: string[] }[];
+  permissions: string[];
 }
 
 export interface PermissionDef {
@@ -225,15 +224,6 @@ export function listedPermissions(
   return [...required, ...optional];
 }
 
-const PURPOSES: Record<PermissionConsumer, string> = {
-  dns: "DNS records and new zones",
-  redirects: "Redirects",
-  edge: "SSL mode and firewall exceptions",
-  panelGate: "Cloudflare Access for CloudPanel",
-  panelTunnel: "Tunnel to CloudPanel",
-  shared: "Showing what the token can do",
-};
-
 /**
  * Cloudflare's form for a new token, filled in with every permission above,
  * whatever this server uses today: one token serves every addon, and turning
@@ -243,7 +233,5 @@ export const TOKEN_TEMPLATE: TokenTemplate = {
   url: `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${
     encodeURIComponent(JSON.stringify(Object.values(PERMISSIONS).map(({ key, type }) => ({ key, type }))))
   }&accountId=%2A&zoneId=all&name=${encodeURIComponent("CloudPanel Addons")}`,
-  purposes: Object.entries(PURPOSES).map(([consumer, why]) => ({
-    why, permissions: Object.values(PERMISSIONS).filter((permission) => permission.consumer === consumer).map(({ label }) => label),
-  })),
+  permissions: Object.values(PERMISSIONS).map(({ label }) => label),
 };
