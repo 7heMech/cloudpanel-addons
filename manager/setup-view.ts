@@ -273,7 +273,7 @@ function guideCardHtml(view: SetupView, guide: SetupGuide, minimized: boolean): 
   <div class="setup-head">
     <h2 id="setup-guide-title-${esc(guide.id)}"><button type="button" data-setup-minimize="${esc(guide.id)}" aria-expanded="${!minimized}" aria-controls="setup-guide-steps-${esc(guide.id)}">${esc(guide.title)}</button></h2>
     <p class="setup-progress"><span class="setup-segs" aria-hidden="true">${counted.map((step) => `<i class="is-${step.state}"></i>`).join("")}</span>${settled} of ${counted.length} steps finished</p>
-    <button class="text-btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
+    <button class="text-btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop</button>
     ${OPENS}
   </div>
   <ol id="setup-guide-steps-${esc(guide.id)}"${minimized ? " hidden" : ""}>${rows}</ol>

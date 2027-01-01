@@ -658,7 +658,7 @@ whose every hostname goes through Cloudflare.
   there leads back to the step, and Setup shows a job that is still running
   above the guides.
 - **A guide ends** when no step in it is open, which includes locked steps
-  behind a skipped one, or on Stop guide. The web server sees the first and
+  behind a skipped one, or on Stop. The web server sees the first and
   asks root, with the `--finished` flag of `setup-pref`, to check it again and
   drop the guide from `guides`, unless the administrator changed something
   meanwhile. A step undone later therefore does not start it again; a real
@@ -672,7 +672,7 @@ whose every hostname goes through Cloudflare.
 
 After an action the page is drawn anew and the keyboard focus goes to what
 stands in the control's place: after Skip the guide's next open step, after
-undoing it that step, and after Stop guide or once a guide ended its line among
+undoing it that step, and after Stop or once a guide ended its line among
 the other guides.
 
 The header has no Setup link of its own, so it never gains or loses an item.
@@ -692,7 +692,7 @@ prerequisite of its steps, so it can be finished by itself, and `orderSteps`
 places dependent steps directly under their last prerequisite. Blocked steps
 stay visible inline, name their prerequisite and jump to it on click instead of
 opening empty panels, and a skipped step has only Undo. An open step says what its check found and has
-one button; what else it offers, such as Skip, is text beside it, as Stop guide is
+one button; what else it offers, such as Skip, is text beside it, as Stop is
 in the guide's head and Check again at the foot of the page. `why` is one short
 line, shown while the step is open, only for a step someone would get wrong
 without it: what stops working, or when to skip it. A skip counts in every guide
@@ -811,7 +811,7 @@ both are asked again. Root checks the guide names and the administrator, saves
 the guides and what the summary listed, and usage sharing last: that is what
 ends the two steps, and an answer another administrator gave first stays, which
 the pop-up then says. If only that last save fails, the picked guides stay
-started, and a later answer adds to them; Stop guide in Setup ends one.
+started, and a later answer adds to them; Stop in Setup ends one.
 
 The answer names the release and administrator the pop-up was shown for; one
 from before an update or another account's sign-in is refused with a reload
