@@ -628,20 +628,70 @@ describe("a server at home", () => {
       expect(published()).toEqual(["CNAME *.example.com"]);
     });
 
-    test("the panel's hostname waits too, and Change reviews it", async () => {
+    test("the panel's hostname waits too, with its rules, and Review shows both", async () => {
       const { env, published } = await onWildcard();
       const review = await env.act("set-panel-host", { name: "panel.example.com" });
       expect(review.review!.text).toContain("It takes panel.example.com off the Cloudflare Tunnel.");
       await env.confirm(review);
       const panel = env.cf.recordsOf("example.com").findIndex((record) => record.name === "panel.example.com");
       env.cf.recordsOf("example.com").splice(panel, 1);
+      env.cf.rulesets.clear();
+      const writes = env.writes();
       const reply = await env.pass();
+      expect(env.writes()).toBe(writes);
+      expect(reply.panelHost!.plan!.changes.map((change) => `${change.subject}${change.waits ? " waits" : ""}`)).toEqual(["Config rule", "Redirect rule", "A panel.example.com waits"]);
       expect(published()).toEqual(["CNAME *.example.com"]);
       expect(reply.panelHost!.plan!.tunneled).toEqual(["panel.example.com"]);
-      expect(dashboardContent(reply)).toContain("Choose Change to review it.");
+      expect(dashboardContent(reply)).toMatch(/Takes panel\.example\.com off the Cloudflare Tunnel\.<.*>Review</);
       await env.confirm(await env.act("set-panel-host", { name: "panel.example.com" }));
       expect(published()).toEqual(["A panel.example.com", "CNAME *.example.com"]);
+      expect(env.cf.rulesets.size).toBe(2);
     });
+
+    /** The panel's hostname leads to the tunnel over `app`, whose own record would show this server at both. */
+    async function overApp() {
+      const { env, published } = await onWildcard();
+      const addressAt = (name: string) => env.cf.recordsOf("example.com").filter((record) => record.name === name).map((record) => `${record.type} ${record.content}${record.proxied ? " proxied" : ""}`);
+      env.cf.deniedPhases.add("http_config_settings");
+      env.cf.recordsOf("example.com").splice(0);
+      env.cf.record("example.com", { type: "CNAME", name: "app.example.com", content: TUNNEL, proxied: true });
+      env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "app.example.com", proxied: false });
+      await env.act("save-profile", { name: "Open", role: "http", records: [
+        { type: "A", name: "{domain}", content: "{ipv4}", proxied: false, ttl: 1, priority: null, apexOnly: false }] });
+      // Both are chosen in Ask first, so neither was reviewed.
+      await env.act("set-automatic", { automatic: false });
+      env.sites = [site(3, "app.example.com")];
+      await env.act("assign", { domains: ["app.example.com"], httpProfileId: "open" });
+      await env.act("set-panel-host", { name: "panel.example.com" });
+      const file = join(env.dir, "state", "policy.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), automatic: true }));
+      return { env, published, addressAt };
+    }
+
+    for (const [from, ask] of Object.entries({
+      "the site": { verb: "assign", body: { domains: ["app.example.com"], httpProfileId: "open" } },
+      "CloudPanel's domain": { verb: "set-panel-host", body: { name: "panel.example.com" } },
+    })) {
+      test(`a change that waits for the tunnel and for what it shows of the panel's hostname is settled by one review, from ${from}`, async () => {
+        const { env, addressAt } = await overApp();
+        const before = env.writes();
+        const waiting = await env.pass();
+        expect(env.writes()).toBe(before);
+        const app = view(waiting, "app.example.com");
+        expect(app.plan!.tunneled!.sort()).toEqual(["app.example.com", "panel.example.com"]);
+        expect(app.plan!.changes.map((change) => change.waits)).toEqual(app.plan!.changes.map(() => "panel"));
+        expect(siteStatus(app, true).hint).toMatch(/off the Cloudflare Tunnel\. Would show this server's address at CloudPanel's domain$/);
+        const reply = await env.act(ask.verb, ask.body);
+        expect(reply.review!.sites.map((plan) => plan.domain).sort()).toEqual(["app.example.com", "panel.example.com"]);
+        expect(reply.review!.text).toMatch(/It takes .*panel\.example\.com.* off the Cloudflare Tunnel\./);
+        expect(reply.review!.sites.find((plan) => plan.panel)!.changes.at(-1)!.detail).toStartWith("Shows this server's address for now");
+        await env.confirm(reply);
+        expect(addressAt("app.example.com")).toEqual([`A ${OLD}`]);
+        expect(addressAt("panel.example.com")).toEqual([`A ${OLD}`]);
+        const after = await env.pass();
+        expect([view(after, "app.example.com").plan!, after.panelHost!.plan!].flatMap((plan) => plan.changes.filter((change) => change.waits))).toEqual([]);
+      });
+    }
 
     test("a CNAME that leads to the tunnel over another name counts, and a loop of them ends", async () => {
       const { env } = await onWildcard();
@@ -680,6 +730,24 @@ describe("a server at home", () => {
       expect(reply.review!.sites[0]!.changes[0]!.warning).toBe("Takes shop.example.com off the Cloudflare Tunnel");
       await env.confirm(reply);
       expect(published()).toEqual([]);
+    });
+
+    test("removing the tunnel's wildcard, once confirmed, gives the panel's hostname a proxied record instead", async () => {
+      const { env, published } = await onWildcard();
+      await env.act("save-profile", { name: "Tunnel", role: "http", records: [
+        { type: "CNAME", name: "*.{domain}", content: TUNNEL, proxied: true, ttl: 1, priority: null, apexOnly: false }] });
+      env.sites = [site(1, "example.com")];
+      await env.confirm(await env.act("assign", { domains: ["example.com"], httpProfileId: "tunnel" }));
+      const file = join(env.dir, "state", "policy.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), panelHost: "panel.example.com" }));
+      env.sites = [site(2, "shop.example.com")];
+      await env.pass();
+      expect(published()).toEqual(["CNAME *.example.com"]);
+      const reply = await env.act("remove-records", { domain: "example.com" });
+      expect(reply.review!.text).toMatch(/It takes .*panel\.example\.com.* off the Cloudflare Tunnel\./);
+      await env.confirm(reply);
+      expect(published()).toEqual(["A panel.example.com"]);
+      expect(env.cf.recordsOf("example.com")[0]!.proxied).toBe(true);
     });
 
     test("in random zones no name leaves the tunnel but in a review that named it", async () => {
@@ -774,6 +842,58 @@ describe("a server at home", () => {
       expect(cnames(env)).toEqual([`new.example.com ${TUNNEL}`]);
       expect(siteStatus(view(reply, "new.example.com"), true).hint).toBe("Takes new.example.com off the Cloudflare Tunnel");
       expect(readiness(view(reply, "new.example.com").plan!)).toEqual({ ready: false, reason: "Its DNS changes would end a Cloudflare Tunnel's record, and wait for review" });
+    });
+  });
+
+  describe("with CloudPanel's domain unproxied", () => {
+    const THIRD = "192.0.2.77";
+    async function unproxied() {
+      const env = home();
+      await env.running();
+      env.cf.deniedPhases.add("http_config_settings");
+      // A wildcard that is not the name's own, so that it keeps a record.
+      await env.act("save-profile", { id: "web", name: "Web", role: "http", records: [
+        { type: "A", name: "{domain}", content: "{ipv4}", proxied: true, ttl: 1, priority: null, apexOnly: false }] }).then(env.confirm);
+      await env.confirm(await env.act("set-panel-host", { name: "panel.example.com" }));
+      const panel = () => env.a().filter((record) => record.startsWith("panel."));
+      const moveTo = async (address: string) => { env.outside = address; await env.pass(); return env.pass(); };
+      return { env, panel, moveTo };
+    }
+
+    test("one agreed to goes on following it, once it is confirmed", async () => {
+      const { env, panel } = await unproxied();
+      env.outside = NEW;
+      await env.pass();
+      expect(panel()).toEqual([`panel.example.com ${OLD}`]);
+      const { log, panelHost } = await env.pass();
+      expect(panel()).toEqual([`panel.example.com ${NEW}`]);
+      expect(panelHost!.plan!.changes.filter((change) => change.action !== "note")).toEqual([]);
+      expect(log.find((line) => line.sites.includes("panel.example.com"))).toMatchObject({ cause: `Scheduled check: address changed from ${OLD} to ${NEW}` });
+    });
+
+    test("the address a DDNS client wrote first is not taken back while this server's cannot be checked", async () => {
+      const { env, panel } = await unproxied();
+      env.outside = null;
+      env.set("panel.example.com", NEW);
+      const { panelHost } = await env.pass();
+      expect(panel()).toEqual([`panel.example.com ${NEW}`]);
+      expect(panelHost!.plan!.problems[0]).toStartWith(`panel.example.com points to ${NEW} instead of ${OLD}`);
+    });
+
+    test("without that, the new address waits for a review", async () => {
+      const { env, panel, moveTo } = await unproxied();
+      const file = join(env.dir, "state", "status.json");
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), panelShown: null }));
+      const { panelHost, sites } = await moveTo(NEW);
+      expect(panel()).toEqual([`panel.example.com ${OLD}`]);
+      expect(panelHost!.plan!.changes[0]).toMatchObject({ action: "update", waits: true });
+      // The sites do not wait for it.
+      expect(env.a()).toContain(`example.com ${NEW}`);
+      expect(sites.flatMap((entry) => entry.plan?.changes ?? [])).toEqual([]);
+      await env.confirm(await env.act("set-panel-host", { name: "panel.example.com" }));
+      expect(panel()).toEqual([`panel.example.com ${NEW}`]);
+      await moveTo(THIRD);
+      expect(panel()).toEqual([`panel.example.com ${THIRD}`]);
     });
   });
 

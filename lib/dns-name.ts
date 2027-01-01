@@ -93,6 +93,8 @@ export class ZoneRecordIndex<T extends { type: string; name: string }> {
   readonly subtree = new Map<string, T[]>();
   readonly nsAt = new Map<string, T[]>();
   readonly delegations = new Set<string>();
+  /** This index as the only layer of its zone. */
+  readonly layers: RecordLayer<T>[] = [{ kind: "index", index: this }];
   hasWildcards = false;
 
   constructor(readonly zone: string, records: readonly T[] = []) {
@@ -133,8 +135,8 @@ export class ZoneRecordIndex<T extends { type: string; name: string }> {
 }
 
 export type RecordLayer<T extends { type: string; name: string }> =
-  | { kind: "index"; index: ZoneRecordIndex<T>; exclude?: (record: T) => boolean }
-  | { kind: "list"; records: readonly T[]; exclude?: (record: T) => boolean };
+  | { kind: "index"; index: ZoneRecordIndex<T>; exclude?(record: T): boolean }
+  | { kind: "list"; records: readonly T[]; exclude?(record: T): boolean };
 
 function findInLayersSubtree<T extends { type: string; name: string }>(
   target: string,
@@ -191,7 +193,7 @@ function hasNsInLayers<T extends { type: string; name: string }>(
   return false;
 }
 
-function recordsAtInLayers<T extends { type: string; name: string }>(
+export function recordsAtInLayers<T extends { type: string; name: string }>(
   exactName: string,
   layers: readonly RecordLayer<T>[],
 ): T[] {

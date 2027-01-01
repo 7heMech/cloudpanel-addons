@@ -557,7 +557,7 @@ describe("what each token holds", () => {
     expect(access.editUrl).toBe(`https://dash.cloudflare.com/profile/api-tokens/${env.cf.tokens.get(SECOND_TOKEN)!.id}`);
     const held = Object.fromEntries(access.rows.map((row) => [row.label, row.detail ?? row.held]));
     expect(held).toMatchObject({ "DNS: Edit": "yes", "Zone: Edit": "yes", "Single Redirect: Edit": "Not on example.org", "API Tokens: Read": "yes" });
-    expect(access.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ usedFor: "Redirects", optional: true });
+    expect(access.rows.find((row) => row.label === "Single Redirect: Edit")).toMatchObject({ usedFor: "Redirects, and CloudPanel's domain with port 80 closed", optional: true });
     // Firewall edge and Panel gate permissions are optional on the DNS page.
     expect(access.rows.find((row) => row.label === "Zone Settings: Edit")?.optional).toBe(true);
     expect(access.rows.find((row) => row.label === "Config Rules: Edit")?.optional).toBe(true);
@@ -1837,6 +1837,7 @@ describe("wildcard DNS", () => {
   test("a sibling TXT record or unproxied panel hostname below a covered subdomain keeps explicit records on the subdomain", async () => {
     const env = setup();
     env.sites.push(site(3, "b.example.com"), site(4, "sub.shop.example.com"));
+    env.cf.deniedPhases.add("http_config_settings");
     await env.connect();
     const txtProfile = await env.act("save-profile", {
       name: "Verify",
@@ -1930,6 +1931,8 @@ describe("wildcard DNS", () => {
 
   test("affected() pulls wildcard-covered ancestors when a descendant panel host is added, and keeps orphans when a profile drops rows", async () => {
     const env = setup();
+    // Unproxied, the panel hostname needs a record of its own beside the proxied wildcard.
+    env.cf.deniedPhases.add("http_config_settings");
     await env.connect();
     await env.act("assign", { domains: ["example.com", "shop.example.com"], profileId: "web" });
     await env.automatic();
@@ -1958,6 +1961,7 @@ describe("wildcard DNS", () => {
     env.sites.push(site(3, "a.sub.example.com"));
     env.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
     env.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+    env.cf.deniedPhases.add("http_config_settings");
     await env.connect();
     await env.act("assign", { domains: ["a.sub.example.com"], profileId: "web" });
     await env.automatic();
@@ -1978,6 +1982,7 @@ describe("wildcard DNS", () => {
     env2.sites.push(site(3, "longname.sub.example.com"));
     env2.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
     env2.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+    env2.cf.deniedPhases.add("http_config_settings");
     await env2.connect();
     const web = (await env2.act("list")).profiles.find((profile) => profile.id === "web")!;
     await env2.act("save-profile", { ...web, records: [...web.records, { type: "CAA", name: "{zone}", content: '0 issue "letsencrypt.org"', ttl: 1 }] });

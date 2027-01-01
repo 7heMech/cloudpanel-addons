@@ -142,7 +142,8 @@ then says from what to what the address changed.
   changes until you click it and choose **Review changes**. To leave it on the
   tunnel, give it a `CNAME` to the tunnel of its own in Cloudflare and set its HTTP
   role to **DNS-only**. A wildcard `CNAME` is not enough for a site with a Mail role:
-  its mail records end the wildcard for it, and for a site above it.
+  its mail records end the wildcard for it, and for a site above it. CloudPanel's
+  domain behind such a wildcard waits too, with **Review** under **Settings**.
 - **Through a VPN** on the server the address seen outside is the VPN's, so DNS does
   not use it. Enter the address or a DDNS hostname.
 - **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If
@@ -175,21 +176,20 @@ DNS's **Settings** tab:
 1. Under **Admin → Settings → Custom Domain**, enter a hostname in a connected
    zone or choose **Random** to generate an eight-character label. Leave **Write its DNS
    record** checked and save.
-2. Review the planned DNS changes in the confirmation dialog and confirm. When
-   the zone is already active, DNS writes the record (unproxied on Cloudflare
-   until the certificate is issued, or an unobstructed unproxied wildcard), then
+2. Review the planned changes in the confirmation dialog and confirm. On
+   Cloudflare, DNS first writes two rules that let Let's Encrypt's check of this
+   one name through the proxy, then the record, proxied from the start. Then
    CloudPanel saves the custom domain and requests its Let's Encrypt
-   certificate. The page then moves to the new domain once it opens, where you
-   sign in again. If the zone is still pending or was just created, DNS writes the
-   record, stops CloudPanel's form, and shows the zone's nameservers with copy
-   buttons; set those nameservers at your registrar, wait for the zone to
-   delegate and become active, then save **Custom Domain** again and confirm the
-   new DNS review.
-3. On Cloudflare zones, seconds after the certificate is issued (when Automatic
-   is on), DNS proxies the name through Cloudflare, or deletes the temporary
-   records if a proxied wildcard in the zone already covers it. On PowerDNS
-   zones, the hostname stays unproxied and hands off immediately when an
-   unobstructed unproxied wildcard already matches.
+   certificate, up to ten seconds later when a rule was new. The page then moves
+   to the new domain once it opens, where you sign in again. If the zone is still
+   pending or was just created, DNS writes the record, stops CloudPanel's form,
+   and shows the zone's nameservers with copy buttons; set those nameservers at
+   your registrar, wait for the zone to delegate and become active, then save
+   **Custom Domain** again and confirm the new DNS review.
+
+A wildcard record in the zone that points at this server can cover the name
+instead: a proxied one on Cloudflare, an unproxied one on PowerDNS, which has no
+proxy.
 
 You can also change or remove the hostname under DNS's **Settings →
 CloudPanel's domain**, or adopt an existing CloudPanel custom domain there.
@@ -199,18 +199,28 @@ Transparency logs, so a random name avoids casual guessing rather than hiding
 the panel on its own. Set Firewall's **Panel access** to Cloudflare Access to
 block requests that have not passed a Cloudflare Access sign-in.
 
-On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
-Encrypt the moment you save, and a check sent through Cloudflare can fail on the
-zone's SSL settings. The certificate never comes while port 80 is closed to Let's
-Encrypt, and the record shows this server's address until then. If you turn the
-proxy on in Cloudflare yourself, DNS keeps it, also when the certificate expires.
-To get a certificate with the proxy off, with port 80 open, save the name again
-under **Admin → Settings → Custom Domain** with **Write its DNS record**
-checked. Enable **Full SSL for Let's Encrypt checks** under
-**Firewall → Cloudflare edge** so CloudPanel's renewals still reach this server
-once the name is proxied. Removing the panel hostname leaves any explicit
-records it still has in your DNS provider, listed with the records of deleted
-sites.
+The two rules take **Config Rules: Edit** and **Single Redirect: Edit** on the
+Cloudflare token, which one made from the link has. With both, port 80 can stay
+closed. The review says when something is missing:
+
+- Without **Config Rules: Edit**, at the zone's limit of rules, or while the zone
+  is not active, the record stays unproxied and shows this server's address. Port
+  80 has to be open for the certificate. Once it is there, or the rule can be
+  made, DNS proxies the name when it is Automatic.
+- Without **Single Redirect: Edit**, the record is proxied, and port 80 has to be
+  open to Cloudflare for the certificate and its renewals.
+
+DNS never turns off a proxy that is on, also when the certificate expires, and
+never shows this server's address on its own where a proxy hid it. If that is all
+it can do, such as after the token lost a permission, the change waits under
+**Settings → CloudPanel's domain** until you choose **Review** and confirm it.
+Once you agreed, DNS keeps the record up to date until the name is proxied.
+
+The rules stay while DNS manages the name, as renewals need them; while DNS is
+Automatic, a check puts a missing one back. After you remove or change the name,
+its records and rules are listed with the records of deleted sites, where
+**Remove records** deletes both. A rule stays listed while the token lacks the
+permission to delete it.
 
 ## Leaving Terraform
 
