@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ActionFailure } from "./action";
 import { acquireFileLock, acquireFileLockSync, isFileLockHeldSync, type FileLockHandle } from "./file-lock";
@@ -53,6 +53,11 @@ function busy(holder: string | null): string {
 export function updateRuns(lockDir = LOCK_DIR): boolean {
   const path = lockPath(lockDir);
   try { return isFileLockHeldSync(path) && readFileSync(path, "utf8").startsWith("update\n"); } catch { return false; }
+}
+
+/** Whether another release took the place of the one this process runs. */
+export function binaryReplaced(procDir = "/proc"): boolean {
+  try { return readlinkSync(join(procDir, "self", "exe")).endsWith(" (deleted)"); } catch { return false; }
 }
 
 /** The lock was not to be had, so nothing of the operation has run. */

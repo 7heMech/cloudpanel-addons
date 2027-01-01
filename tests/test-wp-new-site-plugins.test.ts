@@ -143,7 +143,6 @@ function base64(bytes: Uint8Array): string {
 }
 
 test("an upload is staged part by part, in order, and only a plugin is kept", async () => {
-  root = mkdtempSync(join(tmpdir(), "clp-wp-upload-"));
   try {
     const bytes = plugin();
     const half = Math.ceil(bytes.byteLength / 2);
@@ -170,7 +169,6 @@ test("an upload is staged part by part, in order, and only a plugin is kept", as
 });
 
 test("an upload past 32 MB is dropped part-way", async () => {
-  root = mkdtempSync(join(tmpdir(), "clp-wp-upload-"));
   try {
     const part = base64(new Uint8Array(UPLOAD_PART_BYTES));
     let { id } = await stageUploadPart(uploads(), { part: 0, last: false }, part);
@@ -185,7 +183,6 @@ test("an upload past 32 MB is dropped part-way", async () => {
 });
 
 test("waiting uploads are bounded, expire, and a claimed one belongs to its job", async () => {
-  root = mkdtempSync(join(tmpdir(), "clp-wp-upload-"));
   try {
     const ids: string[] = [];
     while (ids.length < MAX_STAGED_UPLOADS) ids.push((await stageUploadPart(uploads(), { part: 0, last: true }, base64(plugin()))).id);

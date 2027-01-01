@@ -6,7 +6,7 @@
 import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync,
+  chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -18,7 +18,7 @@ import { diagnostic, forwardCommandOutput } from "../../lib/job-store";
 import { at, openFileNoFollow, readFileNoFollow, withDirNoFollow } from "../../lib/no-follow";
 import { hasSite, withPanelDb } from "../../lib/panel-db";
 import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, PANEL_IDENTITY_PATH, SYSTEMD_DIR } from "../../lib/paths";
-import { updateRuns } from "../../lib/operation-lock";
+import { binaryReplaced, updateRuns } from "../../lib/operation-lock";
 import { hasOwnUnit } from "./supervisor";
 
 export interface InstaticActionPaths {
@@ -319,9 +319,7 @@ export function instanceDomains(paths: InstaticActionPaths, runtime?: Runtime): 
  * fails can put back a release that knows no such site, or once this release was replaced by another.
  */
 export function refuseDuringUpdate(paths: InstaticActionPaths): void {
-  let replaced = false;
-  try { replaced = readlinkSync(join(paths.procDir, "self", "exe")).endsWith(" (deleted)"); } catch {}
-  if (replaced || updateRuns(paths.lockDir)) failAction("clp-addons is being updated; try again when that has finished");
+  if (binaryReplaced(paths.procDir) || updateRuns(paths.lockDir)) failAction("clp-addons is being updated; try again when that has finished");
 }
 
 /** The sites with a unit of their own, also one a failed rollback left, or a change under way, which can be a move. */

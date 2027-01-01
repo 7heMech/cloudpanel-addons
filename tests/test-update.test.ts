@@ -26,6 +26,8 @@ let artifactTampered = false;
 let resolvedReleaseTag = "v1.2.3";
 let handoffFailure = false;
 let handoffExit = 0;
+/** What the kernel says this process runs, or null for the truth. */
+let ownBinary: string | null = null;
 let manifestWriteFailure = false;
 let previousIsSecure = true;
 let keepAsideFailure = false;
@@ -105,6 +107,7 @@ const artifactChecksums = Object.fromEntries(installedArtifacts.map(({ name, pat
 const artifactManifest = JSON.stringify({ version: 1, tag: "1.2.3", artifacts: artifactChecksums });
 const originalLstatSync = nodeFs.lstatSync;
 const originalReadFileSync = nodeFs.readFileSync;
+const originalReadlinkSync = nodeFs.readlinkSync;
 const originalExistsSync = nodeFs.existsSync;
 const originalMkdirSync = nodeFs.mkdirSync;
 const originalRmSync = nodeFs.rmSync;
@@ -188,6 +191,9 @@ mock.module("node:fs", () => ({
     }
     return originalLstatSync(path, ...(rest as Parameters<typeof originalLstatSync> extends [any, ...infer T] ? T : never));
   },
+  readlinkSync(path: string, options?: any) {
+    return ownBinary && path === "/proc/self/exe" ? ownBinary : originalReadlinkSync(path, options);
+  },
   readFileSync(path: string | URL | number, options?: any) {
     const key = String(path);
     if (installedManifest !== null && key === ARTIFACT_MANIFEST_PATH) return installedManifest;
@@ -219,8 +225,8 @@ mock.module("../lib/cloudpanel-version", () => ({
   readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
 }));
 mock.module("../cli/release", () => ({
-  resolveRelease: async () => {
-    calls.push("resolveRelease");
+  resolveRelease: async (requested: string) => {
+    calls.push("resolveRelease", `resolve:${requested}`);
     if (resolveFailure) throw new Error(resolveFailure);
     return { tag: resolvedReleaseTag, assets: new Map<string, string>() };
   },
@@ -791,6 +797,27 @@ test("a same-version update repairs a changed installed artifact", async () => {
 
   expect(calls).toContain("fetchRelease");
   expect(calls).toContain(handoffCall("v1.2.3", "--version=v1.2.3"));
+});
+
+test("the button and the menu install what the check offers, and nothing while it offers nothing", async () => {
+  artifactsAvailable = true;
+  const resolves = async (offer: { latest: string; hasUpdate: boolean } | null) => {
+    resetState();
+    await cmdUpdate([], { offered: () => offer && { current: "1.2.3", ...offer } });
+    return calls.filter((call) => call.startsWith("resolve:"));
+  };
+  expect(await resolves({ latest: "1.3.0", hasUpdate: true })).toEqual(["resolve:v1.3.0"]);
+  expect(await resolves({ latest: "1.2.3", hasUpdate: false })).toEqual([]);
+  expect(calls).toContain("log.ok:clp-addons 1.2.3 is up to date");
+  expect(await resolves(null)).toEqual(["resolve:latest"]);
+});
+
+test("a process whose binary another update replaced does not install its own older choice", async () => {
+  ownBinary = `${CLI_BIN} (deleted)`;
+  try {
+    await expect(cmdUpdate([], { offered: () => ({ current: "1.2.3", latest: "1.3.0", hasUpdate: true }) })).rejects.toThrow("was updated while this waited");
+  } finally { ownBinary = null; }
+  expect(calls).not.toContain("fetchRelease");
 });
 
 test("without --version an update never moves to an older version than the one installed", async () => {
