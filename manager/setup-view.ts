@@ -267,9 +267,14 @@ function guideCardHtml(view: SetupView, guide: SetupGuide): string {
   const byId = new Map(items.map((step) => [step.id, step]));
   const openId = items.find((step) => step.state === "todo")?.id;
   const rows = items.map((step) => stepRowHtml(step, guide.id, step.id === openId, byId, view.context)).join("");
+  const counted = items.filter((step) => step.state !== "na");
+  const settled = counted.filter((step) => step.state === "done" || step.state === "skipped").length;
   return `<section class="setup-sheet setup-guide" id="setup-guide-${esc(guide.id)}" data-setup-guide="${esc(guide.id)}" aria-labelledby="setup-guide-title-${esc(guide.id)}">
   <div class="setup-head">
-    <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
+    <div class="setup-guide-about">
+      <h2 id="setup-guide-title-${esc(guide.id)}">${esc(guide.title)}</h2>
+      <p class="setup-progress"><span class="setup-segs" aria-hidden="true">${counted.map((step) => `<i class="is-${step.state}"></i>`).join("")}</span>${settled} of ${counted.length} steps finished</p>
+    </div>
     <button class="text-btn" type="button" data-setup-stop="${esc(guide.id)}" aria-label="Stop guide: ${esc(guide.title)}" title="Close this guide and its reminder. What you set up stays as it is.">Stop guide</button>
   </div>
   <ol>${rows}</ol>

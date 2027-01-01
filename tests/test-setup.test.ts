@@ -452,7 +452,7 @@ describe("collecting the checklist", () => {
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
     expect(open).toContain('data-setup-stop="secure"');
-    expect(open).not.toContain("steps finished");
+    expect(open).toContain("steps finished");
     // Enabling is asked on the Addons page alone, which says what it changes.
     expect(open).toContain('<a class="btn btn-primary" href="/addons/?clp-setup=enable%3Alogin-jails#addon-x" aria-label="Enable in Addons: X">Enable in Addons</a>');
     expect(open).toContain("One &lt;b&gt;");

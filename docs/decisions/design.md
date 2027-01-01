@@ -70,6 +70,7 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
   what a row opens start there, with no mark, number or line before them. At the
   right of a row stands what was found and one sign: a check for done, an arrow for
   what opens, an arrow up for what waits on another row. What is left to do is bold.
+  How far a started guide is stands after its title, on a phone below it.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
