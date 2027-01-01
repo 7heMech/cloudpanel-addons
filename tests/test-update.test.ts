@@ -13,7 +13,12 @@ const lockDir = nodeFs.mkdtempSync(join(tmpdir(), "clp-update-lock-"));
 afterAll(() => nodeFs.rmSync(lockDir, { recursive: true, force: true }));
 mock.module("../lib/paths", () => ({ ...realPaths, LOCK_DIR: lockDir, CONFFILES_RELEASED_FLAG: join(lockDir, "conffiles-released") }));
 
+const { DEFAULT_INSTATIC_ACTION_PATHS: instaticPaths } = await import("../addons/instatic/instance");
+Object.assign(instaticPaths, { lockDir, dataBaseDir: join(lockDir, "instatic"), systemdDir: join(lockDir, "systemd") });
+
 const calls: string[] = [];
+/** What happens on the server while the release downloads. */
+let whileDownloading = () => {};
 mock.module("../lib/php-guard", () => ({ reconcilePhpGuard: () => calls.push("reconcilePhpGuard") }));
 let hasInstalledAddon = true;
 let artifactsAvailable = false;
@@ -59,6 +64,7 @@ function installedOnBox(binary: boolean, manifest = binary): void {
   if (manifest) present.add(ARTIFACT_MANIFEST_PATH);
 }
 function resetState(): void {
+  whileDownloading = () => {};
   calls.length = 0;
   hasInstalledAddon = true;
   artifactsAvailable = false;
@@ -220,6 +226,7 @@ mock.module("../cli/release", () => ({
   },
   fetchRelease: async (_release: unknown, names: string[], options: { skipAttestation?: boolean }) => {
     calls.push(options.skipAttestation ? "fetchRelease:unattested" : "fetchRelease");
+    whileDownloading();
     if (verificationFailure) throw new Error(verificationFailure);
     return { artifacts: names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") })), range: releaseRange };
   },
@@ -648,6 +655,34 @@ test("a downgrade below 2.2 waits until the addons whose settings it cannot read
   expect(downgradeRefusal("2.2.0", "2.1.3", ["stager"])).toBeNull();
   expect(downgradeRefusal("2.2.1", "2.2.0", ["dns", "firewall", "redirects"])).toBeNull();
   expect(downgradeRefusal("2.1.3", "2.2.0", ["dns"])).toBeNull();
+});
+
+test("a downgrade to a release that knows no Instatic site without Docker is refused while there is one, also one that moves during the download", async () => {
+  const { downgradeRefusal } = await import("../cli/update");
+  const put = (path: string) => { nodeFs.mkdirSync(join(path, ".."), { recursive: true }); nodeFs.writeFileSync(path, "{}"); };
+  const site = (domain: string, file: string) => join(instaticPaths.dataBaseDir, domain, file);
+  resolvedReleaseTag = "v1.2.2";
+  try {
+    // No Instatic here, or only sites still in Docker.
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
+    for (const domain of ["a", "b", "c"]) put(site(`${domain}.example.com`, "meta.json"));
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
+    whileDownloading = () => {
+      // One moved, and one on its way.
+      put(join(instaticPaths.systemdDir, "clp-instatic@b.example.com.service"));
+      put(site("a.example.com", "change.json"));
+    };
+    hasInstalledAddon = false;
+    for (const downloads of [1, 0]) {
+      calls.length = 0;
+      await expect(cmdUpdate(["--version=v1.2.2"])).rejects.toThrow("a.example.com, b.example.com; stay on 2.6.0");
+      expect(calls.filter((call) => call === "fetchRelease").length).toBe(downloads);
+      expect(calls.filter((call) => /^(link|copy|rename|write)/.test(call))).toEqual([]);
+    }
+    for (const target of ["2.6.0-rc.1", "2.6.0", "2.7.0"]) expect(downgradeRefusal("2.6.1", target, [])).toBeNull();
+  } finally {
+    for (const dir of [instaticPaths.dataBaseDir, instaticPaths.systemdDir]) nodeFs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {

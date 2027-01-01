@@ -9,11 +9,12 @@ import {
   plural, whenText,
 } from "../../../lib/app-ui";
 import { mountPath } from "../../../lib/mount";
-import { copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
+import { commandBlock, copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
 
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
 import { MAIL_HOST, MAIL_PORT } from "../mail-bridge";
+import { CHANGED_BY_HAND, saveAndRemove } from "./container";
 import { FIRST_SERVER_TAG, isNewerThan, serverRefusal, type AvailableTags } from "./tags";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -94,8 +95,8 @@ export function dashboardView(
   // Badging instances against the one-version offline fallback would invent
   // updates that do not exist.
   const latest = available.source === "fallback" ? null : available.latest;
-  // An instance whose site is gone is only ever deleted, so it is never behind.
-  const behindOf = (i: InstanceView) => i.panelSite !== false && latest !== null && isNewerThan(latest, i.tag);
+  // An instance whose site is gone is only ever deleted, and a container changed by hand is never replaced.
+  const behindOf = (i: InstanceView) => i.panelSite !== false && !i.changed && latest !== null && isNewerThan(latest, i.tag);
   const outdated = instances.filter(behindOf).length;
   const creations = pendingCreations(jobs, instances);
   const newest = newestJobs(jobs);
@@ -137,7 +138,7 @@ export function dashboardView(
         : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>`;
       const step = running ? rowText(running.step, i.domain) : "";
       const state = running ? `${badge}${step && `: ${esc(step)}`}`
-        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}`;
+        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}${i.changed && !missing ? ", stays in Docker: its container was changed by hand" : ""}`;
 
       // What the row opens. While a job holds the site, root refuses anything that changes it.
       const link = (path: string, label: string) => `<li><a href="https://${domain}${path}" target="_blank" rel="noreferrer noopener">${label}</a></li>`;
@@ -149,17 +150,18 @@ export function dashboardView(
           ...update ? [button(`askUpdate('${d}','${escJs(i.tag)}')`, `Update to ${esc(latest)}`, "Takes a snapshot first")] : [],
           i.state === "running" ? button(`askStop('${d}')`, "Stop", "Offline until you start it again") : button(`act('${d}','start')`, "Start"),
           button(`act('${d}','restart')`, "Restart", "Offline for a few seconds"),
-          button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"),
-          button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`),
+          // These would miss the data of a container changed by hand.
+          ...i.changed ? [] : [button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"), button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`)],
         ],
         button(`showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs"),
-        ...canWrite && canDelete && !running ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
+        ...canWrite && canDelete && !running && !i.changed ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
       ].join("");
       const window = `<p class="instatic-state">${badge}, version ${esc(i.tag)}</p>${
         running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${
         failed.map(({ job, what }) => `<div class="alert">${logLink(job, job.error ? `${what}: ${rowText(job.error, i.domain)}` : what)}</div>`).join("")}${
         noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}${
-        i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
+        i.changed ? `<div class="notice"><p>${esc(CHANGED_BY_HAND)}</p>${commandBlock(saveAndRemove(i.domain))}</div>`
+        : i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
 
       const tone = missing || failed.length ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;
       const show = [behind ? "behind" : "", missing || i.state !== "running" ? "stopped" : "", noMail ? "no-mail" : "", filterWord("version", i.tag)].filter(Boolean).join(" ");

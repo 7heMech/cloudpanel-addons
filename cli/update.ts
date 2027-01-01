@@ -25,6 +25,7 @@ import { parseFlags } from "./flags";
 import { CommandError, run, tryRun } from "../lib/command";
 import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
+import { movedSites } from "../addons/instatic/instance";
 import { prepareStepUp } from "../manager/step-up";
 import {
   CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET, describeRange, panelRefusal, parseRange, rangeFit, readPanelVersion,
@@ -170,15 +171,26 @@ const RESOURCE_LIMITS_SINCE = "2.1.0-rc.1";
 /** The release that split DNS into DNS, Firewall and Redirects, whose saved settings earlier ones cannot read. */
 const DNS_SPLIT_SINCE = "2.2.0-rc.3";
 const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
+/** Before every pre-release of 2.6.0, the release that runs Instatic sites without Docker. */
+const INSTATIC_MOVE_SINCE = "2.6.0-0";
+
+function movedRefusal(target: string): string | null {
+  const sites = compareSemver(target, INSTATIC_MOVE_SINCE) < 0 ? movedSites() : [];
+  return sites.length ? `clp-addons ${target} cannot run Instatic sites that moved off Docker, or are being changed: ${sites.join(", ")}; stay on 2.6.0 or later, or delete these sites in Instatic CMS first` : null;
+}
 
 /**
  * Why going from `current` to `target` must wait, or null. A release before
  * Resource Limits knows neither its config nor the MySQL, Redis and OOM
  * drop-ins it leaves, so they would stay with nothing to change or remove them.
  * One before the DNS split likewise leaves Firewall's and Redirects' work in
- * place, and its DNS stops on a policy it cannot read.
+ * place, and its DNS stops on a policy it cannot read. One before the Instatic
+ * move would run a container beside a moved site's server, on the same data,
+ * also while the addon is off.
  */
 export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
+  const moved = movedRefusal(target);
+  if (moved) return moved;
   const before = (release: string) => compareSemver(current, release) >= 0 && compareSemver(target, release) < 0;
   if (before(RESOURCE_LIMITS_SINCE) && enabled.includes("resource-limits")) {
     return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
@@ -216,7 +228,7 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   const updatedFrom = flags["no-self-update"] === true && typeof flags["updated-from"] === "string"
     ? flags["updated-from"].replace(/^v/, "")
     : current;
-  // Releases 1.4.0 to 2.5.0 do not refuse, so the installed copy does and they roll back.
+  // Releases 1.4.0 to 2.5.1 do not refuse, so the installed copy does and they roll back.
   const tooOld = panelRefusal(current, CLOUDPANEL_RANGE, readPanelVersion().version, updatedFrom);
   if (tooOld) fatal(tooOld);
   const step = options.onStep ?? log.step;
@@ -247,6 +259,9 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
     }));
     checkPanelRange(current, target, verified.range);
     artifacts = verified.artifacts;
+    // Again, as a site can have moved during the download. From here none does, see refuseDuringUpdate.
+    const moved = movedRefusal(target);
+    if (moved) fatal(`${moved}.\nNothing was changed: v${current} is still installed`);
   }
 
   if (artifacts) {

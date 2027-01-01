@@ -26,6 +26,8 @@ export interface InstanceView {
   tag: string;
   /** Still in a container an earlier release made. */
   docker?: boolean;
+  /** Whether that container is not as the site's record says, so nothing replaces it. */
+  changed?: boolean;
   siteUser: string;
   createdAt: string;
   state: string;

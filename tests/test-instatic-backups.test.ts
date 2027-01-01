@@ -11,6 +11,7 @@ import {
   extractRecoveryMember, homeStorage, makeNativeBackup, makeSnapshot, nativeBackupPath, parseInstaticAction, stageRecoveryArchive,
 } from "../addons/instatic/action";
 import { FIRST_SERVER_TAG } from "../addons/instatic/app/tags";
+import { acquireFileLockSync } from "../lib/file-lock";
 import { action, domain, fixture, installCommands, key, ownUnit, place, rows, supervised, transitions } from "./instatic-site";
 
 function extract(archive: string, root: string): string {
@@ -581,7 +582,8 @@ for (const how of ["link", "directory"]) test(`a ${how} put in place of uploads 
 });
 
 test("a creation that fails still removes the site and everything it wrote, and gives its own reason", () => {
-  for (const env of [{}, { FAIL_SITE_DELETE: "1" }] as Record<string, string>[]) {
+  // The last one refuses by itself, right before it would start the site.
+  for (const env of [{ FAIL_RUN: "1" }, { FAIL_RUN: "1", FAIL_SITE_DELETE: "1" }, {}] as Record<string, string>[]) {
     const f = fixture();
     try {
       f.db.close();
@@ -592,9 +594,11 @@ test("a creation that fails still removes the site and everything it wrote, and 
       panel.close();
       rmSync(f.state, { recursive: true });
       f.paths.clpctl = join(commands.bin, "clpctl");
-      const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.1.0"], { FAIL_RUN: "1", ...env });
+      const update = env.FAIL_RUN ? null : acquireFileLockSync(join(f.paths.lockDir, "operation.lock"), 1, "held", { note: "update\n" });
+      const result = action(f, ["create", "--domain", domain, "--port", "39000", "--tag", "1.1.0"], env);
+      update?.release();
       expect(result.reply.ok).toBe(false);
-      expect(result.reply.error).toMatch(/^systemctl start clp-instatic@example\.com\.service failed: /);
+      expect(result.reply.error).toMatch(update ? /^clp-addons is being updated/ : /^systemctl start clp-instatic@example\.com\.service failed: /);
       expect(result.calls).toContainEqual(["clpctl", "site:delete", `--domainName=${domain}`, "--force"]);
       // Its processes are gone before CloudPanel deletes their account.
       expect(result.calls.findIndex((call) => call[1] === "disable")).toBeLessThan(result.calls.findIndex((call) => call[1] === "site:delete"));
