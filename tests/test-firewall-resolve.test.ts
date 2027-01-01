@@ -176,13 +176,6 @@ function openSockets(): number {
   }).length;
 }
 
-test("with IPv4 alone asked for, a name whose IPv6 is broken still gives its address", async () => {
-  const udp: Reply = (query) => ({ answer: answer(query, typeOf(query) === "A" ? [A(192, 0, 2, 6)] : [], typeOf(query) === "A" ? 0 : 2) });
-  const { port, asked } = await nameserver({ udp });
-  expect(await ask("home.example.net", port, { ipv4Only: true })).toEqual(["192.0.2.6"]);
-  expect(asked).toEqual(["udp home.example.net A"]);
-});
-
 test("one type failing stops the other's lookup and closes its socket", async () => {
   const refuse: Reply = (query) => ({ answer: answer(query, [], 2), pieces: 9 });
   const only = (type: string, reply: Reply, others: Reply): Reply => (query) => (typeOf(query) === type ? reply(query) : others(query));

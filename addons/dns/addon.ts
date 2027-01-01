@@ -2,7 +2,7 @@ import { rmSync } from "node:fs";
 import { defineAddon } from "../../lib/addon-definition";
 import { queueAddonPass } from "../../lib/job-store";
 import { tryRun } from "../../lib/command";
-import { LOOKS_FILE } from "../../lib/addresses";
+import { LOOK_FILE } from "../../lib/addresses";
 import { executeDnsAction, runDnsAction, type DnsActionOptions } from "./action";
 import { handle } from "./app/index";
 import { DNS_TARGETS } from "./inject/nameservers";
@@ -30,7 +30,7 @@ export const DNS_ADDON = defineAddon({
   withdrawn: () => {
     tryRun("systemctl", ["stop", "clp-addon-dns-reconcile"]);
     // Nothing keeps the address found current any more, and others read it.
-    rmSync(LOOKS_FILE, { force: true });
+    rmSync(LOOK_FILE, { force: true });
   },
   newSites: {
     label: "DNS",

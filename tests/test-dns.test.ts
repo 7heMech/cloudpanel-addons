@@ -8,6 +8,7 @@ import { cloudflarePathsFor, saveCloudflareConnection } from "../lib/cloudflare/
 import { seededPolicy } from "../addons/dns/presets";
 import { dnsTokenHolds, executeDnsAction, panelSites, type DnsReply, type ProvisionReply, type SiteDnsStatus } from "../addons/dns/action";
 import { detectAddresses, type Addresses } from "../addons/dns/addresses";
+import { NO_LOOK } from "../lib/addresses";
 import { tryAcquireFileLockSync } from "../lib/file-lock";
 import { DNS_ADDON } from "../addons/dns/addon";
 import { cloudflareEdgeMigrationPending, migrateCloudflareEdgeFromDns } from "../addons/firewall/migration";
@@ -1691,8 +1692,8 @@ test("an address is detected only when it can be told, and an IPv4 is never take
   const router = { ipv6: () => "", routes: () => "eth0\t00000000\t0100000A\t0003\t0\t0\t100\t00000000\t0\t0\t0" };
   expect(detectAddresses(nic("46.225.93.37", "2a01:4f8:c2c:7b9::1", "fe80::1"), "")).toEqual({ ipv4: "46.225.93.37", ipv6: "2a01:4f8:c2c:7b9::1" });
   // Behind NAT, once CloudPanel's cached address has expired and nothing was looked up.
-  expect(detectAddresses(nic("10.0.0.5"), "", {}, router)).toEqual({ ipv4: null, ipv6: "", behindRouter: true });
-  expect(detectAddresses(nic("10.0.0.5"), "203.0.113.10", {}, router)).toEqual({ ipv4: "203.0.113.10", ipv6: "", behindRouter: true });
+  expect(detectAddresses(nic("10.0.0.5"), "", NO_LOOK, router)).toEqual({ ipv4: null, ipv6: "", behindRouter: true });
+  expect(detectAddresses(nic("10.0.0.5"), "203.0.113.10", NO_LOOK, router)).toEqual({ ipv4: "203.0.113.10", ipv6: "", behindRouter: true });
   expect(detectAddresses(nic("203.0.113.10", "203.0.113.11", "2001:4860::1", "2001:4860::2"), "")).toEqual({ ipv4: null, ipv6: null });
 });
 

@@ -261,8 +261,8 @@ hook if startup migration fails while legacy DNS edge state remains pending.
 A wrong address would be written into every site's DNS, so not knowing one is
 better than guessing. `{ipv4}` is, in this order:
 
-1. What the operator set under **Server addresses**: an address, or a DDNS
-   hostname whose address is followed. Nothing is looked up for a typed address.
+1. What the operator typed under **Server addresses**, for which nothing is looked
+   up: one of several public addresses, a load balancer's, or behind a VPN.
 2. The only public IPv4 on an interface. It wins over what others see, because
    traffic to it arrives here even where the server's own leaves by a VPN. With
    several, the one CloudPanel shows, if it is one of them.
@@ -289,18 +289,16 @@ the last check used. A new prefix is therefore followed once the router retires 
 old one or its lifetime ends.
 
 **Looking.** Each check, scheduled or by **Check now**, looks once before it
-plans, and saving **Server addresses** does for its review; no page does.
-`addons/dns/public-address.ts` asks Cloudflare's `/cdn-cgi/trace` at `1.1.1.1`, then `1.0.0.1`: by address, so over IPv4 for
-certain and with no name to look up, and with a certificate that covers both. The
-request has an empty `User-Agent` and says nothing about the server. It is made
-only while a provider is connected and rules 1 and 2 give nothing. A hostname is
-resolved through the server's own nameservers instead.
+plans; opening a page never does. `addons/dns/public-address.ts` asks Cloudflare's
+`/cdn-cgi/trace` at `1.1.1.1`, then `1.0.0.1`: by address, so over IPv4 for certain
+and with no name to look up, and with a certificate that covers both. The request
+has an empty `User-Agent` and says nothing about the server. It is made only while a
+provider is connected and rules 1 and 2 give nothing.
 
 **Believing.** An address is used once two looks at least ten minutes apart found
-it, so one wrong answer, or a line that switches for a moment, changes nothing. A
-hostname's first address is used at once, as the operator named its source and
-sees the address in the review, and so is what DNS finds outside as an address or
-hostname is taken out of the field, which is refused when it finds none. A look that
+it, so one wrong answer, or a line that switches for a moment, changes nothing.
+Taking the typed address out of the field looks at once and uses what it finds, as
+the operator sees it in the review, and is refused when it finds none. A look that
 fails keeps the last address, and never means there is none. What a VPN misled stays
 so until a look succeeds. These are never believed:
 
@@ -309,12 +307,7 @@ so until a look succeeds. These are never believed:
   it is the VPN's address;
 - private, shared (`100.64.0.0/10`), reserved and Cloudflare's own addresses, and
   `25.0.0.0/8`, which Hamachi gives out. While CloudPanel's list of Cloudflare's
-  ranges cannot be read, the look fails;
-- a hostname with several IPv4 addresses, proxied by Cloudflare, or that DNS writes
-  itself or an assigned profile will, which would only read back what DNS wrote.
-  Where the hostname is in a connected zone, the zone is read, and `CNAME`s in it are
-  followed, to see that no name or wildcard DNS writes answers for it. A name they
-  lead to outside the connected zones is taken as not DNS's.
+  ranges cannot be read, the look fails.
 
 A VPN on the router, and a provider that shares one address among customers, cannot
 be told from here.
@@ -323,33 +316,33 @@ be told from here.
 written the new one. The same goes for CloudPanel's address when the look failed. DNS
 then stops a site where it would put the address in place of another one that answers
 now, or delete another one because its own is there or in a wildcard, and, once the
-look saw another address, where it would write it at all. Records that hold the old address are no difference, so an
-ordinary change shows no problem. After the second look the records DNS wrote follow
-in Automatic, and in Ask first they show as waiting changes. Those a DDNS client
-moved already match. Any other foreign change is put back as always.
+look saw another address, where it would write it at all. Records that hold the old
+address are no difference, so an ordinary change shows no problem. After the second
+look the records DNS wrote follow in Automatic, and in Ask first they show as waiting
+changes. Those a DDNS client moved already match. Any other foreign change is put
+back as always.
 
 A published SPF that names the old address and not yet the new one gets the new one
 in its place, or the old one, soon someone else's, would stay allowed to send. That
-is only for an address the server gave up: one the same source, detection or one
-hostname, gave before and that is on no interface. And it is only in a record
-`managed.json` has with the old address and without the new one, kept there until
-that is written: any other that names the old one, as in a later edit or another
-zone, may mean another server. Beside one typed in, such as a load balancer's, mail
-may still leave from the old one, so both stay. The last five are
-remembered, for a change that comes before DNS could write the one before it.
+is only for an address the server gave up: one that was detected, as the new one is,
+and that is on no interface. And it is only in a record `managed.json` has with the
+old address and without the new one, kept there until that is written: any other that
+names the old one, as in a later edit or another zone, may mean another server.
+Beside one typed in, such as a load balancer's, mail may still leave from the old
+one, so both stay. The last five are remembered, for a change that comes before DNS
+could write the one before it.
 
 Behind a router means that the interfaces have only private IPv4 and there is an IPv4
 default route: Docker's bridge on a server with IPv6 only is no router.
 
 A token limited to an address stops working when the address changes, just when
-DNS has to write. Behind a router, or while `public-address.json` has a
-DDNS hostname, the Connect Cloudflare dialogs of DNS, Redirects and Firewall
-therefore suggest no address for it (`tokenAddresses`).
+DNS has to write. Behind a router the Connect Cloudflare dialogs of DNS, Redirects
+and Firewall therefore suggest no address for it (`tokenAddresses`).
 
 The look is saved in `public-address.json`, where `lib/addresses.ts` reads it for
-DNS, Redirects, Firewall, Setup and the CLI. Disabling DNS deletes it, since nothing
-keeps it current then. The hostname is a policy field of its own, `server.ddns`,
-because an older release refuses a policy whose `ipv4` is not an address.
+DNS, Redirects, Firewall, Setup and the CLI. Once nothing keeps it current it goes:
+as DNS is disabled, or at the first check that does not look and comes after any
+review that may show it has expired.
 
 ## Sites with no role
 

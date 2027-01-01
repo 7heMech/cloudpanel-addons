@@ -13,7 +13,6 @@ import { readPanelSites, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { isIP } from "node:net";
 import { getDomain } from "tldts";
 import {
   ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, readJsonRequest,
@@ -28,8 +27,8 @@ import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } f
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
-import { detectAddresses, NO_LOOK, publicAddresses, readLooks, serverAddresses, tokenAddresses, type Addresses, type Look, type SavedLooks } from "../../lib/addresses";
-import { askOutside, look, resolveHost, settle, type LookOptions } from "./public-address";
+import { detectAddresses, NO_LOOK, publicAddresses, readLook, tokenAddresses, type Addresses, type Look } from "../../lib/addresses";
+import { askOutside, settle, type LookOptions } from "./public-address";
 import {
   createsTxt, createsZones, DnsRun, MOVES_PANEL, readiness, writesOf, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords,
   type PanelSite, type RunContext, type SitePlan,
@@ -211,8 +210,8 @@ export interface DnsState {
   mailcow: MailcowSettings & { hasKey: boolean; linked: boolean; affectedSites: string[] };
   /** SMTP Relay's accounts, which the Mailcow form can be filled from. */
   smtpRelays: SmtpRelayAccount[];
-  /** `look` is what following the DDNS hostname, or asking outside, last found. */
-  server: Policy["server"] & { detected: Addresses; look?: Look };
+  /** `look` is what asking outside for the IPv4 last found. */
+  server: Policy["server"] & { detected: Addresses; look: Look };
   /** What the page suggests limiting a Cloudflare token to. */
   tokenIps: string[];
   orphans: { domain: string; zone: string; records: number; rules?: number }[];
@@ -370,8 +369,7 @@ interface Status {
 interface AddressHistory {
   now: string;
   was?: string;
-  /** Where `now` comes from: typed in, detected, or a DDNS hostname. */
-  by: string;
+  by: "typed" | "detected";
   /** What the same source gave before, newest first: the server's own addresses until they changed. */
   earlier?: string[];
 }
@@ -518,8 +516,8 @@ class Files extends JsonStateDir<Pending, LogLine> {
   saveDecisions(decisions: Decisions): void { this.write("takeover", decisions); }
 
   /** A damaged file counts as none, and the next look writes a new one. */
-  looks(): SavedLooks { return readLooks(this.path("public-address"), this.rootUid); }
-  saveLooks(looks: SavedLooks): void { this.write("public-address", looks); }
+  look(): Look { return readLook(this.path("public-address"), this.rootUid); }
+  saveLook(look: Look): void { this.write("public-address", look); }
 
   managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
   saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
@@ -622,7 +620,7 @@ class Action {
 
   addresses(): Addresses {
     const { interfaces, panel, kernel } = this.options.look ?? {};
-    this.cachedAddresses ??= this.keepIpv6(this.options.addresses?.() ?? detectAddresses(interfaces, panel, this.files.looks(), kernel));
+    this.cachedAddresses ??= this.keepIpv6(this.options.addresses?.() ?? detectAddresses(interfaces, panel, this.files.look(), kernel));
     return this.cachedAddresses;
   }
 
@@ -636,33 +634,39 @@ class Action {
     return { ...found, ipv6: [last, ...any].find((address) => any.includes(address) && held.has(address)) ?? (any.includes(last) ? last : found.ipv6) };
   }
 
-  private addressesFor(policy: Policy): Addresses {
-    return serverAddresses(policy.server, this.addresses(), this.files.looks());
+  /** The addresses in use: the operator's own, else what was detected. */
+  private addressesFor({ server }: Policy): Addresses {
+    return {
+      ...this.addresses(),
+      ...server.ipv4 && { ipv4: server.ipv4, unconfirmed: undefined },
+      ...server.ipv6 && { ipv6: server.ipv6 },
+    };
   }
 
-  private saveLooks(looks: SavedLooks): void {
+  private saveLook(look: Look): void {
     // DNS was disabled during the look, which deletes the file.
-    if (existsSync(this.paths.configFile) && JSON.stringify(looks) !== JSON.stringify(this.files.looks())) this.files.saveLooks(looks);
+    if (existsSync(this.paths.configFile) && JSON.stringify(look) !== JSON.stringify(this.files.look())) this.files.saveLook(look);
     this.cachedAddresses = null;
   }
 
-  /**
-   * Looks for this server's IPv4 where nothing on it says, and remembers the
-   * addresses in use. Asks no one while no provider is connected, since nothing
-   * is written then.
-   */
+  /** Looks for this server's IPv4 where nothing on it says, and remembers the addresses in use. */
   private async findAddresses(policy: Policy): Promise<void> {
-    if (this.mayLook(policy)) {
-      this.saveLooks(await look(policy.server, this.files.looks(), this.now, this.options.look,
-        (host, options) => this.followHost(policy, host, options)));
-    }
+    const look = this.files.look();
+    if (this.mustAsk(policy)) this.saveLook(settle(look, await askOutside(this.options.look), this.now));
+    // Nothing keeps it current now, but a review that is still open may show it.
+    else if (!(this.now - Date.parse(look.confirmedAt ?? "") < REVIEW_LIFETIME)) this.saveLook(NO_LOOK);
     const status = this.files.status();
     const known = this.addressHistory(policy, this.addressesFor(policy));
     if (JSON.stringify(known) !== JSON.stringify(status.addresses ?? {})) this.files.saveStatus({ ...status, addresses: known });
   }
 
-  private mayLook({ connections, powerdns }: Policy): boolean {
-    return !this.options.addresses && Boolean(connections.length || powerdns?.length);
+  /** Whether only others can tell this server's IPv4. Without a provider nothing is written, so no one is asked. */
+  private mustAsk({ connections, powerdns, server }: Policy): boolean {
+    return !this.options.addresses && Boolean(connections.length || powerdns?.length) && !server.ipv4 && !this.hasPublicIpv4();
+  }
+
+  private hasPublicIpv4(): boolean {
+    return publicAddresses("IPv4", this.options.look?.interfaces).length > 0;
   }
 
   /** The saved history with the addresses in use now. */
@@ -671,7 +675,7 @@ class Action {
     for (const family of ["ipv4", "ipv6"] as const) {
       const now = used[family];
       const last = known[family];
-      const by = server[family] ? "typed" : (family === "ipv4" && server.ddns) || "detected";
+      const by = server[family] ? "typed" : "detected";
       if (!now || (last?.now === now && last.by === by)) continue;
       const was = last?.now === now ? last.was : last?.now;
       const earlier = last && last.by === by && by !== "typed"
@@ -681,56 +685,12 @@ class Action {
     return known;
   }
 
-  /** The zones the connections had when last read, longest first. */
-  private zoneNames(): string[] {
-    return this.files.status().connections.flatMap((connection) => connection.zoneNames ?? []).sort((a, b) => b.length - a.length);
-  }
-
-  /** The names whose addresses DNS writes, or will once it is Automatic. */
-  private writtenNames(policy: Policy): Set<string> {
-    const web = ({ type }: { type: string }) => ["A", "AAAA", "CNAME"].includes(type);
-    const names = new Set(Object.values(this.files.managed()).flatMap((entry) => entry.records.filter(web).map((record) => record.name)));
-    if (policy.panelHost) names.add(policy.panelHost);
-    const zones = this.zoneNames();
-    for (const domain of this.domainsOf(policy)) {
-      const profile = composedProfile(policy, domain);
-      if (!profile) continue;
-      const zone = zones.find((name) => domain === name || domain.endsWith(`.${name}`)) ?? getDomain(domain, { allowPrivateDomains: false }) ?? domain;
-      const { claims } = renderProfile(profile, { domain, zone, ipv4: "", ipv6: "", mailcowHost: policy.mailcow.host, mailcowSelector: null, mailcowDkim: null });
-      for (const claim of claims) if (web(claim)) names.add(claim.name);
-    }
-    return names;
-  }
-
-  /** Resolves the DDNS hostname, unless DNS writes the name, a wildcard that answers for it, or one its CNAME leads to: it would then only read back its own address. */
-  private async followHost(policy: Policy, host: string, options = this.options.look): Promise<Awaited<ReturnType<typeof resolveHost>>> {
-    const written = this.writtenNames(policy);
-    const under = (name: string) => host === name || host.endsWith(`.${name}`);
-    let own: boolean | null = written.has(host);
-    if (!own && (this.zoneNames().some(under) || [...written].some((name) => name.startsWith("*.") && under(name.slice(2))))) {
-      const run = this.run(policy);
-      await run.discover();
-      own = await run.leadsToOwn(host, written, (name) => this.zoneNames().some((zone) => name === zone || name.endsWith(`.${zone}`)));
-    }
-    if (own === null) return { failed: `${host} could not be told from the names DNS writes` };
-    return own ? { failed: `DNS writes the address ${host} leads to; use the hostname your DDNS client keeps up to date` } : resolveHost(host, options);
-  }
-
-  /** Resolves a hostname as it is saved, so the review shows its address and one that leads nowhere is refused. */
-  async checkHost(policy: Policy, host: string): Promise<void> {
-    const looks = this.files.looks();
-    const before = looks.hosts?.[host] ?? NO_LOOK;
-    const answer = await this.followHost(policy, host);
-    if ("failed" in answer && !before.ipv4) failAction(answer.failed);
-    this.saveLooks({ ...looks, hosts: { ...looks.hosts, [host]: settle(before, answer, this.now, "believe") } });
-  }
-
   /** Looks outside as the IPv4 is left to DNS again, which no check did while it had another, so the review shows what it finds. */
   async checkOutside(policy: Policy): Promise<void> {
-    if (!this.mayLook(policy) || publicAddresses("IPv4", this.options.look?.interfaces).length) return;
+    if (!this.mustAsk(policy)) return;
     const answer = await askOutside(this.options.look);
     if ("failed" in answer) failAction(`This server's IPv4 address was not found: ${answer.failed}`);
-    this.saveLooks({ ...this.files.looks(), outside: settle(NO_LOOK, answer, this.now, "believe") });
+    this.saveLook({ ipv4: answer.ipv4, confirmedAt: new Date(this.now).toISOString() });
   }
 
   /** The addresses that took another's place, for a run to say so where it writes the new one. */
@@ -1059,6 +1019,11 @@ class Action {
 
   private cleanupManagedForPolicy(next: Policy, before?: Policy): void {
     const managed = this.files.managed();
+    const composed = (policy: Policy, domain: string) => {
+      const assigned = policy.assignments[domain];
+      const find = (id: string | null | undefined) => policy.profiles.find((profile) => profile.id === id) ?? null;
+      return composeProfiles(find(assigned?.http), find(assigned?.mail));
+    };
     let changed = false;
     let server: Parameters<typeof recordsOwnedBy>[4] | undefined;
     for (const domain of this.domainsOf(next)) {
@@ -1077,7 +1042,7 @@ class Action {
       }
       const was = before?.assignments[domain];
       if (!was || (was.http === assigned.http && was.mail === assigned.mail)) continue;
-      const profile = composedProfile(next, domain);
+      const profile = composed(next, domain);
       if (!profile) continue;
       server ??= { ...this.addressesFor(next), mailcowHost: next.mailcow.host };
       const records = recordsOwnedBy(profile, domain, entry.zoneName, entry.records, server);
@@ -1188,7 +1153,6 @@ class Action {
     const managed = this.files.managed();
     const decisions = this.decisions();
     const fits = status.fits ?? {};
-    const looks = this.files.looks();
     const stillTaken = this.stillTaken(policy, decisions.taken).length;
     const mailcowLinked = isMailcowLinked(policy.mailcow, secrets);
     const mailcowAffected = mailcowLinked ? [] : this.mailcowSites(policy).sort();
@@ -1266,8 +1230,8 @@ class Action {
       zones: [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort(),
       mailcow: { ...policy.mailcow, hasKey: Boolean(secrets.mailcowKey), linked: mailcowLinked, affectedSites: mailcowAffected },
       smtpRelays: smtpRelayAccounts(this.paths.smtpConfig, this.paths.rootUid),
-      server: { ...policy.server, detected: this.addresses(), look: policy.server.ddns ? looks.hosts?.[policy.server.ddns] : publicAddresses("IPv4", this.options.look?.interfaces).length ? undefined : looks.outside },
-      tokenIps: tokenAddresses(this.addresses(), looks),
+      server: { ...policy.server, detected: this.addresses(), look: this.hasPublicIpv4() ? NO_LOOK : this.files.look() },
+      tokenIps: tokenAddresses(this.addresses()),
       orphans: Object.entries(managed)
         // A domain in use again can still have the rules from when it was the panel hostname.
         .map(([domain, entry]) => ({
@@ -2891,12 +2855,6 @@ function providerLabelFor(policy: Policy): string {
   return "your DNS provider";
 }
 
-function composedProfile(policy: Policy, domain: string): ReturnType<typeof composeProfiles> {
-  const assigned = policy.assignments[domain];
-  const find = (id: string | null | undefined) => policy.profiles.find((profile) => profile.id === id) ?? null;
-  return composeProfiles(find(assigned?.http), find(assigned?.mail));
-}
-
 /** What a review says of the names its changes take off a Cloudflare Tunnel. */
 function leavesTunnel(plans: SitePlan[]): string {
   const names = [...new Set(plans.flatMap((plan) => plan.tunneled ?? []))];
@@ -3112,14 +3070,8 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     return action.change(next, `Removed ${domain}. Its records are left in ${providerLabelFor(next)}.`);
   }
   if (verb === "save-server") {
-    const typed = typeof body.ipv4 === "string" ? body.ipv4.trim() : "";
-    // A name whose last label is a number is a mistyped address.
-    const ddns = typed && !isIP(typed) && !/(?:^|\.)\d+\.?$/.test(typed) ? hostname(typed, "The IPv4 address or DDNS hostname") : "";
-    next.server = {
-      ipv4: ddns ? "" : ipAddress(body.ipv4, 4, "The IPv4 address"), ipv6: ipAddress(body.ipv6, 6, "The IPv6 address"), ...ddns && { ddns },
-    };
-    if (ddns) await action.checkHost(next, ddns);
-    else if (!next.server.ipv4 && (policy.server.ipv4 || policy.server.ddns)) await action.checkOutside(next);
+    next.server = { ipv4: ipAddress(body.ipv4, 4, "The IPv4 address"), ipv6: ipAddress(body.ipv6, 6, "The IPv6 address") };
+    if (policy.server.ipv4) await action.checkOutside(next);
     return action.change(next, "Server addresses saved.", "all");
   }
   failAction(`unknown DNS change '${verb}'`);

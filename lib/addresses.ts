@@ -49,13 +49,6 @@ export interface Look {
   misled?: true;
 }
 
-export interface SavedLooks {
-  /** This server's address as a service outside sees it. */
-  outside?: Look;
-  /** What each DDNS hostname resolves to. */
-  hosts?: Record<string, Look>;
-}
-
 export const NO_LOOK: Look = { ipv4: null, confirmedAt: null };
 
 /** Private, shared (RFC 6598), reserved and multicast IPv4, and 25.0.0.0/8, which VPNs such as Hamachi give out; the ranges for documentation are left in, as nothing answers with one. */
@@ -115,44 +108,26 @@ function chooseIpv6(own: string[], kernel: Kernel): Pick<Addresses, "ipv6" | "ip
   return lasting[0] && lasting[0].rank < 2 ? { ipv6: lasting[0].address, ipv6Any: lasting.map(({ address }) => address) } : { ipv6: null, ipv6Any: own };
 }
 
-function savedLook(value: unknown): Look {
-  const raw = (value && typeof value === "object" ? value : {}) as Partial<Look>;
+export const LOOK_FILE = `${addonStateDir("dns")}/public-address.json`;
+
+/** A file that is missing or damaged, or that this process may not read, counts as none: the next look starts over. */
+export function readLook(file = LOOK_FILE, rootUid = 0): Look {
   const ipv4 = (address: unknown): address is string => typeof address === "string" && isPublicIpv4(address);
-  return {
-    ipv4: ipv4(raw.ipv4) ? raw.ipv4 : null,
-    confirmedAt: typeof raw.confirmedAt === "string" ? raw.confirmedAt : null,
-    ...(raw.next && ipv4(raw.next.ipv4) && typeof raw.next.at === "string" && { next: { ipv4: raw.next.ipv4, at: raw.next.at } }),
-    ...(typeof raw.failed === "string" && { failed: raw.failed }),
-    ...(raw.misled === true && { misled: true as const }),
-  };
-}
-
-export function parseLooks(value: unknown): SavedLooks {
-  const raw = (value && typeof value === "object" ? value : {}) as { outside?: unknown; hosts?: unknown };
-  const hosts = Object.entries(raw.hosts && typeof raw.hosts === "object" ? raw.hosts : {});
-  return {
-    ...(raw.outside ? { outside: savedLook(raw.outside) } : {}),
-    ...(hosts.length ? { hosts: Object.fromEntries(hosts.map(([host, look]) => [host, savedLook(look)])) } : {}),
-  };
-}
-
-export const LOOKS_FILE = `${addonStateDir("dns")}/public-address.json`;
-
-/** A file that is damaged, or that this process may not read, counts as none: the next look starts over. */
-export function readLooks(file = LOOKS_FILE, rootUid = 0): SavedLooks {
   try {
-    return parseLooks(readState<unknown>(file, rootUid, () => null));
+    const raw = readState<Partial<Look>>(file, rootUid, () => NO_LOOK);
+    return {
+      ipv4: ipv4(raw.ipv4) ? raw.ipv4 : null,
+      confirmedAt: typeof raw.confirmedAt === "string" ? raw.confirmedAt : null,
+      ...(raw.next && ipv4(raw.next.ipv4) && typeof raw.next.at === "string" && { next: { ipv4: raw.next.ipv4, at: raw.next.at } }),
+      ...(typeof raw.failed === "string" && { failed: raw.failed }),
+      ...(raw.misled === true && { misled: true as const }),
+    };
   } catch {
-    return {};
+    return NO_LOOK;
   }
 }
 
-const settled = (look: Look): Pick<Addresses, "ipv4" | "unconfirmed"> => ({
-  ipv4: look.ipv4,
-  ...((look.next || look.failed) && { unconfirmed: { seen: look.next?.ipv4 ?? null } }),
-});
-
-function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look | undefined, kernel: Kernel): Omit<Addresses, "ipv6"> {
+function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look, kernel: Kernel): Omit<Addresses, "ipv6"> {
   const own = publicAddresses("IPv4", interfaces);
   if (own.length === 1) return { ipv4: own[0]! };
   // One that no interface has is a VPN's or a proxy's.
@@ -160,36 +135,22 @@ function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look | u
   // Without a default route a private IPv4 is a container bridge's, as on a server with IPv6 only.
   const routed = Object.values(interfaces).some((entries) => entries?.some((entry) => !entry.internal && entry.family === "IPv4")) && uplinksOf(kernel)?.size !== 0;
   const router = routed ? { behindRouter: true as const } : {};
-  if (look?.ipv4) return { ...settled(look), ...router };
-  const contradicted = look?.misled || (look?.next && look.next.ipv4 !== panel);
-  return { ipv4: contradicted ? null : panel, ...router, ...(look?.failed && !contradicted && panel && { unconfirmed: { seen: null } }) };
+  const { next, failed, misled } = look;
+  const ipv4 = look.ipv4 ?? (misled || (next && next.ipv4 !== panel) ? null : panel);
+  const seen = next && next.ipv4 !== ipv4 ? next.ipv4 : null;
+  return { ipv4, ...router, ...(ipv4 && (seen || failed) && { unconfirmed: { seen } }) };
 }
 
 export function detectAddresses(
-  interfaces: Interfaces = networkInterfaces(), panel = readPanelPublicIp(), looks = readLooks(), kernel = KERNEL,
+  interfaces: Interfaces = networkInterfaces(), panel = readPanelPublicIp(), look = readLook(), kernel = KERNEL,
 ): Addresses {
-  const ipv4 = detectIpv4(interfaces, isPublicIpv4(panel) ? panel : null, looks.outside, kernel);
+  const ipv4 = detectIpv4(interfaces, isPublicIpv4(panel) ? panel : null, look, kernel);
   const ipv6 = publicAddresses("IPv6", interfaces);
   if (ipv6.length < 2) return { ...ipv4, ipv6: ipv6[0] ?? "" };
   return { ...ipv4, ...(ipv4.behindRouter ? chooseIpv6(ipv6, kernel) : { ipv6: null }) };
 }
 
-/** The addresses in use: the operator's own, typed or by a DDNS hostname, else what was detected. */
-export function serverAddresses(
-  server: { ipv4: string; ipv6: string; ddns?: string }, detected: Addresses = detectAddresses(), looks: SavedLooks = readLooks(),
-): Addresses {
-  const { unconfirmed, ipv6Any, ...found } = detected;
-  return {
-    ...found,
-    ...(!server.ipv6 && ipv6Any && { ipv6Any }),
-    ...(server.ipv4 ? { ipv4: server.ipv4 }
-      : server.ddns ? settled(looks.hosts?.[server.ddns] ?? NO_LOOK)
-      : unconfirmed && { unconfirmed }),
-    ipv6: server.ipv6 || detected.ipv6,
-  };
-}
-
-/** The addresses an API token may be limited to. None behind a router or with a DDNS hostname: once the address changed, the token would refuse this server. */
-export function tokenAddresses({ ipv4, ipv6, behindRouter }: Addresses, { hosts } = readLooks()): string[] {
-  return behindRouter || hosts ? [] : [ipv4, ipv6].filter((address): address is string => Boolean(address));
+/** The addresses an API token may be limited to. None behind a router: once the address changed, the token would refuse this server. */
+export function tokenAddresses({ ipv4, ipv6, behindRouter }: Addresses): string[] {
+  return behindRouter ? [] : [ipv4, ipv6].filter((address): address is string => Boolean(address));
 }

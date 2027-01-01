@@ -1513,30 +1513,6 @@ export class DnsRun {
     return broken;
   }
 
-  /**
-   * Whether `host`, followed through the CNAMEs in the zones read here, leads to
-   * a name in `written` or to nothing but a wildcard in it, so its address is one
-   * DNS wrote; null when a zone cannot be read. `isOurs` tells the names in the
-   * connections' zones, whichever can be read now. Call after `discover`.
-   */
-  async leadsToOwn(host: string, written: ReadonlySet<string>, isOurs: (name: string) => boolean): Promise<boolean | null> {
-    let name = host;
-    for (let hops = 0; hops <= MAX_CNAMES; hops++) {
-      if (written.has(name)) return true;
-      const resolved = this.resolve(name);
-      if (resolved.kind !== "zone") return resolved.kind === "missing" || !isOurs(name) ? false : null;
-      if (resolved.ref.zone.status !== "active") return false;
-      await this.loadZone(resolved.ref);
-      const state = this.zones.get(zoneMapKey(resolved.ref.connectionId, resolved.ref.zone.id));
-      if (!state?.records || state.error) return null;
-      const [at] = answering(name, this.publishedIndexFor(state));
-      if (at && written.has(at.name)) return true;
-      if (at?.type !== "CNAME") return false;
-      name = canonical("CNAME", at.content);
-    }
-    return null;
-  }
-
   /** Whether this run created the zone that `domain` resolves to. */
   zoneCreatedFor(domain: string): boolean {
     const resolved = this.resolve(domain);

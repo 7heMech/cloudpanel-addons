@@ -19,9 +19,9 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
      an addon names what it lacks once it needs it. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard
-     icon, create the token, and paste it back. Behind a home router, or with a DDNS
-     hostname, no address is shown: leave the token unlimited, as it would stop
-     working when the address changes. DNS, Redirects and Firewall share saved Cloudflare connections.
+     icon, create the token, and paste it back. Behind a home router no address is
+     shown: leave the token unlimited, as it would stop working when the address
+     changes. DNS, Redirects and Firewall share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -131,13 +131,11 @@ changes it. **Settings → Server addresses** shows it. A new address is used on
 checks in a row found it, so records follow within about 30 minutes; **Activity**
 then says from what to what the address changed.
 
-- **To say it yourself**, choose **Edit** and enter the address, or the DDNS
-  hostname your router keeps up to date. What you enter always wins. The hostname
-  must not be one DNS writes, nor lead to one by a wildcard or `CNAME`, and
-  Cloudflare's proxy must be off for it.
-- **A DDNS client that writes the same records** as DNS is not needed any more. If
-  you keep it, DNS leaves the new address it wrote. An address that is not this
-  server's is put back within 15 minutes while Automatic is on.
+- **A DDNS client** is not needed, and can go on beside DNS: DNS leaves the new
+  address it wrote. An address that is not this server's is put back within 15 minutes
+  while Automatic is on.
+- **To say it yourself**, choose **Edit** and enter the address. What you enter always
+  wins, and does not follow a change.
 - **Through a Cloudflare Tunnel**, a site shows **Waits for review**, and nothing
   changes until you click it and choose **Review changes**. To leave it on the
   tunnel, give it a `CNAME` to the tunnel of its own in Cloudflare and set its HTTP
@@ -145,7 +143,7 @@ then says from what to what the address changed.
   its mail records end the wildcard for it, and for a site above it. CloudPanel's
   domain behind such a wildcard waits too, with **Review** under **Settings**.
 - **Through a VPN** on the server the address seen outside is the VPN's, so DNS does
-  not use it. Enter the address or a DDNS hostname.
+  not use it. Enter the address under **Edit**.
 - **Forward ports 80 and 443** on the router to the server; DNS cannot check that. If
   your provider shares one address among customers (carrier-grade NAT), no port
   can be forwarded, and the `A` records do not lead to the server.

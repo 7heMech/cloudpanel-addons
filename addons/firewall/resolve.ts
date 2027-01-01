@@ -25,11 +25,7 @@ export interface ResolveOptions {
   port?: number;
   timeoutMs?: number;
   tries?: number;
-  /** Leaves IPv6 out, whose failing would otherwise fail the IPv4 too. */
-  ipv4Only?: boolean;
 }
-
-type LookupSettings = Required<Omit<ResolveOptions, "ipv4Only">>;
 
 /** The nameservers of a resolv.conf; like the C library, this server itself when it names none. */
 export function nameservers(resolvConf: string): string[] {
@@ -185,14 +181,14 @@ async function overTcp(host: string, port: number, query: Buffer, timeoutMs: num
 
 /** Asks one nameserver: over TCP too when UDP brings no answer, or one too long for a datagram. */
 async function ask(
-  server: string, query: Buffer, type: RecordType, { port, timeoutMs }: LookupSettings, signal: AbortSignal,
+  server: string, query: Buffer, type: RecordType, { port, timeoutMs }: Required<ResolveOptions>, signal: AbortSignal,
 ): Promise<string[]> {
   const reply = await overUdp(server, port, query, timeoutMs, signal).catch(() => null);
   if (reply && !(reply.readUInt16BE(2) & TRUNCATED)) return decodeAnswer(query, reply, type);
   return decodeAnswer(query, await overTcp(server, port, query, timeoutMs, signal), type);
 }
 
-async function lookup(name: Buffer, type: RecordType, options: LookupSettings, signal: AbortSignal): Promise<string[]> {
+async function lookup(name: Buffer, type: RecordType, options: Required<ResolveOptions>, signal: AbortSignal): Promise<string[]> {
   const suffix = Buffer.alloc(4);
   suffix.writeUInt16BE(type, 0);
   suffix.writeUInt16BE(CLASS_IN, 2);
@@ -213,7 +209,7 @@ async function lookup(name: Buffer, type: RecordType, options: LookupSettings, s
 
 /**
  * Every address of a hostname, IPv4 first; none when it does not resolve.
- * Throws when no nameserver settles each type asked for, since the addresses of one
+ * Throws when no nameserver settles both types, since the addresses of one
  * alone would pass for all of them.
  */
 export async function resolveAddresses(host: string, options: ResolveOptions = {}): Promise<string[]> {
@@ -221,8 +217,7 @@ export async function resolveAddresses(host: string, options: ResolveOptions = {
   if (!name) return [];
   const settings = { servers: options.servers ?? systemNameservers(), port: 53, timeoutMs: 2_000, tries: 2, ...options };
   const stop = new AbortController();
-  const types: RecordType[] = options.ipv4Only ? [TYPE_A] : [TYPE_A, TYPE_AAAA];
-  const lookups = types.map((type) => lookup(name, type, settings, stop.signal).catch((error) => {
+  const lookups = ([TYPE_A, TYPE_AAAA] as const).map((type) => lookup(name, type, settings, stop.signal).catch((error) => {
     stop.abort(error);
     throw error;
   }));

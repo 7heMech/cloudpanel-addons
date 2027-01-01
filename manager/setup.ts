@@ -4,7 +4,7 @@
 // skipped in them.
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { ADDONS, ADDON_NAMES, addonEnabled, addonNews } from "../addons/catalog";
-import { detectAddresses, serverAddresses } from "../lib/addresses";
+import { detectAddresses } from "../lib/addresses";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../lib/cloudflare/store";
 import { parsePolicy, parseSecrets } from "../addons/dns/model";
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../lib/addon-definition";
@@ -157,7 +157,8 @@ function readSetupContext(): SetupContext {
   let dnsAutomatic = false;
   let dnsPanelHost: string | null = null;
   const dnsZones = knownZones();
-  let server: Parameters<typeof serverAddresses>[0] = { ipv4: "", ipv6: "" };
+  let overrideIpv4 = "";
+  let overrideIpv6 = "";
   let sharedCf = false;
   try {
     sharedCf = hasSharedCloudflareStore();
@@ -178,13 +179,13 @@ function readSetupContext(): SetupContext {
       }
       dnsAutomatic = policy.automatic;
       dnsPanelHost = policy.panelHost;
-      server = policy.server;
+      overrideIpv4 = policy.server.ipv4.trim();
+      overrideIpv6 = policy.server.ipv6.trim();
     }
   } catch { /* DNS state unreadable or not initialized */ }
-  let detected: ReturnType<typeof detectAddresses> = { ipv4: null, ipv6: null };
+  let detected: { ipv4: string | null; ipv6: string | null } = { ipv4: null, ipv6: null };
   try { detected = detectAddresses(); } catch { /* best-effort */ }
-  const { ipv4, ipv6 } = serverAddresses(server, detected);
-  const serverIps = { ipv4, ipv6 };
+  const serverIps = { ipv4: overrideIpv4 || detected.ipv4, ipv6: overrideIpv6 || detected.ipv6 };
   return { customDomain, dnsConnected, dnsAutomatic, dnsPanelHost, dnsZones, serverIps };
 }
 

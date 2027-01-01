@@ -226,21 +226,19 @@ function dnsPreviewFresh(base: DnsState, url: URL): DnsState {
   };
 }
 
-/** Behind a router: ?address=home, moved, late, vpn, new, ddns or ddns-late. */
+/** Behind a router: ?address=home, moved, late, vpn or new. */
 function dnsPreviewServer(kind: string | null): DnsState["server"] {
   const at = "2026-10-15T06:30:00.000Z";
   const found = { ipv4: "203.0.113.10", confirmedAt: at };
-  const server = (look: NonNullable<DnsState["server"]["look"]>, ddns?: string): DnsState["server"] =>
-    ({ ipv4: "", ipv6: "", ...ddns && { ddns }, detected: { ipv4: ddns ? null : look.ipv4, ipv6: "2001:db8::10", behindRouter: true }, look });
+  const server = (look: DnsState["server"]["look"]): DnsState["server"] =>
+    ({ ipv4: "", ipv6: "", detected: { ipv4: look.ipv4, ipv6: "2001:db8::10", behindRouter: true }, look });
   switch (kind) {
     case "home": return server(found);
     case "moved": return server({ ...found, next: { ipv4: "198.51.100.7", at } });
     case "late": return server({ ...found, failed: "Cloudflare could not be asked" });
     case "vpn": return server({ ipv4: null, confirmedAt: null, failed: "its traffic leaves through wg0, as with a VPN", misled: true });
     case "new": return server({ ipv4: null, confirmedAt: null, next: { ipv4: "203.0.113.10", at } });
-    case "ddns": return server(found, "home.example.net");
-    case "ddns-late": return server({ ...found, failed: "home.example.net has no IPv4 address" }, "home.example.net");
-    default: return { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } };
+    default: return { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" }, look: { ipv4: null, confirmedAt: null } };
   }
 }
 

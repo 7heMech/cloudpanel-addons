@@ -804,7 +804,7 @@ function dnsSaveMailcow(event) {
 
 function dnsEditServer() {
   const form = CLP_ROOT.getElementById('dns-server-form');
-  form.elements.namedItem('ipv4').value = dnsState.server.ddns || dnsState.server.ipv4;
+  form.elements.namedItem('ipv4').value = dnsState.server.ipv4;
   form.elements.namedItem('ipv6').value = dnsState.server.ipv6;
   form.elements.namedItem('ipv4').placeholder = dnsState.server.detected.ipv4 || 'None detected';
   form.elements.namedItem('ipv6').placeholder = dnsState.server.detected.ipv6 || 'None detected';
