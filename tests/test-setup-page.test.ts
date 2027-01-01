@@ -216,6 +216,20 @@ describe("the name typed for CloudPanel's domain", () => {
     expect(await tab.save()).toEqual(["panel.example.com"]);
   });
 
+  test("keeps its domain when the page is drawn anew before it is saved", async () => {
+    const zones = at(["example.com", "example.org"]);
+    for (const [name, zone] of [["a.b", "example.org"], ["panel.example.com.example.org", ""]] as const) {
+      const tab = open(zones);
+      tab.fill(tab.host.name, name);
+      if (zone) tab.fill(tab.host.zone, zone);
+      const typed = [tab.host.name.value, tab.host.zone.value] as const;
+      await tab.back(zones);
+      // As the browser's own repaint does for both fields.
+      [tab.host.name.value, tab.host.zone.value] = typed;
+      expect(await tab.save()).toEqual([`${typed[0]}.${typed[1]}`]);
+    }
+  });
+
   test("cannot be saved empty", () => {
     for (const zones of [[], ["example.com"]]) expect(open(at(zones)).host.name.hasAttribute("required")).toBe(true);
   });

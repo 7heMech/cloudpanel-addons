@@ -155,7 +155,12 @@ function setupSnapshotDom() {
     });
     guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states, minimized: setupMinimized(guide) };
   });
-  return { guides: guides, open: Object.assign({}, clpSetupOpen) };
+  // What was settled of a name not saved yet, which its fields alone do not tell.
+  const hosts = {};
+  CLP_ROOT.querySelectorAll('[data-setup-host]').forEach(function (form) {
+    hosts[form.elements.namedItem('name').id] = { named: form.dataset.setupNamed, zone: form.dataset.setupZone };
+  });
+  return { guides: guides, open: Object.assign({}, clpSetupOpen), hosts: hosts };
 }
 
 function setupAnimateDiff(guide, before) {
@@ -193,7 +198,12 @@ function setupInitPage(before, moved) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
   }
   setupInitGuides(before, fromHash);
-  CLP_ROOT.querySelectorAll('[data-setup-host]').forEach(setupHostEdited);
+  CLP_ROOT.querySelectorAll('[data-setup-host]').forEach(function (form) {
+    const last = before && before.hosts[form.elements.namedItem('name').id];
+    if (last && last.named !== undefined) form.dataset.setupNamed = last.named;
+    if (last && last.zone !== undefined) form.dataset.setupZone = last.zone;
+    setupHostEdited(form);
+  });
   if (fromHash) setupShowTarget(fromHash, moved);
 }
 
