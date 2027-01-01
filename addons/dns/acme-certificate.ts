@@ -75,7 +75,9 @@ export interface Certificate {
 export function readChain(pem: string, key: KeyObject, names: string[]): Certificate {
   const [certificate, ...chain] = pem.match(/-----BEGIN CERTIFICATE-----[^-]+-----END CERTIFICATE-----/g) ?? [];
   if (!certificate || !chain.length) failAction("Let's Encrypt sent no certificate with its chain");
-  const parsed = new X509Certificate(certificate);
+  const links = [certificate, ...chain].map((link) => new X509Certificate(link));
+  const parsed = links[0]!;
+  if (links.some((link, at) => at > 0 && !links[at - 1]!.checkIssued(link))) failAction("Let's Encrypt sent a chain that does not belong to the certificate");
   if (!parsed.checkPrivateKey(key)) failAction("Let's Encrypt sent a certificate for another key");
   const covered = (parsed.subjectAltName ?? "").split(", ");
   const missing = names.find((name) => !covered.includes(`DNS:${name}`));

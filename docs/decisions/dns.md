@@ -748,16 +748,32 @@ script's API URL is written server-side, never read from the page.
 
 `addons/dns/acme.ts`, `acme-certificate.ts` and `acme-issue.ts` get a
 certificate from Let's Encrypt by DNS-01 (RFC 8555), wildcards included. Nothing
-calls them yet. The caller gives the functions that write, remove and look up
-TXT values, installs the result, and lets one order at a time use a cleanup
-list.
+calls them yet. `issueCertificate` takes the functions that write, remove and
+look up TXT values, and its caller installs the result.
 
 - **Records.** All values of an order are written at once, since a zone and its
-  wildcard are both proven at the zone's own `_acme-challenge` name. They are
-  saved to the cleanup list first and removed value by value whatever happens;
-  what could not be removed, or was left by a run that died, goes before the next
-  order. Let's Encrypt is asked to look only once every authoritative nameserver
-  shows them, because five failed checks an hour block a name.
+  wildcard are both proven at the zone's own `_acme-challenge` name. They go on a
+  cleanup list first, and an order removes only its own, as soon as the names are
+  proven or it fails. `removeLeftovers` is a pass of its own for what runs that
+  died left: it takes only what is older than an order can last, so orders can
+  run side by side. What cannot be removed is reported and stays listed, and
+  `remove` has to throw for a zone it cannot reach. The list has a lock of its
+  own, held for a moment; `dns.lock` is for the caller's writes, never for a whole
+  order. A damaged list counts as empty, one root should not trust is refused.
+- **Looking up.** Let's Encrypt is asked only once every authoritative nameserver
+  shows the records, because five failed checks an hour block a name. The caller's
+  check has to cope with a network that blocks port 53 and a server with only
+  IPv4 or only IPv6.
+- **Time.** An order has 15 minutes in all and can be stopped by a signal; both
+  end every request, wait and DNS call. Removing its records has a minute of its
+  own. A refused nonce is replaced, and a `Retry-After` of up to a minute is
+  waited for. A longer one goes to the caller as `retryAt`, at most a day away.
+- **Lost answers.** Only one loop repeats requests. A check or finalize without
+  an answer is sent again only while the order reads as unchanged.
+- **Runs that die.** `save` gets the private key and the order's address before
+  the order is finalized. With them as `resume`, the next run finishes that order
+  instead of using up one of five equal certificates a week. An order that came to
+  nothing is made anew.
 - **Certificates.** A new P-256 key each time. The `classic` profile is named,
   as the others leave out the common name that CloudPanel needs; a name over 64
   characters alone is refused before ordering. What comes back is checked for
@@ -765,11 +781,11 @@ list.
 - **Renewal.** At a point in the window Let's Encrypt gives (RFC 9773), else when
   a third of the lifetime is left. No number of days is fixed, since lifetimes go
   from 90 to 64 and then 45 days. The order names the certificate it replaces,
-  which exempts it from rate limits.
-- **Waiting.** A refused nonce is replaced, and a `Retry-After` of up to a minute
-  is waited for. A longer one goes to the caller as `retryAt`.
-- **Secrets.** The account key and tokens stay in private fields. Let's Encrypt's
-  own error text is shown without any run of 40 characters that could be one.
+  which exempts it from rate limits only within that window, and is made without
+  that when Let's Encrypt refuses it.
+- **Secrets.** Signed requests go only to the directory's own origin. Let's
+  Encrypt's error text is shown with its links, without the tokens, thumbprint
+  and signed parts of the run.
 
 ## Site DNS tab and delegated access
 
