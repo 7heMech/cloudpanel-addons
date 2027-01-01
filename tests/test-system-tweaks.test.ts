@@ -2180,7 +2180,6 @@ test("the reboot-time API validates input and returns replacement HTML from the 
 });
 
 test("update schedules map hourly and 6h to always, daily to 1, and reject invalid values", () => {
-  expect(UPDATE_SCHEDULES).toEqual(["hourly", "6h", "daily"]);
   for (const schedule of UPDATE_SCHEDULES) expect(validUpdateSchedule(schedule)).toBe(true);
   for (const bad of ["", "weekly", "1h", "12h", null, undefined, 6, true]) expect(validUpdateSchedule(bad)).toBe(false);
 

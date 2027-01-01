@@ -219,7 +219,6 @@ test("cli lazy dispatch tables match the addon catalog", async () => {
 
   for (const name of ADDON_NAMES) {
     const loader = CLI_ACTION_LOADERS[name as CliAddonName];
-    expect(typeof loader).toBe("function");
     expect(await loader()).toBe(ADDONS[name]!.action!);
   }
 

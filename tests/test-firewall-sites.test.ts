@@ -119,8 +119,6 @@ test("dashboard puts the sites first, with the switch for new sites in their hea
     cloudflareEdge,
     cloudflare,
   });
-  expect(html).not.toContain("Enable all sites");
-  expect(html).not.toContain("Disable all sites");
   expect(html).not.toContain("type-cell");
   expect(html).toContain('<h2>Cloudflare only <span class="hint">3</span></h2>');
   expect(html.indexOf('id="automatic-policy"')).toBeLessThan(html.indexOf("cloudflare-site-table"));

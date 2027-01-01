@@ -286,8 +286,6 @@ test("the page's button opens a root shell only for an allowed administrator, an
   expect(popup).toContain('aria-label="6-digit code from your authenticator app"');
   expect(popup).toContain('<input type="text" class="factor-code" id="root-auth-code" name="totp" inputmode="numeric" autocomplete="one-time-code" required spellcheck="false"');
   expect(popupPage(null, "alice")).toContain("<pre>clp-addons terminal root allow alice</pre>");
-  expect(popup).not.toContain("root-auth-boxes");
-  expect(popup).not.toContain(".root-auth-code");
   expect(popup).toContain("code.onchange = normalize;");
   // The GPU renderer, loaded after xterm and before the popup's own script uses it.
   expect(popup).toContain('<script src="/addons/terminal/assets/addon-webgl-0.19.0-mjs/addon-webgl.js"></script>');

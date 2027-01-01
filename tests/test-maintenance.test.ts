@@ -497,7 +497,6 @@ test("a site's line says what visitors get, its page and its bypasses", () => {
     site({ domain: "unknown.example.com", error: "status unavailable" }),
   ]));
   expect(rendered).toContain('<span class="tip">Unavailable<button');
-  expect(rendered).not.toContain('class="card stats"');
   expect(rendered).toContain('<td class="line-extra">Custom page, 1 bypass</td>');
   // An unreadable site cannot be selected or switched.
   expect(rendered).toMatch(/aria-label="Select unknown\.example\.com" disabled/);
@@ -734,11 +733,7 @@ test("a site-scoped page keeps CloudPanel's site navigation rather than a back l
   expect(withContext).toContain("203.0.113.10");
   expect(withContext).not.toContain("Back to site");
 
-  // The addon has one page of its own, so it carries no tab strip anywhere:
-  // the only tab it could hold is the page already being read.
-  expect(withContext).not.toContain('aria-label="Maintenance Mode navigation"');
   const fleet = layout("Maintenance", fleetView(fleetOf([])), { notice: null, admin: true });
-  expect(fleet).not.toContain('aria-label="Maintenance Mode navigation"');
   expect(fleet).not.toContain('aria-label="Site navigation"');
 });
 

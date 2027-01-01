@@ -54,7 +54,7 @@ describe("defineAddon()", () => {
       // @ts-expect-error a misspelled field must fail the excess-property check
       recomended: true,
     });
-    expect(typeof rejectMisspelledFields).toBe("function");
+    void rejectMisspelledFields;
   });
 });
 
@@ -269,7 +269,7 @@ describe("typed verb contracts and zero-runtime-import verbs.ts", () => {
       void createAddonAction<"smtp", { lisst: SmtpState }>("smtp");
       return [listPromise, testPromise, legacyPromise];
     };
-    expect(typeof checkTypes).toBe("function");
+    void checkTypes;
 
     // Runtime behavior of emitter helpers.
     const checked = emitter.result("deactivate", { deactivated: true });
