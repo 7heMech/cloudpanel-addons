@@ -31,6 +31,10 @@
   with its options and no explanation. Leave out `action` and the commands only
   systemd, Postfix or the gateway run. Update it in the same change as an
   operator command.
+- Write a test only if it fails when behaviour somebody relies on breaks. Skip
+  copies of code, constants, CSS, markup or wording, checks of a mock, a library
+  or the types, assertions that cannot fail (such as the absence of text nothing
+  produces) and duplicates of a stronger test.
 - Type-check with `bun run typecheck` (`bun check --project tsconfig.tools.json`),
   not bare `bun check` or `tsc`: it is what CI runs, and it covers `tools/`,
   `worker/`, and `tests/`, which `tsconfig.json` leaves out.
