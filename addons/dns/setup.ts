@@ -1,5 +1,5 @@
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../../lib/addon-definition";
-import { connectionPermissions, type StoredAccess } from "../../lib/cloudflare/access";
+import { connectionPermissions, tokenFix, type StoredAccess } from "../../lib/cloudflare/access";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../../lib/cloudflare/store";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
@@ -106,8 +106,8 @@ export function permissionActions(state: DnsSetupState): ActionNeeded[] {
     if (!missing.length) return [];
     return [{
       title: missing.length > 1 ? "Cloudflare token needs permissions" : "Cloudflare token needs a permission",
-      reason: `${connection.label}'s token lacks ${missing.join(", ")}, which DNS needs; add ${missing.length > 1 ? "them" : "it"} to the token in Cloudflare`,
-      href: `${PAGE}#dns-connection`,
+      reason: `${connection.label}'s token lacks ${missing.join(", ")}, which DNS needs`,
+      ...tokenFix(report!, `${PAGE}#dns-connection`),
     }];
   });
 }
@@ -154,12 +154,11 @@ function panelHostContext(): { panelHost: string | null; connected: boolean } {
 export const DNS_SETUP: SetupStep[] = [
   {
     id: "dns-connection", title: "Connect DNS", href: `${PAGE}#dns-connection`,
-    why: "Lets DNS add and update records in Cloudflare or PowerDNS for you, for your sites and CloudPanel's own domain. Skip it to add them yourself.",
+    why: "Skip this to add DNS records yourself.",
     check: () => connectionCheck(dnsState()),
   },
   {
     id: "panel-hostname", title: "CloudPanel's domain", href: `${PAGE}#dns-panel-host`, whileOff: true,
-    why: "Gives CloudPanel its own HTTPS hostname on port 443, unlocking passkeys and Cloudflare Access.",
     check: () => {
       const { panelHost, connected } = panelHostContext();
       return panelHostCheck(panelCustomDomainCertificate([0, panelUserUid() ?? 0]), panelHost, connected);
@@ -168,7 +167,6 @@ export const DNS_SETUP: SetupStep[] = [
   {
     id: "dns-automatic", title: "Automatic DNS records", href: `${PAGE}#dns-mode`,
     requires: ["dns-connection"],
-    why: "Writes new sites' records and corrects drift automatically instead of stopping at Ask first.",
     check: () => automaticCheck(dnsState()),
   },
 ];

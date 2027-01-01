@@ -13,8 +13,11 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - What is wrong, and what to do about it, is always in view, never only behind a
   "?". So is what can hurt whoever flips the switch, unless it passes by itself,
   such as a block that ends after an hour.
-- No line repeats what the title, a field or a button already says, and a page
-  has no description under its title.
+- Too much text is slop. Never explain the obvious: no line says what a title,
+  a field, a button or the page already shows, or what a button will do, and a
+  page has no description under its title. A line stays only if someone would
+  choose wrong or get stuck without it, such as what stops working. When in
+  doubt, cut it.
 - A result the page already shows gets no toast; `announce` reads it out. It gets
   one when a filter hides the row it changed.
 - Name a state for what it is, such as Creating, not Running.
@@ -58,14 +61,27 @@ parts and their code are in [Shared interface](platform.md#shared-interface).
 - A row whose window holds all that can be done is one line, two or three on a
   phone, that ends in an arrow and has no button. Deleting is in the window, at
   the left.
-- A setting that belongs to the one above it is indented, is not bold, and its
-  separating line starts where its name does.
+- A setting that belongs to the one above it is indented and is not bold. Several
+  have separating lines, which start where their names do. One alone has none: it
+  stands closer and hangs on a thin line from the setting above.
+- A setting's switch is level with its name, also with more words below the name.
+  How often it runs is chosen right before the switch, not in a row of its own.
 - On a phone a setting's control stays beside its name and its state goes below.
 - A setting that is a long text has Edit beside its switch, which opens the text in
   a window. Pictures stay on the page, under their setting, to be compared.
+- A card of steps or of things to start has one left edge: its title, its rows and
+  what a row opens start there, with no mark, number or line before them. At the
+  right of a row stands what was found and one sign: a check for done, an arrow for
+  what opens, an arrow up for what waits on another row. What is left to do is bold.
+  A card of steps that is minimized says after its title how far it is, on a phone
+  below it. Open, its steps say so.
 - A click anywhere on a row that opens something opens it.
 - Copy is an icon inside the block it copies, in the middle of a block of one
   line. Another action on that value is an icon beside it, below it on a phone.
+- A new random value is the rotate icon inside the field, at its right.
+- A field that is already saved shows Save only once it differs. A button never
+  says just Change.
+- A link names only the place it opens, not the way there.
 - A sign-in or 2FA form has one shape: the main button and "Use a passkey" equal
   on one line under the fields, without icons. Without a passkey the main button
   takes the line. Cancel is plain text beside the title.

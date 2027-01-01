@@ -6,7 +6,7 @@
 import { errorMessage } from "../../lib/errors";
 import { ProviderError, type ApiFetch, type Backoff } from "../../lib/provider-http";
 import { grants, selfReadPermission, targetFor, type TokenOwner } from "../../lib/cloudflare/access";
-import { CloudflareApi, type CfZone } from "../../lib/cloudflare/api";
+import { CloudflareApi, tokenOwner, type CfZone } from "../../lib/cloudflare/api";
 import { listCloudflareSecrets, sharedBackoff } from "../../lib/cloudflare/store";
 import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 
@@ -69,11 +69,17 @@ export async function connectionFor(
   return { lacks: matching.length === 1 ? (held[0] as PromiseFulfilledResult<{ missing: string[] }>).value.missing : names.map((name) => PERMISSIONS[name].label), unanswered };
 }
 
+/** What a page says beside Edit token, or under a heading that says what it stops. */
+export const lacksText = (label: string, missing: string[]) => `${label}'s token lacks ${missing.join(", ")}.`;
+
+/** What `missingPermissions` says of a token Cloudflare no longer takes. */
+export const NO_ACTIVE_TOKEN = "an active token";
+
 /** Which of `names` the token lacks for this zone, or why that cannot be told. */
-export async function missingPermissions(api: CloudflareApi, zone: CfZone, names: readonly PermissionName[]): Promise<{ missing: string[]; owner: TokenOwner | null }> {
+export async function missingPermissions(api: CloudflareApi, zone: CfZone, names: readonly PermissionName[]): Promise<{ missing: string[]; owner: TokenOwner }> {
   const verified = await api.verify();
-  const owner = { owner: verified.owner, accountId: verified.accountId };
-  if (!verified.active || !verified.id) return { missing: ["an active token"], owner };
+  const owner = tokenOwner(verified);
+  if (!verified.active || !verified.id) return { missing: [NO_ACTIVE_TOKEN], owner };
   let list;
   try {
     list = await api.policies(owner, verified.id);

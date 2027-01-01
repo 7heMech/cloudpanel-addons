@@ -9,18 +9,19 @@ import { compareNatural } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
 import { waitClock } from "../../../lib/provider-http";
 import type { DnsState, SiteView } from "../action";
+import type { PanelProxy } from "../engine";
 import type { Profile } from "../model";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  accessDisclosureHtml, endedSentence,
-  CLOUDFLARE_PLAN_JS, CLOUDFLARE_SCOPE_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
+  accessDisclosureHtml, accessProblemsHtml,
+  CLOUDFLARE_CONNECT_JS, CLOUDFLARE_PLAN_JS, cloudflareConnectStepsHtml, cloudflareConnectionAttention, cloudflareConnectionRowHtml,
 } from "../../../lib/cloudflare/connect-dialog";
 import { PROVIDER_LABELS } from "../provider";
 import { isDmarcRow } from "../dmarc";
 import { decisionKey, withoutDomain } from "../takeover";
 
 const BASE = mountPath("dns");
-const CLIENT = `${SITE_TABLE_JS}\n${CLOUDFLARE_SCOPE_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
+const CLIENT = `${SITE_TABLE_JS}\n${CLOUDFLARE_CONNECT_JS}\n${CLOUDFLARE_PLAN_JS}\nconst DNS_CLIPBOARD = ${JSON.stringify(CLIPBOARD)};\nconst DNS_REDIRECTS = ${JSON.stringify(`${mountPath("redirects")}/`)};\n${CLIENT_BODY}`;
 const HTTP_NONE = "DNS-only";
 const MAIL_NONE = "None";
 
@@ -163,24 +164,6 @@ function siteRow(
 
 type Access = NonNullable<DnsState["connections"][number]["access"]>;
 
-const NOTE_MAX = 200;
-
-/** What is missing of what DNS requires, by name; nothing when the token holds all of it. */
-function accessProblems(access: Access): string {
-  const required = access.rows.filter((row) => !row.optional);
-  const missing = required.filter((row) => row.held === "no").map((row) => row.label);
-  const partial = required.filter((row) => row.held === "some").map((row) => `${row.label} (${row.detail})`);
-  // Without its own read, what Cloudflare refused it is all that is known.
-  const lines = access.reach === null
-    ? [missing.length && `Refused by Cloudflare: ${missing.join(", ")}`]
-    : [missing.length && `Missing: ${missing.join(", ")}`, partial.length && `Not on every zone: ${partial.join(", ")}`];
-  const note = access.reach === null ? [`<span class="tone-warn">${esc(sentence(access.note ?? ""))}</span>`] : [];
-  return [...note, ...lines.filter(Boolean).map((line) => `<span class="tone-bad">${esc(line as string)}</span>`)].join("<br>");
-}
-
-/** Cloudflare's own error text can be long. */
-const sentence = (text: string): string => endedSentence(text.length > NOTE_MAX ? `${text.slice(0, NOTE_MAX - 1).trimEnd()}…` : text);
-
 function heldCell(row: Access["rows"][number]): string {
   if (row.held === "yes") return '<span class="tone-ok" role="img" aria-label="Held">✓</span>';
   if (row.held === "unknown") return '<span class="hint inline" role="img" aria-label="Not known">—</span>';
@@ -225,8 +208,9 @@ function connectionRow(connection: DnsState["connections"][number]): string {
     prefix: "dns",
     onEdit: "dnsEditConnection",
     onRemove: "dnsRemoveConnection",
+    check: "dns",
     titleHtml,
-    renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblems(access), accessRow),
+    renderAccess: (id, access, line) => accessDisclosureHtml(`dns-access-${id}`, access, line, accessProblemsHtml(access), accessRow),
   });
 }
 
@@ -253,7 +237,7 @@ function newZonesRow(state: DnsState): string {
 function connectionsCard(state: DnsState): string {
   const rows = state.connections.map(connectionRow).join("");
   return `<div class="card" id="dns-connection"><div class="card-header"><div><h2>DNS connections</h2>
-      <p class="hint">Cloudflare connections are shared with Firewall. A site uses the longest matching zone across connected providers.</p></div>
+      <p class="hint">Cloudflare connections are shared with Redirects and Firewall. A site uses the longest matching zone across connected providers.</p></div>
       <div class="actions dns-connection-actions">
         <button class="btn" type="button" onclick="dnsEditConnection('', 'cloudflare')">Add Cloudflare</button>
         <button class="btn" type="button" onclick="dnsEditConnection('', 'powerdns')">Add PowerDNS</button>
@@ -386,6 +370,33 @@ function mailcowPanel(state: DnsState, mailcowDomains: SiteView[]): string {
 
 const PANEL_SETTINGS_URL = "/admin/settings";
 
+const CUSTOM_DOMAIN_LINK = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
+
+/** What the panel hostname's card says while CloudPanel uses the name without a valid certificate. */
+function panelHostWaiting(proxied: PanelProxy | undefined, thenProxied: boolean): string {
+  if (proxied === "tunnel") return "Proxied, but CloudPanel has no valid certificate.";
+  if (proxied) return `Proxied, but CloudPanel has no valid certificate. If port 80 is open, save the name again under ${CUSTOM_DOMAIN_LINK}: the proxy then stays off until the certificate comes.`;
+  return `Waiting for CloudPanel's certificate${thenProxied ? ", then DNS proxies the name" : ""}. With port 80 closed, it never comes.`;
+}
+
+/** The last line of the panel hostname's card: how it is served, what it waits for, or what to do next. */
+function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolean, isPowerDns: boolean, automatic: boolean): string {
+  const { plan, customDomain: custom } = host;
+  const used = custom?.name === host.name;
+  const served = isPowerDns ? used && custom.issued : host.proxied;
+  if (used && !served) return panelHostWaiting(plan?.proxied, !isPowerDns && automatic);
+  if (pending || !plan) {
+    if (!automatic) return "DNS asks first, so the record is written once you turn on Automatic.";
+    return pending ? "The next check writes these, within 15 minutes." : "";
+  }
+  if (served) {
+    const via = plan.wildcard ? ` via ${esc(plan.wildcard)}` : "";
+    return isPowerDns ? `CloudPanel's custom domain, pointed directly at this server${via}.`
+      : `CloudPanel's custom domain, proxied through Cloudflare${via}. The zone's Full SSL rule keeps Let's Encrypt renewals working.`;
+  }
+  return `Next: enter ${esc(host.name)} under ${CUSTOM_DOMAIN_LINK} in CloudPanel.${isPowerDns ? "" : " DNS proxies it through Cloudflare once CloudPanel has its certificate."}${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
+}
+
 /** A name for CloudPanel itself, pointed here and proxied on Cloudflare once CloudPanel has its certificate. */
 function panelHostCard(state: DnsState): string {
   const host = state.panelHost;
@@ -416,20 +427,8 @@ function panelHostCard(state: DnsState): string {
     const zone = host.plan?.zone;
     const managedBy = zone ? `${(!pending.length && host.plan?.wildcard) || zone.name}${state.connections.length > 1 ? ` · ${zone.connection}` : ""}` : "";
     const line = status.hint || managedBy;
-    const settings = `<a href="${PANEL_SETTINGS_URL}">Admin → Settings → Custom Domain</a>`;
-    const custom = host.customDomain;
     const isPowerDns = host.plan?.zone ? host.plan.zone.provider === "powerdns" : !hasCloudflare;
-    const next = hasProblems ? ""
-      : isPowerDns && custom?.name === host.name && custom.issued && !pending.length && host.plan
-        ? `CloudPanel's custom domain, pointed directly at this server${host.plan.wildcard ? ` via ${esc(host.plan.wildcard)}` : ""}.`
-      : isPowerDns && custom?.name === host.name && !custom.issued
-        ? "CloudPanel is getting its certificate."
-      : !isPowerDns && host.proxied && !pending.length && host.plan ? `CloudPanel's custom domain, proxied through Cloudflare${host.plan.wildcard ? ` via ${esc(host.plan.wildcard)}` : ""}. The zone's Full SSL rule keeps Let's Encrypt renewals working.`
-      : !isPowerDns && !host.proxied && custom?.name === host.name ? "CloudPanel is getting its certificate. DNS proxies it through Cloudflare once issued."
-      : pending.length || !host.plan ? (state.automatic ? (pending.length ? "The next check writes these, within 15 minutes." : "") : "DNS asks first, so the record is written once you turn on Automatic.")
-      : isPowerDns
-        ? `Next: enter ${esc(host.name)} under ${settings} in CloudPanel.${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`
-        : `Next: enter ${esc(host.name)} under ${settings} in CloudPanel. DNS proxies it through Cloudflare once CloudPanel has its certificate.${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
+    const next = hasProblems ? "" : panelHostNext(host, pending.length > 0, isPowerDns, state.automatic);
     // Show extra problems only past the first, which is already in the badge hint.
     const extraProblems = host.problem ? planProblems : planProblems.slice(1);
     body = `<div class="dns-panel-host-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${line ? `<span class="hint">${esc(line)}</span>` : ""}</div>
@@ -454,7 +453,7 @@ function setupCard(state: DnsState): string {
   const step = (done: boolean, title: string, hint: string, control: string): string =>
     `<li class="${done ? "done" : ""}"><div><strong>${title}</strong><span class="hint">${hint}</span></div><div class="dns-step-control">${control}</div></li>`;
   return `<div class="card dns-setup" id="dns-connection"><h2>Set up DNS</h2><ol class="dns-checklist">
-    ${step(false, "Connect a DNS provider", "Cloudflare is shared with Firewall. PowerDNS needs the Authoritative API v1.",
+    ${step(false, "Connect a DNS provider", "Cloudflare is shared with Redirects and Firewall. PowerDNS needs the Authoritative API v1.",
       '<div class="actions dns-setup-actions"><button class="btn btn-primary" type="button" onclick="dnsEditConnection(\'\', \'cloudflare\')">Connect Cloudflare</button><button class="btn" type="button" onclick="dnsEditConnection(\'\', \'powerdns\')">Connect PowerDNS</button></div>')}
     ${step(Boolean(fallback), "Choose the HTTP profile for new sites", "A new site gets its records seconds after CloudPanel creates it. Of the sites already here, DNS takes over only those whose records match a profile, and changes none.",
       `<select id="dns-setup-default" aria-label="HTTP profile for new sites" onchange="dnsSetDefault('http', this)">${profileOptions(httpProfiles, state.defaultHttpProfileId, HTTP_NONE)}</select>`)}
@@ -761,18 +760,18 @@ export const DIALOGS = `
     </div>
     <div id="dns-provider-powerdns" hidden>
       <div class="form-grid">
-        ${field("dns-pdns-url", "API URL", '<input id="dns-pdns-url" name="url" autocomplete="off" spellcheck="false" placeholder="https://ns1.example.com or http://127.0.0.1:8081">', "HTTPS for public hosts; plain HTTP is allowed for localhost, RFC 1918, Tailscale and IPv6 ULA.", true)}
-        ${field("dns-pdns-key", "API key", '<input id="dns-pdns-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false">', "The api-key configured on your PowerDNS Authoritative server.", true)}
-        ${field("dns-pdns-label", "Name", '<input id="dns-pdns-label" name="pdnsLabel" maxlength="40" autocomplete="off" placeholder="Primary NS">', "Optional.")}
-        ${field("dns-pdns-server", "Server ID", '<input id="dns-pdns-server" name="serverId" maxlength="64" autocomplete="off" placeholder="localhost">', "Usually localhost.")}
-        ${field("dns-pdns-ttl", "Default TTL (seconds)", '<input id="dns-pdns-ttl" name="defaultTtl" type="number" min="60" max="86400" inputmode="numeric" value="300">', "Used for profile rows whose TTL is set to Auto.")}
+        ${field("dns-pdns-url", "API URL", '<input id="dns-pdns-url" name="url" autocomplete="off" spellcheck="false" placeholder="https://ns1.example.com or http://127.0.0.1:8081">', "", true)}
+        ${field("dns-pdns-key", "API key", '<input id="dns-pdns-key" name="apiKey" type="password" autocomplete="new-password" spellcheck="false">', "", true)}
       </div>
-      <div class="dns-pdns-create-wrap">
-        <label class="dns-switch-row"><span class="switch"><input type="checkbox" id="dns-pdns-create" name="createZones" onchange="dnsSyncPowerDns()"><span></span></span><span><strong>Create missing zones</strong><span class="hint">As Native zones, with the nameservers below.</span></span></label>
-        <div class="form-grid" id="dns-pdns-ns-field" hidden>
-          ${field("dns-pdns-ns", "Nameservers", '<textarea id="dns-pdns-ns" name="nameservers" rows="2" placeholder="ns1.example.net&#10;ns2.example.net"></textarea>', "One nameserver hostname per line.", true)}
-        </div>
+      <label class="dns-switch-row"><span class="switch"><input type="checkbox" id="dns-pdns-create" name="createZones" onchange="dnsSyncPowerDns()"><span></span></span><strong>Create missing zones</strong></label>
+      <div class="form-grid" id="dns-pdns-ns-field" hidden>
+        ${field("dns-pdns-ns", "Nameservers", '<textarea id="dns-pdns-ns" name="nameservers" rows="2" placeholder="ns1.example.net&#10;ns2.example.net"></textarea>', "", true)}
       </div>
+      <details class="dialog-more" id="dns-pdns-more"><summary>More options</summary><div class="form-grid">
+        ${field("dns-pdns-label", "Name", '<input id="dns-pdns-label" name="pdnsLabel" maxlength="40" autocomplete="off" placeholder="Primary NS">')}
+        ${field("dns-pdns-server", "Server ID", '<input id="dns-pdns-server" name="serverId" maxlength="64" autocomplete="off" placeholder="localhost">')}
+        ${field("dns-pdns-ttl", "TTL of rows on Auto, in seconds", '<input id="dns-pdns-ttl" name="defaultTtl" type="number" min="60" max="86400" inputmode="numeric" value="300">')}
+      </div></details>
       <div class="actions dialog-actions"><button class="btn btn-primary" type="submit" data-connect>Connect</button></div>
     </div>
   </form></dialog>

@@ -153,7 +153,7 @@ function globalCard(
   globalEnabled: boolean, disabled: boolean, bypasses: string[], currentIp: string, defaultPage: MaintenancePageView,
 ): string {
   return `<div class="card">
-    <div class="split-card maintenance-global">
+    <div class="split-card switch-above">
       <div>
         <h2>Global maintenance</h2>
         <p class="hint">Each site keeps its own setting and goes back to it when this is off.</p>
@@ -238,7 +238,7 @@ export function siteView(
     <div><h1>Maintenance Mode</h1></div>
     <div class="heading-controls">${statusBadge(site, globalEnabled)}
       ${toggleSwitch}
-      ${admin ? `<a class="btn" href="${BASE}/">All sites</a>` : ""}
+      ${admin ? `<a class="btn" href="${BASE}/" data-list-back="${esc(site.domain)}">All sites</a>` : ""}
     </div>
   </div>
   ${coverage}

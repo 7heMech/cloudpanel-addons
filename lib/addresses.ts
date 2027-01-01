@@ -189,7 +189,7 @@ export function serverAddresses(
   };
 }
 
-/** The addresses an API token may be limited to. None behind a router: once its address changed, the token would refuse this server. */
-export function tokenAddresses({ ipv4, ipv6, behindRouter }: Addresses): string[] {
-  return behindRouter ? [] : [ipv4, ipv6].filter((address): address is string => Boolean(address));
+/** The addresses an API token may be limited to. None behind a router or with a DDNS hostname: once the address changed, the token would refuse this server. */
+export function tokenAddresses({ ipv4, ipv6, behindRouter }: Addresses, { hosts } = readLooks()): string[] {
+  return behindRouter || hosts ? [] : [ipv4, ipv6].filter((address): address is string => Boolean(address));
 }

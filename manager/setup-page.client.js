@@ -3,9 +3,6 @@ let clpSetupLastFocusCheck = 0;
 let clpSetupRefreshTicket = 0;
 let clpSetupGuideBusy = false;
 
-const SETUP_MARK_TODO = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="none" stroke="var(--muted)" stroke-width="1.6"/></svg>';
-const SETUP_MARK_HERE = '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="var(--panel)" stroke="var(--accent)" stroke-width="1.8"/><circle cx="8" cy="8" r="3" fill="var(--accent)"/></svg>';
-
 function setupCalm() {
   return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
@@ -53,42 +50,49 @@ function setupSetHash(id) {
   if (history.replaceState) history.replaceState(null, '', id ? '#' + encodeURIComponent(id) : location.pathname + location.search);
 }
 
+function setupMinimized(guide) {
+  return guide.classList.contains('is-min');
+}
+
+function setupSetMinimized(guide, minimized) {
+  guide.classList.toggle('is-min', minimized);
+  guide.querySelector('[data-setup-minimize]').setAttribute('aria-expanded', minimized ? 'false' : 'true');
+  guide.querySelector('ol').hidden = minimized;
+}
+
 function setupSetStepOpen(guide, stepId) {
   clpSetupOpen[guide.dataset.setupGuide] = stepId || '';
   guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    const state = row.dataset.setupState;
-    if (state === 'blocked') return;
+    const head = row.querySelector('[data-setup-toggle]');
+    if (!head) return;
     const isOpen = row.dataset.setupStep === stepId;
     row.classList.toggle('is-open', isOpen);
-    const head = row.querySelector('[data-setup-toggle]');
-    if (head) head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
-    const body = row.querySelector('.setup-step-body');
-    if (body) body.hidden = !isOpen;
-    const aside = row.querySelector('.setup-step-aside');
-    if (aside) aside.hidden = isOpen;
-    if (state === 'todo') {
-      const mark = row.querySelector('.setup-mark');
-      if (mark) mark.innerHTML = isOpen ? SETUP_MARK_HERE : SETUP_MARK_TODO;
-    }
+    head.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    row.querySelector('.setup-step-body').hidden = !isOpen;
   });
 }
 
-/** Opens a step, or for a locked one the step it waits on, which its guide always lists. */
-function setupJumpTo(guide, targetId, fromStepId) {
+/** Opens a step, or for a locked one the step it waits on, which its guide always lists. A skipped one has only its Undo. */
+function setupJumpTo(guide, targetId) {
   const targetRow = guide && setupRow(guide, targetId);
   if (!targetRow) return;
+  setupSetMinimized(guide, false);
   if (targetRow.dataset.setupState === 'blocked') {
     const need = targetRow.querySelector('[data-setup-jump]');
-    if (need && need.dataset.setupJump !== targetId) setupJumpTo(guide, need.dataset.setupJump, targetId);
+    if (need && need.dataset.setupJump !== targetId) setupJumpTo(guide, need.dataset.setupJump);
     return;
   }
-  setupSetStepOpen(guide, targetId);
-  setupSetHash(targetId);
+  if (targetRow.dataset.setupState === 'skipped') {
+    setupFlash(targetRow, 'is-flash', 1500);
+  } else {
+    setupSetStepOpen(guide, targetId);
+    setupSetHash(targetId);
+  }
 
   const control = targetRow.querySelector('.setup-host-input')
     || targetRow.querySelector('.setup-step-body .btn-primary')
     || targetRow.querySelector('.setup-step-body .btn')
-    || targetRow.querySelector('[data-setup-toggle]');
+    || targetRow.querySelector('button');
   if (control) {
     const rect = control.getBoundingClientRect();
     if (rect.top < 12 || rect.bottom > window.innerHeight - 12) {
@@ -99,20 +103,9 @@ function setupJumpTo(guide, targetId, fromStepId) {
       setupFlash(control, 'is-pulse', 800);
     }
   }
-  setupFlash(targetRow.querySelector('.setup-unlocks'), 'is-pulse', 1200);
 
-  if (fromStepId) {
-    const rows = Array.from(guide.querySelectorAll('[data-setup-step]'));
-    const a = rows.indexOf(targetRow);
-    const b = rows.indexOf(setupRow(guide, fromStepId));
-    if (a >= 0 && b > a) {
-      rows.slice(a, b + 1).forEach(function (el, idx) {
-        setupFlash(el, idx === 0 ? 'trace-from' : idx === b - a ? 'trace-to' : 'trace-mid', 1000);
-      });
-    }
-  }
-  const targetTitleEl = targetRow.querySelector('.setup-step-title');
-  const title = targetTitleEl ? targetTitleEl.textContent.replace(/^(Done|Open|Skipped|Waiting|Does not apply):\s*/, '').trim() : targetId;
+  const targetTitleEl = targetRow.querySelector('.setup-title');
+  const title = targetTitleEl ? targetTitleEl.textContent.replace(/^(Done|Open|Does not apply):\s*/, '').trim() : targetId;
   setupAnnounce('Moved to ' + title + '.');
 }
 
@@ -157,53 +150,23 @@ function setupSnapshotDom() {
   const guides = {};
   setupGuides().forEach(function (guide) {
     const states = {};
-    const branches = {};
     guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
       states[row.dataset.setupStep] = row.dataset.setupState;
-      if (row.dataset.setupBranchOf) branches[row.dataset.setupStep] = row.dataset.setupBranchOf;
     });
-    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states, branches: branches };
+    guides[guide.dataset.setupGuide] = { title: guide.querySelector('h2').textContent, states: states, minimized: setupMinimized(guide) };
   });
-  return { guides: guides, open: Object.assign({}, clpSetupOpen) };
+  // What was settled of a name not saved yet, which its fields alone do not tell.
+  const hosts = {};
+  CLP_ROOT.querySelectorAll('[data-setup-host]').forEach(function (form) {
+    hosts[form.elements.namedItem('name').id] = { named: form.dataset.setupNamed, zone: form.dataset.setupZone };
+  });
+  return { guides: guides, open: Object.assign({}, clpSetupOpen), hosts: hosts };
 }
 
 function setupAnimateDiff(guide, before) {
-  if (setupCalm()) return;
-  const freed = [];
-  const parentsToDraw = new Set();
   guide.querySelectorAll('[data-setup-step]').forEach(function (row) {
-    const id = row.dataset.setupStep;
-    const now = row.dataset.setupState;
-    const prev = before.states[id];
-    if (prev === 'blocked' && now !== 'blocked') {
-      freed.push({ row: row, parent: before.branches[id] || '' });
-      if (before.branches[id]) parentsToDraw.add(before.branches[id]);
-    }
+    if (before.states[row.dataset.setupStep] === 'blocked' && row.dataset.setupState !== 'blocked') setupFlash(row, 'is-flash', 1500);
   });
-  freed.forEach(function (entry, idx) {
-    entry.row.classList.add('just-unlocked');
-    if (entry.parent) {
-      entry.row.style.setProperty('--d', ((idx + 1) * 90) + 'ms');
-      entry.row.classList.add('just-promoted');
-      const ghost = document.createElement('span');
-      ghost.className = 'setup-arm is-ghost';
-      ghost.setAttribute('aria-hidden', 'true');
-      entry.row.insertBefore(ghost, entry.row.firstChild);
-    }
-  });
-  parentsToDraw.forEach(function (parentId) {
-    const parentRow = setupRow(guide, parentId);
-    if (parentRow) parentRow.classList.add('rail-draw');
-  });
-  if (freed.length) {
-    setTimeout(function () {
-      guide.querySelectorAll('.just-unlocked, .just-promoted, .rail-draw').forEach(function (el) {
-        el.classList.remove('just-unlocked', 'just-promoted', 'rail-draw');
-        el.style.removeProperty('--d');
-      });
-      guide.querySelectorAll('.setup-arm.is-ghost').forEach(function (el) { el.remove(); });
-    }, 1600);
-  }
 }
 
 /**
@@ -219,7 +182,7 @@ function setupShowTarget(id, moved) {
     : guide && setupRow(guide, id);
   // A locked step's prerequisite has already been brought forward.
   if (!row || row.dataset.setupState === 'blocked') return;
-  const control = row.querySelector(action ? '.setup-action-cta .btn' : '[data-setup-toggle]');
+  const control = row.querySelector(action ? '.btn' : 'button');
   row.scrollIntoView({ block: 'nearest' });
   if (moved && control) control.focus({ preventScroll: true });
   if (action) setupFlash(control, 'is-pulse', 800);
@@ -235,6 +198,12 @@ function setupInitPage(before, moved) {
     try { fromHash = decodeURIComponent((location.hash || '').replace(/^#/, '')); } catch (error) { fromHash = ''; }
   }
   setupInitGuides(before, fromHash);
+  CLP_ROOT.querySelectorAll('[data-setup-host]').forEach(function (form) {
+    const last = before && before.hosts[form.elements.namedItem('name').id];
+    if (last && last.named !== undefined) form.dataset.setupNamed = last.named;
+    if (last && last.zone !== undefined) form.dataset.setupZone = last.zone;
+    setupHostEdited(form);
+  });
   if (fromHash) setupShowTarget(fromHash, moved);
 }
 
@@ -257,10 +226,25 @@ function setupInitGuides(before, fromHash) {
     setupSetStepOpen(guide, open);
     if (last) setupAnimateDiff(guide, last);
   });
+  if (before) setupKeepMinimized(before);
   const linked = fromHash && setupGuideOf(fromHash);
+  if (linked) setupSetMinimized(linked, false);
   if (linked && setupRow(linked, fromHash).dataset.setupState === 'blocked') setupJumpTo(linked, fromHash);
   else if (linked) setupSetStepOpen(linked, fromHash);
   setupApplyPasskeyOrigin();
+}
+
+/** As they were before the page was drawn anew, unless the one that was open is over: then the first is, as on a new page. */
+function setupKeepMinimized(before) {
+  const names = Object.keys(before.guides);
+  const wasOpen = names.filter(function (name) { return !before.guides[name].minimized; });
+  const guides = setupGuides();
+  const gone = wasOpen.length && !guides.some(function (guide) { return wasOpen.indexOf(guide.dataset.setupGuide) !== -1; });
+  if (gone) return;
+  guides.forEach(function (guide) {
+    const last = before.guides[guide.dataset.setupGuide];
+    if (last) setupSetMinimized(guide, last.minimized);
+  });
 }
 
 async function setupFetch(url, body, fallbackError) {
@@ -299,7 +283,7 @@ function setupPlaceOf(control) {
 
 /** What takes the focus once the page is drawn anew: the same control, else the nearest thing to it that is left. */
 function setupNextFocus(root, place, body) {
-  const heading = root.querySelector('.page-lead p') || root.querySelector('.setup-picker h2') || root.querySelector('h1');
+  const heading = root.querySelector('.setup-picker h2') || root.querySelector('h1');
   if (place.share) return root.querySelector('.setup-share-line input') || heading;
   const guide = place.guide && setupGuides().find(function (each) { return each.dataset.setupGuide === place.guide; });
   if (place.guide && !guide) {
@@ -310,9 +294,10 @@ function setupNextFocus(root, place, body) {
   const same = place.control && (row || guide || root).querySelector(place.control);
   if (same && same.getClientRects().length) return same;
   if (!guide) return heading;
+  if (setupMinimized(guide)) return guide.querySelector('[data-setup-minimize]');
   const undone = body && (body.unskip);
   const next = row && (undone || row.dataset.setupState === 'todo') ? row : guide.querySelector('.is-open') || row;
-  return (next && next.querySelector('.setup-step-head')) || guide.querySelector('[data-setup-stop]');
+  return (next && next.querySelector('button')) || guide.querySelector('[data-setup-stop]');
 }
 
 /** Hands the focus a repaint dropped to what stands in its place; one that went elsewhere meanwhile stays. */
@@ -332,7 +317,21 @@ async function setupRefresh(body, fresh, from) {
   if (!root) return;
   const ticket = ++clpSetupRefreshTicket;
   const data = await setupApi(body, fresh);
-  if (ticket !== clpSetupRefreshTicket) return data;
+  if (ticket === clpSetupRefreshTicket) setupDraw(root, data, body, from);
+  return data;
+}
+
+/** What `cfAfterTokenEdit` runs. */
+function setupTokenCheck() {
+  return {
+    root: 'setup-page-root',
+    // A refresh asked for before the token was read anew must not draw over this one.
+    read: function () { clpSetupRefreshTicket++; return setupApi(null, true); },
+    paint: function (data) { setupDraw(CLP_ROOT.getElementById('setup-page-root'), data); },
+  };
+}
+
+function setupDraw(root, data, body, from) {
   const before = setupSnapshotDom();
   const active = CLP_ROOT.activeElement;
   const focused = active && root.contains(active) ? active : from;
@@ -348,7 +347,6 @@ async function setupRefresh(body, fresh, from) {
   });
   if (body && body.start) setupShowStarted(body.start);
   setupKeepFocus(root, place, body);
-  return data;
 }
 
 function setupRandomLabel() {
@@ -386,30 +384,59 @@ function setupCopyAndOpen(value, url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+/** The name in the field, without what surrounds a pasted one. */
+function setupHostTyped(form) {
+  return form.elements.namedItem('name').value.trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+}
+
+/** The name and the domain chosen beside it, "." for none; empty until one is chosen. */
+function setupHostName(form) {
+  const name = setupHostTyped(form);
+  const zone = form.elements.namedItem('zone');
+  if (!name || !zone || zone.value === '.') return name;
+  return zone.value && name + '.' + zone.value;
+}
+
+/** Save shows only while there is something to save. */
+function setupHostEdited(form) {
+  const saved = form.dataset.setupHost;
+  form.querySelector('button[type="submit"]').hidden = Boolean(saved) && setupHostName(form) === saved;
+}
+
+/**
+ * Makes the choice beside a typed or pasted name agree with it. A connected
+ * domain stands as it is, and a name under one is split. Any other with a dot
+ * can be whole or in front of a domain, so that has to be chosen for it.
+ */
+function setupHostSettle(form, chosen) {
+  const zone = form.elements.namedItem('zone');
+  if (!zone) return;
+  const name = setupHostTyped(form);
+  // One already split stays, also when what is left ends in another connected domain.
+  if (form.dataset.setupNamed !== name) delete form.dataset.setupNamed;
+  const zones = Array.from(zone.options, function (each) { return each.value; }).filter(function (each) { return each && each !== '.'; });
+  const under = zones.filter(function (each) { return name.endsWith('.' + each); }).sort(function (a, b) { return b.length - a.length; })[0];
+  // "As typed" was chosen here for a connected domain, so it goes once that is corrected.
+  const before = form.dataset.setupZone;
+  if (before !== undefined && !zones.includes(name)) {
+    delete form.dataset.setupZone;
+    if (!chosen && zone.value === '.') zone.value = before;
+  }
+  if (zones.includes(name)) {
+    if (zone.value !== '.') form.dataset.setupZone = zone.value;
+    zone.value = '.';
+  } else if (under && form.dataset.setupNamed !== name) {
+    zone.value = under;
+    form.dataset.setupNamed = form.elements.namedItem('name').value = name.slice(0, -under.length - 1);
+  } else if (chosen) form.dataset.setupNamed = name;
+  else if (name.includes('.') && zone.value !== '.' && form.dataset.setupNamed !== name && setupHostName(form) !== form.dataset.setupHost) zone.value = '';
+}
+
 function setupRandomPanelHost(button) {
-  const input = button.form && button.form.querySelector('.setup-host-input');
-  if (!input) return;
-  const ctx = setupReadContext();
-  const zones = ((ctx && ctx.dnsZones) || []).slice().sort(function (a, b) { return b.length - a.length; });
-  const clean = input.value.trim().toLowerCase().replace(/\.+$/, '');
-  let base = '';
-  if (clean && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(clean)) {
-    const matchedZone = zones.find(function (zone) { return clean === zone || clean.endsWith('.' + zone); });
-    const reusing = input.dataset.randomBase && input.dataset.randomValue && clean === input.dataset.randomValue;
-    base = matchedZone || (reusing ? input.dataset.randomBase : clean);
-  } else if (zones.length === 1) {
-    base = zones[0];
-  }
-  if (!base) {
-    input.focus();
-    notify('Enter your domain first, such as example.com, then choose Random.', 'warn');
-    return;
-  }
-  const generated = setupRandomLabel() + '.' + base;
-  input.dataset.randomBase = base;
-  input.dataset.randomValue = generated;
-  input.value = generated;
-  input.focus();
+  const input = button.form.elements.namedItem('name');
+  input.value = setupRandomLabel();
+  setupHostEdited(button.form);
+  setupAnnounce(input.value);
 }
 
 function setupReviewLines(review) {
@@ -471,8 +498,11 @@ async function setupSavePanelHostName(name, source) {
 function setupSavePanelHost(event) {
   event.preventDefault();
   const form = event.currentTarget;
-  const name = form.elements.namedItem('name').value.trim();
-  if (!name) return;
+  setupHostSettle(form);
+  setupHostEdited(form);
+  const name = setupHostName(form);
+  if (!name) form.reportValidity();
+  if (!name || name === form.dataset.setupHost) return;
   setupSavePanelHostName(name, form.querySelector('button[type="submit"]'));
 }
 
@@ -545,7 +575,12 @@ async function setupHandleClick(event) {
   const guide = event.target.closest && event.target.closest('[data-setup-guide]');
   const jump = event.target.closest && event.target.closest('[data-setup-jump]');
   if (jump) {
-    setupJumpTo(guide, jump.dataset.setupJump, jump.dataset.setupFrom || '');
+    setupJumpTo(guide, jump.dataset.setupJump);
+    return;
+  }
+  const minimize = event.target.closest && event.target.closest('[data-setup-minimize]');
+  if (minimize) {
+    setupSetMinimized(guide, !setupMinimized(guide));
     return;
   }
   const toggle = event.target.closest && event.target.closest('[data-setup-toggle]');
@@ -591,6 +626,11 @@ async function setupHandleClick(event) {
     setupGuideAgain(again);
     return;
   }
+  const token = event.target.closest && event.target.closest('[data-setup-token]');
+  if (token) {
+    cfAfterTokenEdit(setupTokenCheck);
+    return;
+  }
   const refresh = event.target.closest && event.target.closest('[data-setup-refresh]');
   if (refresh) {
     refresh.disabled = true;
@@ -616,6 +656,7 @@ async function setupHandleClick(event) {
 function setupShowStarted(name) {
   const guide = CLP_ROOT.getElementById('setup-guide-' + name);
   if (!guide) return;
+  setupSetMinimized(guide, false);
   guide.scrollIntoView({ block: 'start', behavior: setupCalm() ? 'auto' : 'smooth' });
   const head = guide.querySelector('.is-open [data-setup-toggle]');
   if (head) head.focus({ preventScroll: true });
@@ -625,6 +666,14 @@ function setupShowStarted(name) {
   const root = CLP_ROOT.getElementById('setup-page-root');
   if (!root) return;
   root.addEventListener('click', setupHandleClick);
+  ['input', 'change'].forEach(function (type) {
+    root.addEventListener(type, function (event) {
+      const form = event.target.form;
+      if (!form || form.dataset.setupHost === undefined) return;
+      if (type === 'change') setupHostSettle(form, event.target.name === 'zone');
+      setupHostEdited(form);
+    });
+  });
   window.addEventListener('hashchange', function () { setupInitPage(null, true); });
   // An answer in the pop-up shows here once it has closed, before its link moves the page.
   window.addEventListener('clp-setup-guide-closed', function (event) {

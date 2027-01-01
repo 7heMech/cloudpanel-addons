@@ -16,7 +16,7 @@ export const DNS_ADDON = defineAddon({
   disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider."],
   added: "2.0.0",
   changed: [
-    { in: "2.6.0", note: "Behind a router, DNS finds and follows the public IPv4 or a DDNS hostname. Sites on a Cloudflare Tunnel wait for your review." },
+    { in: "2.6.0", note: "One Cloudflare token now serves every addon, and DNS finds and follows the public address of a server behind a router." },
     { in: "2.5.0", note: "PowerDNS is a new provider, web and mail have separate profiles, and DMARC is a setting." },
   ],
   targets: DNS_TARGETS,

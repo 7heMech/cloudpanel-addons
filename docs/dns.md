@@ -13,16 +13,15 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
 
 1. **Connect a DNS provider.** Open DNS and choose **Connect Cloudflare** or
    **Connect PowerDNS**.
-   - **Cloudflare.** The boxes ticked are what DNS uses, and what Redirects and
-     Firewall use where they are enabled. Tick another to have one token serve
-     it too. Cloudflare Access and Cloudflare Tunnel reach the whole account,
-     so tick those only to set them up under Firewall. **Create token in
-     Cloudflare** opens Cloudflare's token form with those permissions selected. Check the permissions listed
+   - **Cloudflare.** **Create token in Cloudflare** opens Cloudflare's token
+     form with every permission the addons can use, so one token is enough for
+     DNS, Redirects and Firewall. Remove the ones you do not want it to have:
+     an addon names what it lacks once it needs it. Check the permissions listed
      above the link, pick the accounts and zones, limit the token to the server
      addresses shown under Client IP Address Filtering using the clipboard
-     icon, create the token, and paste it back. Behind a home router no address
-     is shown: leave the token unlimited, as it would stop working when the
-     address changes. DNS, Redirects and Firewall share saved Cloudflare connections.
+     icon, create the token, and paste it back. Behind a home router, or with a DDNS
+     hostname, no address is shown: leave the token unlimited, as it would stop
+     working when the address changes. DNS, Redirects and Firewall share saved Cloudflare connections.
    - **PowerDNS.** Enter the Authoritative Server HTTP API v1 base URL and API
      key, plus an optional label, server ID (`localhost` by default), and
      default TTL (used whenever a profile row is set to Auto). Plain `http://`
@@ -73,7 +72,10 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    unless another record at or below the subdomain blocks the wildcard. To keep
    a subdomain free of mail records, set its HTTP role to **Web** and its Mail
    role to **None**, and send its transactional mail as the apex domain in SMTP
-   Relay.
+   Relay. A CNAME row in an HTTP profile leaves a name's MX and TXT records alone, and
+   a Mail profile leaves the CNAME a site is reached at, such as a tunnel's.
+   Where a name cannot hold both, on PowerDNS or for a subdomain's CNAME that is
+   not proxied, the site shows a problem and nothing is deleted.
 4. **Assign roles** under **Sites**, in a site's row or for the rows you click
    (HTTP, Mail, or both). A site you set to **DNS-only** and **None** is left
    alone until you give it a role. DNS starts in **Ask first**. **Check
@@ -93,12 +95,15 @@ zones. With more than one, choose it under **Settings**, **New zones**.
 Under **Settings**, each Cloudflare connection says which permissions DNS uses
 its token is missing; **Permissions** lists required and optional permissions
 with what uses each. **Zone: Edit** and **Account Settings: Read** are required
-only once DNS has a zone to create there. To add a permission an older or narrower token
-lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
-**API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
-token, cannot inspect its own permissions; until you add it, the row says so and
-**Permissions** lists only what Cloudflare has refused it, if anything. While a token lacks a permission DNS needs,
-**Setup** shows it under **Action needed**.
+only once DNS has a zone to create there. To add a permission an older or
+narrower token lacks, **Edit token** opens it at Cloudflare, on the connection's
+row and wherever a page says what is missing; the page checks it again when you
+come back. For an account-owned token it opens the account's list of tokens. A
+token created without **API Tokens: Read**, or **Account API Tokens: Read** for
+an account-owned token, cannot inspect its own permissions; until you add it,
+the row says so and lists only what Cloudflare has refused it, if anything.
+While a token lacks a permission DNS needs, **Setup** shows it under **Action
+needed**.
 
 ## Everyday use
 
@@ -168,13 +173,14 @@ directly from CloudPanel's **Admin → Settings → Custom Domain** card or from
 DNS's **Settings** tab:
 
 1. Under **Admin → Settings → Custom Domain**, enter a hostname in a connected
-   zone or choose **Random** to generate an eight-character label. Leave the DNS
-   preparation checkbox checked and save.
+   zone or choose **Random** to generate an eight-character label. Leave **Write its DNS
+   record** checked and save.
 2. Review the planned DNS changes in the confirmation dialog and confirm. When
    the zone is already active, DNS writes the record (unproxied on Cloudflare
    until the certificate is issued, or an unobstructed unproxied wildcard), then
    CloudPanel saves the custom domain and requests its Let's Encrypt
-   certificate. If the zone is still pending or was just created, DNS writes the
+   certificate. The page then moves to the new domain once it opens, where you
+   sign in again. If the zone is still pending or was just created, DNS writes the
    record, stops CloudPanel's form, and shows the zone's nameservers with copy
    buttons; set those nameservers at your registrar, wait for the zone to
    delegate and become active, then save **Custom Domain** again and confirm the
@@ -195,7 +201,12 @@ block requests that have not passed a Cloudflare Access sign-in.
 
 On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
 Encrypt the moment you save, and a check sent through Cloudflare can fail on the
-zone's SSL settings. Enable **Full SSL for Let's Encrypt checks** under
+zone's SSL settings. The certificate never comes while port 80 is closed to Let's
+Encrypt, and the record shows this server's address until then. If you turn the
+proxy on in Cloudflare yourself, DNS keeps it, also when the certificate expires.
+To get a certificate with the proxy off, with port 80 open, save the name again
+under **Admin → Settings → Custom Domain** with **Write its DNS record**
+checked. Enable **Full SSL for Let's Encrypt checks** under
 **Firewall → Cloudflare edge** so CloudPanel's renewals still reach this server
 once the name is proxied. Removing the panel hostname leaves any explicit
 records it still has in your DNS provider, listed with the records of deleted

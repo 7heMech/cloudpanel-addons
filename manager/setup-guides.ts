@@ -21,7 +21,7 @@ export const SETUP_GUIDES: SetupGuide[] = [
   },
   {
     id: "domain",
-    title: "Give CloudPanel its own domain",
+    title: "Give CloudPanel a domain",
     description: "Open CloudPanel at an HTTPS address, refuse sign-ins anywhere else, and use a passkey instead of a password.",
     steps: ["dns-connection", "panel-hostname", "panel-gate", "passkeys"],
   },

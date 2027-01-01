@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { FLEET_ROW_SELECTION_JS, SITE_TABLE_JS, tableHeadHtml } from "../lib/app-ui";
+import { BASE_CLIENT_JS, FLEET_ROW_SELECTION_JS, SITE_TABLE_JS, tableHeadHtml, THEME_INIT_JS } from "../lib/app-ui";
+import APP_UI_JS from "../lib/assets/app-ui.client.js" with { type: "text" };
 
-/** The selection alone; `picked()` is the count it hands to the script that draws it. */
-const SELECTION_JS = `let count = null; const picked = () => count; function paintPicking(chosen) { count = chosen; }\n${FLEET_ROW_SELECTION_JS}`;
+/** The selection alone, on a page that leaves the address alone; `picked()` is the count it hands to the script that draws it. */
+const SELECTION_JS = `const CLP_MOUNT = CLP_ROOT;\nlet count = null; const picked = () => count; function paintPicking(chosen) { count = chosen; }\n${FLEET_ROW_SELECTION_JS}`;
 
 // A phone shows ten sites of a long list until Show all; Select all and the
 // bulk actions still reach every site the search leaves, not only those ten.
@@ -222,7 +223,7 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
     querySelector: (selector: string) => selector.startsWith(".lines-head") ? head : null, querySelectorAll: (selector: string) => selector === "tr[data-domain]" ? rows : [],
   };
   const document = { addEventListener: listen, body: { style: { paddingBottom: "" } } };
-  const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `${SITE_TABLE_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
+  const client = new Function("CLP_ROOT", "document", "window", "plural", "Element", `const CLP_MOUNT = CLP_ROOT;\n${SITE_TABLE_JS}\nreturn { setPicking, paintFleetSelection };`)(root, document, { getSelection: () => "" }, String, Object);
   const click = (row: unknown, control: unknown = null) => heard.click!({ target: { closest: (selector: string) => selector.startsWith(".line-table") ? row : control } });
 
   expect([basket.hidden, card.size, start.disabled]).toEqual([true, 0, false]);
@@ -247,4 +248,189 @@ test("Select starts picking, a click on a row picks it or else opens it, and Esc
   client.paintFleetSelection();
   expect(start.disabled).toBe(true);
   expect(tableHeadHtml({ title: "Sites", count: 2, actions: "" })).toContain('<h2>Sites <span class="hint">2</span></h2>');
+});
+
+/** A list with a search, a "Type" and a "Status" filter and two columns, at `address`; `mounted` is inside CloudPanel's page. */
+function listAt(address: string, options: { mounted?: boolean; typed?: string; refuses?: boolean } = {}) {
+  const at = new URL(address, "https://panel.test");
+  const location = { get pathname() { return at.pathname; }, get search() { return at.search; }, get hash() { return at.hash; } };
+  const written: string[] = [];
+  const history = {
+    state: { kept: true },
+    replaceState(state: unknown, _title: string, url: string) {
+      if (options.refuses) throw new Error("SecurityError");
+      expect(state).toBe(history.state);
+      written.push(url);
+      at.href = new URL(url, at).href;
+    },
+  };
+  const rows = [["shop.test", "type-php live"], ["blog.test", "type-static down"], ["app.test", "type-php down"]].map(([domain, show]) => ({
+    hidden: false, dataset: { domain: domain!, show: show! }, parentNode: { appendChild: (row: unknown) => { rows.push(...rows.splice(rows.indexOf(row as never), 1)); } },
+    setAttribute() {}, removeAttribute() {}, hasAttribute: () => false, toggleAttribute() {}, querySelector: () => null, querySelectorAll: () => [],
+  }));
+  const boxes = [["type-php", "Type"], ["type-static", "Type"], ["down", "Status"]].map(([value, group]) =>
+    ({ value: value!, checked: false, dataset: { group }, parentNode: { textContent: value! } }));
+  const heads = ["domain", "status"].map((sort) => ({ dataset: { sort }, setAttribute() {}, cellIndex: 0 }));
+  const find = { value: options.typed ?? "", dataset: {} };
+  const root = {
+    getElementById: (id: string) => id === "fleet-find" ? find : id === "fleet-show" ? { classList: { toggle() {} } } : null,
+    querySelector: () => null,
+    querySelectorAll: (sel: string) => sel === "tr[data-domain]" ? [...rows] : sel === "th[data-sort]" ? heads
+      : sel === "#fleet-show input:checked" ? boxes.filter((box) => box.checked) : sel.startsWith("#fleet-show") ? boxes : [],
+  };
+  let popped = () => {};
+  const window = {
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener: (type: string, handler: () => void) => { if (type === "popstate") popped = handler; },
+  };
+  const client = new Function("CLP_ROOT", "CLP_MOUNT", "window", "plural", "location", "history",
+    `function paintPicking() {}\n${FLEET_ROW_SELECTION_JS}\nreturn { filterFleet, sortFleetBy, pickFleetFilter, clearFleetFilters };`)(
+    root, options.mounted ? root : undefined, window, String, location, history);
+  return {
+    ...client, find, written,
+    address: () => at.pathname + at.search + at.hash,
+    shown: () => rows.filter((row) => !row.hidden).map((row) => row.dataset.domain),
+    type: (text: string) => { find.value = text; client.filterFleet(); },
+    tick: (...values: string[]) => { for (const box of boxes) box.checked = values.includes(box.value); client.pickFleetFilter(); },
+    go: (to: string) => { at.href = new URL(to, at).href; popped(); },
+  };
+}
+
+test("search, filters and sort go in the address beside what is there, and defaults leave nothing", () => {
+  const page = listAt("/addons/dns/?from=new%20site&many#sites");
+  expect(page.written).toEqual([]);
+  page.type(" Test ");
+  expect(page.address()).toBe("/addons/dns/?from=new%20site&many&find=Test#sites");
+  page.tick("type-php", "down");
+  page.sortFleetBy("domain");
+  page.sortFleetBy("domain");
+  expect(page.address()).toBe("/addons/dns/?from=new%20site&many&find=Test&show=type-php&show=down&sort=-domain#sites");
+  expect(page.shown()).toEqual(["app.test"]);
+
+  // A repaint filters again without another write.
+  const writes = page.written.length;
+  page.filterFleet();
+  expect(page.written.length).toBe(writes);
+
+  page.type("");
+  page.clearFleetFilters();
+  expect(page.address()).toBe("/addons/dns/?from=new%20site&many&sort=-domain#sites");
+  const plain = listAt("/addons/dns/#sites");
+  plain.type("a");
+  plain.type("");
+  expect(plain.address()).toBe("/addons/dns/#sites");
+});
+
+test("the address opens the list it names, and what the page does not know is dropped", () => {
+  const page = listAt("/addons/git/?find=TEST&show=type-php&sort=-domain");
+  expect([page.find.value, page.shown(), page.written]).toEqual(["TEST", ["shop.test", "app.test"], []]);
+
+  const odd = listAt("/addons/git/?domain=x&show=gone&sort=nope&show=down#a");
+  expect([odd.shown(), odd.address()]).toEqual([["blog.test", "app.test"], "/addons/git/?domain=x&show=down#a"]);
+
+  const word = "\u00fc & b=1 # +%";
+  const typed = listAt("/addons/git/");
+  typed.type(word);
+  expect(listAt(typed.address()).find.value).toBe(word);
+
+  // What was typed while the page loaded is searched for.
+  expect(listAt("/addons/git/", { typed: "shop" }).address()).toBe("/addons/git/?find=shop");
+});
+
+test("Back and Forward between addresses of one page show the list of each, in its order", () => {
+  const page = listAt("/addons/git/");
+  page.sortFleetBy("domain");
+  page.type("test");
+  expect(page.shown()).toEqual(["app.test", "blog.test", "shop.test"]);
+  page.go("/addons/git/#top");
+  expect([page.find.value, page.shown(), page.address()]).toEqual(["", ["shop.test", "blog.test", "app.test"], "/addons/git/#top"]);
+  page.go("/addons/git/?find=b&sort=-domain");
+  expect([page.find.value, page.shown()]).toEqual(["b", ["blog.test"]]);
+});
+
+test("a page inside CloudPanel's own neither reads nor writes the address", () => {
+  const page = listAt("/site/shop.test/settings?find=blog", { mounted: true });
+  page.type("app");
+  page.sortFleetBy("domain");
+  expect([page.shown(), page.written]).toEqual([["app.test"], []]);
+});
+
+test("a list is still searched in a browser that refuses to change the address", () => {
+  const page = listAt("/addons/git/", { refuses: true });
+  page.type("blog");
+  expect(page.shown()).toEqual(["blog.test"]);
+});
+
+test("a row's page leads back to the list it was opened from, once, and only from there", () => {
+  const kept = new Map<string, string>();
+  const sessionStorage = {
+    getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); },
+  };
+  /** Runs the script on a page, as one step of the browser's history. */
+  const open = (link: unknown, step: { state: unknown }, mounted = false) => {
+    const heard: ((event: unknown) => void)[] = [];
+    const root = {
+      addEventListener: (type: string, handler: (event: unknown) => void) => { if (type === "click") heard.push(handler); },
+      getElementById: () => null, querySelector: (selector: string) => selector === "a[data-list-back]" ? link : null, querySelectorAll: () => [],
+    };
+    const location = { pathname: "/addons/maintenance/", search: "?find=shop&show=live", hash: "#sites" };
+    const history = { get state() { return step.state; }, replaceState: (state: unknown) => { step.state = state; } };
+    repainted = new Function("CLP_ROOT", "document", "window", "sessionStorage", "location", "history", `${mounted ? "const CLP_MOUNT = CLP_ROOT;\n" : ""}${SITE_TABLE_JS}\nreturn linkBackToList;`)(
+      root, { addEventListener() {} }, { addEventListener() {} }, sessionStorage, location, history);
+    return (keys = {}) => heard[0]!({ target: { closest: () => ({ textContent: "shop.test" }) }, ...keys });
+  };
+  let repainted = () => {};
+  const back = (step: { state: unknown }, site = "shop.test", pathname = "/addons/maintenance/") => {
+    const link = { dataset: { listBack: site }, pathname, href: pathname };
+    open(link, step);
+    // A repaint brings the link as the server wrote it.
+    const first = link.href;
+    link.href = pathname;
+    repainted();
+    expect(link.href).toBe(first);
+    return first;
+  };
+  const list = "/addons/maintenance/?find=shop&show=live#sites";
+  const click = open(null, { state: null });
+
+  expect(back({ state: null })).toBe("/addons/maintenance/");
+  click();
+  const step = { state: null };
+  expect(back(step)).toBe(list);
+  // A reload has it still, another visit does not.
+  expect(back(step)).toBe(list);
+  expect(back({ state: null })).toBe("/addons/maintenance/");
+
+  click();
+  expect(back({ state: null }, "blog.test")).toBe("/addons/maintenance/");
+  click();
+  expect(back({ state: null }, "shop.test", "/addons/stager/new")).toBe("/addons/stager/new");
+  // Another tab leaves the list open in this one, and a page of CloudPanel's has no list of ours.
+  click({ ctrlKey: true });
+  open(null, { state: null }, true)();
+  expect(kept.size).toBe(0);
+});
+
+test("the rows of a list whose address has a search are held back until the page's script runs", () => {
+  const held = (search: string) => {
+    let on = false;
+    const document = { cookie: "", documentElement: { classList: { toggle: (name: string, value: boolean) => { if (name === "is-finding") on = value; } } } };
+    new Function("document", "location", THEME_INIT_JS)(document, { search });
+    return on;
+  };
+  expect(["?find=a", "?many&show=live", "?sort=-domain", "", "?finder=1", "?domain=show.test"].map(held)).toEqual([true, true, true, false, false, false]);
+  expect(BASE_CLIENT_JS).toContain("classList.toggle('is-finding', false)");
+});
+
+test("Back opens the section in the address, also where only popstate fires", () => {
+  const start = APP_UI_JS.indexOf("window.addEventListener('hashchange'");
+  const end = APP_UI_JS.indexOf("document.addEventListener('click'", start);
+  const heard: Record<string, () => void> = {};
+  const opened: unknown[] = [];
+  const root = {};
+  new Function("CLP_ROOT", "window", "initSectionShells", "flashTarget", "clpPickSection", APP_UI_JS.slice(start, end))(
+    root, { addEventListener: (type: string, handler: () => void) => { heard[type] = handler; }, matchMedia: () => ({ addEventListener() {} }) },
+    (at: unknown) => { opened.push(at); }, () => {}, () => {});
+  heard.popstate!();
+  expect(opened).toEqual([root]);
 });

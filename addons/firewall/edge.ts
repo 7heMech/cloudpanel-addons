@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { ActionFailure, failAction } from "../../lib/action";
 import { compareAscii } from "../../lib/compare";
 import type { ActionNeeded, SetupCheck } from "../../lib/addon-definition";
-import { connectionPermissions } from "../../lib/cloudflare/access";
+import { connectionPermissions, tokenFix } from "../../lib/cloudflare/access";
 import { CloudflareApi, type CfRuleset, type CfZone } from "../../lib/cloudflare/api";
 import {
   CONFIG_PHASE, DEFAULT_EDGE_DEFAULTS, EMPTY_EDGE_DEFAULTS, FIREWALL_PHASE, RULE_PHASES, describeEdgeDefaults, edgeDefaultsDigest,
@@ -1890,7 +1890,7 @@ export function edgeSetupCheck(options?: EdgeOptions): SetupCheck {
   if (isApprovedActive(config)) {
     return { state: "done", reason: describeEdgeDefaults(config.defaults) };
   }
-  return { state: "todo", reason: "Review and approve Cloudflare edge defaults once, for the zones of your sites" };
+  return { state: "todo", reason: "Not approved yet" };
 }
 
 export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
@@ -1931,8 +1931,8 @@ export function edgeActionNeeded(options?: EdgeOptions): ActionNeeded[] {
       if (!missing.length) continue;
       items.push({
         title: missing.length > 1 ? "Cloudflare token needs edge permissions" : "Cloudflare token needs an edge permission",
-        reason: `${connection.label}'s token lacks ${missing.join(", ")}, which Firewall's Cloudflare edge defaults need; add ${missing.length > 1 ? "them" : "it"} to the token in Cloudflare`,
-        href: "/addons/firewall/#fw-cf-card",
+        reason: `${connection.label}'s token lacks ${missing.join(", ")}, which Firewall's Cloudflare edge defaults need`,
+        ...tokenFix(report, "/addons/firewall/#fw-cf-card"),
       });
     }
   }

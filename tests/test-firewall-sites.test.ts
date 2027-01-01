@@ -1,4 +1,3 @@
-import { tokenTemplates } from "../lib/cloudflare/tokens";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -101,8 +100,6 @@ const panelGate = { error: "not read" };
 const cloudflareEdge = { connected: false, defaults: { ssl: "strict" as const, alwaysHttps: true, acmeFullSsl: true, webmailFullSsl: false, skipFirewallIps: [] }, approved: false, approvedAt: null, needsApproval: false, migrationNote: null, checkedAt: null, waitUntil: 0, unread: 0, zones: [], log: [] };
 const cloudflare = {
   connections: [],
-  templates: tokenTemplates(),
-  tokenScopes: { page: [], connections: {} },
   serverIps: [],
 };
 
@@ -258,7 +255,7 @@ function loadDashboard(
 ): DashboardClient {
   const factory = new Function(
     "CLP_ROOT", "document", "window", "plural", "call", "busy", "notify", "announce", "rowShown", "clearNotice", "confirmAction", "repaintView",
-    `${CLIENT_JS}\nreturn { setOne, setSelectedSites, paintFleetSelection, toggleAllSites, toggleSiteSelection };`,
+    `const CLP_MOUNT = CLP_ROOT;\n${CLIENT_JS}\nreturn { setOne, setSelectedSites, paintFleetSelection, toggleAllSites, toggleSiteSelection };`,
   ) as (...args: unknown[]) => DashboardClient;
   return factory(
     // BASE_CLIENT_JS supplies these; on this page, which never mounts in a

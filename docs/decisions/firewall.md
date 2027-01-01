@@ -254,8 +254,8 @@ approved, where active or while `trackedManagedRules` awaits cleanup as
 `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs to DNS,
 Redirects, and Manager. `firewallPermissionScopes` there requires Cloudflare
 Access's and the tunnel's permissions only on the connection each was set up
-with. A token with the edge scope asks for all three whatever the defaults use;
-see [DNS](dns.md) for the shared Connect Cloudflare dialog.
+with. See [DNS](dns.md#cloudflare-connections) for the shared Connect Cloudflare
+dialog, whose token has every permission.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
@@ -533,7 +533,15 @@ it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
 the pass repair queues checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
-for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
+for Setup. What the token lacks is saved apart, as `lacking` with the link that
+edits it, and stands for every read that failed for want of a permission it
+names; of a token that cannot read its own permissions, the reads that failed
+name the rest. While it is set, opening the page asks Cloudflare for that token's
+permissions again and, once they changed or while such a read is listed, runs the
+whole check again, whose result is saved only if Cloudflare answered all of it.
+One just added so clears its notice at once, and what it hid
+shows at once. Verified in Docker by
+`tests/integration/integration-panel-gate.ts`.
 
 ### Port 8443 in ufw
 
@@ -689,7 +697,8 @@ that 8443 follows Panel access going to Open.
 Root computes a digested review on preview and re-verifies on confirmation:
 
 - **Closing ports.** Compares reachability before and after across `sshd`
-  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, listening `proftpd` and
+  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, a second sshd's
+  included but no port a session forwards beside them, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
   root. TCP 8443 closing behind Panel access does not count. Unreadable

@@ -16,14 +16,14 @@ import { errorMessage } from "../../lib/errors";
 import { addonStateDir, PANEL_TUNNEL_UNIT, ROOT_UID, SYSTEMD_DIR } from "../../lib/paths";
 import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
-import { tokenListUrl } from "../../lib/cloudflare/access";
+import { tokenEditUrl } from "../../lib/cloudflare/access";
 import type { CfRecord, CloudflareApi, RecordWrite } from "../../lib/cloudflare/api";
 import type { PermissionName } from "../../lib/cloudflare/tokens";
 import {
   customDomain, gatePaths, reviewOf, unwind, withPanelGateLocks, type GateOptions, type GateReply, type GateReview, type PanelHere, type Undo,
 } from "./panel-gate";
 import { lockedHost, readGate } from "./panel-gate-state";
-import { connectionFor, connections, findZone, missingPermissions, pointsAtTunnel, TUNNEL_DOMAIN, type Found } from "./panel-cloudflare";
+import { connectionFor, connections, findZone, lacksText, missingPermissions, pointsAtTunnel, TUNNEL_DOMAIN, type Found } from "./panel-cloudflare";
 
 /** What the token must hold: the tunnel itself, and the domain's record. */
 const TUNNEL_PERMISSIONS: PermissionName[] = ["tunnel", "dns"];
@@ -415,8 +415,8 @@ async function check(hostname: string, options: TunnelOptions): Promise<TunnelCh
   if (permissions.status === "rejected") problems.push(`The token's permissions could not be read: ${errorMessage(permissions.reason)}`);
   else {
     const { missing, owner } = permissions.value;
-    if (owner) result.editUrl = tokenListUrl(owner);
-    if (missing.length) problems.push(`The token of Cloudflare connection ${found.connection.label} lacks ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} to the token in Cloudflare.`);
+    result.editUrl = tokenEditUrl(owner);
+    if (missing.length) problems.push(lacksText(found.connection.label, missing));
   }
   const [records, https] = await Promise.allSettled([found.api.recordsAt(found.zone.id, hostname), found.api.setting(found.zone.id, "always_use_https")]);
   if (records.status === "rejected") {

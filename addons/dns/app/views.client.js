@@ -35,7 +35,6 @@ function dnsProfile(id) {
   return dnsState.profiles.find(function (profile) { return profile.id === id; });
 }
 
-function dnsDialogError(dialog, message) { showDialogError(dialog, message, 'dns-dialog-error'); }
 function dnsOpen(id) { return openDialog(id, 'dns-dialog-error'); }
 
 /** Sends a change and repaints from the reply. A review in the reply opens; anything else closes the dialog it came from. */
@@ -47,6 +46,18 @@ function dnsPost(path, body, from) {
     onState: function (data) { dnsState = data; },
     onReview: dnsShowReview,
   });
+}
+
+/** What `cfAfterTokenEdit` runs. */
+function dnsTokenCheck() {
+  return {
+    root: 'dns-root',
+    read: function () { return sendJson('/api/check', {}); },
+    paint: function (reply) {
+      repaintView(CLP_ROOT.getElementById('dns-root'), reply.html);
+      dnsState = reply.data;
+    },
+  };
 }
 
 // --- profiles ---------------------------------------------------------------
@@ -473,7 +484,7 @@ function dnsShowReview(review, notice) {
     ? ' (covered by ' + quietWildcards[0] + ')' : '';
   CLP_ROOT.getElementById('dns-review-sites').innerHTML = busySites.map(function (plan) {
     const blockedNote = !plan.problems.length && plan.wildcardBlocked ? '<p class="hint dns-wildcard-note">' + escHtml(plan.wildcardBlocked) + '.</p>' : '';
-    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
+    return '<section class="dns-review-site"><h3>' + escHtml(plan.domain) + '</h3>' + planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + blockedNote + (plan.problems.length ? '' : planChangesHtml(plan.changes, 'dns')) + '</section>';
   }).join('') + (quiet ? '<p class="hint">' + plural(quiet, busySites.length ? 'other site' : 'site') + ' already ' + (quiet === 1 ? 'matches' : 'match') + escHtml(quietSuffix) + '.</p>' : '');
   const confirm = CLP_ROOT.getElementById('dns-review-confirm');
   confirm.textContent = review.confirmLabel;
@@ -517,7 +528,7 @@ function dnsShowSite(domain) {
       : (site.fit && site.fit.state === 'none' && site.fit.note ? '<p>' + escHtml(site.fit.note) + '.</p>' : '') + '<p class="hint">No HTTP or Mail role yet. Choose one in its row.</p>';
   }
   else {
-    html += planProblemsHtml(plan.problems) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
+    html += planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
       zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
     if (plan.tunneled && dnsWaits(plan) && !plan.problems.length) {
       html += '<div class="notice">This would take ' + escHtml(plan.tunneled.join(', ')) + ' off the Cloudflare Tunnel. DNS leaves this domain\'s records as they are until you review them.</div>';
@@ -665,8 +676,6 @@ function dnsEditConnection(id, preferredProvider) {
     id: id,
     connection: connection,
     fillLabel: provider === 'cloudflare',
-    templates: dnsState.tokens,
-    picks: dnsState.tokenScopes,
     serverIps: dnsState.tokenIps,
   });
   if (!filled) return;
@@ -677,7 +686,8 @@ function dnsEditConnection(id, preferredProvider) {
   form.elements.namedItem('defaultTtl').value = String(connection && connection.defaultTtl ? connection.defaultTtl : 300);
   form.elements.namedItem('createZones').checked = Boolean(connection && connection.createZones);
   form.elements.namedItem('nameservers').value = connection && connection.nameservers ? connection.nameservers.join('\n') : '';
-  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep the saved key' : 'Paste the PowerDNS API key';
+  form.elements.namedItem('apiKey').placeholder = connection ? 'Leave empty to keep it' : 'Paste the key';
+  CLP_ROOT.getElementById('dns-pdns-more').open = Boolean(connection);
   const tabs = CLP_ROOT.getElementById('dns-provider-tabs');
   if (tabs) tabs.hidden = Boolean(connection);
   dnsSelectProvider(provider);

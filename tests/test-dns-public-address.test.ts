@@ -203,6 +203,7 @@ describe("which address is used", () => {
   test("a token is not limited to an address that can change", () => {
     expect(tokenAddresses(detectAddresses(nic(OLD, "2001:4860::1"), "", {}))).toEqual([OLD, "2001:4860::1"]);
     expect(tokenAddresses(detectAddresses(nic("192.168.1.20", "2001:4860::1"), OLD, { outside }))).toEqual([]);
+    expect(tokenAddresses({ ipv4: OLD, ipv6: "" }, { hosts: { [HOST]: NO_LOOK } })).toEqual([]);
   });
 
   test("private, shared, reserved and multicast addresses are not public", () => {

@@ -25,7 +25,6 @@ export function existingSitesCheck({ total, direct }: ReturnType<typeof unassign
 export const SMTP_SETUP: SetupStep[] = [
   {
     id: "smtp-relay", title: "Connect a mail service", href: "/addons/smtp/",
-    why: "Routes transactional mail through a real SMTP relay instead of sending directly from the server IP.",
     check: () => relayCheck(smtpSetupState()),
   },
   {
@@ -36,7 +35,6 @@ export const SMTP_SETUP: SetupStep[] = [
   {
     id: "smtp-sites", title: "Switch your existing sites over", href: "/addons/smtp/#sites",
     requires: ["smtp-relay"],
-    why: "Sites you already have keep sending straight from this server until you pick the mail service in their Mail column.",
     check: () => existingSitesCheck(unassignedSites()),
   },
 ];

@@ -24,10 +24,10 @@ import { ProviderError, type ApiFetch } from "../../lib/provider-http";
 import { readState, writeState } from "../../lib/root-state";
 import { stepUpHeld } from "../../lib/root-locks";
 import { panelUserGid, panelUserUid } from "../../lib/sso-auth";
-import { tokenListUrl } from "../../lib/cloudflare/access";
-import type { CloudflareApi } from "../../lib/cloudflare/api";
+import { tokenEditUrl } from "../../lib/cloudflare/access";
+import { TOKEN_LACKS, type CloudflareApi } from "../../lib/cloudflare/api";
 import { jsonHash } from "../../lib/cloudflare/store";
-import type { PermissionName } from "../../lib/cloudflare/tokens";
+import { PERMISSIONS, type PermissionName } from "../../lib/cloudflare/tokens";
 import { wildcardSource } from "../../lib/dns-name";
 import { contains, parseCidr, readCloudflareRangesFrom } from "./cloud-firewall";
 import {
@@ -35,7 +35,7 @@ import {
   servedName, sitesGateMisfit, withDomainLock, withHopMark, withoutHopMark, withoutPanelGate, withoutSitesGate, withPanelGate, withSitesGate,
 } from "./panel-gate-nginx";
 import type { PanelTunnelView } from "./panel-tunnel";
-import { connectionFor, connections, findZone, missingPermissions, pointsAtTunnel, type Found } from "./panel-cloudflare";
+import { connectionFor, connections, findZone, lacksText, missingPermissions, NO_ACTIVE_TOKEN, pointsAtTunnel, type Found } from "./panel-cloudflare";
 import { lockedHost, PANEL_GATE_STATE, readGate, type GateState } from "./panel-gate-state";
 import { hopParts, isRoute, LOOPBACK, routeText, strength, type PanelLevel, type PanelRoute, type PanelSeen } from "./panel-access";
 
@@ -506,8 +506,8 @@ async function check(options: GateOptions, seen: PanelSeen | null): Promise<Gate
   if (permissions.status === "rejected") problems.push(`The token's permissions could not be read: ${errorMessage(permissions.reason)}`);
   else {
     const { missing, owner } = permissions.value;
-    if (owner) result.editUrl = tokenListUrl(owner);
-    if (missing.length) problems.push(`The token of Cloudflare connection ${connection.label} lacks ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} to the token in Cloudflare.`);
+    result.editUrl = tokenEditUrl(owner);
+    if (missing.length) problems.push(lacksText(connection.label, missing));
   }
   if (mode.status === "rejected") {
     notes.push(`The zone's SSL mode could not be read; it must be Full or Full (strict), or the panel stops answering at ${hostname}.`);
@@ -788,7 +788,7 @@ async function turnOn(paths: GatePaths, base: GateState, found: Found, hostname:
     applySitesGate(true, hostname, options);
     undo.push({ label: "the panel's vhost", run: () => applyPanelFor(base, options) });
     applyPanelGate(true, hostname, options);
-    writeGate(paths, { ...withoutDomain(state), on: true, leftover: undefined, drift: [], checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
+    writeGate(paths, { ...withoutDomain(state), on: true, leftover: undefined, drift: [], lacking: undefined, checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
   } catch (error) {
     const failures = await unwind(undo);
     state.leftover = leftIn(state) || undefined;
@@ -864,7 +864,7 @@ function nginxOff(paths: GatePaths, options: GateOptions): void {
 }
 
 const openState = (state: GateState): GateState =>
-  ({ ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined });
+  ({ ...withoutDomain(state), on: false, leftover: leftIn(state) || undefined, drift: undefined, lacking: undefined, checkedAt: undefined });
 
 /**
  * The way back in: 8443 opened, then the custom-domain vhost's lines taken
@@ -1152,7 +1152,7 @@ async function switchDomain(
   if (confirm !== review.digest) return { review };
   const next: GateState = {
     ...state, on: true, level: "domain", domain: plan.domain, route: plan.route, custom: plan.custom,
-    leftover: leftIn(state) || undefined, drift: undefined, checkedAt: undefined,
+    leftover: leftIn(state) || undefined, drift: undefined, lacking: undefined, checkedAt: undefined,
   };
   // 8443 first, so no name but the domain gets in while the custom domain's vhost changes.
   applyPanelGate(true, plan.domain, options);
@@ -1231,26 +1231,38 @@ export function keepPanelGateNginx(options: GateOptions = {}): string | null {
   });
 }
 
-/** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. */
-async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<{ drift: string[]; synced: boolean }> {
+/** What the token Cloudflare Access is kept with lacks, for the page and Setup. */
+async function gateLacking(state: GateState, { connection, api }: { connection: { label: string }; api: CloudflareApi }): Promise<GateState["lacking"]> {
+  const zone = { id: state.zoneId!, name: "", status: "active", nameServers: [], account: { id: state.accountId!, name: "" } };
+  const { missing, owner } = await missingPermissions(api, zone, GATE_PERMISSIONS);
+  return missing.length ? { text: lacksText(connection.label, missing), editUrl: tokenEditUrl(owner) } : undefined;
+}
+
+/** What Cloudflare has of a gate that is on, against what it should; syncs the policy's emails with the panel users. `unread`: some of it Cloudflare did not say. */
+async function cloudflareDrift(paths: GatePaths, state: GateState, options: GateOptions): Promise<Pick<GateState, "lacking"> & { drift: string[]; synced: boolean; unread?: boolean }> {
   const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
   if (!("api" in reached)) {
     return { drift: [reached.lacks
       ? `No Cloudflare connection for ${state.hostname} holds ${reached.lacks.join(" and ")}, so Cloudflare cannot be checked.`
       : "The Cloudflare connection Cloudflare Access was turned on with is gone, so Cloudflare cannot be checked."], synced: false };
   }
-  const { connection, api } = reached;
+  const { api } = reached;
   const drift: string[] = [];
   let synced = false;
-  const zone = { id: state.zoneId!, name: "", status: "active", nameServers: [], account: { id: state.accountId!, name: "" } };
-  try {
-    const { missing } = await missingPermissions(api, zone, GATE_PERMISSIONS);
-    if (missing.length) drift.push(`The token of Cloudflare connection ${connection.label} lacks ${missing.join(", ")}.`);
-  } catch (error) { drift.push(`The token's permissions could not be read: ${errorMessage(error)}`); }
+  let unread = false;
+  const unanswered = (what: string, error: unknown) => {
+    const why = errorMessage(error);
+    // A permission it lacks is an answer.
+    if (!why.includes(TOKEN_LACKS)) unread = true;
+    drift.push(`${what} could not be read: ${why}`);
+  };
+  let lacking: GateState["lacking"];
+  try { lacking = await gateLacking(state, reached); }
+  catch (error) { unanswered("The token's permissions", error); }
   try {
     const auth = await api.hostnameAuth(state.zoneId!, state.hostname!);
     if (auth?.certId !== state.certId || auth?.enabled !== true) drift.push(`Cloudflare no longer presents the origin-pull certificate for ${state.hostname}, so the panel does not answer there.`);
-  } catch (error) { drift.push(`Origin pulls could not be read: ${errorMessage(error)}`); }
+  } catch (error) { unanswered("Origin pulls", error); }
   try {
     const app = state.appId ? await api.accessApp(state.accountId!, state.appId) : null;
     if (!app) drift.push(`The Access application for ${state.hostname} is missing, so Cloudflare asks no one to sign in.`);
@@ -1266,7 +1278,7 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
         synced = true;
       }
     }
-  } catch (error) { drift.push(`Cloudflare Access could not be read: ${errorMessage(error)}`); }
+  } catch (error) { unanswered("Cloudflare Access", error); }
   try {
     const acmeDomain = `${state.hostname}${ACME_PATH}`;
     const app = state.acmeAppId ? await api.accessApp(state.accountId!, state.acmeAppId) : null;
@@ -1274,8 +1286,11 @@ async function cloudflareDrift(paths: GatePaths, state: GateState, options: Gate
     if (!app || app.domain !== acmeDomain || !app.policies.includes(state.acmePolicyId ?? "") || policy?.decision !== "bypass") {
       drift.push(`The Access application that lets Let's Encrypt reach ${acmeDomain} is missing or changed, so ${state.hostname}'s certificate cannot renew.`);
     }
-  } catch (error) { drift.push(`Cloudflare Access could not be read: ${errorMessage(error)}`); }
-  return { drift, synced };
+  } catch (error) { unanswered("Cloudflare Access", error); }
+  // What could not be read for want of a permission is said once, by the permission's name.
+  const named = (line: string) => lacking && line.includes(TOKEN_LACKS)
+    && (lacking.text.includes(NO_ACTIVE_TOKEN) || GATE_PERMISSIONS.some((name) => line.includes(`${TOKEN_LACKS}${PERMISSIONS[name].label}`) && lacking.text.includes(PERMISSIONS[name].label)));
+  return { drift: [...new Set(drift)].filter((line) => !named(line)), synced, unread, lacking };
 }
 
 const NGINX_FAILURE = "Panel access's Nginx edits could not be put back";
@@ -1320,6 +1335,26 @@ export function panelGateUsesCloudflare(options: GateOptions = {}): boolean {
 }
 
 /**
+ * Under Cloudflare Access, `state`: the policy's emails and the drift the page shows, unless the level changed
+ * meanwhile. With `opened`, for a page, what Cloudflare said last stands when it does not answer all of it now.
+ */
+async function syncAccess(paths: GatePaths, state: GateState, options: GateOptions, opened = false): Promise<string | null> {
+  let found: Awaited<ReturnType<typeof cloudflareDrift>>;
+  try { found = await cloudflareDrift(paths, state, options); }
+  catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false, unread: true }; }
+  if (opened && found.unread) return null;
+  return withGateLock(paths, async () => {
+    const current = readGate(paths);
+    const changed = levelOf(current) !== "access"
+      || (["connectionId", "hostname", "zoneId", "appId", "policyId", "certId", "acmeAppId", "acmePolicyId"] as const).some((key) => current[key] !== state[key]);
+    if (changed) return null;
+    const nginx = (current.drift ?? []).filter((entry) => entry.startsWith(NGINX_FAILURE));
+    writeGate(paths, { ...current, drift: [...nginx, ...found.drift], lacking: found.lacking, checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
+    return found.synced ? "Panel access: Access policy follows the panel users" : null;
+  });
+}
+
+/**
  * The Cloudflare half, queued by repair: under Cloudflare Access, the Access
  * policy's emails and the drift the page shows; otherwise what Cloudflare still
  * has of an Access turned off. It never takes the operation lock, and reads
@@ -1329,20 +1364,7 @@ export async function syncPanelGate(options: GateOptions = {}): Promise<string |
   const paths = gatePaths(options);
   if (!panelGateUsesCloudflare(options)) return null;
   const state = readGate(paths);
-  if (levelOf(state) === "access") {
-    let found: Awaited<ReturnType<typeof cloudflareDrift>>;
-    try { found = await cloudflareDrift(paths, state, options); }
-    catch (error) { found = { drift: [`Cloudflare could not be checked: ${errorMessage(error)}`], synced: false }; }
-    return withGateLock(paths, async () => {
-      const current = readGate(paths);
-      const changed = levelOf(current) !== "access"
-        || (["hostname", "zoneId", "appId", "policyId", "certId", "acmeAppId", "acmePolicyId"] as const).some((key) => current[key] !== state[key]);
-      if (changed) return null;
-      const nginx = (current.drift ?? []).filter((entry) => entry.startsWith(NGINX_FAILURE));
-      writeGate(paths, { ...current, drift: [...nginx, ...found.drift], checkedAt: new Date((options.now ?? Date.now)()).toISOString() });
-      return found.synced ? "Panel access: Access policy follows the panel users" : null;
-    });
-  }
+  if (levelOf(state) === "access") return syncAccess(paths, state, options);
   // Before the lock, so Cloudflare not answering keeps nothing else waiting.
   const reached = leftIn(state) ? await gateConnection(paths, state, options) : undefined;
   let unanswered = reached && "unanswered" in reached ? reached.unanswered : null;
@@ -1438,7 +1460,7 @@ export function panelGateActionNeeded(options: GateOptions = {}): string[] {
   const state = readGate(paths);
   if (!state.on) return [];
   if (state.level === "domain") return domainDrift(paths, state, customDomain(paths));
-  return [...nginxDrift(paths, state, customDomain(paths)), ...state.drift ?? []];
+  return [...nginxDrift(paths, state, customDomain(paths)), ...state.lacking ? [state.lacking.text] : [], ...state.drift ?? []];
 }
 
 /** The card as the page first draws it, without Cloudflare; what Cloudflare Access needs is then read by `panelGateView`. */
@@ -1453,7 +1475,7 @@ export function panelGateSummary(options: GateOptions = {}): PanelGateView {
   };
   // Pending at every level: the page then asks again with its own request, which root reads the way in from.
   if (level === "access") {
-    return { ...base, hostname: state.hostname ?? null, drift: panelGateActionNeeded(options), checkedAt: state.checkedAt ?? null, leftover: false, pending: true };
+    return { ...base, hostname: state.hostname ?? null, drift: panelGateActionNeeded(options), checkedAt: state.checkedAt ?? null, leftover: false, editUrl: state.lacking?.editUrl ?? null, pending: true };
   }
   if (level === "domain") {
     return {
@@ -1462,6 +1484,25 @@ export function panelGateSummary(options: GateOptions = {}): PanelGateView {
     };
   }
   return { ...base, hostname: custom, pending: true };
+}
+
+/**
+ * The card once the token was asked again whether it still lacks something; if that changed, all that could not be
+ * read for want of it is checked. An answer that cannot be had changes nothing.
+ */
+async function relackedSummary(paths: GatePaths, options: GateOptions): Promise<PanelGateView> {
+  try {
+    const state = readGate(paths);
+    const reached = await connectionFor(state, KEEP_PERMISSIONS, connections(paths), options);
+    if ("api" in reached) {
+      const lacking = await gateLacking(state, reached);
+      // Nothing to write, and no reason to wait for a change that holds the lock.
+      const changed = jsonHash(lacking ?? null) !== jsonHash(state.lacking ?? null);
+      // Of a token that cannot read its own permissions, only what Cloudflare refuses shows whether one was added.
+      if (changed || state.drift?.some((line) => line.includes(TOKEN_LACKS))) await syncAccess(paths, state, options, true);
+    }
+  } catch { /* the last look stands */ }
+  return panelGateSummary(options);
 }
 
 /** The card in full: what Cloudflare Access needs, and how `seen`, the page's own request, came in. */
@@ -1475,7 +1516,7 @@ export async function panelGateView(options: GateOptions = {}, seen: PanelSeen |
     else if (plan === NOT_THROUGH_DOMAIN) here = { problem: "Open this page at the panel's domain to choose this; that shows the domain reaches this panel.", elsewhere: true };
     else here = { problem: plan, elsewhere: plan === STRAIGHT_TO_8443 };
   } catch (error) { here = { problem: errorMessage(error), elsewhere: false }; }
-  if (summary.level === "access") return { ...summary, here, pending: undefined };
+  if (summary.level === "access") return { ...summary.editUrl ? await relackedSummary(paths, options) : summary, here, pending: undefined };
   const found = await check(options, seen);
   return { ...summary, here, hostname: found.hostname, problems: found.problems, editUrl: found.editUrl, connect: found.connect, pending: undefined };
 }
