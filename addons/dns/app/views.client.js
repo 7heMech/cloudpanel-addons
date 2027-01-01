@@ -35,7 +35,6 @@ function dnsProfile(id) {
   return dnsState.profiles.find(function (profile) { return profile.id === id; });
 }
 
-function dnsDialogError(dialog, message) { showDialogError(dialog, message, 'dns-dialog-error'); }
 function dnsOpen(id) { return openDialog(id, 'dns-dialog-error'); }
 
 /** Sends a change and repaints from the reply. A review in the reply opens; anything else closes the dialog it came from. */

@@ -23,12 +23,12 @@
   var COLUMNS = [
     { key: "user", label: "Site user", wide: true, narrow: false, native: 2 },
     { key: "app", label: "Application", wide: true, narrow: false, native: 3 },
-    { key: "ssl", label: "SSL", wide: true, narrow: true },
+    { key: "ssl", label: "SSL", wide: true, narrow: true, numeric: true },
     { key: "runtime", label: "Runtime", wide: true, narrow: false },
-    { key: "disk", label: "Disk", wide: true, narrow: true },
-    { key: "created", label: "Created", wide: false, narrow: false },
-    { key: "cloudflare", label: "Cloudflare", wide: false, narrow: false },
-    { key: "varnish", label: "Varnish", wide: false, narrow: false }
+    { key: "disk", label: "Disk", wide: true, narrow: true, numeric: true },
+    { key: "created", label: "Created", wide: false, narrow: false, numeric: true },
+    { key: "cloudflare", label: "Cloudflare", wide: false, narrow: false, numeric: true },
+    { key: "varnish", label: "Varnish", wide: false, narrow: false, numeric: true }
   ];
   // The narrow column set belongs to the cards; without them a narrow screen
   // keeps the desktop table, and its columns. A phone's desktop mode has no
@@ -250,28 +250,23 @@
       if (PANEL_KEY) try { window.sessionStorage.removeItem(PANEL_KEY); } catch (error) {}
     }
 
+    function nameSites(data, rows) {
+      var byDomain = {};
+      for (var i = 0; i < data.sites.length; i++) byDomain[data.sites[i].domain] = data.sites[i];
+      for (var r = 0; r < rows.length; r++) rows[r].site = byDomain[rows[r].domain] || null;
+    }
+
     // The same cells, built again from the reply, where the stored copy had
     // them; the columns, toolbar and menus stay as they were built.
     function refresh(data, rows) {
       redirectsUrl = data.redirectsUrl;
-      var byDomain = {};
-      for (var i = 0; i < data.sites.length; i++) byDomain[data.sites[i].domain] = data.sites[i];
-      for (var r = 0; r < rows.length; r++) {
-        var row = rows[r];
-        row.site = byDomain[row.domain] || null;
-        var builders = {
-          ssl: function () { return sslCell(row.site, row.domain); },
-          runtime: function () { return runtimeCell(row.site); },
-          disk: function () { return diskCell(row.site); },
-          created: function () { return createdCell(row.site); },
-          cloudflare: function () { return switchCell("Cloudflare", "cloudflare", row.site && row.site.cloudflareOnly); },
-          varnish: function () { return switchCell("Varnish", "varnish", row.site && row.site.varnish); }
-        };
-        for (var key in builders) {
+      nameSites(data, rows);
+      rows.forEach(function (row) {
+        for (var key in ADDED_CELLS) {
           var current = row.el.querySelector('td[data-col="' + key + '"]');
-          if (current) current.replaceWith(builders[key]());
+          if (current) current.replaceWith(ADDED_CELLS[key](row.site, row.domain));
         }
-      }
+      });
       nameApplications(rows);
       // The applications, the search and the sort chosen so far follow the new cells.
       if (refilter) refilter();
@@ -288,10 +283,7 @@
     function apply(data, rows) {
       var tweaks = data.tweaks || {};
       redirectsUrl = data.redirectsUrl;
-      var byDomain = {};
-      for (var i = 0; i < data.sites.length; i++) byDomain[data.sites[i].domain] = data.sites[i];
-      for (var r = 0; r < rows.length; r++) rows[r].site = byDomain[rows[r].domain] || null;
-
+      nameSites(data, rows);
       nameApplications(rows);
       columnsFollow(Boolean(tweaks.sitesTable));
       var appHead = table.querySelector('thead th[data-col="app"]');
@@ -425,6 +417,11 @@
       return td;
     }
 
+    function dash(td) {
+      td.textContent = "—";
+      td.classList.add("clp-tweaks-muted");
+    }
+
     function badge(text, tone, title, detail, compact) {
       var link = document.createElement("a");
       link.className = "clp-tweaks-badge clp-tweaks-" + tone;
@@ -456,10 +453,16 @@
       return CERTIFICATE_SHORT_NAMES[String(type || "").trim()] || "";
     }
 
+    // CloudPanel writes its timestamps in UTC without saying so, the way
+    // SQLite does: "2026-09-10 09:30:00".
+    function utcTime(value) {
+      var at = Date.parse(String(value).replace(" ", "T") + "Z");
+      return isNaN(at) ? Date.parse(value) : at;
+    }
+
     function daysUntil(value) {
       if (!value) return null;
-      var at = Date.parse(String(value).replace(" ", "T") + "Z");
-      if (isNaN(at)) at = Date.parse(value);
+      var at = utcTime(value);
       if (isNaN(at)) return null;
       return Math.floor((at - Date.now()) / 86400000);
     }
@@ -501,8 +504,7 @@
       if (text) {
         td.textContent = text;
       } else {
-        td.textContent = "—";
-        td.className += " clp-tweaks-muted";
+        dash(td);
       }
       td.setAttribute("data-value", text);
       return td;
@@ -525,8 +527,7 @@
       td.className += " clp-tweaks-size";
       var disk = site && site.disk;
       if (!disk) {
-        td.textContent = "—";
-        td.className += " clp-tweaks-muted";
+        dash(td);
         td.title = "Not measured yet. Use Measure now, or wait for the next scheduled sweep.";
         td.setAttribute("data-value", "-1");
         return td;
@@ -540,21 +541,12 @@
       return td;
     }
 
-    // CloudPanel writes its timestamps in UTC without saying so, the way
-    // SQLite does: "2026-09-10 09:30:00". The cell shows the date in the
-    // reader's own zone and sorts on the instant behind it.
-    function createdAtOf(site) {
-      if (!site || !site.createdAt) return NaN;
-      var at = Date.parse(String(site.createdAt).replace(" ", "T") + "Z");
-      return isNaN(at) ? Date.parse(site.createdAt) : at;
-    }
-
+    // The cell shows the date in the reader's own zone and sorts on the instant behind it.
     function createdCell(site) {
       var td = cell("Created", "created");
-      var at = createdAtOf(site);
+      var at = site && site.createdAt ? utcTime(site.createdAt) : NaN;
       if (isNaN(at)) {
-        td.textContent = "—";
-        td.className += " clp-tweaks-muted";
+        dash(td);
         td.setAttribute("data-value", "0");
         return td;
       }
@@ -575,36 +567,34 @@
         td.setAttribute("data-value", "1");
         return td;
       }
-      td.textContent = "—";
-      td.className += " clp-tweaks-muted";
+      dash(td);
       td.setAttribute("data-value", "0");
       return td;
     }
+
+    var ADDED_CELLS = {
+      ssl: sslCell,
+      runtime: runtimeCell,
+      disk: diskCell,
+      created: createdCell,
+      cloudflare: function (site) { return switchCell("Cloudflare", "cloudflare", site && site.cloudflareOnly); },
+      varnish: function (site) { return switchCell("Varnish", "varnish", site && site.varnish); }
+    };
 
     // Every column is built for every row, whether or not it is switched on:
     // what hides one is a rule keyed on its name, so the picker turns a column
     // back on without the table being built again.
     function addColumns(rows, withDisk) {
       var headRow = table.querySelector("thead tr");
-      var actionHead = headRow ? headRow.lastElementChild : null;
-      if (!headRow || !actionHead) return;
-      headRow.insertBefore(header("SSL", "ssl", true), actionHead);
-      headRow.insertBefore(header("Runtime", "runtime", false), actionHead);
-      if (withDisk) headRow.insertBefore(header("Disk", "disk", true), actionHead);
-      headRow.insertBefore(header("Created", "created", true), actionHead);
-      headRow.insertBefore(header("Cloudflare", "cloudflare", true), actionHead);
-      headRow.insertBefore(header("Varnish", "varnish", true), actionHead);
-
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i];
-        var actionCell = row.el.lastElementChild;
-        row.el.insertBefore(sslCell(row.site, row.domain), actionCell);
-        row.el.insertBefore(runtimeCell(row.site), actionCell);
-        if (withDisk) row.el.insertBefore(diskCell(row.site), actionCell);
-        row.el.insertBefore(createdCell(row.site), actionCell);
-        row.el.insertBefore(switchCell("Cloudflare", "cloudflare", row.site && row.site.cloudflareOnly), actionCell);
-        row.el.insertBefore(switchCell("Varnish", "varnish", row.site && row.site.varnish), actionCell);
-      }
+      if (!headRow || !headRow.lastElementChild) return;
+      COLUMNS.forEach(function (column) {
+        var added = ADDED_CELLS[column.key];
+        if (!added || (column.key === "disk" && !withDisk)) return;
+        headRow.insertBefore(header(column.label, column.key, column.numeric), headRow.lastElementChild);
+        rows.forEach(function (row) {
+          row.el.insertBefore(added(row.site, row.domain), row.el.lastElementChild);
+        });
+      });
     }
 
     function popover(button, menu) {
@@ -647,33 +637,31 @@
       // Domain and Action are always shown; they are listed so the menu
       // accounts for every column, but cannot be turned off.
       function locked(text) {
+        var box = option(text, true);
+        box.disabled = true;
+        box.parentNode.className = "clp-tweaks-locked";
+        box.parentNode.title = text + " is always shown";
+      }
+      function option(text, checked) {
         var label = document.createElement("label");
-        label.className = "clp-tweaks-locked";
-        label.title = text + " is always shown";
         var box = document.createElement("input");
         box.type = "checkbox";
-        box.checked = true;
-        box.disabled = true;
+        box.checked = checked;
         label.appendChild(box);
         label.appendChild(document.createTextNode(text));
-        return label;
+        menu.appendChild(label);
+        return box;
       }
-      menu.appendChild(locked("Domain"));
+      locked("Domain");
       for (var i = 0; i < COLUMNS.length; i++) {
         var column = COLUMNS[i];
         if (column.key === "disk" && !withDisk) continue;
-        var label = document.createElement("label");
-        var box = document.createElement("input");
-        box.type = "checkbox";
-        box.checked = chosen[column.key] !== false;
+        var box = option(column.label, chosen[column.key] !== false);
         box.setAttribute("data-column", column.key);
-        label.appendChild(box);
-        label.appendChild(document.createTextNode(column.label));
-        menu.appendChild(label);
         boxes.push(box);
         bindBox(box, column.key);
       }
-      menu.appendChild(locked("Action"));
+      locked("Action");
       var reset = document.createElement("button");
       reset.type = "button";
       reset.className = "clp-tweaks-columns-reset";
@@ -1082,8 +1070,7 @@
           });
           for (var s = 0; s < sorted.length; s++) tbody.appendChild(sorted[s].el);
           for (var h = 0; h < headCells.length; h++) {
-            headCells[h].classList.remove("clp-tweaks-asc");
-            headCells[h].classList.remove("clp-tweaks-desc");
+            headCells[h].classList.remove("clp-tweaks-asc", "clp-tweaks-desc");
             headCells[h].removeAttribute("aria-sort");
           }
           sorter.value = String(index);

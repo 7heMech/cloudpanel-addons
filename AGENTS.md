@@ -34,6 +34,11 @@
 - Type-check with `bun run typecheck` (`bun check --project tsconfig.tools.json`),
   not bare `bun check` or `tsc`: it is what CI runs, and it covers `tools/`,
   `worker/`, and `tests/`, which `tsconfig.json` leaves out.
+- When a change grows something `bun run sizes` counts, first take out what it
+  repeats or leaves unused. Raise a limit only for what is left, and say why in
+  the pull request. Never save bytes by losing behavior, speed, text or tests, or
+  with dense code. Keep functions at low cyclomatic complexity: early returns,
+  tables over branches, small functions.
 - Follow the layout patterns in `docs/decisions/platform.md` under Shared
   interface and Setup checklist: replace unconfigured multi-card pages with a
   focused first-run card, omit absent vendor cards, and split multi-concern

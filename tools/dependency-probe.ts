@@ -177,7 +177,7 @@ async function tufReport(work: string, trustedRoot: Buffer): Promise<DependencyR
     const cachePath = join(work, "client");
     for (const run of ["first", "second"]) {
       report[`trusted root, ${run} run`] = await outcome(
-        async () => sha256(JSON.stringify(TrustedRoot.toJSON(await getTrustedRoot({ cachePath, rootPath, mirrorURL: mirror, retry: 0 })))), [mirror, work],
+        async () => sha256(JSON.stringify(await getTrustedRoot({ cachePath, rootPath, mirrorURL: mirror, retry: 0 }))), [mirror, work],
       );
     }
     report["trusted root, repository gone"] = await outcome(async () => {
