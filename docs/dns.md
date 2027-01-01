@@ -126,10 +126,10 @@ in Cloudflare, they leave the list on their own. A Mailcow domain is never delet
 ## A server at home
 
 Behind a router no part of the server has the public IPv4, so DNS finds it by
-asking Cloudflare's `1.1.1.1` at every check, and follows it when your provider
-changes it. **Settings → Server addresses** shows it. A new address is used once two
-checks in a row found it, so records follow within about 30 minutes; **Activity**
-then says from what to what the address changed.
+asking Cloudflare's `1.1.1.1`, and follows it when your provider changes it. With
+Automatic on it asks every 30 seconds and uses a new address once it is found twice in
+a row, so records follow within about a minute; otherwise it asks at each check.
+**Settings → Server addresses** shows the address, and **Activity** what it changed from.
 
 - **A DDNS client** is not needed, and can go on beside DNS: DNS leaves the new
   address it wrote. An address that is not this server's is put back within 15 minutes

@@ -293,14 +293,30 @@ plans; opening a page never does. `addons/dns/public-address.ts` asks Cloudflare
 `/cdn-cgi/trace` at `1.1.1.1`, then `1.0.0.1`: by address, so over IPv4 for certain
 and with no name to look up, and with a certificate that covers both. The request
 has an empty `User-Agent` and says nothing about the server. It is made only while a
-provider is connected and rules 1 and 2 give nothing.
+provider is connected and rules 1 and 2 give nothing. Each look opens a connection of
+its own, as one that is kept can stay on the line it was opened on.
 
-**Believing.** An address is used once two looks at least ten minutes apart found
-it, so one wrong answer, or a line that switches for a moment, changes nothing.
-Taking the typed address out of the field looks at once and uses what it finds, as
-the operator sees it in the review, and is refused when it finds none. A look that
-fails keeps the last address, and never means there is none. What a VPN misled stays
-so until a look succeeds. These are never believed:
+**Following.** Behind a router and with Automatic on, the root gateway looks too, as
+it starts and every 30 seconds (`addons/dns/address-watch.ts`). Once an address
+settles that the last check did not go by, it starts the scheduled check, which does
+all the writing; so the records follow within about a minute. It starts one check for
+an address, so what that one could not write is left to the next scheduled check, and
+tries again only while another check runs. It reads the policy at each look, and
+writes the file only when the page would show something else.
+
+Both read the saved look again after the answer and replace it at once, without a
+lock: what the other saved in that instant is at most one look old, and the next look
+puts it right. DNS's own lock would leave the gateway waiting for a check whose
+provider does not answer. A check that starts within 20 seconds of a good look goes by
+it and does not ask again, so a line that drops once more does not hold up the change.
+
+**Believing.** An address is used once two looks in a row found it, so one wrong
+answer, or a line that switches for a moment, changes nothing. Looks less than 20
+seconds apart count as one, and one that fails in between does not count. Taking the
+typed address out of the field looks at once and uses what it finds, as the operator
+sees it in the review, and is refused when it finds none. A look that fails keeps the
+last address, and never means there is none. What a VPN misled stays so until a look
+succeeds. These are never believed:
 
 - anything while the route to the resolver asked is not over an Ethernet-like
   interface, as with WireGuard, `tun` or `tap`, or the trace says WARP or Gateway:

@@ -1,15 +1,16 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeDnsAction, type DnsReply } from "../addons/dns/action";
 import { DNS_ADDON } from "../addons/dns/addon";
 import { dashboardContent, siteStatus } from "../addons/dns/app/views";
 import { readiness, type PanelSite } from "../addons/dns/engine";
+import { addressWatch } from "../addons/dns/address-watch";
 import { askOutside, outgoingRoute, settle, type LookOptions } from "../addons/dns/public-address";
 import { movedSpf } from "../addons/dns/spf";
-import { detectAddresses as detect, isPublicIpv4, LOOK_FILE, NO_LOOK, readLook, tokenAddresses, type Interfaces, type Kernel, type Look } from "../lib/addresses";
+import { detectAddresses as detect, isPublicIpv4, lookFile, NO_LOOK, readLook, tokenAddresses, type Interfaces, type Kernel, type Look } from "../lib/addresses";
 import * as command from "../lib/command";
 import { FakeCloudflare, FakeMailcow, routed } from "./fixtures/dns-api";
 
@@ -30,17 +31,17 @@ const trace = (ip: string, more = "warp=off\ngateway=off") => new Response(`fl=1
 /** The kernel's lists on a server whose IPv4 leads to a router. */
 const KERNEL: Kernel = { ipv6: () => "", routes: () => "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0" };
 const detectAddresses = (interfaces: Interfaces, panel: string, look: Look, kernel = KERNEL) => detect(interfaces, panel, look, kernel);
-const ethernet = () => ({ device: "eth0", tunnel: false });
+const ethernet = async () => ({ device: "eth0", tunnel: false });
 
 describe("believing an address", () => {
   const known: Look = { ipv4: OLD, confirmedAt: at(START) };
 
-  test("another address is used only once a later look finds it too", () => {
-    const once = settle(known, { ipv4: NEW }, START + 15 * MINUTE);
-    expect(once).toEqual({ ...known, next: { ipv4: NEW, at: at(START + 15 * MINUTE) } });
+  test("another address is used only once the next look finds it too", () => {
+    const once = settle(known, { ipv4: NEW }, START);
+    expect(once).toEqual({ ...known, next: { ipv4: NEW, at: at(START) } });
     // Check now, pressed twice, is one look.
-    expect(settle(once, { ipv4: NEW }, START + 16 * MINUTE)).toEqual(once);
-    expect(settle(once, { ipv4: NEW }, START + 30 * MINUTE)).toEqual({ ipv4: NEW, confirmedAt: at(START + 30 * MINUTE) });
+    expect(settle(once, { ipv4: NEW }, START + 1_000)).toEqual(once);
+    expect(settle(once, { ipv4: NEW }, START + 30_000)).toEqual({ ipv4: NEW, confirmedAt: at(START + 30_000) });
   });
 
   test("one wrong answer changes nothing, and is forgotten", () => {
@@ -86,7 +87,7 @@ describe("looking", () => {
     expect(found).toEqual({ ipv4: null, confirmedAt: null, next: { ipv4: OLD, at: at(START) } });
     expect(asked.map(([url]) => url)).toEqual(["https://1.1.1.1/cdn-cgi/trace"]);
     const { signal: _signal, ...init } = asked[0]![1];
-    expect(init).toEqual({ headers: { "User-Agent": "" }, redirect: "error" });
+    expect(init).toEqual({ headers: { "User-Agent": "" }, redirect: "error", keepalive: false });
   });
 
   test("tries the second address, then says it could not ask", async () => {
@@ -102,8 +103,8 @@ describe("looking", () => {
   test("believes no address that is not this server's own", async () => {
     let asked = 0;
     const count = async () => { asked++; return trace(OLD); };
-    expect(await seen({ route: () => ({ device: "wg0", tunnel: true }), fetch: count })).toMatchObject({ failed: "its traffic leaves through wg0, as with a VPN", misled: true });
-    expect(await seen({ route: () => null, fetch: count })).toEqual({ ipv4: null, confirmedAt: null, failed: "it has no IPv4 connection" });
+    expect(await seen({ route: async () => ({ device: "wg0", tunnel: true }), fetch: count })).toMatchObject({ failed: "its traffic leaves through wg0, as with a VPN", misled: true });
+    expect(await seen({ route: async () => null, fetch: count })).toEqual({ ipv4: null, confirmedAt: null, failed: "it has no IPv4 connection" });
     expect(asked).toBe(0);
     for (const reply of [trace(OLD, "warp=on\ngateway=off"), trace(OLD, "warp=off\ngateway=on"), trace("104.17.2.3"), trace("100.72.1.1"), trace("10.0.0.5"), trace("2001:db8::1")]) {
       const found = await seen({ fetch: async () => reply });
@@ -119,14 +120,14 @@ describe("looking", () => {
   test("checks the way to each address it asks", async () => {
     const asked: string[] = [];
     const found = await seen({
-      route: (to) => to === "1.1.1.1" ? ethernet() : { device: "tun0", tunnel: true },
+      route: async (to) => to === "1.1.1.1" ? ethernet() : { device: "tun0", tunnel: true },
       fetch: async (url) => { asked.push(url); if (url.includes("1.1.1.1")) throw new TypeError("fetch failed"); return trace(NEW); },
     });
     expect(asked).toHaveLength(1);
     expect(found).toEqual({ ipv4: null, confirmedAt: null, failed: "its traffic leaves through tun0, as with a VPN", misled: true });
   });
 
-  test("tells a VPN's interface from Ethernet, also a TAP one, which has Ethernet's type", () => {
+  test("tells a VPN's interface from Ethernet, also a TAP one, which has Ethernet's type", async () => {
     const net = mkdtempSync(join(tmpdir(), "dns-net-"));
     dirs.push(net);
     for (const [device, type, tun] of [["eth0", "1"], ["wg0", "65534"], ["tap0", "1", "0x1002"]] as const) {
@@ -135,11 +136,11 @@ describe("looking", () => {
       if (tun) writeFileSync(join(net, device, "tun_flags"), `${tun}\n`);
     }
     const asked: string[] = [];
-    const route = (dev: string) => outgoingRoute("1.0.0.1", (to) => { asked.push(to); return JSON.stringify([{ dst: to, dev }]); }, net);
-    expect(route("eth0")).toEqual({ device: "eth0", tunnel: false });
-    expect(route("wg0")).toEqual({ device: "wg0", tunnel: true });
-    expect(route("tap0")).toEqual({ device: "tap0", tunnel: true });
-    expect(route("gone0")).toBeNull();
+    const route = (dev: string) => outgoingRoute("1.0.0.1", async (to) => { asked.push(to); return JSON.stringify([{ dst: to, dev }]); }, net);
+    expect(await route("eth0")).toEqual({ device: "eth0", tunnel: false });
+    expect(await route("wg0")).toEqual({ device: "wg0", tunnel: true });
+    expect(await route("tap0")).toEqual({ device: "tap0", tunnel: true });
+    expect(await route("gone0")).toBeNull();
     expect(asked[0]).toBe("1.0.0.1");
   });
 });
@@ -302,12 +303,13 @@ function home(options: Pick<LookOptions, "interfaces" | "kernel"> = {}) {
           lockFile: join(dir, "dns.lock"), panelDb: join(dir, "db.sq3"), rootUid: process.getuid!(), clpctl: "/bin/false",
         },
         processUid: 0, input: body === undefined ? undefined : JSON.stringify(body), fetch, sites: () => env.sites, now: () => env.now,
-        look: {
-          interfaces: options.interfaces ?? ROUTER, kernel: options.kernel ?? KERNEL, panel: env.panel, route: ethernet, cloudflare: CLOUDFLARE,
-          fetch: async () => { env.asked++; env.onLook(); if (!env.outside) throw new TypeError("fetch failed"); return trace(env.outside); },
-        },
+        look: env.look(),
       }) as T;
     },
+    look: (): LookOptions => ({
+      interfaces: options.interfaces ?? ROUTER, kernel: options.kernel ?? KERNEL, panel: env.panel, route: ethernet, cloudflare: CLOUDFLARE,
+      fetch: async () => { env.asked++; env.onLook(); if (!env.outside) throw new TypeError("fetch failed"); return trace(env.outside); },
+    }),
     /** The next scheduled check, a quarter of an hour later. */
     async pass(): Promise<DnsReply> {
       env.now += 15 * MINUTE;
@@ -425,7 +427,7 @@ describe("a server at home", () => {
       const writes = env.writes();
       const once = await env.pass();
       expect(env.a()).toEqual(both(NEW));
-      expect(problems(once)[0]).toBe(`This server's IPv4 address seems to have changed from ${OLD} to ${NEW}; DNS follows once another check finds it too`);
+      expect(problems(once)[0]).toBe(`This server's IPv4 address seems to have changed from ${OLD} to ${NEW}; DNS follows once it is found again`);
       const twice = await env.pass();
       expect(problems(twice)).toEqual([]);
       expect(env.a()).toEqual(both(NEW));
@@ -971,6 +973,127 @@ describe("a server at home", () => {
     expect(readLook(env.file, process.getuid!())).toEqual(NO_LOOK);
   });
 
+  describe("between two checks", () => {
+    /** One that runs, and the gateway's watch over it: each of `see` is its next look and what that finds. */
+    const watched = async () => {
+      const options: Pick<LookOptions, "interfaces" | "kernel"> = {};
+      const env = home(options);
+      await env.running();
+      const gateway = {
+        options, env, checks: 0, busy: false,
+        async see(...answers: (string | null)[]): Promise<void> {
+          for (const outside of answers) {
+            env.outside = outside;
+            env.now += MINUTE / 2;
+            Object.assign(look, env.look());
+            await turn();
+          }
+        },
+      };
+      const stateDir = join(env.dir, "state");
+      const look = env.look();
+      const turn = addressWatch({
+        files: { configFile: join(env.dir, "dns.conf"), stateDir, cloudflareDir: join(stateDir, "cloudflare"), rootUid: process.getuid!() },
+        look, now: () => env.now,
+        startCheck: async () => { if (!gateway.busy) gateway.checks++; return !gateway.busy; },
+      });
+      return gateway;
+    };
+    const saved = (env: ReturnType<typeof home>) => readLook(env.file, process.getuid!());
+
+    test("an address seen twice in a row starts one check, which writes it though the line is down again", async () => {
+      const gateway = await watched();
+      const { env } = gateway;
+      await gateway.see(OLD, OLD, NEW);
+      expect(gateway.checks).toBe(0);
+      expect(saved(env)).toMatchObject({ ipv4: OLD, next: { ipv4: NEW } });
+      await gateway.see(NEW);
+      expect(gateway.checks).toBe(1);
+      env.outside = null;
+      await env.act("reconcile");
+      expect(env.a()).toEqual(both(NEW));
+      await gateway.see(NEW, OLD, OLD);
+      expect(gateway.checks).toBe(2);
+      // That one has not run, or its provider was away: what is left is for the scheduled check.
+      await gateway.see(OLD, OLD);
+      expect(gateway.checks).toBe(2);
+    });
+
+    test.each([
+      [[NEW, OLD, NEW], 0], [[NEW, "192.0.2.5", NEW], 0], [[NEW, null, OLD], 0], [[NEW, null, null, NEW], 1],
+    ] as [(string | null)[], number][])("of %j it starts %i", async (answers, checks) => {
+      const gateway = await watched();
+      await gateway.see(...answers);
+      expect(gateway.checks).toBe(checks);
+    });
+
+    test("while a check runs the next look tries again", async () => {
+      const gateway = await watched();
+      gateway.busy = true;
+      await gateway.see(NEW, NEW, NEW);
+      gateway.busy = false;
+      await gateway.see(NEW, NEW);
+      expect(gateway.checks).toBe(1);
+    });
+
+    test("no one is asked where DNS does not follow the address, from the next look on", async () => {
+      const gateway = await watched();
+      const { env, options } = gateway;
+      const conf = join(env.dir, "dns.conf");
+      const typed = async (ipv4: string) => { await env.confirm(await env.act("save-server", { ipv4, ipv6: "" })); };
+      const cases: [off: () => unknown, on: () => unknown][] = [
+        [() => rmSync(conf), () => writeFileSync(conf, "enabled")],
+        [() => { options.interfaces = nic(NEW); }, () => { options.interfaces = ROUTER; }],
+        [() => { options.kernel = { ...KERNEL, routes: () => "" }; }, () => { options.kernel = KERNEL; }],
+        [() => typed(OLD), () => typed("")],
+        [() => env.act("set-automatic", { automatic: false }), async () => env.confirm(await env.act("set-automatic", { automatic: true }))],
+        [async () => env.act("remove-connection", { id: (await env.act("list")).connections[0]!.id }), () => env.act("save-connection", { token: TOKEN })],
+      ];
+      for (const [off, on] of cases) {
+        await off();
+        const { asked } = env;
+        await gateway.see(NEW, NEW);
+        expect([off.toString(), env.asked]).toEqual([off.toString(), asked]);
+        env.outside = OLD;
+        await on();
+        await gateway.see(OLD);
+        expect([on.toString(), env.asked > asked]).toEqual([on.toString(), true]);
+      }
+      expect(gateway.checks).toBe(0);
+    });
+
+    test("a look is saved only when the page shows something else by it", async () => {
+      const gateway = await watched();
+      const { env } = gateway;
+      const isWritten = async (outside: string | null) => {
+        appendFileSync(env.file, "\n\n");
+        await gateway.see(outside);
+        return !readFileSync(env.file, "utf8").endsWith("\n\n");
+      };
+      const written: boolean[] = [];
+      for (const outside of [OLD, OLD, null, null, OLD, OLD, NEW, NEW, NEW]) written.push(await isWritten(outside));
+      expect(written).toEqual([false, false, true, false, true, false, true, true, false]);
+    });
+
+    test("what a check saved during the look counts", async () => {
+      const gateway = await watched();
+      const { env } = gateway;
+      env.onLook = () => writeFileSync(env.file, JSON.stringify({ ...saved(env), next: { ipv4: NEW, at: at(env.now - MINUTE / 2) } }));
+      await gateway.see(NEW);
+      expect(saved(env)).toEqual({ ipv4: NEW, confirmedAt: at(env.now) });
+    });
+
+    test("DNS disabled during the look leaves no file and starts nothing", async () => {
+      const gateway = await watched();
+      const { env } = gateway;
+      await gateway.see(NEW);
+      env.onLook = () => rmSync(join(env.dir, "dns.conf"));
+      await gateway.see(NEW);
+      expect(existsSync(env.file)).toBe(false);
+      expect(gateway.checks).toBe(0);
+    });
+  });
+
   test("a server with IPv6 only has no IPv4 to find", async () => {
     const env = home({ interfaces: nic("2001:4860::1") });
     env.outside = null;
@@ -1102,7 +1225,7 @@ test("disabling DNS deletes the address it found", () => {
   const remove = spyOn(fs, "rmSync").mockImplementation(() => {});
   try {
     DNS_ADDON.withdrawn!();
-    expect(remove.mock.calls).toEqual([[LOOK_FILE, { force: true }]]);
+    expect(remove.mock.calls).toEqual([[lookFile(), { force: true }]]);
   } finally {
     remove.mockRestore();
     run.mockRestore();
@@ -1242,7 +1365,7 @@ test("the page says where the address comes from, and what to do without one", a
   expect(line({ look: { ...NO_LOOK, next: { ipv4: OLD, at: at(START) } } })).toBe(`${OLD} detected`);
   expect(line({ look: { ...found, failed: "Cloudflare could not be asked" } })).toBe(`${OLD} detected`);
   expect(line({ look: { ipv4: OLD, confirmedAt: "2026-10-15T06:30:00.000Z", failed: "Cloudflare could not be asked" } })).toBe(`${OLD} detected · last found 2026-10-15: Cloudflare could not be asked`);
-  expect(line({ look: { ...found, next: { ipv4: NEW, at: at(START) } } })).toBe(`${OLD} detected · ${NEW} found once, used when the next check finds it too`);
+  expect(line({ look: { ...found, next: { ipv4: NEW, at: at(START) } } })).toBe(`${OLD} detected · ${NEW} found once, used when it is found again`);
   expect(line({ look: { ...NO_LOOK, failed: "its traffic leaves through wg0, as with a VPN", misled: true }, detected }))
     .toBe("not found: its traffic leaves through wg0, as with a VPN. Enter it under Edit");
   expect(line({ look: { ...NO_LOOK, next: { ipv4: OLD, at: at(START) }, failed: "its traffic leaves through wg0, as with a VPN", misled: true }, detected }))

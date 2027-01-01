@@ -1306,7 +1306,7 @@ export class DnsRun {
       if (op.action === "delete" ? op.record.type !== "A" || has(op.record) || !settles(op.record.name) : !has(op.record) || has(op.current)) continue;
       const now = op.record.type === "A" ? op.current ?? answering(op.record.name, zone)[0] : undefined;
       if (unconfirmed.seen) {
-        plan.problems.push(`This server's IPv4 address seems to have changed from ${ipv4} to ${unconfirmed.seen}; DNS follows once another check finds it too`);
+        plan.problems.push(`This server's IPv4 address seems to have changed from ${ipv4} to ${unconfirmed.seen}; DNS follows once it is found again`);
         return;
       }
       if (now && now.content !== ipv4) {

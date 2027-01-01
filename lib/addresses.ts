@@ -108,10 +108,10 @@ function chooseIpv6(own: string[], kernel: Kernel): Pick<Addresses, "ipv6" | "ip
   return lasting[0] && lasting[0].rank < 2 ? { ipv6: lasting[0].address, ipv6Any: lasting.map(({ address }) => address) } : { ipv6: null, ipv6Any: own };
 }
 
-export const LOOK_FILE = `${addonStateDir("dns")}/public-address.json`;
+export const lookFile = (stateDir = addonStateDir("dns")) => `${stateDir}/public-address.json`;
 
 /** A file that is missing or damaged, or that this process may not read, counts as none: the next look starts over. */
-export function readLook(file = LOOK_FILE, rootUid = 0): Look {
+export function readLook(file = lookFile(), rootUid = 0): Look {
   const ipv4 = (address: unknown): address is string => typeof address === "string" && isPublicIpv4(address);
   try {
     const raw = readState<Partial<Look>>(file, rootUid, () => NO_LOOK);
@@ -127,18 +127,22 @@ export function readLook(file = LOOK_FILE, rootUid = 0): Look {
   }
 }
 
+/** Whether the interfaces have only private IPv4. Without a default route that is a container bridge's, as on a server with IPv6 only. */
+export function isBehindRouter(interfaces: Interfaces = networkInterfaces(), kernel = KERNEL): boolean {
+  return !publicAddresses("IPv4", interfaces).length
+    && Object.values(interfaces).some((entries) => entries?.some((entry) => !entry.internal && entry.family === "IPv4"))
+    && uplinksOf(kernel)?.size !== 0;
+}
+
 function detectIpv4(interfaces: Interfaces, panel: string | null, look: Look, kernel: Kernel): Omit<Addresses, "ipv6"> {
   const own = publicAddresses("IPv4", interfaces);
   if (own.length === 1) return { ipv4: own[0]! };
   // One that no interface has is a VPN's or a proxy's.
   if (own.length) return { ipv4: panel && own.includes(panel) ? panel : null };
-  // Without a default route a private IPv4 is a container bridge's, as on a server with IPv6 only.
-  const routed = Object.values(interfaces).some((entries) => entries?.some((entry) => !entry.internal && entry.family === "IPv4")) && uplinksOf(kernel)?.size !== 0;
-  const router = routed ? { behindRouter: true as const } : {};
   const { next, failed, misled } = look;
   const ipv4 = look.ipv4 ?? (misled || (next && next.ipv4 !== panel) ? null : panel);
   const seen = next && next.ipv4 !== ipv4 ? next.ipv4 : null;
-  return { ipv4, ...router, ...(ipv4 && (seen || failed) && { unconfirmed: { seen } }) };
+  return { ipv4, ...(isBehindRouter(interfaces, kernel) && { behindRouter: true as const }), ...(ipv4 && (seen || failed) && { unconfirmed: { seen } }) };
 }
 
 export function detectAddresses(

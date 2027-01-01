@@ -1,16 +1,17 @@
 /**
  * Finds this server's IPv4 where its interfaces do not have it, as behind a
- * router. DNS's check runs this and opening a page never does: what it finds is
- * saved for `lib/addresses.ts`. A wrong address would be written into every
- * site's DNS, so an answer is believed only once a later look agrees, and a
- * look that finds nothing changes nothing.
+ * router. DNS's check and the gateway's watch run this and opening a page never
+ * does: what it finds is saved for `lib/addresses.ts`. A wrong address would be
+ * written into every site's DNS, so an answer is believed only once the next
+ * look agrees, and a look that finds nothing changes nothing.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { isPublicIpv4, type Interfaces, type Kernel, type Look } from "../../lib/addresses";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { isPublicIpv4, lookFile, readLook, type Interfaces, type Kernel, type Look } from "../../lib/addresses";
 import { readBoundedText } from "../../lib/app-http";
-import { runCommand } from "../../lib/command";
+import { runCommandAsync } from "../../lib/command";
 import { CLOUDFLARE_IPS_PATH } from "../../lib/paths";
 import type { ApiFetch } from "../../lib/provider-http";
+import { writeState } from "../../lib/root-state";
 import { contains, parseCidr, readCloudflareRangesFrom } from "../firewall/cloud-firewall";
 
 /** Cloudflare's two resolvers, by address: IPv4 for certain, no name to look up, and a certificate that covers both. */
@@ -18,8 +19,8 @@ const RESOLVERS = ["1.1.1.1", "1.0.0.1"];
 const TRACE_MS = 5_000;
 const MAX_TRACE_BYTES = 4 * 1024;
 
-/** Less than the time between two checks, so the next one can agree, and more than a line needs to come back. */
-const APART_MS = 10 * 60_000;
+/** Two looks closer together than this are one. Less than the time between two of the gateway's. */
+const APART_MS = 20_000;
 
 type Answer = { ipv4: string } | { failed: string; misled?: true };
 
@@ -32,9 +33,35 @@ export interface LookOptions {
   panel?: string;
   kernel?: Kernel;
   fetch?: ApiFetch;
-  route?: (destination: string) => Route | null;
+  route?: typeof outgoingRoute;
   /** Cloudflare's ranges, which are never this server's; null when they cannot be read. */
   cloudflare?: string[] | null;
+}
+
+/** Where DNS's settings and state are. */
+export interface DnsFiles { configFile: string; stateDir: string; rootUid: number }
+
+export function saveLook({ configFile, stateDir, rootUid }: DnsFiles, look: Look): void {
+  const file = lookFile(stateDir);
+  if (existsSync(configFile)) writeState(file, look, rootUid);
+  // Disabling DNS deletes the file, also during a look or this write.
+  if (!existsSync(configFile)) rmSync(file, { force: true });
+}
+
+/**
+ * One look, and what it makes of the saved one. That is read once the answer is
+ * there, for the caller to save at once: DNS's check and the gateway both look,
+ * and neither is to go by what the other has replaced.
+ */
+export async function lookOutside({ stateDir, rootUid }: DnsFiles, now: () => number, options?: LookOptions): Promise<Look> {
+  const answer = await askOutside(options);
+  return settle(readLook(lookFile(stateDir), rootUid), answer, now());
+}
+
+/** Whether the last look has only just found the address. */
+export function isFresh({ confirmedAt, next, failed }: Look, now: number): boolean {
+  const age = now - Date.parse(confirmedAt ?? "");
+  return !next && !failed && age >= 0 && age < APART_MS;
 }
 
 /** What `answer` makes of `look`. */
@@ -51,11 +78,11 @@ export function settle(look: Look, answer: Answer, now: number): Look {
 }
 
 /** Follows policy routing, which `/proc/net/route` does not show and a VPN uses. */
-export function outgoingRoute(
-  destination: string, ask = (to: string) => runCommand("ip", ["-j", "-4", "route", "get", to], TRACE_MS).stdout, net = "/sys/class/net",
-): Route | null {
+export async function outgoingRoute(
+  destination: string, ask = async (to: string) => (await runCommandAsync("ip", ["-j", "-4", "route", "get", to], TRACE_MS)).stdout, net = "/sys/class/net",
+): Promise<Route | null> {
   try {
-    const [route] = JSON.parse(ask(destination)) as { dev?: unknown }[];
+    const [route] = JSON.parse(await ask(destination)) as { dev?: unknown }[];
     const device = String(route?.dev ?? "");
     if (!/^[\w.@-]+$/.test(device)) return null;
     // Ethernet, Wi-Fi, bridges and a container's own link are type 1; WireGuard, tun and PPP are not. A VPN's TAP is, but has flags of its own.
@@ -77,8 +104,8 @@ function isWithin(address: string, ranges: string[]): boolean {
 /** The `key=value` lines of Cloudflare's trace, or null when it cannot be asked. */
 async function readTrace(url: string, ask: ApiFetch): Promise<Map<string, string> | null> {
   try {
-    // An empty User-Agent, because the request is to say nothing about who asks.
-    const reply = await ask(url, { headers: { "User-Agent": "" }, redirect: "error", signal: AbortSignal.timeout(TRACE_MS) });
+    // An empty User-Agent, because the request is to say nothing about who asks. A connection of its own, as one kept from the last look can stay on the line it was opened on.
+    const reply = await ask(url, { headers: { "User-Agent": "" }, redirect: "error", keepalive: false, signal: AbortSignal.timeout(TRACE_MS) });
     if (reply.status !== 200) return null;
     const lines = (await readBoundedText(reply, MAX_TRACE_BYTES)).split("\n");
     const trace = new Map(lines.map((line): [string, string] => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1).trim()]));
@@ -91,7 +118,7 @@ async function readTrace(url: string, ask: ApiFetch): Promise<Map<string, string
 export async function askOutside({ route: routeTo = outgoingRoute, fetch: ask = fetch, cloudflare = cloudflareRanges() }: LookOptions = {}): Promise<Answer> {
   let connected = false;
   for (const resolver of RESOLVERS) {
-    const route = routeTo(resolver);
+    const route = await routeTo(resolver);
     if (!route) continue;
     connected = true;
     if (route.tunnel) return { failed: `its traffic leaves through ${route.device}, as with a VPN`, misled: true };

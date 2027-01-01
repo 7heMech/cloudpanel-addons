@@ -50,6 +50,7 @@ import { rootCommandFor, sessionSignedIn, stepUpRefusalAsync, type StepUpPaths, 
 import { carriesServerMail, type ServerSenderOptions } from "../addons/smtp/action";
 import { countAction } from "../lib/usage-share";
 import { stdio } from "../lib/stdio";
+import { startWatches } from "./gateway-watches";
 
 export const MAX_AUTH_INPUT_BYTES = MAX_SESSION_ID_LENGTH + 1;
 const MAX_AUTH_REPLY_BYTES = 32 * 1024;
@@ -89,6 +90,8 @@ interface AuthActionOptions {
   stepUpPaths?: StepUpPaths;
   /** Test-only; production reads SMTP Relay's own policy. */
   smtp?: ServerSenderOptions;
+  /** Test-only; production runs the ones in `cli/gateway-watches.ts`. */
+  watches?: Parameters<typeof startWatches>[0];
 }
 
 const SOL_SOCKET = 1;
@@ -919,7 +922,7 @@ export function createAuthActionServer(options: AuthActionOptions = {}): net.Ser
 }
 
 /** systemd passes the listening socket as FD 3 (LISTEN_FDS=1). */
-async function runAuthActionDaemon(options: AuthActionOptions = {}): Promise<void> {
+export async function runAuthActionDaemon(options: AuthActionOptions = {}): Promise<void> {
   const server = createAuthActionServer({ ...options, enforcePeer: true });
 
   return new Promise<void>((resolve, reject) => {
@@ -927,6 +930,7 @@ async function runAuthActionDaemon(options: AuthActionOptions = {}): Promise<voi
     server.on("close", resolve);
 
     const stop = () => {
+      stopWatches();
       server.close();
     };
     process.once("SIGTERM", stop);
@@ -937,6 +941,7 @@ async function runAuthActionDaemon(options: AuthActionOptions = {}): Promise<voi
     } else {
       server.listen({ fd: 3 });
     }
+    const stopWatches = startWatches(options.watches);
   });
 }
 

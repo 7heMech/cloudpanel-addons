@@ -2,8 +2,9 @@ import { rmSync } from "node:fs";
 import { defineAddon } from "../../lib/addon-definition";
 import { queueAddonPass } from "../../lib/job-store";
 import { tryRun } from "../../lib/command";
-import { LOOK_FILE } from "../../lib/addresses";
+import { lookFile } from "../../lib/addresses";
 import { executeDnsAction, runDnsAction, type DnsActionOptions } from "./action";
+import { DNS_PASS } from "./address-watch";
 import { handle } from "./app/index";
 import { DNS_TARGETS } from "./inject/nameservers";
 import { DNS_ACTIONS, DNS_SETUP } from "./setup";
@@ -30,7 +31,7 @@ export const DNS_ADDON = defineAddon({
   withdrawn: () => {
     tryRun("systemctl", ["stop", "clp-addon-dns-reconcile"]);
     // Nothing keeps the address found current any more, and others read it.
-    rmSync(LOOK_FILE, { force: true });
+    rmSync(lookFile(), { force: true });
   },
   newSites: {
     label: "DNS",
@@ -49,7 +50,7 @@ export const DNS_ADDON = defineAddon({
   repair: {
     label: "DNS",
     run: () => {
-      queueAddonPass({ addon: "dns", verb: "reconcile", description: "Check and enforce DNS for CloudPanel sites", runtime: 1800 });
+      queueAddonPass(DNS_PASS);
       return null;
     },
   },

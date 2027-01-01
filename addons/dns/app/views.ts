@@ -275,7 +275,7 @@ function ipv4Line({ ipv4, detected, look }: DnsState["server"], now: number): st
   const used = detected.ipv4;
   if (ipv4) return address(ipv4, used, "{ipv4}");
   const name = '<span class="mono">{ipv4}</span>';
-  const once = next && !misled && next.ipv4 !== used && `${esc(next.ipv4)} found once, used when the next check finds it too`;
+  const once = next && !misled && next.ipv4 !== used && `${esc(next.ipv4)} found once, used when it is found again`;
   if (!used) return `${name} <span class="tone-warn">${once || `not found${failed ? `: ${esc(failed)}` : ""}. Enter it under Edit`}</span>`;
   const last = failed && confirmedAt;
   const late = last && ((misled && next) || now - Date.parse(last) > LATE_LOOK_MS);

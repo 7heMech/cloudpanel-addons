@@ -12,7 +12,7 @@ import { compareAscii } from "../../lib/compare";
 import { readPanelSites, withPanelDb } from "../../lib/panel-db";
 import { DNS_VERBS } from "./verbs";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { getDomain } from "tldts";
 import {
   ActionFailure, DELEGATED_FLAG_NAMES, failAction, parseActionFlags, parseDelegatedFlags, readJsonRequest,
@@ -27,8 +27,8 @@ import { ACCESS_FILE, effectiveAddonAccess, levelSatisfies, readAccessPolicy } f
 import { isSafeVerificationTxtRecord, parseVerificationTxtInput } from "./verification-txt";
 import { DEFAULT_SMTP_PATHS, smtpRelayAccounts, type SmtpRelayAccount } from "../smtp/action";
 import { DEFAULT_PANEL_TWEAKS_PATHS, readTweaks } from "../panel-tweaks/action";
-import { detectAddresses, NO_LOOK, publicAddresses, readLook, tokenAddresses, type Addresses, type Look } from "../../lib/addresses";
-import { askOutside, settle, type LookOptions } from "./public-address";
+import { detectAddresses, lookFile, NO_LOOK, publicAddresses, readLook, tokenAddresses, type Addresses, type Look } from "../../lib/addresses";
+import { askOutside, isFresh, lookOutside, saveLook, type LookOptions } from "./public-address";
 import {
   createsTxt, createsZones, DnsRun, MOVES_PANEL, readiness, writesOf, zoneMapKey, type AddressMove, type ConnectionReport, type LogEntry, type ManagedRecords,
   type PanelSite, type RunContext, type SitePlan,
@@ -515,10 +515,6 @@ class Files extends JsonStateDir<Pending, LogLine> {
   usedBefore(): boolean { return ["policy", "status"].some((name) => this.read<unknown>(name, () => null) !== null); }
   saveDecisions(decisions: Decisions): void { this.write("takeover", decisions); }
 
-  /** A damaged file counts as none, and the next look writes a new one. */
-  look(): Look { return readLook(this.path("public-address"), this.rootUid); }
-  saveLook(look: Look): void { this.write("public-address", look); }
-
   managed(): Record<string, ManagedRecords> { return this.read("managed", () => ({})); }
   saveManaged(managed: Record<string, ManagedRecords>): void { this.write("managed", managed); }
   ssl(): Record<string, SslRequest> { return this.read("ssl", () => ({})); }
@@ -620,7 +616,7 @@ class Action {
 
   addresses(): Addresses {
     const { interfaces, panel, kernel } = this.options.look ?? {};
-    this.cachedAddresses ??= this.keepIpv6(this.options.addresses?.() ?? detectAddresses(interfaces, panel, this.files.look(), kernel));
+    this.cachedAddresses ??= this.keepIpv6(this.options.addresses?.() ?? detectAddresses(interfaces, panel, this.savedLook(), kernel));
     return this.cachedAddresses;
   }
 
@@ -643,18 +639,21 @@ class Action {
     };
   }
 
-  private saveLook(look: Look): void {
-    // DNS was disabled during the look, which deletes the file.
-    if (existsSync(this.paths.configFile) && JSON.stringify(look) !== JSON.stringify(this.files.look())) this.files.saveLook(look);
-    this.cachedAddresses = null;
+  private savedLook(): Look {
+    return readLook(lookFile(this.paths.stateDir), this.paths.rootUid);
   }
 
   /** Looks for this server's IPv4 where nothing on it says, and remembers the addresses in use. */
   private async findAddresses(policy: Policy): Promise<void> {
-    const look = this.files.look();
-    if (this.mustAsk(policy)) this.saveLook(settle(look, await askOutside(this.options.look), this.now));
-    // Nothing keeps it current now, but a review that is still open may show it.
-    else if (!(this.now - Date.parse(look.confirmedAt ?? "") < REVIEW_LIFETIME)) this.saveLook(NO_LOOK);
+    const look = this.savedLook();
+    if (this.mustAsk(policy)) {
+      // The gateway's look, which started this check; one more can only fail, and hold up the change.
+      if (!isFresh(look, this.now)) saveLook(this.paths, await lookOutside(this.paths, () => this.now, this.options.look));
+    } else if (!(this.now - Date.parse(look.confirmedAt ?? "") < REVIEW_LIFETIME)) {
+      // Nothing keeps it current now, and no review that is still open shows it.
+      rmSync(lookFile(this.paths.stateDir), { force: true });
+    }
+    this.cachedAddresses = null;
     const status = this.files.status();
     const known = this.addressHistory(policy, this.addressesFor(policy));
     if (JSON.stringify(known) !== JSON.stringify(status.addresses ?? {})) this.files.saveStatus({ ...status, addresses: known });
@@ -690,7 +689,8 @@ class Action {
     if (!this.mustAsk(policy)) return;
     const answer = await askOutside(this.options.look);
     if ("failed" in answer) failAction(`This server's IPv4 address was not found: ${answer.failed}`);
-    this.saveLook({ ipv4: answer.ipv4, confirmedAt: new Date(this.now).toISOString() });
+    saveLook(this.paths, { ipv4: answer.ipv4, confirmedAt: new Date(this.now).toISOString() });
+    this.cachedAddresses = null;
   }
 
   /** The addresses that took another's place, for a run to say so where it writes the new one. */
@@ -1230,7 +1230,7 @@ class Action {
       zones: [...new Set(status.connections.flatMap((connection) => connection.zoneNames ?? []))].sort(),
       mailcow: { ...policy.mailcow, hasKey: Boolean(secrets.mailcowKey), linked: mailcowLinked, affectedSites: mailcowAffected },
       smtpRelays: smtpRelayAccounts(this.paths.smtpConfig, this.paths.rootUid),
-      server: { ...policy.server, detected: this.addresses(), look: this.hasPublicIpv4() ? NO_LOOK : this.files.look() },
+      server: { ...policy.server, detected: this.addresses(), look: this.hasPublicIpv4() ? NO_LOOK : this.savedLook() },
       tokenIps: tokenAddresses(this.addresses()),
       orphans: Object.entries(managed)
         // A domain in use again can still have the rules from when it was the panel hostname.
