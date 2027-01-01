@@ -423,7 +423,7 @@ dashboard label, template key, API group names, scope, consumer among `dns`,
 `redirects`, `edge`, `panelGate`, `panelTunnel`, and `shared`, and purpose. The
 template URL uses Cloudflare's documented keys plus undocumented dashboard keys
 `config_settings`, `zone_waf`, `dynamic_redirect`, and `argotunnel`; because
-Cloudflare drops unknown keys silently, the dialog also lists every permission by name and shows
+Cloudflare drops unknown keys silently, the dialog also lists every permission by name beside what it is for, and shows
 detected server IPs for Client IP Address Filtering. Refusals returning bare
 "Authentication error" are reported with the required permission label.
 

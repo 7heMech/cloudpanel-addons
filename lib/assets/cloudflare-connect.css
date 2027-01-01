@@ -12,10 +12,9 @@
 .dialog-field .form-field { flex: 1; }
 [id$="-connection-dialog"] { max-width: 560px; }
 p.cf-line { margin: 0 0 7px; }
-.cf-perms { margin: 0 0 12px; color: var(--muted); }
-.cf-perms summary { cursor: pointer; }
-.cf-perms summary:hover { color: var(--text); }
-.cf-perms p { margin: 4px 0 0; color: var(--text); }
+.cf-why { display: grid; grid-template-columns: 2fr 3fr; gap: 8px 16px; margin: 4px 0 16px; padding: 12px 0; border: solid var(--row-border); border-width: 1px 0; font-size: 13px; }
+.cf-why dd { margin: 0; color: var(--muted); }
+@media (max-width: 480px) { .cf-why { display: block; } .cf-why dd { margin-bottom: 8px; } }
 .cf-field .cf-name { flex: 0 1 180px; }
 .dns-copy.cf-ips { margin: 0 0 16px; padding: 4px 4px 4px 12px; border: 1px solid var(--border); border-radius: 4px; font-size: 13px; }
 .cf-ips .dns-clip { margin-left: auto; padding: 7px; }

@@ -149,7 +149,7 @@ export function cloudflareConnectStepsHtml(options: Omit<CloudflareDialogOptions
   const external = 'target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"';
   return `<details class="cf-new-token" id="${p}-token-step" open><summary>Create a new token</summary><div class="dialog-link">
       <p class="cf-line hint">One token is enough for every addon. Keep All zones, so it covers the ones you add later.</p>
-      <details class="cf-perms"><summary>Permissions to check</summary><p>${esc(TOKEN_TEMPLATE.permissions.join(", "))}</p></details>
+      <dl class="cf-why">${TOKEN_TEMPLATE.purposes.map(({ why, permissions }) => `<dt>${esc(why)}</dt><dd>${esc(permissions.join(", "))}</dd>`).join("")}</dl>
       <div id="${p}-token-ips-hint"${options.ipsHidden === false ? "" : " hidden"}><p class="cf-line hint">In Client IP Address Filtering, allow only this server:</p>
         <div class="dns-copy cf-ips"><code id="${p}-token-ips"></code><button class="dns-clip" type="button" title="Copy" aria-label="Copy the addresses" onclick="${options.copyFn}('${p}-token-ips', 'Addresses')">${options.clipboardIcon}</button></div></div>
       <a class="btn" id="${p}-token-link" href="${esc(TOKEN_TEMPLATE.url)}" ${external} autofocus>Create token in Cloudflare ↗</a>
