@@ -128,7 +128,7 @@ function binds(mounts: string, ...places: Pick<SnapshotSources, "dataDir" | "upl
   return (["data", "uploads"] as const).every((dir) => {
     // Also one mounted inside, such as another database in the site's own directory.
     const bound = listed.filter((mount) => `${mount.Destination}/`.startsWith(`/app/${dir}/`));
-    return bound.length === 1 && bound[0]!.Type === "bind" && places.some((place) => place[`${dir}Dir`] === bound[0]!.Source);
+    return bound.length === 1 && bound[0]!.Destination === `/app/${dir}` && bound[0]!.Type === "bind" && places.some((place) => place[`${dir}Dir`] === bound[0]!.Source);
   });
 }
 

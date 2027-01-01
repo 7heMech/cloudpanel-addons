@@ -67,6 +67,8 @@ test("a site whose container is not as recorded says that it stays in Docker", (
   expect(other).toContain(", stays in Docker: its container was changed by hand</td>");
   expect(other).toContain("docker rm -f instatic-pages.example.com");
   // Nothing replaces or deletes it, so the row has the way out instead.
+  const orphan = instaticView([{ ...site, changed: true, panelSite: false }], newer, []);
+  expect([orphan.includes("docker rm -f instatic-pages.example.com"), orphan.includes("askDelete('pages")]).toEqual([true, false]);
   for (const offered of ["askUpdate('pages", "'recreate')", "takeSnapshot('pages", "askDelete('pages", "data-behind"]) expect([instaticView([site], newer, []).includes(offered), other.includes(offered)], offered).toEqual([true, false]);
 });
 

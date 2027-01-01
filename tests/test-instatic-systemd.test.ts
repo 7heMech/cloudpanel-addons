@@ -345,6 +345,21 @@ test("a container changed by hand is never replaced or deleted, and what refuses
   expect(readdirSync(join(f.state, "snapshots"))).toEqual([expect.stringMatching(/^pre-migration-1\.1\.0-/)]);
 }));
 
+test("a container replaced by hand while an update prepares is left running", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  const result = action(f, UPDATE, { REMAKE_AT_DF: place(f, "custom-data") });
+  expect(result.reply.error).toContain(changedByHand(domain));
+  expect([running(f), supervised(f), ownUnit(f), left(f)]).toEqual(["running", true, null, []]);
+  expect(result.calls.filter(([command, verb]) => command === "docker" && ["stop", "rm"].includes(verb!))).toEqual([]);
+}));
+
+test("a container with a directory mounted only below its data counts as changed by hand", () => withFixture((f) => {
+  contained(f, "1.1.0");
+  remake(f, { dataAt: "data/other" });
+  expect(action(f, ["delete", "--domain", domain, "--confirm", domain]).reply).toMatchObject({ ok: false, error: changedByHand(domain) });
+  expect(running(f)).toBe("running");
+}));
+
 test("a container that is gone when a killed recreate is undone is named, not taken for back", () => withFixture((f) => {
   contained(f, "1.1.0");
   interrupted(f, ["recreate", "--domain", domain], "after:docker stop");
@@ -358,9 +373,10 @@ test("repair adds no mail setup to a restored site, whose backup had what it had
   expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
   expect(action(f, ["recreate", "--domain", domain, "--from-backup"], { FAIL_MAIL: "1" }).reply.ok).toBe(true);
   expect(recorded(f).mailFailed).toBe(true);
-  const setup = runIn(f, "await instatic.settleSites(options);").calls.filter((call) => call[0] === "runuser").at(-1)!;
+  const seen = action(f, ["status", "--domain", domain]).calls.length;
+  const setups = runIn(f, "await instatic.settleSites(options);").calls.slice(seen).filter((call) => call[0] === "runuser");
   // It still changes a connector's port, without a sender to add one for.
-  expect(setup.at(-1)).toBe(f.dbFile);
+  expect(setups.map((call) => call.at(-1))).toEqual([f.dbFile]);
   expect(recorded(f).mailFailed).toBeUndefined();
 }));
 

@@ -427,7 +427,12 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
   if (present) refuseChanged(domain, paths, storage);
   return {
     docker: true, present, state: present ? containerState(name) : "",
-    stop: () => { if (present) stopContainer(name); },
+    stop: () => {
+      if (!present) return;
+      // Again, since somebody could replace it while a version downloaded.
+      refuseChanged(domain, paths, storage);
+      stopContainer(name);
+    },
     restore: async (change) => {
       removeSite(domain, paths);
       if (change.container && change.wasRunning) startInstance(name, domain, storage, paths);

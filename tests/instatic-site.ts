@@ -106,7 +106,12 @@ if (command === 'ss') { if (process.env.PORT_TAKEN) console.log('LISTEN 0 512 12
 if (command === 'ufw') process.exit(0);
 if (command === 'journalctl') { console.log('what the server said'); process.exit(0); }
 if (command === 'runuser') { if (process.env.FAIL_MAIL) { console.error('database is locked'); process.exit(1); } console.log('seeded'); process.exit(0); }
-if (command === 'df') { console.log('size avail source target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /dev/sda1 /'); process.exit(0); }
+if (command === 'df') {
+  if (process.env.REMAKE_AT_DF) {
+    const file = process.env.TEST_CONTAINERS + '.details', details = JSON.parse(readFileSync(file, 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...details, 'instatic-example.com': { ...details['instatic-example.com'], data: process.env.REMAKE_AT_DF } }));
+  }
+  console.log('size avail source target\\n100000000000 ' + (process.env.DISK_FREE ?? '90000000000') + ' /dev/sda1 /'); process.exit(0); }
 // A mount is a link in place of the empty directory it hides, and the inode it is of: a real one follows no path.
 const pinFile = process.env.TEST_CALLS + '.pins';
 const pins = existsSync(pinFile) ? JSON.parse(readFileSync(pinFile, 'utf8')) : {};
@@ -245,7 +250,7 @@ if (command === 'docker') {
     of(name).pid = process.env.CRASH_AT_START ? 0 : Number(pid);
     state[name] = 'running';
   };
-  const mounts = (name) => JSON.stringify(['data', 'uploads', 'data/instatic.db'].filter((dir) => of(name)[dir]).map((dir) => ({ Type: 'bind', Source: of(name)[dir], Destination: '/app/' + dir })));
+  const mounts = (name) => JSON.stringify(['data', 'uploads', 'data/instatic.db'].filter((dir) => of(name)[dir]).map((dir) => ({ Type: 'bind', Source: of(name)[dir], Destination: '/app/' + (dir === 'data' ? of(name).dataAt ?? dir : dir) })));
   if (args[0] === 'ps') { console.log(Object.keys(state).join('\\n')); process.exit(0); }
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('{{.Name}}'))) {
     const names = args.slice(args.indexOf('-f') + 2);
