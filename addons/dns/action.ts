@@ -2182,7 +2182,7 @@ class Action {
     const host = policy.panelHost;
     const { plans } = this.files.status();
     if (!host || !policy.automatic || !waits(plans[host])) return [];
-    return [...new Set([...this.wildcardAffected(policy, policy, [host]), ...this.domainsOf(policy).filter((domain) => waits(plans[domain], "panel"))])];
+    return [...this.wildcardAffected(policy, policy, [host]), ...this.domainsOf(policy).filter((domain) => waits(plans[domain], "panel"))];
   }
 
   /** Those of `domains` with changes that wait for a review, with the panel hostname where that is what they wait for. */

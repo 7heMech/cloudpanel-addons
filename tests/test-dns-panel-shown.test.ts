@@ -2,6 +2,7 @@
  * The one rule no write may break: without an administrator's agreement, the
  * panel hostname shows nothing at Cloudflare that it did not show before. Goes
  * over what the zone holds and what is allowed, and looks after every request.
+ * What a site wants otherwise is written all the same.
  */
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -18,10 +19,12 @@ const NAME = "panel.sub.example.com";
 const START = Date.parse("2026-10-18T10:00:00Z");
 const HERE = [["A", "203.0.113.10"], ["AAAA", "2001:db8::10"]] as const;
 const ELSEWHERE = [["A", "198.51.100.9"]] as const;
+/** Of the site, which is proxied then, though its profile wants that off. */
+const TO_SITE = [["CNAME", "sub.example.com"]] as const;
 const WEB = new Set<unknown>(["A", "AAAA", "CNAME"]);
 
-const OWN = { none: null, proxied: [HERE, true], here: [HERE, false], elsewhere: [ELSEWHERE, false] } as const;
-const WILDCARD = { none: null, proxied: ["*.sub.example.com", true], here: ["*.sub.example.com", false], above: ["*.example.com", false] } as const;
+const OWN = { none: null, proxied: [HERE, true], here: [HERE, false], elsewhere: [ELSEWHERE, false], cname: [TO_SITE, false] } as const;
+const WILDCARD = { none: null, proxied: ["*.sub.example.com", true], here: ["*.sub.example.com", false], above: ["*.example.com", false], cname: ["*.sub.example.com", false] } as const;
 const RULES = { allowed: [], refused: ["denied"], limit: ["full"] } as const;
 /** Each writes without a review. `new` has CloudPanel create the site whose profile has an unproxied wildcard over the name. */
 const VERBS: Record<string, { args: string[]; input?: unknown; new?: true }> = {
@@ -37,18 +40,19 @@ const VERBS: Record<string, { args: string[]; input?: unknown; new?: true }> = {
 const root = mkdtempSync(join(tmpdir(), "dns-panel-shown-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
+type Seen = { type?: unknown; name?: unknown; content?: unknown; proxied?: unknown };
+
 /** What a resolver answers for the name from the zone's unproxied records, worked out apart from DNS's own code. */
-function shown(cf: FakeCloudflare): string[] {
-  const records = cf.recordsOf("example.com");
+function shown(records: Seen[], name = NAME): string[] {
   const exists = (name: string) => name === "example.com" || records.some((record) => record.name === name || String(record.name).endsWith(`.${name}`));
   const web = (name: string) => records.filter((record) => record.name === name && WEB.has(record.type));
-  let at = web(NAME);
-  if (!at.length && !exists(NAME)) {
-    let parent = NAME;
+  let at = web(name);
+  if (!at.length && !exists(name)) {
+    let parent = name;
     do parent = parent.slice(parent.indexOf(".") + 1); while (!exists(parent));
     at = web(`*.${parent}`);
   }
-  return at.some((record) => record.proxied) ? [] : at.map((record) => String(record.content));
+  return at.some((record) => record.proxied) ? [] : at.flatMap((record) => record.type === "CNAME" ? shown(records, String(record.content)) : [String(record.content)]);
 }
 
 const rows = (names: string[]) => names.flatMap((name) => [["A", "{ipv4}"], ["AAAA", "{ipv6}"]].map(([type, content]) => ({
@@ -88,7 +92,8 @@ async function arrange(own: keyof typeof OWN, wildcard: keyof typeof WILDCARD, b
   const [ownRecords, ownProxied] = OWN[own] ?? [[], false];
   put(NAME, ownRecords, ownProxied);
   const [name, proxied] = WILDCARD[wildcard] ?? [];
-  if (name) put(name, HERE, proxied!);
+  if (name) put(name, wildcard === "cname" ? TO_SITE : HERE, proxied!);
+  if (own === "cname" || wildcard === "cname") put("sub.example.com", HERE, true);
   const txt = below ? cf.record("example.com", { type: "TXT", name: `_verify.app.${NAME}`, content: '"token=1"' }) : undefined;
   if (rules === "refused") cf.deniedPhases.add("http_config_settings");
   if (rules === "limit") cf.maxRules = { http_config_settings: 0 };
@@ -100,25 +105,38 @@ describe("what the panel hostname shows", () => {
   for (const [verb, { args, input, new: fresh }] of Object.entries(VERBS)) {
     test(`is never more than before, by ${verb} and the check after it`, async () => {
       const broken: string[] = [];
-      let writes = 0;
-      for (const own of keys(OWN)) for (const wildcard of keys(WILDCARD)) for (const below of [false, true]) for (const rules of keys(RULES)) for (const used of wildcard === "proxied" ? [false, true] : [false]) {
+      const unwritten: string[] = [];
+      for (const own of keys(OWN)) for (const wildcard of keys(WILDCARD)) for (const below of [false, true]) for (const rules of keys(RULES)) for (const used of own === "none" && wildcard === "proxied" ? [false, true] : [false]) {
         if (input === "below" && !below) continue;
+        // A record of its own hides the wildcard, so a CNAME is tried at one of them.
+        if ((own === "cname" && wildcard !== "none") || (wildcard === "cname" && own !== "none")) continue;
+        const combination = [own, wildcard, below ? "below" : "bare", rules, used ? "used" : "unused"].join(", ");
         const { cf, act, txt } = await arrange(own, wildcard, below, rules, used, fresh);
-        const before = new Set(shown(cf));
+        const records = () => cf.recordsOf("example.com") as Seen[];
+        const before = new Set(shown(records()));
+        const more = (now: Seen[]) => shown(now).filter((content) => !before.has(content));
         let last = "start";
         const look = () => {
-          const more = shown(cf).filter((content) => !before.has(content));
-          if (more.length) broken.push(`${[own, wildcard, below ? "below" : "bare", rules, used ? "used" : "unused"].join(", ")}: ${more} after ${last}`);
+          if (more(records()).length) broken.push(`${combination}: ${more(records())} after ${last}`);
         };
         cf.failOn = (method, path) => { look(); last = `${method} ${path.split("/").at(-1)}`; return false; };
         // A refusal is an answer too; only what reached Cloudflare counts.
         await act(args, input === "below" ? { id: txt!.id } : input).catch((error) => { if (!(error instanceof ActionFailure)) throw error; });
         await act(["check"]);
         look();
-        writes += cf.writes().length;
+        // Only what would show more may be left out, and nothing where the name can be proxied. A new site's wildcard can wait for a review of its own.
+        const left = () => (fresh ? ["sub.example.com"] : ["sub.example.com", "*.sub.example.com"]).filter((name) => {
+          const wanted = HERE.map(([type, content]) => ({ type, name, content, proxied: false }));
+          const web = records().filter((record) => record.name === name && WEB.has(record.type));
+          const written = web.length === wanted.length && web.every((record) => record.type !== "CNAME" && !record.proxied);
+          return !written && (rules === "allowed" || !more([...records().filter((record) => !web.includes(record)), ...wanted]).length);
+        });
+        // What was written last can have settled it.
+        if (left().length) await act(["check"]);
+        unwritten.push(...left().map((name) => `${combination}: ${name}`));
       }
       expect([...new Set(broken)]).toEqual([]);
-      expect(writes).toBeGreaterThan(100);
+      expect(unwritten).toEqual([]);
     });
   }
 });

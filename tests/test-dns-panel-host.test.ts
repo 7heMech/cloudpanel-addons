@@ -903,6 +903,51 @@ describe("the panel hostname", () => {
         }
       });
 
+      test("nor by way of a CNAME, its own or a wildcard, as the name of the zone it points at comes here unproxied", async () => {
+        for (const name of [NAME, "*.example.com"]) for (const [content, proxied] of [["203.0.113.10", true], ["198.51.100.9", false]] as const) {
+          const env = await automatic((fresh) => { fresh.unprotected(); fresh.sites.push(site(2, "example.com")); });
+          const grey = { name: "Grey", role: "http", records: [{ type: "A", name: "{domain}", content: "{ipv4}", proxied: false }] };
+          const profile = (await env.apply("save-profile", grey)).profiles.find((candidate) => candidate.name === "Grey")!;
+          await env.apply("assign", { domains: ["example.com"], httpProfileId: profile.id });
+          env.cf.records.set(env.cf.zones[0]!.id, []);
+          env.cf.record("example.com", { type: "A", name: "example.com", content, proxied });
+          env.cf.record("example.com", { type: "CNAME", name, content: "Example.com", proxied: false });
+          saved(env);
+          const records = env.records();
+          const state = await env.act("check");
+          expect(env.records()).toEqual(records);
+          expect(state.sites.find(({ domain }) => domain === "example.com")!.plan!.changes).toMatchObject([{ action: "update", waits: "panel" }]);
+          await agree(env);
+          expect(env.records()).toContain("A example.com 203.0.113.10");
+        }
+      });
+
+      test("in Ask first, a deleted site's wildcard goes, unless that shows the address, and the refusal names what helps", async () => {
+        for (const helps of ["automatic", "wildcard first"]) {
+          const env = setup();
+          env.sites.push(site(2, "example.com"), site(3, `a.${NAME}`));
+          await env.automatic();
+          const wild = { name: "Wild", role: "http", records: ["A", "AAAA"].map((type) => ({ type, name: "*.{domain}", content: type === "A" ? "{ipv4}" : "{ipv6}", proxied: false })) };
+          const profile = (await env.apply("save-profile", wild)).profiles.find(({ name }) => name === "Wild")!;
+          await env.apply("assign", { domains: ["example.com"], httpProfileId: profile.id });
+          await env.apply("assign", { domains: [`a.${NAME}`], httpProfileId: "web" });
+          const tracked = readFileSync(join(env.dir, "state", "managed.json"), "utf8");
+          await env.act("set-automatic", { automatic: false });
+          saved(env);
+          writeFileSync(join(env.dir, "state", "managed.json"), tracked, { mode: 0o600 });
+          env.sites.splice(1);
+          await env.act("check");
+          const remove = async (domain: string) => env.act("confirm", { token: (await env.act("remove-records", { domain })).review!.token });
+          // Below the name, they keep the wildcard from it.
+          await expect(remove(`a.${NAME}`)).rejects.toThrow(`That would change where ${NAME} leads; turn on Automatic first`);
+          if (helps === "automatic") await env.apply("set-automatic", { automatic: true });
+          else await remove("example.com");
+          await remove(`a.${NAME}`);
+          expect(env.records().filter((record) => record.includes(`a.${NAME}`))).toEqual([]);
+          expect(addresses(env)).toEqual(helps === "automatic" ? PROXIED : []);
+        }
+      });
+
       test("nor by removing the records of a deleted site below it", async () => {
         const env = await automatic((fresh) => { wildcard(fresh, false); fresh.sites.push(site(2, `a.${NAME}`)); fresh.unprotected(); });
         await env.apply("assign", { domains: [`a.${NAME}`], httpProfileId: "web" });
@@ -910,7 +955,8 @@ describe("the panel hostname", () => {
         env.sites.pop();
         await env.act("check");
         const records = env.records();
-        const { review } = await env.act("remove-records", { domain: `a.${NAME}` });
+        const { review, panelHost } = await env.act("remove-records", { domain: `a.${NAME}` });
+        expect(panelHost!.plan!.changes.some((change) => change.waits)).toBe(true);
         await expect(env.act("confirm", { token: review!.token })).rejects.toThrow(`That would change where ${NAME} leads`);
         expect(env.records()).toEqual(records);
       });

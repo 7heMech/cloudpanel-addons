@@ -283,6 +283,9 @@ function indexSiblings(siblings: Siblings | undefined): IndexedSiblings | undefi
 type SeenRecord = Pick<RecordWrite, "type" | "name"> & Partial<Pick<DnsRecord, "id" | "content" | "proxied">>;
 
 /** The records a planned change adds or removes in a zone. */
+/** Whether an operation touches only names that `allowed` accepts. */
+const staysWithin = ({ record, current }: RecordOp, allowed: (name: string) => boolean = () => true): boolean => allowed(record.name) && (!current || allowed(current.name));
+
 /** The write of a TXT record of which only the name matters. */
 export const createsTxt = (name: string): RecordOp => ({ action: "create", record: { type: "TXT", name, content: "", proxied: false, ttl: 1, priority: null } });
 
@@ -317,17 +320,19 @@ function proxiedBy(name: string, zone: string, records: readonly SeenRecord[]): 
   return !at.some((record) => record.proxied) ? null : own ? "record" : "wildcard";
 }
 
-/** What anyone can look up for `name`: nothing while Cloudflare answers for it, by its proxy or a tunnel. */
-function shownAt(name: string, zone: string, records: readonly SeenRecord[]): string[] {
+/** What anyone can look up for `name`: nothing while Cloudflare answers for it, by its proxy or a tunnel, and what its target shows for a CNAME within the zone. */
+function shownAt(name: string, zone: string, records: readonly SeenRecord[], depth = 8): string[] {
   const at = answering(name, zone, records);
-  return at.some((record) => record.proxied || isTunnel(record)) ? [] : at.map((record) => record.content ?? "");
+  if (at.some((record) => record.proxied || isTunnel(record))) return [];
+  const shown = at.map((record) => canonical(record.type, record.content ?? ""));
+  const target = at[0]?.type === "CNAME" ? shown[0]! : "";
+  return depth > 0 && (target === zone || target.endsWith(`.${zone}`)) ? shownAt(target, zone, records, depth - 1) : shown;
 }
 
 /** A zone's records once `ops` are written. */
 function written(records: readonly SeenRecord[], ops: readonly RecordOp[]): SeenRecord[] {
-  const gone = new Set(ops.flatMap(({ current }) => current?.id ?? []));
   return [
-    ...records.filter(({ id }) => id === undefined || !gone.has(id)),
+    ...records.filter(({ id }) => !ops.some(({ current }) => current && current.id === id)),
     ...ops.filter(({ action }) => action !== "delete").map(({ record }) => record),
   ];
 }
@@ -1228,12 +1233,12 @@ export class DnsRun {
       && own.records.some((record) => record.name === name && isPublishedDmarc(record)));
   }
 
-  /** Whether `ops` of another entry take the panel hostname's address away or newly show it, with no agreement to that. */
+  /** Whether `ops` of another entry newly show the panel hostname, with no agreement to that, or take its address away while DNS can give it one. */
   private movesPanel({ zone, connectionId, provider }: ZoneRef, records: readonly DnsRecord[], ops: readonly RecordOp[]): boolean {
     const host = this.panelHost;
     if (!host || this.mayShow || !ops.length || provider === "powerdns" || this.zoneKeyOf(host) !== zoneMapKey(connectionId, zone.id)) return false;
     return newlyShows(host, zone.name, records, ops)
-      || (answering(host, zone.name, records).length > 0 && !answering(host, zone.name, written(records, ops)).length);
+      || (this.context.policy.automatic && answering(host, zone.name, records).length > 0 && !answering(host, zone.name, written(records, ops)).length);
   }
 
   /** The names whose `ops` newly show the panel hostname, which no proxied record of its own can prevent, so they wait; null for none. */
@@ -1241,7 +1246,8 @@ export class DnsRun {
     if (!this.movesPanel(ref, records, ops)) return null;
     const host = this.panelHost!;
     const { by, proxied } = this.panelProxying(host, ref.zone, this.providers.get(ref.connectionId)!, records);
-    if (by || proxied) return null;
+    // Until its rules are read, as the write itself does, it may get one.
+    if (by || proxied || (!this.panelRules && ref.zone.status === "active")) return null;
     const names = new Set<string>();
     const others: RecordOp[] = [];
     for (const op of ops) {
@@ -1264,7 +1270,9 @@ export class DnsRun {
     await this.loadPanelRules(host);
     await this.giveAddresses([host], [host], zoneMapKey(state.ref.connectionId, state.ref.zone.id));
     const now = again();
-    if (moves(now)) failAction(`That would change where ${host} leads; review CloudPanel's domain under DNS's Settings first`);
+    if (moves(now)) {
+      failAction(`That would change where ${host} leads; ${this.context.policy.automatic ? "review CloudPanel's domain under DNS's Settings" : "turn on Automatic"} first`);
+    }
     return now;
   }
 
@@ -1538,7 +1546,7 @@ export class DnsRun {
   private opsNow(entry: PanelSite, { allowRecordName, onSkippedRecord }: EnforceOptions): RecordOp[] {
     if (this.planSite(entry).problems.length) return [];
     return this.writable(entry.domain).filter((op) => {
-      const allowed = !allowRecordName || (allowRecordName(op.record.name) && (!op.current || allowRecordName(op.current.name)));
+      const allowed = staysWithin(op, allowRecordName);
       if (!allowed) onSkippedRecord?.(op);
       return allowed;
     });
@@ -1584,8 +1592,9 @@ export class DnsRun {
     const proxied = plan.panel && (Boolean(plan.proxied) || this.panelProxying(plan.domain, zone, provider, records).proxied);
     const diff = diffRecords(withProxy(planned, proxied), records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
     if (diff.problems.length) return;
+    // A CNAME of the panel hostname's makes way for them.
     const ops = diff.ops
-      .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && names.has(op.record.name) && !given.has(key(op.record)));
+      .filter((op) => (plan.panel || op.action === "create") && WEB_TYPES.has(op.record.type) && names.has(op.record.name) && !given.has(key(op.record)));
     if (plan.panel && !this.mayShow && newlyShows(plan.domain, zone.name, records, ops)) return;
     for (const op of ops) given.add(key(op.record));
     await this.applyRecords(state, ops, plan.domain, diff);
@@ -1908,7 +1917,8 @@ export class DnsRun {
     target: { ref: ZoneRef; state: ZoneState & { records: DnsRecord[] }; provider: DnsProvider },
     op: RecordOp,
     profileTxtKeys: ReadonlySet<string>,
-    { comment, delegated }: { comment?: string; delegated?: boolean } = {},
+    delegated: boolean,
+    comment?: string,
   ): Promise<DnsRecord[]> {
     await this.keepPanel(target.state, [op], delegated);
     target.state.records = await target.provider.applyRecords(target.ref.zone, [op], target.state.records, {
@@ -1948,11 +1958,7 @@ export class DnsRun {
   plannedOps(domain: string, allowRecordName?: (name: string) => boolean): RecordOp[] {
     const diff = this.diffs.get(domain);
     if (!diff || !this.zoneStateFor(domain)?.state.records) return [];
-    const allowed = (name: string) => !allowRecordName || allowRecordName(name);
-    return [
-      ...this.writable(domain).filter((op) => allowed(op.record.name) && (!op.current || allowed(op.current.name))),
-      ...diff.waitingDkim.filter(allowed).map(createsTxt),
-    ];
+    return [...this.writable(domain), ...diff.waitingDkim.map(createsTxt)].filter((op) => staysWithin(op, allowRecordName));
   }
 
   /**
@@ -1966,9 +1972,8 @@ export class DnsRun {
     if (!target || !records) return [];
     const zone = target.ref.zone.name;
     const after = written(records, ops);
-    const addressed = new Set(ops.filter(({ action, record }) => action !== "delete" && WEB_TYPES.has(record.type)).map(({ record }) => record.name));
-    return names.filter((name) => name.endsWith(`.${zone}`) && !addressed.has(name)
-      && ((addressWildcard(name, zone, records) && !addressWildcard(name, zone, after)) || (name === this.panelHost && this.movesPanel(target.ref, records, ops))));
+    return names.filter((name) => (addressWildcard(name, zone, records) && !answering(name, zone, after).length)
+      || (name === this.panelHost && this.movesPanel(target.ref, records, ops)));
   }
 
   /** Validates that `record` can be added as a verification TXT for `domain`, without writing. */
@@ -1997,7 +2002,7 @@ export class DnsRun {
     const target = await this.checkVerificationTxt(domain, record, profileTxtKeys);
     const ttl = target.provider.capabilities.autoTtl ? 1 : target.provider.defaultTtl;
     const write: RecordWrite = { type: "TXT", name: record.name, content: record.content, proxied: false, ttl, priority: null };
-    return this.applyVerificationTxt(domain, target, { action: "create", record: write }, profileTxtKeys, { comment: "Verification TXT via CloudPanel DNS" });
+    return this.applyVerificationTxt(domain, target, { action: "create", record: write }, profileTxtKeys, false, "Verification TXT via CloudPanel DNS");
   }
 
   /** Deletes one verification TXT record by provider id after re-checking every safety rule on the live record. */
@@ -2013,7 +2018,7 @@ export class DnsRun {
     if (!isSafeVerificationTxtRecord(current, domain, profileTxtKeys)) {
       failAction("That DNS record cannot be deleted as a verification TXT record");
     }
-    return this.applyVerificationTxt(domain, target, { action: "delete", record: current, current }, profileTxtKeys, { delegated });
+    return this.applyVerificationTxt(domain, target, { action: "delete", record: current, current }, profileTxtKeys, delegated);
   }
 }
 

@@ -386,7 +386,7 @@ Without an administrator's agreement, no write shows anything at the name on
 Cloudflare that it did not show before. `newlyShows` in `addons/dns/engine.ts`
 is that one rule: it applies a plan's operations in turn and compares what
 answers for the name, its own records or else a wildcard's, where a proxy or a
-tunnel shows nothing. Every plan and write goes by it, and
+tunnel shows nothing and a CNAME within the zone shows what its target does. Every plan and write goes by it, and
 `tests/test-dns-panel-shown.test.ts` goes over what a zone can hold, looking
 after every request. The name's own changes then wait together, and the card
 offers the review. An administrator agrees by confirming a plan that shows it. `panelShown` in `status.json` keeps the name for
@@ -403,7 +403,8 @@ be made, or if it was proxied already. Where that cannot be, a site's records th
 show the name wait (`waits: "panel"`), its others are written, and its page and
 the card offer one review of both. If the record fails for now, or the write is a
 verification TXT record or a removal, that write is refused. A delegated user's
-always is, without naming the hostname.
+always is, without naming the hostname. In Ask first DNS gives no name a record,
+so a removal may take the address away there, but still not show it.
 
 A proxy that is on stays on whatever happens to the rules or the certificate. That
 holds for the name's own proxied record, which then stays beside a wildcard, and,
