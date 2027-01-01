@@ -69,7 +69,7 @@ test("a site whose container is not as recorded says that it stays in Docker", (
   const data = instaticView([{ ...site, containerChange: "data" }], newer, []);
   expect(data).toContain(", stays in Docker: its container keeps its data elsewhere</td>");
   expect(data).toContain("docker rm -f instatic-pages.example.com");
-  for (const offered of ["askUpdate('pages", "'recreate')", "data-behind"]) expect([version.includes(offered), data.includes(offered)], offered).toEqual([true, false]);
+  for (const offered of ["askUpdate('pages", "'recreate')", "askDelete('pages", "data-behind"]) expect([version.includes(offered), data.includes(offered)], offered).toEqual([true, false]);
 });
 
 describe("the New site page", () => {

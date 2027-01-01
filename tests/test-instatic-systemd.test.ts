@@ -370,14 +370,14 @@ test("a failed recreate or update starts the same container again when it runs a
   });
 });
 
-test("a container with its data elsewhere is never replaced, and what refuses says how to go on", () => withFixture((f) => {
+test("a container with its data elsewhere is never replaced or deleted, and what refuses says how to go on", () => withFixture((f) => {
   contained(f, "1.1.0");
   expect(action(f, ["backup", "--domain", domain]).reply.ok).toBe(true);
   expect(action(f, ["start", "--domain", domain]).reply.ok).toBe(true);
   remake(f, { data: place(f, "custom-data") });
   let seen = action(f, ["status", "--domain", domain]).calls.length;
   const as = () => [running(f), supervised(f), ownUnit(f), left(f), jobs(f)];
-  for (const argv of [["recreate", "--domain", domain], ["recreate", "--domain", domain, "--from-backup"], UPDATE, [...UPDATE, "--async"]]) {
+  for (const argv of [["recreate", "--domain", domain], ["recreate", "--domain", domain, "--from-backup"], UPDATE, [...UPDATE, "--async"], ["delete", "--domain", domain, "--confirm", domain]]) {
     const result = action(f, argv);
     expect(result.reply, argv.join(" ")).toMatchObject({ ok: false, error: dataElsewhere(domain) });
     expect(transitions(result.calls.slice(seen))).toEqual([]);

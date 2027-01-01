@@ -155,7 +155,7 @@ export function dashboardView(
           ...change === "data" ? [] : [button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`)],
         ],
         button(`showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs"),
-        ...canWrite && canDelete && !running ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
+        ...canWrite && canDelete && !running && change !== "data" ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
       ].join("");
       const window = `<p class="instatic-state">${badge}, version ${esc(i.tag)}</p>${
         running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${

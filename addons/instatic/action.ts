@@ -1315,7 +1315,7 @@ async function cmdUpdate(action: ParsedInstaticAction, paths: InstaticActionPath
   if (!isRegularFile(meta)) failAction(`no such instance: ${domain}`);
   const fromTag = validateTag(readMeta("tag", meta));
   if (tag === fromTag) failAction(`already running tag ${tag}`);
-  if (runtimeOf(domain, paths) === "docker" && changedContainer(domain, paths) === "data") failAction(dataElsewhere(domain));
+  refuseDataElsewhere(domain, paths);
   const id = queueJob({
     addon: "instatic",
     jobsDir: paths.jobsDir,
@@ -1509,6 +1509,11 @@ async function cmdRecreate(action: ParsedInstaticAction, paths: InstaticActionPa
   else await replaceInstance({ domain: action.domain, leaveStopped: false }, paths);
 }
 
+/** What removes its container could lose the site's only data. */
+function refuseDataElsewhere(domain: string, paths: InstaticActionPaths): void {
+  if (runtimeOf(domain, paths) === "docker" && changedContainer(domain, paths) === "data") failAction(dataElsewhere(domain));
+}
+
 /** Returns the final archive's path. */
 export function deleteInstaticInstance(
   action: Pick<ParsedInstaticAction, "domain" | "confirm">,
@@ -1539,6 +1544,8 @@ export function deleteInstaticInstance(
     if (!proxy.ok) failAction(`refusing to delete a changed CloudPanel site: ${proxy.reason}`);
   }
 
+  // The archive would be without that data.
+  refuseDataElsewhere(domain, paths);
   step("archiving instance data before deletion");
   mkdirSync(paths.backupDir, { recursive: true });
   chmodSync(paths.backupDir, 0o700);

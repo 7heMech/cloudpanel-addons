@@ -176,10 +176,11 @@ and enabling the addon queue a move for each one whose version has a server:
   moved, and the site's row says why. This is compared again right before the site
   is taken down.
   - With other data or uploads directories, or none, it can have the only copy of the
-    site's data, so nothing replaces it: a move, an update, a recreate and a restore
-    are refused, and the window and the refusal say how to save the data and remove
-    the container. Until then it starts, stops and runs under its unit as it is,
-    also one the repair of 2.5 had stopped.
+    site's data, so nothing replaces or removes it: a move, an update, a recreate, a
+    restore and a deletion, whose archive would be without that data, are refused, and
+    the window and the refusal say how to save the data and remove the container. Until
+    then it starts, stops and runs under its unit as it is, also one the repair of 2.5
+    had stopped.
   - With only another image it has the site's own data, which that version can have
     changed. An update or a recreate asked for goes by the record, after a snapshot.
     When the new version does not serve, that same container is started again.
