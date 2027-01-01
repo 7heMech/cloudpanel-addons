@@ -430,13 +430,16 @@ test("an unknown address is a page with a way back", async () => {
 });
 
 describe("what the installed release changed", () => {
+  const newest = releaseChanges("99.0.0")!.release;
+  const quietPatch = newest.replace(/\d+$/, (patch) => String(Number(patch) + 1));
+
   test("comes from the newest release up to the installed one that has notices", () => {
     const changes = releaseChanges("2.5.0-rc.5")!;
     expect(changes.release).toBe("2.5.0");
     expect(changes.addons.find((addon) => addon.name === "redirects")).toMatchObject({ isNew: true });
     expect(changes.addons.find((addon) => addon.name === "firewall")!.notes.length).toBeGreaterThan(0);
     // A patch release without notices still shows the last ones.
-    expect(releaseChanges("2.5.1")!.release).toBe("2.5.0");
+    expect(releaseChanges(quietPatch)!.release).toBe(newest);
     expect(releaseChanges("2.1.0")?.release).not.toBe("2.5.0");
     expect(releaseChanges("0.0.1")).toBeNull();
   });
@@ -450,7 +453,7 @@ describe("what the installed release changed", () => {
     expect(html).not.toInclude(">Changelog</a>");
     expect(await updatePage({ current: "2.5.0", latest: "2.5.0", hasUpdate: false }, "2.5.0").text()).toInclude('<span class="update-state is-ok">Up to date</span>');
     // A release without news of its own lists an earlier one's, so it keeps a link to its own changelog.
-    expect(await updatePage(null, "2.5.1").text()).toInclude('releases/tag/v2.5.1" target="_blank" rel="noopener noreferrer">Changelog</a>');
+    expect(await updatePage(null, quietPatch).text()).toInclude(`releases/tag/v${quietPatch}" target="_blank" rel="noopener noreferrer">Changelog</a>`);
     const waiting = await updatePage({ current: "2.5.0-rc.2", latest: "2.5.0", hasUpdate: true }, "2.5.0-rc.2").text();
     expect(waiting).toInclude('releases/tag/v2.5.0-rc.2" target="_blank" rel="noopener noreferrer">Full changelog</a>');
     expect(waiting).toInclude('releases/tag/v2.5.0" target="_blank" rel="noopener noreferrer">v2.5.0</a>');
