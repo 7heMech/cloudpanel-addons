@@ -744,6 +744,33 @@ with per-nameserver copy buttons while the zone is pending. Both answer from
 cached state with zero provider calls or lock waits. The injected
 script's API URL is written server-side, never read from the page.
 
+## The ACME engine
+
+`addons/dns/acme.ts`, `acme-certificate.ts` and `acme-issue.ts` get a
+certificate from Let's Encrypt by DNS-01 (RFC 8555), wildcards included. Nothing
+calls them yet. The caller gives the functions that write, remove and look up
+TXT values, installs the result, and lets one order at a time use a cleanup
+list.
+
+- **Records.** All values of an order are written at once, since a zone and its
+  wildcard are both proven at the zone's own `_acme-challenge` name. They are
+  saved to the cleanup list first and removed value by value whatever happens;
+  what could not be removed, or was left by a run that died, goes before the next
+  order. Let's Encrypt is asked to look only once every authoritative nameserver
+  shows them, because five failed checks an hour block a name.
+- **Certificates.** A new P-256 key each time. The `classic` profile is named,
+  as the others leave out the common name that CloudPanel needs; a name over 64
+  characters alone is refused before ordering. What comes back is checked for
+  key, names, chain and common name.
+- **Renewal.** At a point in the window Let's Encrypt gives (RFC 9773), else when
+  a third of the lifetime is left. No number of days is fixed, since lifetimes go
+  from 90 to 64 and then 45 days. The order names the certificate it replaces,
+  which exempts it from rate limits.
+- **Waiting.** A refused nonce is replaced, and a `Retry-After` of up to a minute
+  is waited for. A longer one goes to the caller as `retryAt`.
+- **Secrets.** The account key and tokens stay in private fields. Let's Encrypt's
+  own error text is shown without any run of 40 characters that could be one.
+
 ## Site DNS tab and delegated access
 
 Each CloudPanel site mounts a **DNS** tab at `/addons/dns/?domain=<domain>` via
