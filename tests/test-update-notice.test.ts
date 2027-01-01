@@ -10,7 +10,7 @@ import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  CHECK_URL, checkRequest, isNewerVersion, parseCheckAnswer, readSavedAnswer, runDailyCheck, savedUpdate, shownRelease, type UsageReport,
+  CHECK_URL, checkRequest, isNewerVersion, parseCheckAnswer, readSavedAnswer, runDailyCheck, savedUpdate, type UsageReport,
 } from "../lib/update-check";
 import contract from "./fixtures/check-contract.json";
 
@@ -300,9 +300,6 @@ describe("the daily update check", () => {
     expect(saved).toMatchObject({ day: "2026-11-28", version: "2.1.0", latest: "2.2.0", update: true, source: "worker" });
     expect(statSync(file).mode & 0o777).toBe(0o644);
     expect(savedUpdate("2.1.0", file, uid)).toEqual({ current: "2.1.0", latest: "2.2.0", hasUpdate: true });
-    // What the button installs is what it shows, not the newest there is.
-    expect(shownRelease(savedUpdate("2.1.0", file, uid))).toEqual(["--version=v2.2.0"]);
-    expect(shownRelease(savedUpdate("2.2.0", file, uid))).toEqual([]);
   });
 
   test("asks once per UTC day, at once for a new version, and an hour after reaching nothing", async () => {

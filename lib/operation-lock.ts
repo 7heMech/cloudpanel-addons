@@ -1,3 +1,4 @@
+import { readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ActionFailure } from "./action";
 import { acquireFileLock, acquireFileLockSync, type FileLockHandle } from "./file-lock";
@@ -46,6 +47,11 @@ function busy(holder: string | null): string {
   if (!operation) return "another clp-addons operation is running; try again when it has finished";
   const since = startedAt ? `since ${startedAt}` : "already";
   return `clp-addons ${operation} has been running ${since}; try again when it has finished`;
+}
+
+/** Whether another release took the place of the one this process runs. */
+export function binaryReplaced(procDir = "/proc"): boolean {
+  try { return readlinkSync(join(procDir, "self", "exe")).endsWith(" (deleted)"); } catch { return false; }
 }
 
 /** The lock was not to be had, so nothing of the operation has run. */
