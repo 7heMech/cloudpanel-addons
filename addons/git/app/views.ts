@@ -5,7 +5,7 @@
 
 import { esc } from "../../../lib/app-http";
 import {
-  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, JOB_WATCH_JS, SITE_TABLE_JS, fleetFilterHtml, filterWord, pickBoxHtml, tableHeadHtml, valueFilters, jobStateClass,
+  ATTENTION_RANK, CHEVRON, createAddonChrome, FLEET_FOOTER_HTML, JOB_WATCH_JS, SITE_TABLE_JS, fleetFilterHtml, filterWord, pickBoxHtml, tableHeadHtml, valueFilters, jobStateClass, ROTATE_ICON,
   sinceText, whenText,
 } from "../../../lib/app-ui";
 import { siteTypeLabel } from "../../../lib/site-context";
@@ -146,7 +146,6 @@ function summary(title: string, hint: string, id = ""): string {
   return `<summary><span class="git-summary-text"><span class="summary-title">${title}</span>${hint ? `<span class="hint"${id ? ` id="${id}"` : ""}>${hint}</span>` : ""}</span></summary>`;
 }
 
-const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
 
 /** Repository, deploy key and push to deploy: each set once, so each is a row that opens. */
 function settingsCard(site: GitSiteStatus, options: GitSiteViewOptions = {}): string {
