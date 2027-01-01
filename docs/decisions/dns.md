@@ -364,20 +364,26 @@ The review lists them before the record, and `enforce` writes them before it.
 
 A rule counts as impossible when the token's policies lack **Config Rules: Edit**
 or **Single Redirect: Edit** and it is not there yet, or Cloudflare answered 400
-or 403. A 400 to making the phase's ruleset is first taken as someone else having
+or 403. A review, check or removal that involves the name reads a token's policies
+again if they lacked one of the two when last read, as it may have been added
+since. A 400 to making the phase's ruleset is first taken as someone else having
 made it: it is read and the rule added. Without the first rule, or in a zone that
 is not active, records are unproxied until the certificate is there, checked by
 `lib/panel-custom-domain.ts`, or until the rule can be made; without the second
 they stay proxied. A `note` in the plan, one sentence in the review and on the
 card, says what that means and why. What a confirmation ends with that its review
 did not say, such as the limit of rules, which shows only on writing, leads to
-another review (`panelRefused` in the pending one). A timeout or 5xx is no
+another review (`panelRefused` in the pending one), of the same kind as the
+first: on the DNS page with the sites the record takes a wildcard from. The
+hostname is saved by then, so if that review is left, the checks plan the name
+and its changes wait as below. A run that is not for the name does not read its
+rules, and takes its record as proxied or not as it is. A timeout or 5xx is no
 refusal: nothing is written until the rules can be read and made.
 
 No run but a confirmed review shows the server's address at the name on
 Cloudflare where it was not shown: a new unproxied record, other content in one,
 or a proxy turned off (`showsUnasked`). Those changes wait, with the record's
-others, and the card offers the review. An administrator agrees by confirming a
+others, and the card offers the review, again with those sites. An administrator agrees by confirming a
 plan whose record is unproxied. `panelShown` in `status.json` keeps the name for
 that, so checks can follow a changed server address and put the record back. It
 ends once the name is proxied, a proxied plan is confirmed, or the hostname

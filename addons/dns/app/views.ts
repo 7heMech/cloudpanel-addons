@@ -389,8 +389,8 @@ function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolea
   const why = plan?.changes.find((change) => change.action === "note")?.detail;
   const note = why ? ` ${esc(why)}.` : "";
   if (plan?.changes.some((change) => change.waits)) return `${note}</p><p class="dns-panel-host-next"><button class="btn" type="button" onclick="dnsAdoptPanelHost('${esc(host.name)}')">Review</button>`;
-  if ((pending || !plan) && !automatic) return "DNS asks first, so this is written once you turn on Automatic.";
-  if (pending) return "The next check writes these, within 15 minutes.";
+  if ((pending || !plan) && !automatic) return `DNS asks first, so this is written once you turn on Automatic.${note}`;
+  if (pending) return `The next check writes these, within 15 minutes.${note}`;
   if (!plan) return "";
   const used = custom?.name === host.name;
   if (used && !custom.issued) return panelHostWaiting(plan.proxied, note);

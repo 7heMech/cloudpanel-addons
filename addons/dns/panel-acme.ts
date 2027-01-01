@@ -6,7 +6,7 @@
  * zone is changed.
  */
 import type { CfRule, CfRuleset, RuleWrite } from "../../lib/cloudflare/api";
-import { ACME_EXPRESSION, ACME_PATH, CONFIG_PHASE, laterSslRules, PANEL_ACME_REF, sameEdgeRule } from "../../lib/cloudflare/edge";
+import { ACME_EXPRESSION, ACME_PATH, CONFIG_PHASE, laterSslRules, normalizeExpression, PANEL_ACME_REF, sameEdgeRule } from "../../lib/cloudflare/edge";
 import { PERMISSIONS } from "../../lib/cloudflare/tokens";
 import { jsonHash } from "../../lib/cloudflare/store";
 import { ProviderError } from "../../lib/provider-http";
@@ -73,7 +73,7 @@ function has(current: unknown, wanted: unknown): boolean {
 
 /** Whether a rule for every host already gives the check Full SSL, and no later one takes it back. */
 function zoneWide(rules: CfRule[]): boolean {
-  return rules.some((rule) => rule.enabled && rule.expression.trim() === ACME_EXPRESSION && has(rule.action_parameters, { ssl: "full" })
+  return rules.some((rule) => rule.enabled && normalizeExpression(rule.expression) === ACME_EXPRESSION && has(rule.action_parameters, { ssl: "full" })
     && !laterSslRules(rules, rule, "acme").length);
 }
 

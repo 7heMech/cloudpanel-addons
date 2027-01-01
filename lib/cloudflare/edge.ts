@@ -260,7 +260,7 @@ function sorted(value: unknown): unknown {
   return value;
 }
 
-function normalizeExpression(expression: string): string {
+export function normalizeExpression(expression: string): string {
   return expression.replace(/\s+/g, " ").trim();
 }
 

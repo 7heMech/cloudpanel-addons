@@ -366,6 +366,8 @@ describe("the panel hostname", () => {
       const env = await connected();
       put(env, CONFIG, ZONE_WIDE);
       expect(lines(await prepare(env)).map((line) => line.split(":")[0])).not.toContain("create Config rule");
+      put(env, CONFIG, { ...ZONE_WIDE, expression: ` ${ZONE_WIDE.expression.replace(", ", ",  ")}` });
+      expect(lines(await prepare(env)).map((line) => line.split(":")[0])).not.toContain("create Config rule");
       put(env, CONFIG, ZONE_WIDE, foreign("*", { ssl: "strict" }));
       expect(lines(await prepare(env)).map((line) => line.split(":")[0])).toContain("create Config rule");
     });
@@ -458,6 +460,40 @@ describe("the panel hostname", () => {
       }
     });
 
+    test("a permission added since the token was last read counts at once, and only a token that lacked one is read again", async () => {
+      const everywhere = { "com.cloudflare.api.account.zone.*": "*" };
+      const dns = ["DNS Write", "Dynamic URL Redirects Write", "API Tokens Read"];
+      const tokenReads = (env: Env) => env.cf.calls.filter(({ path }) => path.includes("/tokens/") && !path.endsWith("/verify")).length;
+      for (const prepareOnly of [true, false]) {
+        const env = setup();
+        env.cf.tokens.get(TOKEN)!.policies = [policy(dns, everywhere)];
+        await env.automatic();
+        env.cf.tokens.get(TOKEN)!.policies = [policy([...dns, "Config Settings Write"], everywhere)];
+        const before = tokenReads(env);
+        const first = await env.act("set-panel-host", { name: NAME, prepareOnly });
+        const reply = first.review ? await env.act("confirm", { token: first.review.token }) : first;
+        expect(reply.review).toBeUndefined();
+        expect(env.records()).toEqual(PROXIED);
+        expect(env.rules(CONFIG)).toHaveLength(1);
+        expect(tokenReads(env)).toBeGreaterThan(before);
+        // Read whole by the check, it is not read again for a review.
+        await env.act("check");
+        const read = tokenReads(env);
+        await prepare(env);
+        expect(tokenReads(env)).toBe(read);
+      }
+    });
+
+    test("a token that may only read rules changes none, and the review that follows says why", async () => {
+      const env = await connected();
+      env.cf.readOnlyPhases.add(CONFIG);
+      const reply = await env.act("confirm", { token: (await prepare(env)).token });
+      expect(env.records()).toEqual([]);
+      expect(note(reply.review!)).toEqual([`${SHOWS} for now, and the certificate needs port 80 open: the Cloudflare token lacks Config Rules: Edit`]);
+      await env.act("confirm", { token: reply.review!.token });
+      expect(env.records()).toEqual(GREY);
+    });
+
     test("without Single Redirect stays proxied, and the review says that port 80 has to be open", async () => {
       const env = await connected();
       env.cf.deniedPhases.add(REDIRECT);
@@ -487,7 +523,7 @@ describe("the panel hostname", () => {
         const env = setup();
         await env.automatic();
         await env.act("check");
-        env.cf.maxRules = 0;
+        env.cf.maxRules = { [CONFIG]: 0 };
         const reply = await env.act("confirm", { token: (await apply(env)).token });
         expect(reply.error).toBe(`Some DNS changes for ${NAME} could not be applied yet.`);
         expect(note(reply.review!)[0]).toContain(`${SHOWS} for now, and the certificate needs port 80 open: Cloudflare refused the config rule (exceeded maximum number of rules`);
@@ -499,7 +535,7 @@ describe("the panel hostname", () => {
         // Agreed to, it is no problem for the checks after it.
         const state = await env.act("check");
         expect(state.panelHost!.plan).toMatchObject({ problems: [], changes: [{ action: "note" }] });
-        env.cf.maxRules = Infinity;
+        env.cf.maxRules = {};
         await env.act("check");
         expect(env.records()).toEqual(PROXIED);
       }
@@ -563,7 +599,7 @@ describe("the panel hostname", () => {
 
       test("not by pointing an unproxied record here at the limit of rules", async () => {
         const env = await automatic((fresh) => { fresh.cf.record("example.com", { type: "A", name: NAME, content: "198.51.100.9", proxied: false }); });
-        env.cf.maxRules = 0;
+        env.cf.maxRules = { [CONFIG]: 0 };
         const reply = await env.act("confirm", { token: (await prepare(env)).token });
         expect(note(reply.review!)).toHaveLength(1);
         await waits(env, [`A ${NAME} 198.51.100.9`]);
@@ -613,6 +649,31 @@ describe("the panel hostname", () => {
         expect(status.panelShown).toBeNull();
       });
 
+      test("a second review has the sites its record takes a wildcard from, and cancelled it writes nothing", async () => {
+        const below = `app.${NAME}`;
+        const at = (env: Env, name: string) => env.records().filter((record) => record.includes(` ${name} `));
+        const env = await automatic((fresh) => { wildcard(fresh, true); fresh.sites.push(site(2, below)); });
+        await env.apply("assign", { domains: [below], httpProfileId: "web" });
+        await env.act("check");
+        env.cf.maxRules = { [CONFIG]: 0 };
+        const first = (await env.act("set-panel-host", { name: NAME })).review!;
+        expect(first.sites.map(({ domain }) => domain).sort()).toEqual([below, NAME]);
+        const second = (await env.act("confirm", { token: first.token })).review!;
+        expect(second).toMatchObject({ blocked: false });
+        expect(second.sites.map(({ domain }) => domain).sort()).toEqual([below, NAME]);
+        expect(second.sites.find(({ domain }) => domain === NAME)!.changes.at(-1)!.detail).toStartWith("Shows this server's address");
+
+        // Left there, neither name changes, and the page offers the review again.
+        const left = env.records();
+        await waits(env, []);
+        expect(env.records()).toEqual(left);
+        const again = (await env.act("set-panel-host", { name: NAME })).review!;
+        expect(again.sites.map(({ domain }) => domain).sort()).toEqual([below, NAME]);
+        await agree(env);
+        expect(addresses(env)).toEqual(GREY);
+        expect(at(env, below).length).toBeGreaterThan(0);
+      });
+
       test("agreed to, it follows a changed server address and is put back", async () => {
         const env = await confirmed((fresh) => fresh.unprotected());
         env.options.addresses = () => ({ ipv4: "203.0.113.99", ipv6: "2001:db8::10" });
@@ -654,6 +715,34 @@ describe("the panel hostname", () => {
         await executeDnsAction(["site-txt-add", `--domain=a.${NAME}`], { ...env.options, input: JSON.stringify({ name: `_verify.a.${NAME}`, content: "token=1" }) });
         expect(addresses(env)).toEqual(PROXIED);
       });
+    });
+
+    test("a run for another site takes its record as it is, and sees no clash in a profile that writes the same one", async () => {
+      for (const unproxied of [false, true]) {
+        const env = setup();
+        if (unproxied) env.unprotected();
+        env.sites.push(site(2, "example.com"));
+        await env.automatic();
+        await env.act("confirm", { token: (await prepare(env)).token });
+        env.cf.calls.length = 0;
+        const row = (type: string, content: string) => ({ type, name: "panel.{domain}", content, proxied: !unproxied });
+        const saved = await env.apply("save-profile", { name: "With panel", role: "http", records: [row("A", "{ipv4}"), row("AAAA", "{ipv6}")] });
+        const profile = saved.profiles.find(({ name }) => name === "With panel")!;
+        const state = await env.apply("assign", { domains: ["example.com"], httpProfileId: profile.id });
+        expect(env.cf.calls.some(({ path }) => path.includes("/rulesets"))).toBe(false);
+        expect(state.sites.find(({ domain }) => domain === "example.com")!.plan!.problems).toEqual([]);
+        expect(env.records()).toEqual(unproxied ? GREY : PROXIED);
+      }
+    });
+
+    test("a zone deleted outside DNS takes its rules off the list too", async () => {
+      const env = await connected();
+      await env.act("confirm", { token: (await prepare(env)).token });
+      for (const record of env.cf.recordsOf("example.com")) record.content = record.type === "A" ? "198.51.100.9" : "2001:db8::99";
+      await env.act("set-panel-host", { name: null });
+      env.cf.zones.length = 0;
+      const state = await env.act("check");
+      expect(state.log.find(({ detail }) => detail.startsWith("Deleted outside DNS"))!.detail).toBe(`Deleted outside DNS, with the 2 records and 2 rules DNS wrote for ${NAME}`);
     });
 
     test("removal leaves a rule the token may not touch, says so, and still offers it", async () => {
@@ -767,6 +856,13 @@ describe("the panel hostname", () => {
       expect(html).toContain("CloudPanel's custom domain, pointed directly at this server.</p>");
       await DNS_ADDON.certificates!.run(env.options);
       expect(dashboardContent(await env.act("list"))).toContain("CloudPanel's custom domain, proxied through Cloudflare.");
+    });
+
+    test("the page says why the record it is about to write is unproxied", async () => {
+      const env = await connected();
+      env.unprotected();
+      const html = dashboardContent(await env.act("set-panel-host", { name: NAME }));
+      expect(html).toContain("once you turn on Automatic. Shows this server&#x27;s address for now, and the certificate needs port 80 open: the Cloudflare token lacks Config Rules: Edit.");
     });
 
     test("a tunnel's CNAME gets no rules, and its rules are not read", async () => {

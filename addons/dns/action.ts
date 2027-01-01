@@ -1187,7 +1187,7 @@ class Action {
     const planned = run.plannedDomains();
     const chosen = domains === "all" ? planned : planned.filter((domain) => domains.includes(domain));
     if (!chosen.length && domains !== "all") return;
-    await run.discover(domains === "all");
+    await run.discover(domains === "all" || panelTokens(policy, chosen));
     await run.load(chosen);
     if (domains === "all") {
       const undecided = this.undecided(policy);
@@ -2177,10 +2177,17 @@ class Action {
     return this.review(before, next, domains, undefined, mailcowKey);
   }
 
+  /** The panel hostname, with the sites its record bears on, while that waits for a review. */
+  panelWaiting(policy: Policy): string[] {
+    const host = policy.panelHost;
+    const waits = host && policy.automatic && this.files.status().plans[host]?.changes.some((change) => change.waits);
+    return waits ? this.wildcardAffected(policy, policy, [host]) : [];
+  }
+
   /** Those of `domains` with changes that wait for a review of their own. */
   waitingForReview(policy: Policy, domains: string[]): string[] {
     const { plans } = this.files.status();
-    return policy.automatic ? domains.filter((domain) => (policy.assignments[domain] || domain === policy.panelHost) && plans[domain]?.changes.some((change) => change.waits)) : [];
+    return policy.automatic ? domains.filter((domain) => policy.assignments[domain] && plans[domain]?.changes.some((change) => change.waits)) : [];
   }
 
   private async tryRefresh(domains: string[] | "all"): Promise<void> {
@@ -2191,21 +2198,22 @@ class Action {
     }
   }
 
-  private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string): Promise<DnsReply> {
-    const run = this.run(next, this.secretsWith(mailcowKey), { review: true });
-    await run.discover();
+  private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
+    const run = this.run(next, this.secretsWith(mailcowKey), { review: true, panelRefused });
+    await run.discover(panelTokens(next, domains));
     await run.load(domains);
     const plans = run.planAll(domains).filter((plan) => domains.includes(plan.domain));
     const blocked = plans.some((plan) => plan.problems.length > 0);
     const token = blocked ? "" : randomBytes(24).toString("hex");
     this.files.savePending(blocked ? null : {
-      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before), digest: this.digest(plans, run), domains, policy: next, mailcowKey,
+      token, expiresAt: this.now + REVIEW_LIFETIME, base: jsonHash(before), digest: this.digest(plans, run), domains, policy: next, mailcowKey, panelRefused,
     });
     const changes = plans.reduce((count, plan) => count + writesOf(plan).length, 0);
     const turningOn = !before.automatic;
     const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));
     return this.reply({
       notice,
+      ...(error ? { error } : {}),
       review: {
         token,
         title: blocked ? "Resolve these first" : turningOn ? "Turn on Automatic" : `Apply to ${plans.length} site${plans.length === 1 ? "" : "s"}`,
@@ -2249,7 +2257,7 @@ class Action {
    */
   async preparePanelHost(before: Policy, next: Policy, name: string, notice?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
     const run = this.run(next, this.files.secrets(), { review: true, panelOnly: true, panelRefused });
-    await run.discover();
+    await run.discover(panelTokens(next, [name]));
     const plans = await this.planPanelHost(run, before, next, name);
     const plan = plans[0];
     const blocked = !plan || plan.problems.length > 0;
@@ -2290,35 +2298,37 @@ class Action {
     const pending = requirePendingReview(this.files.pending(), token, current, this.now);
     if (pending.removal) return this.confirmRemoval(pending);
     const next = parsePolicy(pending.policy);
-    const panelOnly = pending.panelOnly === true;
-    const run = this.run(next, this.secretsWith(pending.mailcowKey), { review: true, panelOnly, panelRefused: pending.panelRefused });
-    await run.discover();
+    const { domains, panelOnly = false, mailcowKey } = pending;
+    const again = (before: Policy, notice: string, error?: string, panelRefused = pending.panelRefused) => panelOnly
+      ? this.preparePanelHost(before, next, domains[0]!, notice, error, panelRefused)
+      : this.review(before, next, domains, notice, mailcowKey, error, panelRefused);
+    const run = this.run(next, this.secretsWith(mailcowKey), { review: true, panelOnly, panelRefused: pending.panelRefused });
+    await run.discover(panelTokens(next, domains));
     const plans = panelOnly
-      ? await this.planPanelHost(run, current, next, pending.domains[0]!)
-      : (await run.load(pending.domains), run.planAll(pending.domains, false).filter((plan) => pending.domains.includes(plan.domain)));
+      ? await this.planPanelHost(run, current, next, domains[0]!)
+      : (await run.load(domains), run.planAll(domains, false).filter((plan) => domains.includes(plan.domain)));
     if (this.digest(plans, run) !== pending.digest) {
-      if (panelOnly) return this.preparePanelHost(current, next, pending.domains[0]!, `${providerLabelFor(next)} changed after the plan was shown. This is the plan now.`, undefined, pending.panelRefused);
-      return this.review(current, next, pending.domains, `${providerLabelFor(next)} or Mailcow changed after the plan was shown. This is the plan now.`, pending.mailcowKey);
+      return again(current, `${providerLabelFor(next)}${panelOnly ? "" : " or Mailcow"} changed after the plan was shown. This is the plan now.`);
     }
     this.savePolicy(next);
-    if (pending.mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(pending.mailcowKey));
+    if (mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(mailcowKey));
     this.files.savePending(null);
     this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
     run.confirm(plans);
     const panel = plans.find((plan) => plan.panel);
     if (panel) this.files.saveStatus({ ...this.files.status(), panelShown: panel.shows ? panel.domain : null });
-    await run.enforce(pending.domains);
-    const afterPlans = run.planAll(pending.domains, true);
-    await this.record(run, afterPlans, pending.domains);
+    await run.enforce(domains);
+    const afterPlans = run.planAll(domains, true);
+    await this.record(run, afterPlans, domains);
     const unfinished = panel && panelUnfinished(panel, afterPlans.find((plan) => plan.panel), panelOnly);
-    if (unfinished) return this.preparePanelHost(next, next, panel.domain, `DNS could not prepare ${panel.domain}.`, unfinished, run.panelRefused);
-    const zoneCreated = panelOnly && run.zoneCreatedFor(pending.domains[0]!);
+    if (unfinished) return again(next, `DNS could not prepare ${panel.domain}.`, unfinished, run.panelRefused);
+    const zoneCreated = panelOnly && run.zoneCreatedFor(domains[0]!);
     return this.reply({
       ...(zoneCreated ? { zoneCreated: true } : {}),
       ...this.ruleWait(),
       notice: panelOnly
-        ? `DNS prepared ${pending.domains[0]}.`
-        : `Applied to ${pending.domains.length} site${pending.domains.length === 1 ? "" : "s"}.${current.automatic ? "" : " DNS is Automatic."}`,
+        ? `DNS prepared ${domains[0]}.`
+        : `Applied to ${domains.length} site${domains.length === 1 ? "" : "s"}.${current.automatic ? "" : " DNS is Automatic."}`,
     });
   }
 
@@ -2378,7 +2388,7 @@ class Action {
     const policy = this.files.policy();
     const { entry, inUse } = this.leftover(domain, policy);
     const run = this.run(policy);
-    await run.discover();
+    await run.discover(entry.rules ? "lacking" : false);
     const none = { run, entry, inUse, ids: [], published: [], rules: [], plans: [] };
     if (!inUse && run.zoneGone(entry)) return { ...none, gone: true };
     const { ids, published } = inUse || !entry.records.length ? none : await this.removableRecords(run, entry);
@@ -2728,6 +2738,9 @@ function providerLabelFor(policy: Policy): string {
   return "your DNS provider";
 }
 
+/** Which tokens to read again for `domains`: with the panel hostname among them, one that lacked what its rules take, as that may have been added since. */
+const panelTokens = (policy: Policy, domains: string[]): "lacking" | false => policy.panelHost && domains.includes(policy.panelHost) ? "lacking" : false;
+
 /** Why a confirmed review of the panel hostname needs another: what it said is not done, or something it did not say holds. */
 function panelUnfinished(shown: SitePlan, after: SitePlan | undefined, panelOnly: boolean): string | null {
   const note = (plan: SitePlan | undefined) => plan?.changes.find((change) => change.action === "note")?.detail;
@@ -2905,7 +2918,7 @@ async function changeVerb(action: Action, verb: DnsVerb, body: Record<string, un
     const notice = next.automatic
       ? `DNS points ${name} at this server.`
       : `Saved ${name}. Turn on Automatic when you are ready for DNS to write the record.`;
-    return action.change(next, notice, [name], undefined, action.waitingForReview(next, [name]));
+    return action.change(next, notice, [name], undefined, name === policy.panelHost ? action.panelWaiting(next) : []);
   }
   if (verb === "add-domain") {
     const domain = hostname(body.domain, "The domain");

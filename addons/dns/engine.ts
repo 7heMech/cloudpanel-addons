@@ -21,7 +21,7 @@ import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
 import { dmarcLoss, dmarcParentLoss, isDmarcRow, isPublishedDmarc, readDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
-import { deleteRule, describePanelRule, PanelAcmeRules, ruleRemoval, type Refusals, type RuleRemoval, type TrackedRule } from "./panel-acme";
+import { deleteRule, describePanelRule, PanelAcmeRules, recordsAndRules, ruleRemoval, type Refusals, type RuleRemoval, type TrackedRule } from "./panel-acme";
 import { PowerDnsProvider } from "./powerdns";
 import {
   PROVIDER_LABELS, type DnsAccount, type DnsProvider, type DnsRecord, type DnsZone, type ProviderKind,
@@ -424,8 +424,12 @@ export class DnsRun {
   // What every connection reaches
   // -------------------------------------------------------------------------
 
-  /** `readTokens` also reads each Cloudflare token's own permissions: on a check of every site and when a connection is saved. */
-  async discover(readTokens = false): Promise<void> {
+  /**
+   * `readTokens` also reads each Cloudflare token's own permissions: on a check
+   * of every site and when a connection is saved. `lacking` reads only those
+   * that lacked one for the panel hostname's rules.
+   */
+  async discover(readTokens: boolean | "lacking" = false): Promise<void> {
     const reports = await Promise.all(this.connectionMeta.map(async (connection): Promise<ConnectionReport & { refs?: ZoneRef[] }> => {
       const report: ConnectionReport = {
         id: connection.id, label: connection.label, provider: connection.provider,
@@ -435,7 +439,7 @@ export class DnsRun {
       if (!provider) {
         return { ...report, error: connection.provider === "powerdns" ? "No API key is saved for this connection" : "No token is saved for this connection" };
       }
-      const checked = await provider.discover(readTokens);
+      const checked = await provider.discover(readTokens === "lacking" ? this.lacksRules(connection.id) : readTokens);
       if (!checked.active) return { ...report, status: checked.status, error: checked.error, ...(checked.transient ? { transient: true } : {}) };
       const zoneNames = [...new Set(checked.zones.filter((zone) => !INACTIVE_ZONES.has(zone.status)).map((zone) => zone.name))].sort();
       return {
@@ -455,6 +459,13 @@ export class DnsRun {
       if (refs) this.zoneRefs.push(...refs);
       this.connections.push(report);
     }
+  }
+
+  /** Whether a token, as last read, lacked a permission for the panel hostname's rules. */
+  private lacksRules(connectionId: string): boolean {
+    const token = this.context.tokens?.[connectionId];
+    if (!token?.readable) return false;
+    return [token.coverage.configRules, token.coverage.redirects].some((coverage) => coverage && coverage.held !== "yes");
   }
 
   /** Each connection's report, with the permissions Cloudflare refused it during this run. */
@@ -963,7 +974,7 @@ export class DnsRun {
     const tunneled = this.tunneledPanelNames(state.records);
     const proxy = site.panel && provider.capabilities.proxy ? proxiedBy(site.domain, resolved.ref.zone.name, state.records) : null;
     if (proxy) plan.proxied = proxy;
-    const panel = site.panel ? this.panelProxying(site.domain, resolved.ref.zone, provider, proxy) : null;
+    const panel = site.panel ? this.panelProxying(site.domain, resolved.ref.zone, provider, state.records) : null;
     const rendered = withProxy(render(resolved.ref.zone.name, provider, tunneled), panel?.proxied);
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
@@ -1062,11 +1073,18 @@ export class DnsRun {
    * is on is `kept`: turning it off would publish this server's address. A
    * wildcard is not the name's own proxy until CloudPanel uses the name.
    */
-  private panelProxying(domain: string, zone: DnsZone, provider: DnsProvider, by: PanelProxy | null): { proxied: boolean; kept: boolean } {
+  private panelProxying(domain: string, zone: DnsZone, provider: DnsProvider, records: readonly DnsRecord[]): { proxied: boolean; kept: boolean } {
     if (!provider.capabilities.proxy) return { proxied: false, kept: false };
-    if (this.context.panelProxied || (zone.status === "active" && !this.panelRules?.plan().ssl)) return { proxied: true, kept: false };
+    const by = proxiedBy(domain, zone.name, records);
+    if (this.context.panelProxied || (zone.status === "active" && this.passesProxy(domain, by, records))) return { proxied: true, kept: false };
     const kept = by === "record" || (by === "wildcard" && this.context.panelDomain === domain);
     return { proxied: kept, kept };
+  }
+
+  /** Whether Let's Encrypt gets through. A run for other sites does not read the rules, and goes by what the name has. */
+  private passesProxy(domain: string, by: PanelProxy | null, records: readonly DnsRecord[]): boolean {
+    if (this.panelRules) return !this.panelRules.plan().ssl;
+    return by !== null || !records.some((record) => record.name === domain && WEB_TYPES.has(record.type));
   }
 
   private planPanelRules(plan: SitePlan): void {
@@ -1464,7 +1482,7 @@ export class DnsRun {
       const tunneled = this.tunneledPanelNames(state.records);
       const planned = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
       // What proxied the panel hostname until now goes on in its own record.
-      const proxied = plan.panel && (Boolean(plan.proxied) || this.panelProxying(plan.domain, state.ref.zone, provider, null).proxied);
+      const proxied = plan.panel && (Boolean(plan.proxied) || this.panelProxying(plan.domain, state.ref.zone, provider, state.records).proxied);
       const rendered = withProxy(planned, proxied);
       const diff = diffRecords(rendered, state.records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
       if (diff.problems.length) continue;
@@ -1653,7 +1671,7 @@ export class DnsRun {
   logZoneGone(domain: string, entry: ManagedRecords): void {
     const providerLabel = PROVIDER_LABELS[this.connectionProvider(entry.connectionId)];
     this.logged([domain], entry.zoneName, "delete", `${providerLabel} zone`,
-      `Deleted outside DNS, with the ${entry.records.length === 1 ? "record" : `${entry.records.length} records`} DNS wrote for ${domain}`);
+      `Deleted outside DNS, with the ${recordsAndRules(entry.records.length, entry.rules?.length)} DNS wrote for ${domain}`);
   }
 
   private zoneRecord(connectionId: string, zoneId: string, zoneName = ""): DnsZone {
