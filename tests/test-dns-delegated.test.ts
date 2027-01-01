@@ -507,6 +507,22 @@ describe("delegated DNS review regressions", () => {
     expect(f.records.some((record) => record.id === sharedId)).toBe(true);
   });
 
+  test("a site's own sync leaves the wildcard that proxies CloudPanel's domain to an administrator", async () => {
+    const f = dnsFixture((policy) => {
+      policy.panelHost = "panel.alpha.example.com";
+      const web = policy.profiles.find((profile) => profile.id === "web")!;
+      web.records.push({ ...web.records[0]!, name: "*.{domain}", proxied: false });
+    });
+    f.records.push({ id: "c".repeat(32), type: "A", name: "*.alpha.example.com", content: "203.0.113.10", ttl: 1, proxied: true });
+    const records = structuredClone(f.records);
+    await expect(executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options))
+      .rejects.toThrow("ask an administrator to do it");
+    expect(f.records).toEqual(records);
+    await executeDnsAction(["site-sync", "--domain=alpha.example.com"], f.options);
+    expect(f.records.find((record) => record.name === "panel.alpha.example.com")).toMatchObject({ content: "203.0.113.10", proxied: true });
+    expect(f.records.find((record) => record.name === "*.alpha.example.com")).toMatchObject({ proxied: false });
+  });
+
   test("a record under a wildcard-covered site gives that site an address of its own, and is refused where DNS manages none", async () => {
     const f = dnsFixture((policy, db) => {
       db.run("INSERT INTO site VALUES (12, 'gamma.example.com', 'php', 'gamma', '2026-01-01 00:00:00', 2)");

@@ -625,15 +625,16 @@ class Action {
 
   /**
    * Whether the panel hostname may show this server's address on Cloudflare. A
-   * host that 2.5.0 left unproxied does already, by records of its own or a
-   * wildcard, and goes on following the address.
+   * host that 2.5.0 left unproxied there does already, by records of its own or
+   * a wildcard, and goes on following the address.
    */
   private panelShown({ panelHost }: Policy, { panelShown, panelProxied, plans }: Status): boolean {
     if (!panelHost) return false;
     if (panelShown !== undefined) return panelShown === panelHost;
-    const records = this.files.managed()[panelHost]?.records ?? [];
+    const entry = this.files.managed()[panelHost];
     const plan = plans[panelHost];
-    return records.length ? records.every((record) => !record.proxied) : Boolean(plan?.wildcard && !plan.proxied && !panelProxied);
+    if (entry?.records.length) return providerOf(entry) === "Cloudflare" && entry.records.every((record) => !record.proxied);
+    return Boolean(plan?.wildcard && plan.zone?.provider !== "powerdns" && !plan.proxied && !panelProxied);
   }
 
   run(policy: Policy, secrets = this.files.secrets(), overrides?: Pick<RunContext, "panelOnly" | "panelRefused" | "review">): DnsRun {
@@ -967,6 +968,7 @@ class Action {
   /** Writes what a run found for `domains`, keeping what it did not look at. */
   async record(run: DnsRun, plans: SitePlan[], domains: string[] | "all"): Promise<void> {
     const status = this.files.status();
+    const policy = this.files.policy();
     const checked = plans.filter((plan) => domains === "all" || domains.includes(plan.domain));
     const current = new Set(run.entries.map((site) => site.domain));
     const plansByDomain = domains === "all" ? {} : Object.fromEntries(Object.entries(status.plans).filter(([domain]) => current.has(domain)));
@@ -1002,7 +1004,8 @@ class Action {
     const { createdZones: _previousCreated, ...restStatus } = status;
     this.files.saveStatus({
       ...restStatus,
-      ...checked.some((plan) => plan.panel && plan.proxied) && { panelShown: null },
+      // Kept from the first run after 2.5.0, whose state tells it only until then.
+      panelShown: !checked.some((plan) => plan.panel && plan.proxied) && this.panelShown(policy, status) ? policy.panelHost : null,
       ...run.panelRulesWritten && { panelRulesAt: this.now },
       checkedAt: domains === "all" ? new Date(this.now).toISOString() : status.checkedAt,
       connections: storedConnections,
@@ -2295,18 +2298,9 @@ class Action {
     if (this.digest(plans, run) !== pending.digest) {
       return again(current, `${providerLabelFor(next)}${panelOnly ? "" : " or Mailcow"} changed after the plan was shown. This is the plan now.`);
     }
-    this.savePolicy(next);
-    if (mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(mailcowKey));
-    this.files.savePending(null);
-    this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
-    run.confirm(plans);
-    const panel = plans.find((plan) => plan.panel);
-    if (panel) this.files.saveStatus({ ...this.files.status(), panelShown: panel.shows ? panel.domain : null });
-    await run.enforce(domains);
-    const afterPlans = run.planAll(domains, true);
-    await this.record(run, afterPlans, domains);
-    const unfinished = panel && panelUnfinished(panel, afterPlans.find((plan) => plan.panel), panelOnly);
-    if (unfinished) return again(next, `DNS could not prepare ${panel.domain}.`, unfinished, run.panelRefused);
+    const panel = await this.writeReviewed(run, plans, pending, next);
+    const unfinished = panel && panelUnfinished(panel.shown, panel.after, panelOnly);
+    if (unfinished) return again(next, `DNS could not prepare ${panel.shown.domain}.`, unfinished, run.panelRefused);
     const zoneCreated = panelOnly && run.zoneCreatedFor(domains[0]!);
     return this.reply({
       ...(zoneCreated ? { zoneCreated: true } : {}),
@@ -2315,6 +2309,21 @@ class Action {
         ? `DNS prepared ${domains[0]}.`
         : `Applied to ${domains.length} site${domains.length === 1 ? "" : "s"}.${current.automatic ? "" : " DNS is Automatic."}`,
     });
+  }
+
+  /** Saves what was confirmed and writes it. Answers what was shown of the panel hostname, if it was, and how it is now. */
+  private async writeReviewed(run: DnsRun, plans: SitePlan[], { domains, panelOnly, mailcowKey }: Pending, next: Policy): Promise<{ shown: SitePlan; after?: SitePlan } | null> {
+    this.savePolicy(next);
+    if (mailcowKey !== undefined) this.files.saveSecrets(this.secretsWith(mailcowKey));
+    this.files.savePending(null);
+    this.cause = panelOnly ? "CloudPanel's domain" : "Confirmed review";
+    run.confirm(plans);
+    const shown = plans.find((plan) => plan.panel);
+    if (shown) this.files.saveStatus({ ...this.files.status(), panelShown: shown.shows ? shown.domain : null });
+    await run.enforce(domains);
+    const afterPlans = run.planAll(domains, true);
+    await this.record(run, afterPlans, domains);
+    return shown ? { shown, after: afterPlans.find((plan) => plan.panel) } : null;
   }
 
   /** What has a domain now, so that its records are not left over; null when nothing does. */

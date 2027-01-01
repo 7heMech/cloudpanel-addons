@@ -387,8 +387,16 @@ others, and the card offers the review, again with those sites. An administrator
 plan whose record is unproxied. `panelShown` in `status.json` keeps the name for
 that, so checks can follow a changed server address and put the record back. It
 ends once the name is proxied, a proxied plan is confirmed, or the hostname
-changes. 2.5.0 kept no such thing: what it left unproxied, by records of its own
-or a wildcard, counts as agreed to.
+changes. What a provider without a proxy shows is no such agreement. 2.5.0 kept no
+such thing: what it left unproxied on Cloudflare, by records of its own or a
+wildcard, counts as agreed to, which the first run saves.
+
+Where a proxied wildcard covers the name, a write for another entry can take that
+away: the wildcard loses its proxy or is deleted, or a record below the name ends
+it. Without that agreement, `keepPanelProxy` first gives the name its own proxied
+record, whatever its rules or certificate, as the proxy was on already. If that
+fails, the other write is not made either. `wildcardEnds` counts the same for a
+site's own sync, which a delegated user is then refused.
 
 A proxy that is on stays on whatever happens to the rules or the certificate. That
 holds for the name's own proxied record, which then stays beside a wildcard, and,

@@ -534,6 +534,33 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     ]);
   });
 
+  test("the panel hostname shown on PowerDNS, which has no proxy, is no agreement to show it on Cloudflare", async () => {
+    const env = setupEnv();
+    env.sites.push(makeSite(1, "shop.example.com"));
+    env.pdns.addZone("example.com");
+    await env.act("save-connection", {
+      provider: "powerdns", label: "NS", url: PDNS_URL, apiKey: PDNS_KEY, serverId: "localhost", defaultTtl: 600, createZones: false, nameservers: [],
+    });
+    await env.apply("set-automatic", { automatic: true });
+    await env.apply("set-panel-host", { name: "panel.example.com" });
+    expect(env.pdns.recordsSummary("example.com")).toHaveLength(2);
+    const file = join(env.dir, "state", "status.json");
+    const { panelShown, ...status } = JSON.parse(readFileSync(file, "utf8"));
+    expect(panelShown).toBeNull();
+    // 2.5.0 kept no such field.
+    writeFileSync(file, JSON.stringify(status), { mode: 0o600 });
+
+    await env.act("remove-connection", { id: (await env.act("list")).connections[0]!.id });
+    const agency = env.cf.account("Agency");
+    env.cf.token(CF_TOKEN, { owner: "user", accounts: [agency], zoneEdit: true });
+    env.cf.zone("example.com", agency);
+    env.cf.deniedPhases.add("http_config_settings");
+    await env.act("save-connection", { token: CF_TOKEN });
+    const state = await env.act("check");
+    expect(env.cf.recordsOf("example.com")).toEqual([]);
+    expect(state.panelHost!.plan!.changes.filter((change) => change.waits)).toHaveLength(2);
+  });
+
   test("manages a mixed Cloudflare and PowerDNS fleet in one run and flags duplicate PowerDNS zones as a choice", async () => {
     const pdns2 = new FakePowerDns("pdns-second-key-9876543210");
     pdns2.addZone("shared.example");

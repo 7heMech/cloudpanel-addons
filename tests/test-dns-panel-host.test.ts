@@ -709,6 +709,122 @@ describe("the panel hostname", () => {
         await waits(env, []);
       });
 
+      test("what 2.5.0 left unproxied is remembered from the first check on, also when its record could not be proxied", async () => {
+        const env = await confirmed((fresh) => fresh.unprotected());
+        const file = join(env.dir, "state", "status.json");
+        const { panelShown: _, ...status } = JSON.parse(readFileSync(file, "utf8"));
+        for (const key of ["proxied", "shows"]) delete status.plans[NAME][key];
+        writeFileSync(file, JSON.stringify({ ...status, panelProxied: false }), { mode: 0o600 });
+        env.cf.deniedPhases.clear();
+        env.cf.failOn = (method, path) => method === "PATCH" && path.includes("/dns_records");
+        await env.act("check");
+        env.cf.rulesets.clear();
+        env.unprotected();
+        env.options.addresses = () => ({ ipv4: "203.0.113.99", ipv6: "2001:db8::10" });
+        await env.act("check");
+        expect(addresses(env)).toContain(`A ${NAME} 203.0.113.99`);
+      });
+
+      describe("nor by way of the wildcard that proxies it", () => {
+        const rows = (proxied: boolean, names = ["{domain}", "*.{domain}"]) => names.flatMap((name) =>
+          [["A", "{ipv4}"], ["AAAA", "{ipv6}"]].map(([type, content]) => ({ type, name, content, proxied })));
+        /** example.com's profile writes a proxied wildcard, which covers the name CloudPanel uses without a valid certificate. */
+        const covered = async () => {
+          const env = setup();
+          env.sites.push(site(2, "example.com"));
+          await env.automatic();
+          const profile = (await env.apply("save-profile", { name: "Wild", role: "http", records: rows(true) })).profiles.find(({ name }) => name === "Wild")!;
+          await env.apply("assign", { domains: ["example.com"], httpProfileId: profile.id });
+          env.custom.current = { name: NAME, issued: false };
+          await env.act("confirm", { token: (await prepare(env)).token });
+          await env.act("check");
+          expect(addresses(env)).toEqual([]);
+          const unproxy = { id: profile.id, name: "Wild", role: "http", records: rows(false) };
+          return { env, unproxy };
+        };
+        /** Where the name leads at every request to Cloudflare, by its own records or else the wildcard. */
+        const watched = (env: Env, fails: (method: string, path: string) => boolean = () => false) => {
+          const seen = new Set<string>();
+          const look = () => {
+            const records = env.cf.recordsOf("example.com");
+            const own = records.filter(({ name }) => name === NAME);
+            const ended = records.some(({ name }) => String(name).endsWith(`.${NAME}`));
+            const serving = own.length ? own : ended ? [] : records.filter(({ name }) => name === "*.example.com");
+            seen.add(!serving.length ? "nowhere" : serving.every(({ proxied }) => proxied) ? "proxied" : "shown");
+          };
+          env.cf.failOn = (method, path) => { look(); return fails(method, path); };
+          return () => { look(); return [...seen]; };
+        };
+        const wildcards = (env: Env) => env.records().filter((record) => record.includes(" *.example.com "));
+        /** The profile as it is now wants the wildcard unproxied, as after its proxy was turned on by hand. */
+        const wantUnproxied = (env: Env, { id, records }: { id: string; records: unknown[] }) => {
+          const file = join(env.dir, "state", "policy.json");
+          const saved = JSON.parse(readFileSync(file, "utf8"));
+          saved.profiles.find((profile: { id: string }) => profile.id === id).records.forEach((row: { proxied: boolean }, at: number) => { row.proxied = (records[at] as { proxied: boolean }).proxied; });
+          writeFileSync(file, JSON.stringify(saved), { mode: 0o600 });
+        };
+
+        for (const lacking of [true, false]) {
+          const when = lacking ? "without Config Rules" : "with its rules";
+          test(`${when}, as its profile is edited, put back by a check or synced by its site`, async () => {
+            for (const way of ["edit", "check", "site-sync"]) {
+              const { env, unproxy } = await covered();
+              if (lacking) env.unprotected();
+              if (way !== "edit") wantUnproxied(env, unproxy);
+              const seen = watched(env);
+              if (way === "edit") await env.apply("save-profile", unproxy);
+              else if (way === "check") await env.act("check");
+              else await executeDnsAction(["site-sync", "--domain=example.com"], env.options);
+              expect({ way, seen: seen() }).toEqual({ way, seen: ["proxied"] });
+              expect(addresses(env)).toEqual(PROXIED);
+              expect(wildcards(env)).toEqual(["A *.example.com 203.0.113.10", "AAAA *.example.com 2001:db8::10"]);
+              expect(JSON.parse(readFileSync(join(env.dir, "state", "managed.json"), "utf8"))[NAME].records).toHaveLength(2);
+            }
+          });
+
+          test(`${when}, as a new site below the name ends it`, async () => {
+            for (const way of ["sync-sites", "check", "provision"]) for (const used of [true, false]) {
+              const { env } = await covered();
+              if (!used) env.custom.current = undefined;
+              const plain = (await env.apply("save-profile", { name: "Plain", role: "http", records: rows(false, ["{domain}"]) })).profiles.find(({ name }) => name === "Plain")!;
+              await env.act("set-default", { role: "http", profileId: plain.id });
+              if (lacking) env.unprotected();
+              env.sites.push({ ...site(9, `app.${NAME}`), createdAt: START });
+              const seen = watched(env);
+              if (way === "provision") await executeDnsAction([way, `--domain=app.${NAME}`], env.options);
+              else await env.act(way);
+              expect({ way, used, seen: seen() }).toEqual({ way, used, seen: ["proxied"] });
+              expect(env.records()).toContain(`A app.${NAME} 203.0.113.10`);
+              expect(addresses(env)).toEqual(PROXIED);
+            }
+          });
+        }
+
+        test("when its own record cannot be written first, the wildcard stays as it is until a later check", async () => {
+          const { env, unproxy } = await covered();
+          const { review } = await env.act("save-profile", unproxy);
+          let failed = false;
+          const seen = watched(env, (method, path) => !failed && method === "POST" && path.includes("/dns_records") && (failed = true));
+          const reply = await env.act("confirm", { token: review!.token });
+          expect(seen()).toEqual(["proxied"]);
+          expect(wildcards(env).every((record) => record.endsWith(" proxied"))).toBe(true);
+          expect(reply.sites.find(({ domain }) => domain === "example.com")!.plan!.problems).toEqual(["Cloudflare: Internal error (1000)"]);
+          await env.act("check");
+          expect(addresses(env)).toEqual(PROXIED);
+          expect(wildcards(env).some((record) => record.endsWith(" proxied"))).toBe(false);
+        });
+
+        test("agreed to, the wildcard is unproxied with nothing of its own in between", async () => {
+          const { env, unproxy } = await covered();
+          env.custom.current = undefined;
+          env.unprotected();
+          const { review } = await env.act("save-profile", unproxy);
+          expect(review!.sites.find(({ domain }) => domain === NAME)!.shows).toBe(true);
+          await env.act("confirm", { token: review!.token });
+          expect(env.records().some((record) => record.endsWith(" proxied"))).toBe(false);
+        });
+      });
+
       test("a proxied wildcard that ends leaves the name a proxied record", async () => {
         const env = await confirmed((fresh) => { wildcard(fresh, true); fresh.sites.push(site(2, `a.${NAME}`)); });
         env.unprotected();
