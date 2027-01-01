@@ -281,7 +281,7 @@ test("a row's certificates link is among its actions, for the site in that row",
 });
 
 test("a phone's SSL badge shortens Let's Encrypt, imported or not, and keeps another issuer's name", () => {
-  const short = (certificate: { type: string; issuer?: string }) => {
+  const short = (certificate: { type: string; name?: string }) => {
     let phone = "";
     new Function("badge", "certificate", `${sites().match(/var CERTIFICATE_NAMES = [\s\S]*?var LETS_ENCRYPT = [^;]*;/)![0]}
       ${["cell", "certificatesUrl", "certificateName", "shortCertificateName", "sslCell"].map((name) => snippetFunction(sites(), name)).join("\n")}
@@ -291,8 +291,8 @@ test("a phone's SSL badge shortens Let's Encrypt, imported or not, and keeps ano
     return phone;
   };
   expect(short({ type: "2" })).toBe("Let's Enc · 89d");
-  expect(short({ type: "3", issuer: "Let's Encrypt" })).toBe("Let's Enc · 89d");
-  expect(short({ type: "3", issuer: "ZeroSSL" })).toBe("ZeroSSL · 89d");
+  expect(short({ type: "3", name: "Let's Encrypt" })).toBe("Let's Enc · 89d");
+  expect(short({ type: "3", name: "ZeroSSL" })).toBe("ZeroSSL · 89d");
 });
 
 test("the options button opens its panel, and a tap outside or Escape closes it", () => {
@@ -902,12 +902,12 @@ function importCertificate(type: string, pem: string | null): void {
 // CloudPanel records a type, not an issuer, so an uploaded certificate from
 // Cloudflare's origin CA and one from a public authority are the same word to
 // it. The certificate it stored says which.
-test("an imported certificate is named by whoever issued it", async () => {
+test("an imported certificate is named by what it is", async () => {
   importCertificate("3", CLOUDFLARE_ORIGIN);
   const state = await act<PanelTweaksState>(["state"]);
   const shop = state.sites.find((site) => site.domain === "shop.example.com")!;
   expect(shop.certificate)
-    .toEqual({ type: "3", expiresAt: "2041-02-07 10:00:00", issuer: "CF Origin" });
+    .toEqual({ type: "3", expiresAt: "2041-02-07 10:00:00", name: "CF Origin" });
 });
 
 test("a certificate the panel names itself is left with the panel's own name", async () => {

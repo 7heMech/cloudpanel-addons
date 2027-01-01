@@ -29,7 +29,7 @@ import {
 import { standInDomains } from "../../lib/stand-ins";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
-import { certificateIssuer, issuerLabel } from "../../lib/certificate-issuer";
+import { certificateName } from "../../lib/certificate-name";
 import { PANEL_USER_NAME_RE, panelUserSites } from "../../lib/panel-users";
 import type { PanelAppearance } from "../../lib/panel-logos";
 import { appIcons, applyBranding, brandingAsset, headerLogos, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
@@ -164,8 +164,8 @@ export const SELF_SIGNED_CERTIFICATE = "1";
  * The type CloudPanel gives a certificate an operator uploaded.
  *
  * The panel has one word for all of them, so this is the only type whose
- * issuer is read: a Cloudflare origin certificate and a public authority's are
- * both "imported" to it, and they are not the same thing to an operator.
+ * certificate is read: a Cloudflare origin certificate and a public authority's
+ * are both "imported" to it, and they are not the same thing to an operator.
  */
 const IMPORTED_CERTIFICATE = "3";
 
@@ -204,8 +204,8 @@ export interface TweakSiteView {
   certificate: {
     type: string;
     expiresAt: string;
-    /** Who issued an imported certificate; absent when the panel's own name stands. */
-    issuer?: string;
+    /** What to call an imported certificate; absent when the panel's own name stands. */
+    name?: string;
   } | null;
   /** Bytes under the site's home, and under its databases, when measured. */
   disk: { bytes: number; databaseBytes: number; measuredAt: string } | null;
@@ -409,7 +409,7 @@ const OPTIONAL_JOINS = [
   { table: "php_settings", alias: "p", select: "php_version", on: "p.site_id = s.id" },
   { table: "nodejs_settings", alias: "n", select: "nodejs_version", on: "n.site_id = s.id" },
   { table: "python_settings", alias: "y", select: "python_version", on: "y.site_id = s.id" },
-  // The certificate itself is read for its issuer, and is asked for only where
+  // The certificate itself is read for its name, and is asked for only where
   // the column is there: a table can predate one of its columns as easily as a
   // database can predate a table.
   { table: "certificate", alias: "c",
@@ -511,17 +511,17 @@ function runtimeOf(row: PanelSiteRow): string {
 }
 
 /**
- * What an imported certificate says about itself.
+ * What to call an imported certificate.
  *
  * Only an imported one is read: a self-signed certificate names the site it
  * was made for, and a Let's Encrypt certificate names whichever intermediate
  * signed it that month, so in both cases the panel's own word is the better
  * one. A certificate that cannot be parsed keeps it too.
  */
-function issuerNames(row: PanelSiteRow): { issuer?: string } {
+function importedName(row: PanelSiteRow): { name?: string } {
   if (row.certificate_type !== IMPORTED_CERTIFICATE || !row.certificate_pem) return {};
-  const name = issuerLabel(certificateIssuer(row.certificate_pem));
-  return name ? { issuer: name } : {};
+  const name = certificateName(row.certificate_pem);
+  return name ? { name } : {};
 }
 
 function siteViews(rows: PanelSiteRow[], cache: DiskCache, standIns: Set<string>): TweakSiteView[] {
@@ -538,7 +538,7 @@ function siteViews(rows: PanelSiteRow[], cache: DiskCache, standIns: Set<string>
       ? {
           type: row.certificate_type,
           expiresAt: row.certificate_expires_at ?? "",
-          ...issuerNames(row),
+          ...importedName(row),
         }
       : null,
     disk: cache.sites[row.domain_name] ?? null,

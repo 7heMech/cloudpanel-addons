@@ -484,9 +484,9 @@
         return td;
       }
       if (!site || !site.certificate) return show(badge("None", "none"), "0");
-      // An imported certificate arrives with the name it was issued under,
-      // which is the only one the panel's own wording cannot tell apart.
-      var name = site.certificate.issuer || certificateName(site.certificate.type);
+      // An imported certificate arrives with its own name, as the panel's word
+      // is the same for all of them.
+      var name = site.certificate.name || certificateName(site.certificate.type);
       if (String(site.certificate.type) === SELF_SIGNED) {
         return show(badge(name, "none", site.certificate.expiresAt || ""), "1");
       }
@@ -496,7 +496,7 @@
       var note = left === null ? "" : left < 0 ? "expired" : counted + " left";
       // An imported one of Let's Encrypt's is shortened as CloudPanel's own are.
       var short = name === CERTIFICATE_NAMES[LETS_ENCRYPT] ? shortCertificateName(LETS_ENCRYPT)
-        : site.certificate.issuer || shortCertificateName(site.certificate.type);
+        : site.certificate.name || shortCertificateName(site.certificate.type);
       return show(badge(name, tone, site.certificate.expiresAt || "", note,
         short ? short + " · " + counted : counted), String(left === null ? 2 : left + 100000));
     }
