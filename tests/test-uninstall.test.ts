@@ -168,10 +168,10 @@ test("names the Instatic sites nothing starts again once their units are gone", 
 });
 
 test("warns when a Cloudflare Tunnel unit is left running", () => {
-  writeFileSync(join(root, "systemd", "clp-addons-tunnel.service"), "[Unit]\n");
+  for (const unit of ["clp-addons-tunnel", "clp-addons-tunnel-next"]) writeFileSync(join(root, "systemd", `${unit}.service`), "[Unit]\n");
   const dry = uninstall([]);
   expect(dry.ok).toBe(false);
-  expect(dry.error).toContain("clp-addons-tunnel.service");
+  expect(dry.error).toContain("clp-addons-tunnel.service and clp-addons-tunnel-next.service");
   const ran = uninstall(["--yes"]);
   expect(ran.ok).toBe(true);
   expect(ran.events.some((line) => line.startsWith("warn:") && line.includes("clp-addons-tunnel.service"))).toBe(true);

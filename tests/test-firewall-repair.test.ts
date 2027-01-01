@@ -28,11 +28,13 @@ await replace("../addons/firewall/panel-gate", {
   repairPanelGate: () => step("Panel access"), syncPanelGate: async () => step("Panel access at Cloudflare"),
   keepPanelGateNginx: () => null, panelGateUsesCloudflare: () => false,
 });
-await replace("../addons/firewall/panel-tunnel", { keepPanelTunnel: () => step("tunnel") });
+await replace("../addons/firewall/panel-tunnel", { keepPanelTunnel: async () => step("tunnel"), queueTunnelCheck: () => { done.push("queue tunnel check"); } });
 const setupState = () => ({ cloud: false, token: false, seen: {}, seenAt: null });
 await replace("../addons/firewall/hetzner", { syncHetzner: async () => step("Hetzner", "Hetzner changed"), hetznerSetupState: setupState, hetznerListChanged: () => listChanged });
-await replace("../addons/firewall/netcup", { syncNetcup: async () => step("netcup"), netcupSetupState: setupState, netcupListChanged: () => false });
+let switched: object = {};
+await replace("../addons/firewall/netcup", { setNetcupSites: async () => { step("netcup switch"); return switched; }, syncNetcup: async () => step("netcup"), netcupSetupState: setupState, netcupListChanged: () => false });
 const { syncProviders } = await import("../addons/firewall/server-access");
+const { runFirewallAction } = await import("../addons/firewall/action");
 await replace("../addons/firewall/action", {
   reconcileNewSites: async () => { step("new sites"); return { discovered: 1, enabled: 1, failed: [] }; },
 });
@@ -73,4 +75,27 @@ test("the pass checks the zones once, Panel access before the providers, each wh
 test("a new site has a new zone checked right away, and no other", async () => {
   expect(await FIREWALL_ADDON.newSites!.run()).toBe("1 new site allow Cloudflare only");
   expect(checks).toEqual([true]);
+});
+
+test("a change at a provider, or one that failed part way, has the tunnel looked at; a review does not", async () => {
+  const { getuid } = process;
+  process.getuid = () => 0;
+  try {
+    const change = async (...argv: string[]) => {
+      done.length = 0;
+      await runFirewallAction(argv, { emitReply: false, input: "{}" });
+      return done.filter((name) => name === "queue tunnel check").length;
+    };
+    switched = { review: {} };
+    expect(await change("netcup-switch", "--enabled", "yes")).toBe(0);
+    switched = { notice: "Only Cloudflare reaches the sites." };
+    expect(await change("netcup-switch", "--enabled", "yes")).toBe(1);
+    failing = "netcup switch";
+    expect(await change("netcup-switch", "--enabled", "yes")).toBe(1);
+    failing = "";
+    expect(await change("provider-sync")).toBe(1);
+  } finally { process.getuid = getuid; }
+  done.length = 0;
+  expect(await FIREWALL_ADDON.firewall!.run()).toBe("Hetzner changed");
+  expect(done).toEqual(["protocols", "Hetzner", "netcup", "queue tunnel check"]);
 });

@@ -155,7 +155,7 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
   const remove = button("Remove", "setPanelTunnel(false)", view.locked === true);
   const openFirst = view.locked ? " To remove it, set Panel access to Open first." : "";
   if (view.state === "unfinished") return row(`Its set-up or removal stopped part way.${openFirst}`, remove, paWarn("<p>Remove it, then set it up again.</p>"));
-  const problems = [...view.state === "down" ? [`It is not running, so ${view.hostname} does not reach this server. The next repair starts it again.`] : [], ...view.problems];
+  const problems = [...view.state === "down" ? [`It is not connected, so ${view.hostname} does not reach this server. It keeps trying; check that outgoing TCP port 7844 is open.`] : [], ...view.problems];
   return row(`${view.state === "on" ? "Running" : "Set up"} for ${host}.${openFirst}`, remove,
     problems.length ? paWarn(problems.map((line) => `<p>${linkPanelSettings(commandsHtml(line))}</p>`).join("")) : "");
 }
