@@ -479,14 +479,15 @@ test("the download sits in the toolbar and quotes formulas as text", async () =>
     (site: { application: string }) => site.application, (type: string) => type,
   );
   const site = {
-    user: "=cmd", application: 'a"b', runtime: "PHP 8.3", certificate: null, disk: null,
+    user: "=cmd", application: 'a"b', runtime: "PHP 8.3", disk: null,
+    certificate: { type: "3", issuer: "ZeroSSL", expiresAt: "2027-06-01 10:00:00" } satisfies PanelTweaksState["sites"][number]["certificate"],
     createdAt: "", cloudflareOnly: false, varnish: false,
   };
   buildDownload([{ domain: "shop.example.com", site, el: { hidden: false, compareDocumentPosition: () => 4 } }], false);
   expect(button.hidden).toBe(false);
   click();
   const lines = (await blobs[0]!.text()).split("\r\n");
-  expect(lines[1]).toBe('"shop.example.com","\'=cmd","a""b","PHP 8.3","None","","","no","no"');
+  expect(lines[1]).toBe('"shop.example.com","\'=cmd","a""b","PHP 8.3","ZeroSSL","2027-06-01 10:00:00","","no","no"');
 });
 
 // The addon's own page shows the panel's Sites page in a frame, so an operator
