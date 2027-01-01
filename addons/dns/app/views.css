@@ -69,8 +69,6 @@ p.dns-scope { margin:22px 0 6px; }
 .dns-mailcow-value { text-align:right; }
 .dns-mailcow-value strong { display:block; font-weight:600; }
 .dns-mailcow-value .hint { display:block; margin-top:2px; }
-.dns-settings-table td:first-child { width:220px; }
-.dns-settings-table .mono { color:var(--muted); font-size:13px; }
 
 /* The profile editor */
 #dns-dmarc-on { align-items:center; }

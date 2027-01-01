@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { embeddedTexts, minifyScript, ROOT, textAssetPaths, textReportSource } from "../tools/browser-assets";
 import { buildPlugins, hostCompileTarget } from "../tools/build";
-import { editSigstoreSource, packSeeds, packTrie, TUF_FS } from "../tools/dependency-plugins";
+import { editProtobufSource, editSigstoreSource, packSeeds, packTrie, TUF_FS } from "../tools/dependency-plugins";
 import { dependencyReport, type DependencyReport } from "../tools/dependency-probe";
 import { compress, replaceOnce } from "../tools/embedded";
 
@@ -109,11 +109,32 @@ test("no edited file still asks for a module the plugins replace, or for an fs f
   expect([...used].sort()).toEqual([...TUF_FS].sort());
 });
 
+test("Sigstore's messages lose only what writes them, which nothing here calls", async () => {
+  const dist = join(ROOT, "node_modules/@sigstore/protobuf-specs/dist");
+  const names = (text: string, kind: RegExp) => [...text.matchAll(kind)].map(([, name]) => name!);
+  for (const path of new Bun.Glob("__generated__/**/*.js").scanSync({ cwd: dist, absolute: true })) {
+    const source = await Bun.file(path).text();
+    const edited = editProtobufSource(path, source);
+    const readers = (text: string) => [names(text, /^exports\.(\w+) = \{$/gm), names(text, /^    fromJSON\((\w+)\) \{$/gm), names(text, /^function (\w+FromJSON)\(/gm), names(text, /(require\(.*\))/g)];
+    expect({ path, readers: readers(edited) }).toEqual({ path, readers: readers(source) });
+    expect(edited.split("\n").every((line) => source.includes(line))).toBe(true);
+  }
+  // The bundle package offers two writers of its own; the verifier's packages and our code leave them alone.
+  const callers = ["node_modules/@sigstore/{bundle,core,verify,tuf}/dist/**/*.js", "{cli,lib,manager,addons}/**/*.ts"]
+    .flatMap((pattern) => [...new Bun.Glob(pattern).scanSync({ cwd: ROOT })]);
+  const writes = /protobuf_specs_\d\.\w+\.toJSON|v2_\d\.\w+\.toJSON|(?:bundle|envelope)ToJSON|sigstore_verification|ArtifactVerificationOptions/;
+  const found: string[] = [];
+  for (const path of callers) if (writes.test(await Bun.file(join(ROOT, path)).text())) found.push(path);
+  expect(found.sort()).toEqual(["node_modules/@sigstore/bundle/dist/index.js", "node_modules/@sigstore/bundle/dist/serialized.js"]);
+});
+
 test("a dependency that moved what the build replaces stops it", () => {
   expect(replaceOnce("a b c", "b", "$&", "x")).toBe("a $& c");
   expect(() => replaceOnce("a c", "b", "x", "fetcher.js")).toThrow(`fetcher.js: expected one "b", found 0`);
   expect(() => replaceOnce("b b", "b", "x", "fetcher.js")).toThrow("found 2");
   expect(() => editSigstoreSource("/node_modules/tuf-js/dist/fetcher.js", "// rewritten")).toThrow("fetcher.js: expected one");
+  expect(() => editProtobufSource("/protobuf-specs/dist/index.js", "// rewritten")).toThrow("index.js: expected one");
+  expect(() => editProtobufSource("/protobuf-specs/dist/__generated__/envelope.js", "class Envelope { toJSON() {} }")).toThrow("envelope.js: a JSON writer");
   const trie = {
     nodeFlags: new Uint8Array(3), edgeStart: new Uint16Array(4), edgeLength: new Uint8Array(5), edgeChild: new Uint16Array(5), labelText: "é", rulesRoot: 1, exceptionsRoot: 2,
   };

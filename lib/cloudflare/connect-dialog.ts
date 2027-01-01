@@ -4,6 +4,7 @@
  */
 import { esc } from "../app-http";
 import { dialogHeaderHtml, plural } from "../app-ui";
+import PLAN_REVIEW_JS from "../assets/plan-review.client.js" with { type: "text" };
 import type { AccessView } from "./access";
 import type { CloudflareConnectionView } from "./store";
 import type { TokenTemplates } from "./tokens";
@@ -211,7 +212,7 @@ function cfFillConnectionDialog(prefix, opts) {
 `;
 
 /** Plan, nameserver, and zone-choice DOM helpers shared only by DNS and Redirects pages. */
-export const CLOUDFLARE_PLAN_JS = `
+export const CLOUDFLARE_PLAN_JS = `${PLAN_REVIEW_JS}
 const CLP_PLAN_LABELS = { create: 'Create', update: 'Update', delete: 'Delete', note: 'Note' };
 
 function planChangesHtml(changes, prefix) {
