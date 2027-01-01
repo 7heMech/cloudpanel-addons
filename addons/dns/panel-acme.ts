@@ -27,11 +27,16 @@ export interface PanelRuleOp extends PanelRule {
   ruleId?: string;
 }
 
-/** A rule as DNS wrote it, to recognise it once the hostname is gone. */
+/** A rule as DNS wrote it, to recognise it once the hostname is gone, and where: what has the name then can be in another zone. */
 export interface TrackedRule {
   phase: string;
   rule: CfRule;
+  connectionId: string;
+  zoneId: string;
 }
+
+/** What comes of a tracked rule's removal: it can go, from its ruleset, or it `stays`, as the token may not touch it. */
+export type RuleRemoval = TrackedRule & ({ rulesetId: string; stays?: undefined } | { stays: string });
 
 /** Why a phase's rule cannot be made, by phase. */
 export type Refusals = Record<string, string>;
@@ -82,12 +87,16 @@ function ruleOp(wantedRule: PanelRule, rules: CfRule[]): PanelRuleOp | null {
   return last && has(own, wanted) ? null : { ...wantedRule, action: "update", ruleId: own.id };
 }
 
+const refusedWith = (error: unknown, ...statuses: number[]): error is ProviderError => error instanceof ProviderError && statuses.includes(error.status);
+
 const lacks = (permission: RulePermission) => `the Cloudflare token lacks ${PERMISSIONS[permission].label}`;
 
 /** The panel hostname's two rules in one zone: what is there, what is to be written, and what cannot be. */
 export class PanelAcmeRules {
   private readonly rulesets = new Map<string, CfRuleset | null>();
   private readonly rules: [PanelRule, PanelRule];
+  /** What Cloudflare answered this run's writes with, by phase. */
+  private readonly written = new Map<string, CfRule>();
   /** What kept the rules from being read, such as a timeout. */
   error: unknown = null;
 
@@ -114,7 +123,7 @@ export class PanelAcmeRules {
 
   /** Notes a refusal, which trying again will not change; anything else, such as a timeout, is not one. */
   private refuses({ phase, permission, subject }: PanelRule, error: unknown): boolean {
-    if (!(error instanceof ProviderError) || ![400, 403].includes(error.status)) return false;
+    if (!refusedWith(error, 400, 403)) return false;
     this.refused[phase] = error.status === 403 ? lacks(permission)
       : `Cloudflare refused the ${subject.toLowerCase()} (${error.message.replace(/^Cloudflare: /, "")})`;
     return true;
@@ -135,21 +144,35 @@ export class PanelAcmeRules {
     return { ops: possible.flatMap((rule) => this.opFor(rule) ?? []), ssl, https };
   }
 
-  /** Writes what is missing, and answers what Cloudflare refused only now. */
-  async write(onWritten: (op: PanelRuleOp) => void): Promise<string | null> {
-    let refused: string | null = null;
+  /** Writes what is missing. What Cloudflare refuses only now, as at its limit of rules, is in the next plan. */
+  async write(onWritten: (op: PanelRuleOp) => void): Promise<void> {
     for (const rule of this.rules) {
-      const op = this.plan().ops.find(({ phase }) => phase === rule.phase);
-      if (!op) continue;
+      if (!this.plan().ops.some(({ phase }) => phase === rule.phase)) continue;
       try {
-        this.rulesets.set(rule.phase, await this.writeOne(op, this.rulesets.get(rule.phase) ?? null));
-        onWritten(op);
+        const op = await this.make(rule);
+        if (op) onWritten(op);
       } catch (error) {
         if (!this.refuses(rule, error)) throw error;
-        refused ??= this.refused[rule.phase]!;
       }
     }
-    return refused;
+  }
+
+  private async make(rule: PanelRule): Promise<PanelRuleOp | null> {
+    const op = this.opFor(rule);
+    if (!op) return null;
+    const before = this.rulesets.get(rule.phase) ?? null;
+    try {
+      const after = await this.writeOne(op, before);
+      this.rulesets.set(rule.phase, after);
+      this.written.set(rule.phase, after.rules.find(({ ref }) => ref === rule.wanted.ref)!);
+      return op;
+    } catch (error) {
+      // Someone else can have made the phase's ruleset since it was read, which then takes the rule.
+      const now = !before && refusedWith(error, 400) ? await this.edge.entrypoint(this.zoneId, rule.phase) : null;
+      if (!now) throw error;
+      this.rulesets.set(rule.phase, now);
+      return this.make(rule);
+    }
   }
 
   private writeOne({ phase, ruleId, wanted }: PanelRuleOp, ruleset: CfRuleset | null): Promise<CfRuleset> {
@@ -159,24 +182,42 @@ export class PanelAcmeRules {
       : this.edge.addRule(this.zoneId, phase, ruleset.id, wanted);
   }
 
-  /** DNS's own rules that are as wanted; of a phase that was not read, those of `earlier`. */
-  tracked(earlier: TrackedRule[]): TrackedRule[] {
-    return this.rules.flatMap((rule) => {
-      const { phase, wanted } = rule;
-      if (!this.rulesets.has(phase)) return earlier.filter((entry) => entry.phase === phase);
+  /** DNS's own rules that are as wanted, each as it was written; of a phase that was not read, those of `earlier`. */
+  tracked(earlier: TrackedRule[]): Pick<TrackedRule, "phase" | "rule">[] {
+    return this.rules.flatMap(({ phase, wanted }) => {
+      const known = earlier.filter((entry) => entry.phase === phase);
+      if (!this.rulesets.has(phase)) return known;
       const own = this.rulesets.get(phase)?.rules.find(({ ref }) => ref === wanted.ref);
-      return own && has(own, wanted) ? [{ phase, rule: own }] : [];
+      if (!own || !has(own, wanted)) return [];
+      // Someone can have added to it since, which makes it theirs to remove.
+      return [{ phase, rule: this.written.get(phase) ?? known.find(({ rule }) => rule.id === own.id)?.rule ?? own }];
     });
   }
 }
 
-/** Those of `tracked` that Cloudflare still has unchanged, with the ruleset each is in. */
-export async function unchangedRules(edge: CloudflareEdgeClient, zoneId: string, tracked: TrackedRule[]): Promise<(TrackedRule & { rulesetId: string })[]> {
-  const found = await Promise.all(tracked.map(async ({ phase, rule }) => {
+/** Whether a tracked rule can be removed; null when it is gone or was changed. */
+export async function ruleRemoval(edge: CloudflareEdgeClient, tracked: TrackedRule, holds: (permission: RulePermission) => boolean | null): Promise<RuleRemoval | null> {
+  const { phase, rule, zoneId } = tracked;
+  const permission: RulePermission = phase === CONFIG_PHASE ? "configRules" : "redirects";
+  try {
     const ruleset = await edge.entrypoint(zoneId, phase);
-    return ruleset?.rules.some((current) => current.id === rule.id && sameEdgeRule(current, rule)) ? [{ phase, rule, rulesetId: ruleset.id }] : [];
-  }));
-  return found.flat();
+    if (!ruleset?.rules.some((current) => current.id === rule.id && sameEdgeRule(current, rule))) return null;
+    return holds(permission) === false ? { ...tracked, stays: lacks(permission) } : { ...tracked, rulesetId: ruleset.id };
+  } catch (error) {
+    if (!refusedWith(error, 403)) throw error;
+    return { ...tracked, stays: lacks(permission) };
+  }
+}
+
+/** Deletes a rule, unless the token may not. */
+export async function deleteRule(edge: CloudflareEdgeClient, { zoneId, phase, rule }: TrackedRule, rulesetId: string): Promise<boolean> {
+  try {
+    await edge.deleteRule(zoneId, phase, rulesetId, rule.id);
+    return true;
+  } catch (error) {
+    if (!refusedWith(error, 403)) throw error;
+    return false;
+  }
 }
 
 /** "2 records and 2 rules", without a kind there are none of. */

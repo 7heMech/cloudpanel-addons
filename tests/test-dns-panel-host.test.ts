@@ -47,9 +47,10 @@ function setup() {
     sites: () => sites,
     addresses: (): { ipv4: string | null; ipv6: string | null } => ({ ipv4: "203.0.113.10", ipv6: "2001:db8::10" }),
     customDomain: () => custom.current,
-    now: () => START,
+    now: () => env.time,
   };
   const env = {
+    time: START,
     dir, cf, mailcow, sites, custom, options,
     act: async <T = DnsReply>(verb: string, body?: unknown): Promise<T> =>
       await executeDnsAction([verb], { ...options, input: body === undefined ? undefined : JSON.stringify(body) }) as T,
@@ -324,6 +325,7 @@ describe("the panel hostname", () => {
       expect(env.records()).toEqual(PROXIED);
       // A fresh rule takes Cloudflare some seconds; with nothing written there is nothing to wait for.
       expect(confirmed.waitMs).toBeGreaterThan(0);
+      env.time += 60_000;
       const again = await prepare(env);
       expect(lines(again)).toEqual([]);
       expect((await env.act("confirm", { token: again.token })).waitMs).toBeUndefined();
@@ -487,8 +489,8 @@ describe("the panel hostname", () => {
         await env.act("check");
         env.cf.maxRules = 0;
         const reply = await env.act("confirm", { token: (await apply(env)).token });
-        expect(reply.error).toContain(`${NAME} waits for a review: Cloudflare refused the config rule (exceeded maximum number of rules`);
-        expect(note(reply.review!)[0]).toContain(`${SHOWS} for now, and the certificate needs port 80 open: Cloudflare refused the config rule`);
+        expect(reply.error).toBe(`Some DNS changes for ${NAME} could not be applied yet.`);
+        expect(note(reply.review!)[0]).toContain(`${SHOWS} for now, and the certificate needs port 80 open: Cloudflare refused the config rule (exceeded maximum number of rules`);
         // A check in between does not publish it either.
         await env.act("check");
         expect(env.records()).toEqual([]);
@@ -519,6 +521,252 @@ describe("the panel hostname", () => {
         expect((await env.act("confirm", { token })).error).toContain("Internal error");
         expect(env.records()).toEqual([]);
       }
+    });
+
+    describe("shows the server's address only once an administrator agreed to that", () => {
+      const addresses = (env: Env) => env.records().filter((record) => record.includes(` ${NAME} `));
+      const wildcard = (env: Env, proxied: boolean) => {
+        env.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied });
+        env.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied });
+      };
+      const unwanted = (env: Env) => {
+        for (const record of [...env.cf.recordsOf("example.com")]) if (record.name === NAME) env.cf.records.get(env.cf.zones[0]!.id)!.splice(env.cf.recordsOf("example.com").indexOf(record), 1);
+      };
+      const automatic = async (before: (env: Env) => void = () => {}) => {
+        const env = setup();
+        before(env);
+        await env.automatic();
+        await env.act("check");
+        return env;
+      };
+      const confirmed = async (before?: (env: Env) => void) => {
+        const env = await automatic(before);
+        await env.act("confirm", { token: (await prepare(env)).token });
+        return env;
+      };
+      /** A check writes nothing at the name and says on the page that a review is due, which then writes it. */
+      const waits = async (env: Env, now: string[]) => {
+        const state = await env.act("check");
+        expect(addresses(env)).toEqual(now);
+        const html = dashboardContent(state);
+        expect(html).toContain('<span class="badge tone-warn">Waits for review</span>');
+        expect(html).toContain(`onclick="dnsAdoptPanelHost('${NAME}')">Review</button>`);
+        await env.act("check");
+        expect(addresses(env)).toEqual(now);
+      };
+      /** What the page's Review posts, through each review it leads to. */
+      const agree = async (env: Env) => {
+        let reply = await env.act("set-panel-host", { name: NAME });
+        while (reply.review) reply = await env.act("confirm", { token: reply.review.token });
+        return reply;
+      };
+
+      test("not by pointing an unproxied record here at the limit of rules", async () => {
+        const env = await automatic((fresh) => { fresh.cf.record("example.com", { type: "A", name: NAME, content: "198.51.100.9", proxied: false }); });
+        env.cf.maxRules = 0;
+        const reply = await env.act("confirm", { token: (await prepare(env)).token });
+        expect(note(reply.review!)).toHaveLength(1);
+        await waits(env, [`A ${NAME} 198.51.100.9`]);
+        await agree(env);
+        expect(addresses(env)).toEqual(GREY);
+      });
+
+      test("not below a proxied wildcard once the token loses Config Rules", async () => {
+        const env = await confirmed((fresh) => wildcard(fresh, true));
+        env.unprotected();
+        await waits(env, []);
+        await agree(env);
+        expect(addresses(env)).toEqual(GREY);
+      });
+
+      test("not when a rule failed for now and the permission is gone later", async () => {
+        const env = await automatic();
+        const { token } = await prepare(env);
+        env.cf.failOn = (method, path) => method === "POST" && path.includes("/rulesets");
+        await env.act("confirm", { token });
+        env.unprotected();
+        await waits(env, []);
+      });
+
+      test("not by putting back a proxied record deleted at Cloudflare", async () => {
+        const env = await confirmed();
+        env.unprotected();
+        unwanted(env);
+        await waits(env, []);
+        // Nor from when it was agreed to for a time before the proxy.
+        const pending = await confirmed((fresh) => { fresh.cf.zones[0]!.status = "pending"; });
+        expect(addresses(pending)).toEqual(GREY);
+        pending.cf.zones[0]!.status = "active";
+        await pending.act("check");
+        expect(addresses(pending)).toEqual(PROXIED);
+        pending.unprotected();
+        unwanted(pending);
+        await waits(pending, []);
+      });
+
+      test("nor for another name than the one agreed to", async () => {
+        const env = await confirmed((fresh) => fresh.unprotected());
+        await env.act("set-panel-host", { name: null });
+        await env.act("set-automatic", { automatic: false });
+        await env.act("set-panel-host", { name: "new.example.com" });
+        const status = JSON.parse(readFileSync(join(env.dir, "state", "status.json"), "utf8"));
+        expect(status.panelShown).toBeNull();
+      });
+
+      test("agreed to, it follows a changed server address and is put back", async () => {
+        const env = await confirmed((fresh) => fresh.unprotected());
+        env.options.addresses = () => ({ ipv4: "203.0.113.99", ipv6: "2001:db8::10" });
+        await env.act("check");
+        expect(addresses(env)).toContain(`A ${NAME} 203.0.113.99`);
+        unwanted(env);
+        await env.act("check");
+        expect(addresses(env)).toEqual([`A ${NAME} 203.0.113.99`, `AAAA ${NAME} 2001:db8::10`]);
+      });
+
+      test("what 2.5.0 left unproxied goes on following the server's address, by its records or a wildcard", async () => {
+        for (const byWildcard of [false, true]) {
+          const env = await confirmed((fresh) => { fresh.unprotected(); if (byWildcard) wildcard(fresh, false); });
+          const file = join(env.dir, "state", "status.json");
+          const { panelShown, ...status } = JSON.parse(readFileSync(file, "utf8"));
+          expect(panelShown).toBe(NAME);
+          for (const key of ["proxied", "shows"]) delete status.plans[NAME][key];
+          writeFileSync(file, JSON.stringify({ ...status, panelProxied: false }), { mode: 0o600 });
+          env.options.addresses = () => ({ ipv4: "203.0.113.99", ipv6: "2001:db8::10" });
+          const state = await env.act("check");
+          expect(addresses(env)).toContain(`A ${NAME} 203.0.113.99`);
+          expect(state.panelHost!.plan!.changes.map(({ action }) => action)).toEqual(["note"]);
+        }
+      });
+
+      test("what 2.5.0 had proxied is no such agreement", async () => {
+        const env = await confirmed();
+        const file = join(env.dir, "state", "status.json");
+        const { panelShown: _, ...status } = JSON.parse(readFileSync(file, "utf8"));
+        writeFileSync(file, JSON.stringify({ ...status, panelProxied: true }), { mode: 0o600 });
+        env.unprotected();
+        unwanted(env);
+        await waits(env, []);
+      });
+
+      test("a proxied wildcard that ends leaves the name a proxied record", async () => {
+        const env = await confirmed((fresh) => { wildcard(fresh, true); fresh.sites.push(site(2, `a.${NAME}`)); });
+        env.unprotected();
+        await executeDnsAction(["site-txt-add", `--domain=a.${NAME}`], { ...env.options, input: JSON.stringify({ name: `_verify.a.${NAME}`, content: "token=1" }) });
+        expect(addresses(env)).toEqual(PROXIED);
+      });
+    });
+
+    test("removal leaves a rule the token may not touch, says so, and still offers it", async () => {
+      const env = await connected();
+      await env.act("confirm", { token: (await prepare(env)).token });
+      await env.act("set-panel-host", { name: null });
+      env.unprotected();
+      const removal = (await env.act("remove-records", { domain: NAME })).review!;
+      expect(removal.text).toContain("2 records and 1 rule in example.com will be deleted. The zone");
+      expect(note(removal)).toEqual(["note Config rule: Stays: the Cloudflare token lacks Config Rules: Edit"]);
+      const removed = await env.act("confirm", { token: removal.token });
+      expect(removed.notice).toBe(`Removed 2 records and 1 rule of ${NAME}. 1 rule stays.`);
+      expect(env.records()).toEqual([]);
+      expect(env.rules(CONFIG)).toHaveLength(1);
+      expect(removed.orphans).toEqual([{ domain: NAME, zone: "example.com", records: 0, rules: 1 }]);
+      env.cf.deniedPhases.clear();
+      await env.act("confirm", { token: (await env.act("remove-records", { domain: NAME })).review!.token });
+      expect(env.rules(CONFIG)).toEqual([]);
+      expect((await env.act("list")).orphans).toEqual([]);
+    });
+
+    test("its rules are still offered once the name is a DNS-only domain or a site, without that one's records", async () => {
+      const http = seededPolicy().profiles.find((profile) => profile.role === "http")!;
+      for (const use of ["domain", "site"]) {
+        for (const verb of ["remove-records", "forget-records"]) {
+          const env = setup();
+          await env.automatic();
+          await env.apply("set-panel-host", { name: NAME });
+          await env.act("set-panel-host", { name: null });
+          if (use === "site") env.sites.push(site(2, NAME));
+          else await env.apply("add-domain", { domain: NAME });
+          await env.apply("assign", { domains: [NAME], httpProfileId: http.id });
+          const state = await env.act("check");
+          expect(state.orphans).toEqual([{ domain: NAME, zone: "example.com", records: 0, rules: 2 }]);
+          expect(dashboardContent(state)).toContain(">Remove rules</button>");
+          const before = env.records();
+          const reply = await env.act(verb, { domain: NAME });
+          if (reply.review) {
+            expect(reply.review.title).toBe(`Remove ${NAME}'s rules`);
+            expect(reply.review.text).toBe("2 rules in example.com will be deleted. The zone and Mailcow are not touched.");
+            await env.act("confirm", { token: reply.review.token });
+          }
+          expect(env.records()).toEqual(before);
+          expect(env.rules(CONFIG)).toHaveLength(verb === "remove-records" ? 0 : 1);
+          expect((await env.act("list")).orphans).toEqual([]);
+          await expect(env.act("remove-records", { domain: NAME })).rejects.toThrow("is still a");
+          // Its own records are tracked as before.
+          if (use === "site") env.sites.pop();
+          else await env.apply("remove-domain", { domain: NAME });
+          expect((await env.act("list")).orphans[0]).toMatchObject({ domain: NAME, records: expect.any(Number) });
+        }
+      }
+    });
+
+    test("a ruleset someone else made in between takes the rule", async () => {
+      const env = await connected();
+      const { token } = await prepare(env);
+      const theirs = foreign("shop.example.com", { ssl: "strict" });
+      let once = true;
+      env.cf.failOn = (method, path) => {
+        if (once && method === "POST" && path.endsWith("/rulesets")) { once = false; put(env, CONFIG, theirs); }
+        return false;
+      };
+      expect((await env.act("confirm", { token })).review).toBeUndefined();
+      expect(env.rules(CONFIG).map(({ id }) => id)).toEqual([theirs.id, expect.any(String)]);
+      expect(env.records()).toEqual(PROXIED);
+    });
+
+    test("a rule someone added to is not removed", async () => {
+      const env = setup();
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      env.rules(CONFIG)[0]!.action_parameters = { ssl: "full", security_level: "high" };
+      await env.act("check");
+      await env.act("set-panel-host", { name: null });
+      const removal = (await env.act("remove-records", { domain: NAME })).review!;
+      expect(lines(removal).some((line) => line.includes("Config rule"))).toBe(false);
+      await env.act("confirm", { token: removal.token });
+      expect(env.rules(CONFIG)).toHaveLength(1);
+    });
+
+    test("CloudPanel still waits for a rule written moments before, by a confirmation whose record failed", async () => {
+      const env = await connected();
+      env.cf.failOn = (method, path) => method === "POST" && path.endsWith("/dns_records");
+      const failed = await env.act("confirm", { token: (await prepare(env)).token });
+      expect(failed.error).toContain("Internal error");
+      env.time += 4_000;
+      expect((await env.act("confirm", { token: failed.review!.token })).waitMs).toBe(6_000);
+    });
+
+    test("a removal that failed halfway does not ask about what is gone", async () => {
+      const env = await connected();
+      await env.act("confirm", { token: (await prepare(env)).token });
+      await env.act("set-panel-host", { name: null });
+      const { token } = (await env.act("remove-records", { domain: NAME })).review!;
+      env.cf.failOn = (method, path) => method === "DELETE" && path.includes("/rulesets");
+      await expect(env.act("confirm", { token })).rejects.toThrow("Internal error");
+      const again = (await env.act("remove-records", { domain: NAME })).review!;
+      expect(again.text).toBe("2 rules in example.com will be deleted. The zone and Mailcow are not touched.");
+      await env.act("confirm", { token: again.token });
+      expect((await env.act("list")).orphans).toEqual([]);
+    });
+
+    test("the page says that the name is not proxied until it is, with a certificate just issued", async () => {
+      const env = setup();
+      env.unprotected();
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      env.custom.current = { name: NAME, issued: true };
+      const html = dashboardContent(await env.act("list"));
+      expect(html).toContain("CloudPanel's custom domain, pointed directly at this server.</p>");
+      await DNS_ADDON.certificates!.run(env.options);
+      expect(dashboardContent(await env.act("list"))).toContain("CloudPanel's custom domain, proxied through Cloudflare.");
     });
 
     test("a tunnel's CNAME gets no rules, and its rules are not read", async () => {

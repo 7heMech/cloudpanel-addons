@@ -403,7 +403,7 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   const rules: DnsSitePlan["changes"] = powerdnsOnly ? [] : [
     { action: "create", ...describePanelRule(name, "http_config_settings") }, { action: "create", ...describePanelRule(name, "http_request_dynamic_redirect") },
   ];
-  // Also ?panelhost=port80 and public, each without a permission, as kept is.
+  // Also ?panelhost=port80, public and review, each without a permission, as kept is.
   const notes: Record<string, string> = {
     kept: "Certificate checks can fail at Cloudflare: the Cloudflare token lacks Config Rules: Edit",
     port80: "The certificate needs port 80 open: the Cloudflare token lacks Single Redirect: Edit",
@@ -411,13 +411,14 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   };
   const changes: DnsSitePlan["changes"] = stage === "new"
     ? [...rules, { action: "create", subject: `A ${name}`, detail: record("203.0.113.10") }, { action: "create", subject: `AAAA ${name}`, detail: record("2001:db8::10") }]
+    : stage === "review" ? [{ action: "create", subject: `A ${name}`, detail: "203.0.113.10 · DNS only", waits: true }, { action: "note", subject: name, detail: notes.public! }]
     : notes[stage] ? [{ action: "note", subject: name, detail: notes[stage] }] : [];
-  const proxied = powerdnsOnly || stage === "public" || stage === "new" ? {} : stage === "proxied" ? { wildcard: "*.example.com", proxied: "wildcard" as const } : { proxied: "record" as const };
+  const proxied = powerdnsOnly || stage === "public" || stage === "review" || stage === "new" ? {} : stage === "proxied" ? { wildcard: "*.example.com", proxied: "wildcard" as const } : { proxied: "record" as const };
   return {
     name,
     problem: stage === "clash" ? `CloudPanel has a site ${name}; remove the panel hostname or delete the site` : null,
     plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...proxied }), panel: true, changes },
-    customDomain: stage === "proxied" ? { name, issued: true } : stage === "new" || stage === "clash" ? null : { name, issued: false },
+    customDomain: stage === "proxied" ? { name, issued: true } : ["new", "review", "clash"].includes(stage) ? null : { name, issued: false },
   };
 }
 

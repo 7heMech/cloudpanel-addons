@@ -21,7 +21,7 @@ import { CloudflareDnsProvider } from "./cloudflare-provider";
 import { aclAllows, MailcowApi, type MailcowDkim } from "./mailcow";
 import { dmarcLoss, dmarcParentLoss, isDmarcRow, isPublishedDmarc, readDmarc } from "./dmarc";
 import { composeProfiles, type AccountRef, type Policy, type Profile, type Secrets } from "./model";
-import { describePanelRule, PanelAcmeRules, unchangedRules, type Refusals, type TrackedRule } from "./panel-acme";
+import { deleteRule, describePanelRule, PanelAcmeRules, ruleRemoval, type Refusals, type RuleRemoval, type TrackedRule } from "./panel-acme";
 import { PowerDnsProvider } from "./powerdns";
 import {
   PROVIDER_LABELS, type DnsAccount, type DnsProvider, type DnsRecord, type DnsZone, type ProviderKind,
@@ -129,6 +129,8 @@ export interface SitePlan {
   wildcardBlocked?: string;
   /** What proxies the panel hostname through Cloudflare now, before this plan's changes. */
   proxied?: PanelProxy;
+  /** As planned, the panel hostname's record shows this server's address. */
+  shows?: true;
   /** The DMARC the domain has, in a few words, once its zone is read. */
   dmarc?: string;
 }
@@ -146,7 +148,7 @@ export interface ManagedRecords {
   zoneName: string;
   connectionId: string;
   records: DnsRecord[];
-  /** The panel hostname's rules for Let's Encrypt. */
+  /** The rules for Let's Encrypt of the panel hostname, which the domain is or was. */
   rules?: TrackedRule[];
 }
 
@@ -162,6 +164,8 @@ export interface RunContext {
   panelProxied?: boolean;
   /** What Cloudflare refused of the panel hostname's rules when they were last tried, which the plan then goes without. */
   panelRefused?: Refusals;
+  /** An administrator agreed that the panel hostname shows this server's address on Cloudflare. */
+  panelShown?: boolean;
   /** CloudPanel's custom domain, whichever entry or profile row covers it. */
   panelDomain?: string;
   /** Each connection's token as the last check read it, for a run that does not read it again. */
@@ -296,10 +300,6 @@ function withProxy(rendered: Rendered, proxied = false): Rendered {
   return !proxied ? rendered : { ...rendered, records: rendered.records.map((record) => ({ ...record, proxied: true })) };
 }
 
-function addNote(plan: SitePlan, detail: string | null): void {
-  if (detail) plan.changes.push({ action: "note", subject: plan.domain, detail });
-}
-
 function isTunnel(record: DnsRecord): boolean {
   return record.type === "CNAME" && record.content.toLowerCase().endsWith(".cfargotunnel.com");
 }
@@ -322,8 +322,14 @@ export class DnsRun {
   private readonly unseenDmarc = new Map<string, Set<string>>();
   /** The DMARC losses an administrator confirmed; null while their review is being planned. */
   private confirmed: Set<string> | null;
-  /** What is written was shown to an administrator, who confirmed it. */
-  private reviewed = false;
+  /**
+   * Whether the panel hostname may show this server's address on Cloudflare
+   * where it did not: in a plan for review, and after one that said so was
+   * confirmed. Any other run leaves that for a review.
+   */
+  private mayShow: boolean;
+  /** The panel hostname's record, as last planned, waits for that review. */
+  private panelWaits = false;
   /** Names a planned site intentionally skipped (such as a tunneled panel CNAME), kept out of orphan deletion. */
   private readonly protectedNames = new Map<string, string[]>();
   private readonly providers = new Map<string, DnsProvider>();
@@ -345,8 +351,6 @@ export class DnsRun {
   readonly panelRefused: Refusals;
   /** This run wrote one of those rules, which takes Cloudflare some seconds to apply everywhere. */
   panelRulesWritten = false;
-  /** The panel hostname's record waits for a review, as it would not be what was shown. */
-  panelWaits = false;
 
   constructor(private readonly context: RunContext) {
     const siteDomains = new Set(context.sites.map((site) => site.domain));
@@ -365,6 +369,7 @@ export class DnsRun {
     this.held = new Set(context.policy.held);
     this.panelRefused = { ...context.panelRefused };
     this.confirmed = context.review ? null : new Set();
+    this.mayShow = Boolean(context.review || context.panelShown);
     const powerdnsConnections = context.policy.powerdns ?? [];
     this.connectionMeta = [
       ...context.policy.connections.map((connection) => ({ id: connection.id, label: connection.label, provider: "cloudflare" as const })),
@@ -939,7 +944,7 @@ export class DnsRun {
         this.noteWildcard(plan, diff, site.domain);
         this.checkPanelAddress(site, diff, plan);
         for (const op of diff.ops) plan.changes.push(this.recordChange(op, diff, createProvider.capabilities.proxy));
-        if (site.panel) addNote(plan, this.panelNote({ name: resolved.name, status: "pending" }, createProvider, proxied, true));
+        if (site.panel) this.notePanel(plan, { name: resolved.name, status: "pending" }, createProvider, proxied);
         this.recordSibling(out, site, zoneKey, plan, rendered, diff, [], allWanted);
       }
       return plan;
@@ -985,15 +990,17 @@ export class DnsRun {
     const changes = diff.ops.map((op) => this.recordChange(op, diff, provider.capabilities.proxy, parent));
     const unseen = new Set(diff.ops.filter((op, index) => this.isUnseenLoss(plan, changes[index]!, op.record.name)).map((op) => op.record.name));
     this.unseenDmarc.set(site.domain, unseen);
+    if (site.panel) this.panelWaits = plan.mode === "enforce" && this.showsUnasked(provider, diff.ops);
     for (const [index, op] of diff.ops.entries()) {
-      const waits = (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
+      const waits = (site.panel && this.panelWaits) || (plan.held && !pointsOwnName(site.domain, op, state.records)) || unseen.has(op.record.name);
       plan.changes.push(waits ? { ...changes[index]!, waits: true } : changes[index]!);
     }
-    this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
     if (site.panel) {
-      if (proxy !== "tunnel") addNote(plan, this.panelNote(resolved.ref.zone, provider, panel!.proxied, plan.changes.length > 0));
+      if (!this.panelWaits) this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
+      if (proxy !== "tunnel") this.notePanel(plan, resolved.ref.zone, provider, panel!.proxied);
       return plan;
     }
+    this.recordSibling(out, site, zoneKey, plan, rendered, diff, state.records, allWanted);
     // Only the HTTP role's address rows make a name ready for a certificate; the zone as a whole shows they are in place.
     let httpNames = tunneled.size ? undefined : cached.httpNames;
     if (!httpNames) {
@@ -1068,6 +1075,12 @@ export class DnsRun {
     plan.changes.push(...this.panelRules.plan().ops.map(({ action, subject, detail }) => ({ action, subject, detail })));
   }
 
+  private notePanel(plan: SitePlan, zone: Pick<DnsZone, "name" | "status">, provider: DnsProvider, proxied: boolean): void {
+    if (!proxied) plan.shows = true;
+    const detail = this.panelNote(zone, provider, proxied, plan.changes.length > 0);
+    if (detail) plan.changes.push({ action: "note", subject: plan.domain, detail });
+  }
+
   /** When the panel hostname shows this server's address, or Let's Encrypt needs more than DNS could set up, and why. */
   private panelNote(zone: Pick<DnsZone, "name" | "status">, provider: DnsProvider, proxied: boolean, writes: boolean): string | null {
     const shows = "Shows this server's address";
@@ -1123,7 +1136,8 @@ export class DnsRun {
 
   /** Marks the DMARC losses in `plans`, which an administrator was shown and confirmed, as theirs to write. */
   confirm(plans: SitePlan[]): void {
-    this.reviewed = true;
+    const panel = plans.find((plan) => plan.panel);
+    this.mayShow = panel ? Boolean(panel.shows) : Boolean(this.context.panelShown);
     this.confirmed = new Set(plans.flatMap((plan) => plan.changes.filter((change) => change.warning).map((change) => lossKey(plan.domain, change))));
   }
 
@@ -1138,8 +1152,15 @@ export class DnsRun {
       && own.records.some((record) => record.name === name && isPublishedDmarc(record)));
   }
 
+  /** Whether `ops` show this server's address at the panel hostname on Cloudflare where it was not shown, and no administrator agreed to that. */
+  private showsUnasked(provider: DnsProvider, ops: RecordOp[]): boolean {
+    return provider.capabilities.proxy && !this.mayShow && ops.some(({ action, record, current }) =>
+      action !== "delete" && !record.proxied && (!current || current.proxied || current.content !== record.content));
+  }
+
   /** The operations of a site's last plan that may be written now. */
   private writable(domain: string, published: readonly DnsRecord[]): RecordOp[] {
+    if (domain === this.panelHost && this.panelWaits) return [];
     const unseen = this.unseenDmarc.get(domain);
     return this.diffs.get(domain)!.ops.filter((op) => (!this.held.has(domain) || pointsOwnName(domain, op, published)) && !unseen?.has(op.record.name));
   }
@@ -1390,7 +1411,7 @@ export class DnsRun {
         try {
           // Re-planned against live zone records only so subdomain sites hand off only when a wildcard is already published and unobstructed.
           const entry = this.entries.find((site) => site.domain === plan.domain)!;
-          if (entry.panel) await this.writePanelRules(entry, state.ref.zone.name);
+          if (entry.panel) await this.writePanelRules(plan.domain, state.ref.zone.name);
           const fresh = this.planSite(entry);
           if (fresh.problems.length) continue;
           const diff = this.diffs.get(plan.domain)!;
@@ -1413,22 +1434,11 @@ export class DnsRun {
     }));
   }
 
-  /**
-   * Writes the panel hostname's rules, before its record. Cloudflare can refuse
-   * one only now, as at its limit of rules: the record then waits for a new
-   * review if the last one said otherwise, or if it would publish this server's
-   * address.
-   */
-  private async writePanelRules(entry: PanelSite, zone: string): Promise<void> {
-    const refused = await this.panelRules?.write(({ action, subject, detail }) => {
+  private async writePanelRules(domain: string, zone: string): Promise<void> {
+    await this.panelRules?.write(({ action, subject, detail }) => {
       this.panelRulesWritten = true;
-      this.logged([entry.domain], zone, action, subject, detail);
+      this.logged([domain], zone, action, subject, detail);
     });
-    if (!refused) return;
-    this.planSite(entry);
-    const publishes = this.diffs.get(entry.domain)?.ops.some((op) => op.action === "create" && !op.record.proxied);
-    this.panelWaits = this.reviewed || Boolean(publishes);
-    if (this.panelWaits) throw new Error(`${entry.domain} waits for a review: ${refused}`);
   }
 
   /**
@@ -1453,12 +1463,14 @@ export class DnsRun {
       if (!state?.records || !provider || !profile) continue;
       const tunneled = this.tunneledPanelNames(state.records);
       const planned = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
-      const proxied = plan.panel && this.panelProxying(plan.domain, state.ref.zone, provider, plan.proxied ?? null).proxied;
+      // What proxied the panel hostname until now goes on in its own record.
+      const proxied = plan.panel && (Boolean(plan.proxied) || this.panelProxying(plan.domain, state.ref.zone, provider, null).proxied);
       const rendered = withProxy(planned, proxied);
       const diff = diffRecords(rendered, state.records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
       if (diff.problems.length) continue;
       const ops = diff.ops
         .filter((op) => op.action === "create" && WEB_TYPES.has(op.record.type) && nameSet.has(op.record.name) && !given.has(key(op.record)));
+      if (plan.panel && this.showsUnasked(provider, ops)) failAction(`${plan.domain} would show this server's address; review CloudPanel's domain under DNS's Settings first`);
       for (const op of ops) given.add(key(op.record));
       await this.applyRecords(state, ops, plan.domain, diff);
     }
@@ -1589,7 +1601,7 @@ export class DnsRun {
       const unseen = this.unseenDmarc.get(plan.domain);
       const matched = diff.matched.filter((record) => !unseen?.has(record.name) || !isPublishedDmarc(record));
       const records = [...matched, ...toPutBack, ...diff.kept.filter((record) => before.some((had) => had.id === record.id && sameRecord(record, had)))];
-      const rules = plan.panel && this.panelRules?.tracked(tracked && inZone(tracked, plan.zone) ? tracked.rules ?? [] : []);
+      const rules = plan.panel ? this.trackedRules(plan.zone, tracked?.rules) : tracked?.rules;
       if (!records.length && !rules?.length) continue;
       const state = this.zones.get(zoneMapKey(plan.zone.connectionId ?? "", plan.zone.id))!;
       result[plan.domain] = {
@@ -1656,33 +1668,47 @@ export class DnsRun {
     return provider.listRecords(this.zoneRecord(connectionId, zoneId, zoneName));
   }
 
-  async deleteRecords(domain: string, entry: ManagedRecords, ids: string[], currentRecords?: DnsRecord[]): Promise<void> {
+  async deleteRecords(domain: string, entry: ManagedRecords, ids: string[], published: DnsRecord[], deleted: Set<string>): Promise<void> {
     const provider = this.providers.get(entry.connectionId)!;
     const zone = this.zoneRecord(entry.connectionId, entry.zoneId, entry.zoneName);
-    const published = currentRecords ?? await provider.listRecords(zone);
     const ops: RecordOp[] = ids.map((id) => {
       const tracked = entry.records.find((record) => record.id === id)!;
       return { action: "delete", record: tracked, current: tracked };
     });
     await provider.applyRecords(zone, ops, published, {
       onApplied: (op) => {
+        if (op.current) deleted.add(op.current.id);
         this.logged([domain], entry.zoneName, "delete", `${op.record.type} ${op.record.name}`, describeRecord(op.record, { proxy: provider.capabilities.proxy }));
       },
     });
   }
 
-  /** The rules DNS wrote for a panel hostname that are still in Cloudflare unchanged. */
-  async unchangedRules(entry: ManagedRecords): Promise<(TrackedRule & { rulesetId: string })[]> {
-    const edge = this.providers.get(entry.connectionId)?.edge;
-    return edge && entry.rules?.length ? unchangedRules(edge, entry.zoneId, entry.rules) : [];
+  /** The panel hostname's rules in its zone, and those it still has in another. */
+  private trackedRules(zone: ZoneView, earlier: TrackedRule[] = []): TrackedRule[] {
+    if (!this.panelRules) return earlier;
+    const here = (rule: TrackedRule) => rule.zoneId === zone.id;
+    const at = { connectionId: zone.connectionId ?? "", zoneId: zone.id };
+    return [...earlier.filter((rule) => !here(rule)), ...this.panelRules.tracked(earlier.filter(here)).map((rule) => ({ ...rule, ...at }))];
   }
 
-  async deleteRules(domain: string, entry: ManagedRecords, rules: (TrackedRule & { rulesetId: string })[]): Promise<void> {
-    const edge = this.providers.get(entry.connectionId)?.edge;
-    for (const { phase, rulesetId, rule } of edge ? rules : []) {
-      await edge!.deleteRule(entry.zoneId, phase, rulesetId, rule.id);
-      const { subject, detail } = describePanelRule(domain, phase);
-      this.logged([domain], entry.zoneName, "delete", subject, detail);
+  /** What removing `rules` comes to, without those that are gone or were changed. */
+  async ruleRemovals(rules: TrackedRule[] = []): Promise<RuleRemoval[]> {
+    const found = await Promise.all(rules.map((rule) => {
+      const edge = this.providers.get(rule.connectionId)?.edge;
+      if (!edge) return { ...rule, stays: "its Cloudflare connection was removed" };
+      const ref = this.zoneRefs.find(({ connectionId, zone }) => connectionId === rule.connectionId && zone.id === rule.zoneId);
+      return ruleRemoval(edge, rule, (permission) => ref ? this.writesRecords(ref, permission) : null);
+    }));
+    return found.filter((rule) => rule !== null);
+  }
+
+  /** Deletes those of `rules` the token may, adding their IDs to `deleted`. */
+  async deleteRules(domain: string, zoneName: string, rules: RuleRemoval[], deleted: Set<string>): Promise<void> {
+    for (const rule of rules) {
+      if (rule.stays !== undefined || !await deleteRule(this.providers.get(rule.connectionId)!.edge!, rule, rule.rulesetId)) continue;
+      deleted.add(rule.rule.id);
+      const { subject, detail } = describePanelRule(domain, rule.phase);
+      this.logged([domain], zoneName, "delete", subject, detail);
     }
   }
 

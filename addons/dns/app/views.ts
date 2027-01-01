@@ -384,18 +384,19 @@ function panelHostWaiting(proxied: PanelProxy | undefined, note: string): string
 }
 
 /** The last line of the panel hostname's card: how it is served, what it waits for, or what to do next. */
-function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolean, isPowerDns: boolean, automatic: boolean): string {
+function panelHostNext(host: NonNullable<DnsState["panelHost"]>, pending: boolean, automatic: boolean): string {
   const { plan, customDomain: custom } = host;
+  const why = plan?.changes.find((change) => change.action === "note")?.detail;
+  const note = why ? ` ${esc(why)}.` : "";
+  if (plan?.changes.some((change) => change.waits)) return `${note} <button class="btn" type="button" onclick="dnsAdoptPanelHost('${esc(host.name)}')">Review</button>`;
   if ((pending || !plan) && !automatic) return "DNS asks first, so this is written once you turn on Automatic.";
   if (pending) return "The next check writes these, within 15 minutes.";
   if (!plan) return "";
-  const why = plan.changes.find((change) => change.action === "note")?.detail;
-  const note = why ? ` ${esc(why)}.` : "";
   const used = custom?.name === host.name;
   if (used && !custom.issued) return panelHostWaiting(plan.proxied, note);
   if (used) {
     const via = plan.wildcard ? ` via ${esc(plan.wildcard)}` : "";
-    return `CloudPanel's custom domain, ${isPowerDns ? "pointed directly at this server" : "proxied through Cloudflare"}${via}.${note}`;
+    return `CloudPanel's custom domain, ${plan.proxied ? `proxied through Cloudflare${via}.${note}` : `pointed directly at this server${via}.`}`;
   }
   return `Next: enter ${esc(host.name)} under ${CUSTOM_DOMAIN_LINK} in CloudPanel.${note}${custom ? ` CloudPanel's custom domain is ${esc(custom.name)} now.` : ""}`;
 }
@@ -426,12 +427,12 @@ function panelHostCard(state: DnsState): string {
       ? { label: "Needs attention", tone: "bad", hint: host.problem }
       : siteStatus({ domain: host.name, type: "panel", httpRole: "site", httpProfileId: "panel-hostname", mailProfileId: null, plan: host.plan, ssl: null }, state.automatic);
     const pending = host.plan ? writesOf(host.plan) : [];
+    const waits = pending.some((change) => change.waits);
     // This card opens no window, so it names the zone, connection and wildcard itself.
     const zone = host.plan?.zone;
     const managedBy = zone ? `${(!pending.length && host.plan?.wildcard) || zone.name}${state.connections.length > 1 ? ` · ${zone.connection}` : ""}` : "";
-    const line = status.hint || managedBy;
-    const isPowerDns = host.plan?.zone ? host.plan.zone.provider === "powerdns" : !hasCloudflare;
-    const next = hasProblems ? "" : panelHostNext(host, pending.length > 0, isPowerDns, state.automatic);
+    const line = (!waits && status.hint) || managedBy;
+    const next = hasProblems ? "" : panelHostNext(host, pending.length > 0, state.automatic);
     // Show extra problems only past the first, which is already in the badge hint.
     const extraProblems = host.problem ? planProblems : planProblems.slice(1);
     body = `<div class="dns-panel-host-status"><span class="badge tone-${status.tone}">${esc(status.label)}</span>${line ? `<span class="hint">${esc(line)}</span>` : ""}</div>
@@ -546,7 +547,7 @@ export function dashboardView(state: DnsState): string {
 
 function connectionAttention(state: DnsState): "bad" | "warn" | undefined {
   if (state.panelHost?.problem || state.panelHost?.plan?.problems.length) return "bad";
-  return cloudflareConnectionAttention(state.connections);
+  return cloudflareConnectionAttention(state.connections) ?? (state.panelHost?.plan?.changes.some((change) => change.waits) ? "warn" : undefined);
 }
 
 /** Everything a change can alter, repainted in place from the action's reply. */
@@ -592,7 +593,7 @@ export function dashboardContent(state: DnsState, now = Date.now()): string {
   const orphans = state.orphans.length ? `<div class="card lines"><div class="lines-head"><h2>${titleTipHtml("dns-orphans", "Records of deleted sites", `Their records stay in ${providerName(state)} until you remove them.`)}</h2></div>
       <ul class="lines-body">${state.orphans.map((orphan) => `<li class="line dns-gone"><strong>${esc(orphan.domain)}</strong><span>${recordsAndRules(orphan.records, orphan.rules)} in ${esc(orphan.zone)}</span><div>
           <button class="text-btn" type="button" aria-label="Keep the records of ${esc(orphan.domain)}" onclick="dnsForget('${esc(orphan.domain)}')">Keep</button>
-          <button class="text-btn is-danger" type="button" aria-label="Remove records of ${esc(orphan.domain)}" onclick="dnsRemoveRecords('${esc(orphan.domain)}')">Remove records</button></div></li>`).join("")}</ul></div>` : "";
+          <button class="text-btn is-danger" type="button" aria-label="Remove ${orphan.records ? "records" : "rules"} of ${esc(orphan.domain)}" onclick="dnsRemoveRecords('${esc(orphan.domain)}')">Remove ${orphan.records ? "records" : "rules"}</button></div></li>`).join("")}</ul></div>` : "";
 
   const sitesPanel = `${waiting}${modeBar(state)}${takenNotice(state)}${orphans}${decideCard(state)}
     <div class="card lines dns-site-card">

@@ -177,11 +177,17 @@ stay closed. The review says when something is missing:
 - Without **Single Redirect: Edit**, the record is proxied, and port 80 has to be
   open to Cloudflare for the certificate and its renewals.
 
-DNS never turns off a proxy that is on, also when the certificate expires. The
-rules stay while DNS manages the name, as renewals need them; while DNS is
+DNS never turns off a proxy that is on, also when the certificate expires, and
+never shows this server's address on its own where a proxy hid it. If that is all
+it can do, such as after the token lost a permission, the change waits under
+**Settings → CloudPanel's domain** until you choose **Review** and confirm it.
+Once you agreed, DNS keeps the record up to date until the name is proxied.
+
+The rules stay while DNS manages the name, as renewals need them; while DNS is
 Automatic, a check puts a missing one back. After you remove or change the name,
 its records and rules are listed with the records of deleted sites, where
-**Remove records** deletes both.
+**Remove records** deletes both. A rule stays listed while the token lacks the
+permission to delete it.
 
 ## Leaving Terraform
 

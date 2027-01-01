@@ -364,14 +364,25 @@ The review lists them before the record, and `enforce` writes them before it.
 
 A rule counts as impossible when the token's policies lack **Config Rules: Edit**
 or **Single Redirect: Edit** and it is not there yet, or Cloudflare answered 400
-or 403. Without the first, or in a zone that is not active, records are unproxied
-until the certificate is there, checked by `lib/panel-custom-domain.ts`, or until
-the rule can be made; without the second they stay proxied. A `note` in the plan,
-one sentence in the review and on the card, says what that means and why. A
-refusal that shows only on writing, such as the limit of rules, stops a confirmed
-review before its record and answers with a new one (`panelRefused` in the
-pending review); a check then writes no new unproxied record either. A timeout or
-5xx is no refusal: nothing is written until the rules can be read and made.
+or 403. A 400 to making the phase's ruleset is first taken as someone else having
+made it: it is read and the rule added. Without the first rule, or in a zone that
+is not active, records are unproxied until the certificate is there, checked by
+`lib/panel-custom-domain.ts`, or until the rule can be made; without the second
+they stay proxied. A `note` in the plan, one sentence in the review and on the
+card, says what that means and why. What a confirmation ends with that its review
+did not say, such as the limit of rules, which shows only on writing, leads to
+another review (`panelRefused` in the pending one). A timeout or 5xx is no
+refusal: nothing is written until the rules can be read and made.
+
+No run but a confirmed review shows the server's address at the name on
+Cloudflare where it was not shown: a new unproxied record, other content in one,
+or a proxy turned off (`showsUnasked`). Those changes wait, with the record's
+others, and the card offers the review. An administrator agrees by confirming a
+plan whose record is unproxied. `panelShown` in `status.json` keeps the name for
+that, so checks can follow a changed server address and put the record back. It
+ends once the name is proxied, a proxied plan is confirmed, or the hostname
+changes. 2.5.0 kept no such thing: what it left unproxied, by records of its own
+or a wildcard, counts as agreed to.
 
 A proxy that is on stays on whatever happens to the rules or the certificate. That
 holds for the name's own proxied record, which then stays beside a wildcard, and,
@@ -382,15 +393,18 @@ first; its three-second follow-up pass catches `/etc/.clp_custom_domain` written
 right after the cert.
 
 Cloudflare applies a new rule within seconds and does not say when it has done so
-everywhere. A confirmation that wrote one answers `waitMs`, ten seconds, and the
-Custom Domain helper submits CloudPanel's form only after it. The browser waits,
-so `dns.lock` is free meanwhile, and a run that wrote no rule waits for nothing.
-Asking Cloudflare's edge instead would tell of one location, while Let's Encrypt
-checks from several.
+everywhere. A confirmation within ten seconds of one being written, by any run
+(`panelRulesAt`), answers what is left of them as `waitMs`, and the Custom Domain
+helper submits CloudPanel's form only after it, if its dialog is still open. The
+browser waits, so `dns.lock` is free meanwhile. Asking Cloudflare's edge instead
+would tell of one location, while Let's Encrypt checks from several.
 
-The rules are tracked in `managed.json` beside the host's records. Once the
-hostname is removed or another, they are listed and removed with those, and only
-while unchanged.
+The rules are tracked in `managed.json` beside the host's records, as DNS wrote
+them and with their own zone. Once the hostname is removed or another, they are
+listed and removed with those, and only while unchanged. A site or DNS-only
+domain that takes the name has its own records tracked there, and the rules are
+still offered, alone. A rule the token may not delete stays, as the review says,
+and stays tracked; a removal that fails halfway keeps what is left.
 
 ### Custom Domain helper on Admin Settings
 
