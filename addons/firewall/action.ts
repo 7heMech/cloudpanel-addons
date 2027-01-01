@@ -2,10 +2,9 @@ import { LOCK_DIR, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../..
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { detectAddresses } from "../../lib/addresses";
 import {
-  cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds, tokenScopePicks,
-  type CloudflareConnectionView, type CloudflareStoreOptions, type TokenScopePicks,
+  cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds,
+  type CloudflareConnectionView, type CloudflareStoreOptions,
 } from "../../lib/cloudflare/store";
-import { tokenTemplates, type TokenTemplates } from "../../lib/cloudflare/tokens";
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -31,7 +30,7 @@ import {
   checkCloudflareEdge, chooseCloudflareEdgeZone, confirmCloudflareEdge, edgePageView, reviewCloudflareEdgeZones,
   saveCloudflareEdge, type EdgeOptions, type EdgePageView,
 } from "./edge";
-import { panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
+import { checkPanelTunnel, panelTunnelSummary, panelTunnelView, queueTunnelCheck, setPanelTunnel, type TunnelOptions } from "./panel-tunnel";
 import { realIpStatus, type RealIpOptions } from "../system-tweaks/real-ip";
 import { setVisitorIpEnabled, visitorIpState, type VisitorIpOptions, type VisitorIpState } from "./visitor-ip";
 
@@ -72,8 +71,6 @@ interface FirewallActionOptions {
 
 export interface FirewallCloudflareView {
   connections: CloudflareConnectionView[];
-  templates: TokenTemplates;
-  tokenScopes: TokenScopePicks;
   serverIps: string[];
 }
 
@@ -353,8 +350,6 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   } catch { /* best effort */ }
   return {
     connections,
-    templates: tokenTemplates(),
-    tokenScopes: tokenScopePicks("edge", files),
     serverIps,
   };
 }
@@ -494,6 +489,19 @@ export async function reconcileNewSites(
   });
 }
 
+/**
+ * Also after a change that failed, as it may have been made part way. Not after a
+ * review: a check still waiting then would stand in for the one after the change.
+ */
+async function thenCheckTunnel<T extends object>(tunnel: TunnelOptions, change: Promise<T>): Promise<T> {
+  let review = false;
+  try {
+    const reply = await change;
+    review = "review" in reply;
+    return reply;
+  } finally { if (!review) queueTunnelCheck(tunnel); }
+}
+
 export async function runFirewallAction(argv: string[], options: FirewallActionOptions = {}): Promise<number> {
   return replyToAction("firewall", options.emitReply !== false, async () => {
     requireRoot("Firewall");
@@ -529,29 +537,30 @@ export async function runFirewallAction(argv: string[], options: FirewallActionO
       case "hetzner-disconnect": return disconnectHetzner(options.hetzner);
       case "hetzner-switch": {
         const { confirm, typed } = readSwitchInput("hetzner-switch", options.input);
-        return setHetznerSites(action.enabled!, confirm, { ...options.hetzner, gate: options.gate }, typed);
+        return thenCheckTunnel(tunnel, setHetznerSites(action.enabled!, confirm, { ...options.hetzner, gate: options.gate }, typed));
       }
-      case "hetzner-ssh": return setHetznerSsh(action.enabled!, { ...options.hetzner, gate: options.gate });
+      case "hetzner-ssh": return thenCheckTunnel(tunnel, setHetznerSsh(action.enabled!, { ...options.hetzner, gate: options.gate }));
       case "netcup": return readNetcup(options);
       case "netcup-connect": return connectNetcup(options.netcup);
       case "netcup-poll": return pollNetcup(options.netcup);
       case "netcup-disconnect": return disconnectNetcup(options.netcup);
       case "netcup-switch": {
         const { confirm, typed } = readSwitchInput("netcup-switch", options.input);
-        return setNetcupSites(action.enabled!, confirm, { ...options.netcup, gate: options.gate }, typed);
+        return thenCheckTunnel(tunnel, setNetcupSites(action.enabled!, confirm, { ...options.netcup, gate: options.gate }, typed));
       }
-      case "netcup-ssh": return setNetcupSsh(action.enabled!, { ...options.netcup, gate: options.gate });
+      case "netcup-ssh": return thenCheckTunnel(tunnel, setNetcupSsh(action.enabled!, { ...options.netcup, gate: options.gate }));
       case "panel-gate": {
         const view = await panelGateView(options.gate, readSeen((readSwitchInput("panel-gate", options.input) as { seen?: unknown }).seen));
         return { ...view, tunnel: await panelTunnelView(view.here, tunnel) };
       }
       case "panel-tunnel": return setPanelTunnel(action.enabled!, readSwitchInput("panel-tunnel", options.input).confirm, tunnel);
       case "panel-gate-cleanup": return cleanUpServerAccess({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols });
-      case "provider-sync": return syncProviders({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, edge: options.edge });
+      case "provider-sync": return thenCheckTunnel(tunnel, syncProviders({ gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, edge: options.edge }));
       case "panel-gate-switch": {
         const { confirm, seen } = readSwitchInput("panel-gate-switch", options.input) as { confirm?: unknown; seen?: unknown };
-        return switchPanelGate(action.level!, confirm, { gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols }, readSeen(seen));
+        return thenCheckTunnel(tunnel, switchPanelGate(action.level!, confirm, { gate: options.gate, hetzner: options.hetzner, netcup: options.netcup, protocols: options.protocols }, readSeen(seen)));
       }
+      case "tunnel-check": return checkPanelTunnel(tunnel);
       case "edge-check": return checkCloudflareEdge(options.edge);
       case "edge-save": return saveCloudflareEdge(readInputObject("edge-save", options.input), options.edge);
       case "edge-confirm": {

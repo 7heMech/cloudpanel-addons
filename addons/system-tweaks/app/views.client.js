@@ -96,7 +96,7 @@ async function lockSettings(button) {
     details: [
       'MySQL is restarted to accept connections from this server only; apps on other machines lose access.',
       'SSH login guessing is blocked too: an SSH client that offers several wrong keys can be blocked for an hour.',
-      'Account emails, once set up, are turned on too, except the one about sign-ins.',
+      'Account emails, once set up, are turned on too, except the ones about sign-ins and new versions.',
       "The panel's PHP is not changed. While locked it can only move to a newer version.",
       "Only root can undo it, with clp-addons unlock system-tweaks from a root shell or the panel's root terminal.",
     ],

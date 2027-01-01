@@ -27,7 +27,17 @@ export class El {
   /** Of a text node. */
   get data() { return this.text; }
   set data(value: string) { this.text = value; }
-  get value() { return this.attrs.get("value") ?? ""; }
+  get value(): string {
+    if (this.tag !== "select") return this.attrs.get("value") ?? "";
+    return this.attrs.get("value") ?? (this.options.find((option) => option.hasAttribute("selected")) ?? this.options[0])?.value ?? "";
+  }
+  set value(value: string) { this.attrs.set("value", this.tag === "select" && !this.options.some((option) => option.value === value) ? "" : value); }
+  /** Of a select. */
+  get options() { return this.querySelectorAll("option"); }
+  /** Of a form. */
+  elements = { namedItem: (name: string) => this.querySelector(`[name="${name}"]`) };
+  get name() { return this.attrs.get("name") ?? ""; }
+  reportValidity() { return this.querySelectorAll("[required]").every((control) => control.value !== ""); }
   get checked() { return this.attrs.has("checked"); }
   set checked(on: boolean) { if (on) this.attrs.set("checked", ""); else this.attrs.delete("checked"); }
   get form() { return this.closest("form"); }
@@ -57,6 +67,7 @@ export class El {
     return new Proxy({}, {
       get: (_target, key: string) => this.attrs.get(kebab(key)),
       set: (_target, key: string, value) => { this.attrs.set(kebab(key), String(value)); return true; },
+      deleteProperty: (_target, key: string) => { this.attrs.delete(kebab(key)); return true; },
     }) as Record<string, string | undefined>;
   }
   get classList() {
@@ -90,7 +101,7 @@ export class El {
         node.text = unescape(text);
         node.parentNode = at;
         at.children.push(node);
-      } else if (close) at = at === this ? at : at.parentNode!;
+      } else if (close) at = at === this || VOID.has(tag!) ? at : at.parentNode!;
       else {
         const node = new El(tag!, this.page);
         node.parentNode = at;

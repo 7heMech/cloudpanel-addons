@@ -11,7 +11,7 @@ import type { ApiFetch } from "../../lib/provider-http";
 import type {
   CloudflareEdgeClient, DnsProvider, DnsRecord, DnsZone, ProviderCapabilities, ProviderCheckResult, RecordOp,
 } from "./provider";
-import { describeRecord } from "./records";
+import { describeRecord, WEB_TYPES } from "./records";
 
 /** Cloudflare's codes for a record that is already there, or that one there keeps out. */
 const ALREADY_THERE_RE = /\((?:81053|81054|81057|81058)\)/;
@@ -21,6 +21,7 @@ export const CLOUDFLARE_CAPABILITIES: ProviderCapabilities = {
   createZone: true,
   autoTtl: true,
   comments: true,
+  cnameBesideOthers: true,
 };
 
 export class CloudflareDnsProvider implements DnsProvider {
@@ -34,13 +35,7 @@ export class CloudflareDnsProvider implements DnsProvider {
   constructor(token: string, fetcher?: ApiFetch, backoff?: { until: number }) {
     this.token = token;
     this.api = new CloudflareApi(token, fetcher, backoff);
-    this.edge = {
-      entrypoint: (zoneId, phase) => this.api.entrypoint(zoneId, phase),
-      createEntrypoint: (zoneId, phase, rules) => this.api.createEntrypoint(zoneId, phase, rules),
-      addRule: (zoneId, phase, rulesetId, rule) => this.api.addRule(zoneId, phase, rulesetId, rule),
-      updateRule: (zoneId, phase, rulesetId, ruleId, rule) => this.api.updateRule(zoneId, phase, rulesetId, ruleId, rule),
-      deleteRule: (zoneId, phase, rulesetId, ruleId) => this.api.deleteRule(zoneId, phase, rulesetId, ruleId),
-    };
+    this.edge = this.api;
   }
 
   async discover(readTokens = false): Promise<ProviderCheckResult> {
@@ -71,6 +66,7 @@ export class CloudflareDnsProvider implements DnsProvider {
     const comment = options.comment ?? "";
     /** Deleted to make room for a record that is still to be created. */
     let replaced: DnsRecord[] = [];
+    const createdAt = new Set<string>();
     const write = async (op: RecordOp) => {
       if (op.action === "delete") {
         await this.api.deleteRecord(zone.id, op.current!.id);
@@ -82,7 +78,11 @@ export class CloudflareDnsProvider implements DnsProvider {
       } else {
         const created = await this.api.createRecord(zone.id, op.record, comment);
         records = [...records, created];
-        replaced = replaced.filter((record) => record.name !== op.record.name);
+        createdAt.add(op.record.name);
+        // An MX or TXT written first does not stand in for the address or CNAME that is still to come.
+        const toCome = !WEB_TYPES.has(op.record.type) && ops.slice(ops.indexOf(op) + 1).some((later) =>
+          later.action === "create" && later.record.name === op.record.name && WEB_TYPES.has(later.record.type));
+        replaced = replaced.filter((record) => record.name !== op.record.name || (toCome && WEB_TYPES.has(record.type)));
       }
       options.onApplied?.(op, records);
     };
@@ -104,7 +104,8 @@ export class CloudflareDnsProvider implements DnsProvider {
             options.onApplied?.({ action: "create", record: restored }, records);
             outcomes.add(`${what} it was to replace is back in place`);
           } catch (failure) {
-            outcomes.add(ALREADY_THERE_RE.test(errorMessage(failure)) ? `The new record at ${record.name} is there all the same`
+            // Refused for a record this run made, it tells nothing of the one that failed.
+            outcomes.add(ALREADY_THERE_RE.test(errorMessage(failure)) && !createdAt.has(record.name) ? `The new record at ${record.name} is there all the same`
               : `${what} (${describeRecord(record)}) it was to replace is gone, and could not be put back: ${errorMessage(failure)}`);
           }
         }

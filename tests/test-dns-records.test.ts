@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import type { CfRecord } from "../lib/cloudflare/api";
 import { composeProfiles, parseProfile, type Profile } from "../addons/dns/model";
 import { mailcowSeededProfile, PRESETS, seededPolicy } from "../addons/dns/presets";
-import { diffRecords, renderProfile, wildcardSource, type SiteVars } from "../addons/dns/records";
-import { tokenTemplate } from "../lib/cloudflare/tokens";
+import { diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, type SiteVars } from "../addons/dns/records";
+import { PERMISSIONS, TOKEN_TEMPLATE } from "../lib/cloudflare/tokens";
 
 const vars = (domain: string, zone = "example.com", extra: Partial<SiteVars> = {}): SiteVars => ({
   domain, zone, ipv4: "203.0.113.10", ipv6: "2001:db8::10", mailcowHost: "mail.example.net",
@@ -179,40 +179,130 @@ describe("profiles", () => {
   });
 });
 
-describe("the Cloudflare token template", () => {
-  test("is a user token for any account and every zone, with DNS permissions when DNS scope is chosen", () => {
-    const template = tokenTemplate({ dns: true });
-    const url = new URL(template.url);
-    expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
-    expect(url.searchParams.get("accountId")).toBe("*");
-    expect(url.searchParams.get("zoneId")).toBe("all");
-    expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
-      { key: "dns", type: "edit" }, { key: "zone", type: "edit" }, { key: "account_settings", type: "read" },
-      { key: "api_tokens", type: "read" },
-    ]);
-    expect(template.permissions).not.toContain("Single Redirect: Edit");
-    expect(template.permissions).not.toContain("Zone Settings: Edit");
-    expect(template.permissions).not.toContain("Config Rules: Edit");
+test("the Cloudflare token form is a user token's, for any account and every zone, with the keys the dashboard knows", () => {
+  const url = new URL(TOKEN_TEMPLATE.url);
+  expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
+  expect([url.searchParams.get("accountId"), url.searchParams.get("zoneId"), url.searchParams.get("name")]).toEqual(["*", "all", "CloudPanel Addons"]);
+  expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
+    { key: "dns", type: "edit" }, { key: "zone", type: "edit" }, { key: "account_settings", type: "read" },
+    { key: "dynamic_redirect", type: "edit" }, { key: "zone_settings", type: "edit" }, { key: "config_settings", type: "edit" },
+    { key: "zone_waf", type: "edit" }, { key: "ssl_and_certificates", type: "edit" }, { key: "access", type: "edit" },
+    { key: "access_acct", type: "edit" }, { key: "argotunnel", type: "edit" }, { key: "api_tokens", type: "read" },
+  ]);
+  // Every permission the form fills in has its reason beside it.
+  expect(TOKEN_TEMPLATE.purposes.flatMap(({ permissions }) => permissions).sort()).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label).sort());
+  expect(TOKEN_TEMPLATE.purposes.every(({ permissions }) => permissions.length > 0)).toBe(true);
+});
 
-    const redirectsTemplate = tokenTemplate({ redirects: true });
-    const redirectsUrl = new URL(redirectsTemplate.url);
-    expect(JSON.parse(redirectsUrl.searchParams.get("permissionGroupKeys")!)).toEqual([
-      { key: "zone", type: "read" }, { key: "dns", type: "edit" },
-      { key: "dynamic_redirect", type: "edit" }, { key: "api_tokens", type: "read" },
-    ]);
-    expect(redirectsTemplate.permissions).toContain("Single Redirect: Edit");
-    expect(redirectsTemplate.permissions).toContain("DNS: Edit");
+describe("a CNAME row at a name that holds other records", () => {
+  const cname = [{ type: "CNAME" as const, name: "www.{domain}", content: "site.example.net" }];
+  const live = () => [
+    published("A", "www.example.com", "198.51.100.7"), published("MX", "www.example.com", "mx.example.net", { priority: 10 }),
+    published("TXT", "www.example.com", "v=spf1 include:mail.example.net ~all"), published("TXT", "www.example.com", "verify=1"),
+  ];
+  const ops = (diff: ReturnType<typeof diffRecords>) => diff.ops.map((op) => `${op.action} ${op.record.type} ${op.record.name}`);
+  const http = profile(cname, { role: "http", mailcow: false });
+
+  test("the HTTP profile's replaces addresses only, alone or beside a Mail profile", () => {
+    const mail = profile([{ type: "MX", name: "{domain}", content: "mx.example.org", priority: 5 }], { role: "mail", mailcow: false });
+    const http = profile([{ ...cname[0]!, proxied: true }], { role: "http", mailcow: false });
+    expect(ops(diffRecords(renderProfile(http, vars("example.com")), live()))).toEqual(["delete A www.example.com", "create CNAME www.example.com"]);
+    expect(ops(diffRecords(renderProfile(composeProfiles(http, mail)!, vars("example.com")), live())))
+      .toEqual(["delete A www.example.com", "create CNAME www.example.com", "create MX example.com"]);
   });
 
-  test("asks for Zone Settings, Config Rules, and WAF only with the Cloudflare edge scope", () => {
-    const template = tokenTemplate({ dns: true, edge: true });
-    const keys = JSON.parse(new URL(template.url).searchParams.get("permissionGroupKeys")!);
-    expect(keys).toContainEqual({ key: "zone", type: "edit" });
-    expect(keys).toContainEqual({ key: "zone_settings", type: "edit" });
-    expect(keys).toContainEqual({ key: "config_settings", type: "edit" });
-    expect(keys).toContainEqual({ key: "zone_waf", type: "edit" });
-    expect(template.permissions).toContain("Zone WAF: Edit");
-    expect(keys).not.toContainEqual({ key: "firewall_services", type: "edit" });
+  test("where a CNAME hides what is beside it, the HTTP profile's stops with a problem", () => {
+    const diff = diffRecords(renderProfile(http, vars("example.com")), live());
+    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; proxy it, use A and AAAA rows instead, or remove those records"]);
+    expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
+    // One that is proxied now would hide them once it is not.
+    expect(diffRecords(renderProfile(http, vars("example.com")), [published("CNAME", "www.example.com", "site.example.net", { proxied: true }), ...live().slice(1)]).problems).toHaveLength(1);
+    // Both already there leaves nothing to write, so nothing to stop for.
+    expect(diffRecords(renderProfile(http, vars("example.com")), [published("CNAME", "www.example.com", "site.example.net"), ...live().slice(1)])).toMatchObject({ ops: [], problems: [] });
+  });
+
+  describe("a Mail profile beside the CNAME that serves the site", () => {
+    const mail = profile([
+      { type: "MX", name: "{domain}", content: "mx.example.org", priority: 5 }, { type: "TXT", name: "{domain}", content: "v=spf1 mx ~all" },
+    ], { role: "mail", mailcow: false });
+    const tunnel = (name: string, proxied: boolean) => published("CNAME", name, "abc.cfargotunnel.com", { proxied });
+    const at = (domain: string, record: CfRecord, rows = mail) => diffRecords(renderProfile(rows, vars(domain)), [record]);
+
+    test("one no row writes stays, at the main domain and where it is proxied", () => {
+      for (const [domain, proxied] of [["example.com", false], ["example.com", true], ["shop.example.com", true]] as const) {
+        const diff = at(domain, tunnel(domain, proxied));
+        expect(diff.problems).toEqual([]);
+        expect(ops(diff)).toEqual([`create MX ${domain}`, `create TXT ${domain}`]);
+      }
+    });
+
+    test("one that would hide the mail records stops the site, and stays", () => {
+      const diff = at("shop.example.com", tunnel("shop.example.com", false));
+      expect(diff.problems).toEqual(["shop.example.com: the CNAME to abc.cfargotunnel.com cannot share its name with MX and TXT records; proxy it, replace it with A and AAAA records, or remove it if nothing uses it"]);
+      expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
+    });
+
+    test("PowerDNS stops with a problem, whether the CNAME is published or the HTTP profile's", () => {
+      const alone = { capabilities: { proxy: false, createZone: false, autoTtl: true, comments: false, cnameBesideOthers: false }, defaultTtl: 300 };
+      const web = profile([{ type: "CNAME", name: "{domain}", content: "site.example.net" }], { role: "http", mailcow: false });
+      for (const [rows, live] of [[mail, [tunnel("example.com", false)]], [composeProfiles(web, mail)!, []]] as const) {
+        const diff = diffRecords(normalizeRenderedForProvider(renderProfile(rows, vars("example.com")), alone), [...live]);
+        expect(diff.problems).toHaveLength(1);
+        expect(diff.problems[0]).toMatch(/cannot share its name with MX and TXT records; (?:use|replace it with) A and AAAA/);
+        expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
+      }
+    });
+
+    test("the two roles share a name where Cloudflare keeps both, and nowhere else", () => {
+      const web = (proxied: boolean) => profile([{ type: "CNAME", name: "{domain}", content: "abc.cfargotunnel.com", proxied }], { role: "http", mailcow: false });
+      expect(at("shop.example.com", tunnel("shop.example.com", true), composeProfiles(web(true), mail)!)).toMatchObject({ problems: [], ops: [{ action: "create" }, { action: "create" }] });
+      expect(renderProfile(composeProfiles(web(false), mail)!, vars("example.com")).problems).toEqual([]);
+      expect(renderProfile(composeProfiles(web(false), mail)!, vars("shop.example.com")).problems).toEqual(["shop.example.com: a CNAME cannot share its name with other records"]);
+    });
+
+    test("a pair the rows themselves cannot hold is one problem", () => {
+      const web = profile([{ type: "CNAME", name: "{domain}", content: "abc.cfargotunnel.com" }], { role: "http", mailcow: false });
+      expect(at("shop.example.com", tunnel("shop.example.com", false), composeProfiles(web, mail)!).problems).toHaveLength(1);
+    });
+
+    test("at a service's name, which serves no website, any row and a CNAME replace each other", () => {
+      const name = "s1._domainkey.example.com";
+      for (const content of ["v=DKIM1; k=rsa; p=TUlJQklq", "k=rsa; p=TUlJQklq"]) {
+        const dkim = profile([{ type: "TXT", name: "s1._domainkey.{domain}", content }], { role: "mail", mailcow: false });
+        const diff = at("example.com", published("CNAME", name, "s1.dkim.example.net"), dkim);
+        expect(diff.problems).toEqual([]);
+        expect(ops(diff)).toEqual([`delete CNAME ${name}`, `create TXT ${name}`]);
+      }
+      const hosted = profile([{ type: "CNAME", name: "s1._domainkey.{domain}", content: "s1.dkim.example.net" }], { role: "http", mailcow: false });
+      const diff = at("example.com", published("TXT", name, "v=DKIM1; k=rsa; p=TUlJQklq"), hosted);
+      expect(diff.problems).toEqual([]);
+      expect(ops(diff)).toEqual([`delete TXT ${name}`, `create CNAME ${name}`]);
+    });
+
+    test("an address row still takes a CNAME's place", () => {
+      const address = profile([{ type: "A", name: "{domain}", content: "{ipv4}" }], { role: "http", mailcow: false });
+      expect(ops(at("example.com", tunnel("example.com", true), composeProfiles(address, mail)!))).toContain("delete CNAME example.com");
+    });
+  });
+
+  test("a Mail profile's still owns the whole name", () => {
+    const mail = profile(cname, { role: "mail", mailcow: false });
+    expect(ops(diffRecords(renderProfile(mail, vars("example.com")), live())).filter((op) => op.startsWith("delete"))).toHaveLength(4);
+  });
+
+  test("where the provider keeps a CNAME alone, the site stops with a problem and deletes nothing it does not own", () => {
+    const alone = { capabilities: { proxy: false, createZone: false, autoTtl: true, comments: false, cnameBesideOthers: false }, defaultTtl: 300 };
+    const diff = diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live());
+    expect(diff.problems).toEqual(["www.example.com: the HTTP profile's CNAME cannot share its name with MX and TXT records; use A and AAAA rows instead, or remove those records"]);
+    expect(ops(diff).filter((op) => /MX|TXT/.test(op))).toEqual([]);
+    // With only addresses there, it goes ahead.
+    expect(diffRecords(normalizeRenderedForProvider(renderProfile(http, vars("example.com")), alone), live().slice(0, 1)).problems).toEqual([]);
+  });
+
+  test("NS records there are still a problem, never replaced", () => {
+    const diff = diffRecords(renderProfile(http, vars("example.com")), [published("NS", "www.example.com", "ns1.example.net")]);
+    expect(diff.problems).toContain("www.example.com has NS records, which this addon does not replace");
+    expect(ops(diff).some((op) => op.startsWith("delete"))).toBe(false);
   });
 });
 

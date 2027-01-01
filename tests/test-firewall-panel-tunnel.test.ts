@@ -3,9 +3,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CommandResult } from "../lib/command";
+import { isFileLockHeldSync } from "../lib/file-lock";
 import type { GateReview } from "../addons/firewall/panel-gate";
 import {
-  keepPanelTunnel, panelTunnelActionNeeded, panelTunnelSummary, panelTunnelView, setPanelTunnel, type TunnelOptions,
+  checkPanelTunnel, keepPanelTunnel, panelTunnelActionNeeded, panelTunnelSummary, panelTunnelView, queueTunnelCheck, setPanelTunnel, type TunnelOptions,
 } from "../addons/firewall/panel-tunnel";
 import { panelGateAttention, panelGateCard } from "../addons/firewall/app/views";
 import { FakeCloudflare, policy } from "./fixtures/dns-api";
@@ -15,6 +16,7 @@ const HOST = "cp.example.com";
 const TOKEN = "cf-token-0123456789abcdefghijklmnop";
 const ALL_ZONES = { "com.cloudflare.api.account.zone.*": "*", "com.cloudflare.api.account.*": "*" };
 const UNIT = "clp-addons-tunnel.service";
+const NEXT = "clp-addons-tunnel-next.service";
 const KEY = new Uint8Array([0x99, 0x02, 0x0d, 0x04]);
 
 const dirs: string[] = [];
@@ -39,11 +41,36 @@ function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cl
   writeFileSync(join(dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "agency", label: "Agency" }] }), { mode: 0o600 });
 
   const paths = {
-    stateFile: join(dir, "state", "panel-tunnel.json"), tokenFile: join(dir, "tunnel", "token"), unitFile: join(dir, UNIT),
+    stateFile: join(dir, "state", "panel-tunnel.json"), tokenFile: join(dir, "tunnel", "token"), unitFile: join(dir, UNIT), nextFile: join(dir, NEXT),
     aptKey: join(dir, "keyrings", "cloudflare-main.gpg"), aptSource: join(dir, "sources", "cloudflared.list"),
-    binaries: [join(dir, "bin", "cloudflared")], rootUid: uid, trustedRoot: dir,
+    binaries: [join(dir, "bin", "cloudflared")], proc: join(dir, "proc"), rootUid: uid, trustedRoot: dir,
   };
-  const box = { version: "2026.11.1", failing: new Set<string>(), connects: true, running: false, commands: [] as string[] };
+  /** A running `cloudflared`: what it connected over, which it stays with, and "" while it still tries. */
+  interface Process { over: "" | "quic" | "tcp"; pid: number; port: number }
+  const procs: Record<string, Process | undefined> = {};
+  let pids = 100;
+  const box = {
+    version: "2026.11.1", failing: new Set<string>(), connects: true, commands: [] as string[], procs,
+    /** What the network lets through; the port the next one started listens on. */
+    udp: true, tcp: true, port: 20241,
+    /** Asked before each look at the connection. */
+    look: () => {},
+    /** Whether a unit can run on this server. */
+    runs: (_unit: string, _text: string) => true,
+    get running() { return procs[UNIT] !== undefined; },
+    set running(on: boolean) { if (!on) delete procs[UNIT]; },
+    get over() { return procs[UNIT]?.over ?? ""; },
+    get pid() { return procs[UNIT]?.pid ?? 0; },
+    linked: (unit: string) => { const over = procs[unit]?.over; return over === "quic" ? box.udp : over === "tcp" && box.tcp; },
+    start: (unit: string) => {
+      const text = readFileSync(join(dir, unit), "utf8");
+      // Without its own settings cloudflared needs minutes to leave QUIC, and the start limit comes first.
+      const falls = text.includes("max-edge-addr-retries: 1\n");
+      const over = !box.runs(unit, text) ? "" : box.udp ? "quic" : box.tcp && falls ? "tcp" : "";
+      procs[unit] = { over, pid: ++pids, port: box.port++ };
+      return over !== "";
+    },
+  };
   const connect = (on: boolean) => {
     if (!existsSync(paths.tokenFile)) return;
     const { t } = JSON.parse(Buffer.from(readFileSync(paths.tokenFile, "utf8"), "base64").toString());
@@ -52,6 +79,14 @@ function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cl
   };
   const run = (command: string, args: string[]): CommandResult => {
     const line = `${command} ${args.join(" ")}`;
+    if (command === "ss") return { ok: true, stderr: "", stdout: [
+      `LISTEN 0 4096 127.0.0.1:20240 0.0.0.0:* users:(("cloudflared",pid=1${box.pid},fd=3))`,
+      ...Object.values(procs).map((each) => `LISTEN 0 4096 127.0.0.1:${each!.port} 0.0.0.0:* users:(("cloudflared",pid=${each!.pid},fd=3))`),
+    ].join("\n") };
+    if (args[0] === "show") {
+      const each = procs[args[1]!];
+      return { ok: true, stderr: "", stdout: `MainPID=${each?.pid ?? 0}\nActiveState=${!each ? "inactive" : each.over ? "active" : "activating"}\n` };
+    }
     if (args[0] !== "--version" && args[0] !== "is-active") box.commands.push(line);
     if (box.failing.has(line)) return { ok: false, stdout: "", stderr: `${command} refused` };
     if (args[0] === "--version") return { ok: true, stdout: `cloudflared version ${box.version} (built 2026-11-17)`, stderr: "" };
@@ -59,14 +94,25 @@ function box(groups = ["DNS Write", "API Tokens Read", "Zone Settings Read", "Cl
       if (!existsSync(paths.aptSource)) return { ok: false, stdout: "", stderr: "Unable to locate package cloudflared" };
       writeFileSync(paths.binaries[0]!, "", { mode: 0o755 });
     }
-    if (command === "systemctl" && args[0] === "restart") { box.running = true; connect(true); }
-    if (command === "systemctl" && args[0] === "disable") { box.running = false; connect(false); }
-    if (command === "systemctl" && args[0] === "is-active") return { ok: box.running, stdout: box.running ? "active\n" : "inactive\n", stderr: "" };
+    if (args[0] === "restart") {
+      if (!box.start(args[1]!)) return { ok: false, stdout: "", stderr: `Job for ${args[1]} failed because a timeout was exceeded.` };
+      connect(true);
+    }
+    if (args[0] === "stop" || args[0] === "disable") { delete procs[args.at(-1)!]; connect(false); }
+    if (args[0] === "is-active") return { ok: true, stdout: args.slice(1).map((unit) => procs[unit] ? procs[unit].over ? "active\n" : "activating\n" : "inactive\n").join(""), stderr: "" };
     return { ok: true, stdout: "", stderr: "" };
   };
   const options: TunnelOptions = {
     paths, run, sleep: async () => {},
-    fetch: async (url, init) => url.startsWith("https://pkg.cloudflare.com/") ? new Response(KEY) : cf.fetch(url, init),
+    fetch: async (url, init) => {
+      const port = /^http:\/\/127\.0\.0\.1:(\d+)\/ready$/.exec(url)?.[1];
+      if (port) {
+        box.look();
+        const readyConnections = [UNIT, NEXT].some((unit) => procs[unit]?.port === Number(port) && box.linked(unit)) ? 4 : 0;
+        return Response.json({ status: readyConnections ? 200 : 503, readyConnections }, { status: readyConnections ? 200 : 503 });
+      }
+      return url.startsWith("https://pkg.cloudflare.com/") ? new Response(KEY) : cf.fetch(url, init);
+    },
     gate: { paths: {
       stateFile: join(dir, "state", "panel-gate.json"), lockFile: join(dir, "locks", "gate.lock"), operationLockDir: join(dir, "locks"),
       cloudflareDir: join(dir, "cloudflare"), cloudflareLockFile: join(dir, "cloudflare.lock"), customDomain: join(dir, "custom-domain"), customDomainVhost: join(dir, "sites", "custom-domain.conf"), rootUid: uid, panelUid: uid,
@@ -94,8 +140,8 @@ const refusal = (run: Promise<unknown>) => run.then(() => "", (error: Error) => 
 const untouched = (b: Box) => {
   expect(b.at()).toEqual(BEFORE);
   expect(b.cf.tunnels.size).toBe(0);
-  for (const path of [b.paths.stateFile, b.paths.tokenFile, b.paths.unitFile]) expect(existsSync(path)).toBe(false);
-  expect(b.running).toBe(false);
+  for (const path of [b.paths.stateFile, b.paths.tokenFile, b.paths.unitFile, b.paths.nextFile]) expect(existsSync(path)).toBe(false);
+  expect(Object.values(b.procs).some(Boolean)).toBe(false);
 };
 
 describe("setting it up", () => {
@@ -126,10 +172,11 @@ describe("setting it up", () => {
     expect(statSync(join(b.dir, "tunnel")).mode & 0o777).toBe(0o700);
     const unit = readFileSync(b.paths.unitFile, "utf8");
     expect(unit).toContain(`LoadCredential=token:${b.paths.tokenFile}\n`);
-    expect(unit).toContain(`ExecStart=${b.paths.binaries[0]} --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+    expect(unit).toContain(`ExecStart=${b.paths.binaries[0]} --no-autoupdate tunnel --config \${CREDENTIALS_DIRECTORY}/config.yml run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+    expect(unit).toContain("SetCredential=config.yml:max-edge-addr-retries: 1\n");
     expect(unit).toContain("DynamicUser=yes\n");
     // Its own grace period, 30 s, would outlast the guard on systemctl when it is stopped.
-    expect(unit).toContain("TUNNEL_GRACE_PERIOD=5s\n");
+    expect(unit).toContain("TUNNEL_GRACE_PERIOD=5s ");
     expect(unit).toContain("TimeoutStopSec=15\n");
     expect(unit).not.toContain(readFileSync(b.paths.tokenFile, "utf8"));
     expect(b.commands.slice(-3)).toEqual(["systemctl daemon-reload", `systemctl enable ${UNIT}`, `systemctl restart ${UNIT}`]);
@@ -139,16 +186,30 @@ describe("setting it up", () => {
     expect(await setPanelTunnel(true, undefined, b.options)).toEqual({ notice: `The Cloudflare Tunnel for ${HOST} is already set up.` });
   });
 
-  test("an installed cloudflared is used as it is, and one too old to read a token file is refused", async () => {
+  test("an installed cloudflared is used as it is, and one too old is refused, or said of a tunnel that already runs", async () => {
     const b = box();
     writeFileSync(b.paths.binaries[0]!, "", { mode: 0o755 });
     b.version = "2024.12.2";
-    expect(await refusal(setPanelTunnel(true, undefined, b.options))).toContain("cloudflared 2024.12.2 is too old; update it to 2025.4.0 or later.");
-    b.version = "2025.4.0";
+    expect(await refusal(setPanelTunnel(true, undefined, b.options))).toContain("cloudflared 2024.12.2 is too old; update it to 2026.10.2 or later.");
+    b.version = "2026.10.2";
     const { review } = await change(b, true);
     expect(review.lists[0]!.items).toHaveLength(2);
     expect(b.commands.some((line) => line.startsWith("apt-get"))).toBe(false);
     expect(existsSync(b.paths.aptSource)).toBe(false);
+    b.version = "2026.10.1";
+    b.commands.length = 0;
+    const old = "cloudflared 2026.10.1 is too old; update it to 2026.10.2 or later.";
+    expect(panelTunnelSummary(b.options)).toMatchObject({ state: "on", problems: [old] });
+    expect(panelTunnelActionNeeded(b.options)).toEqual([old]);
+    expect(await keepPanelTunnel(b.options)).toBeNull();
+    expect(b.commands).toEqual([]);
+  });
+
+  test("where nothing gets out it says so and undoes everything", async () => {
+    const shut = box();
+    shut.udp = shut.tcp = false;
+    expect(await refusal(change(shut, true))).toStartWith("The tunnel could not be set up: cloudflared did not connect to Cloudflare; something may block outgoing port 7844: ");
+    untouched(shut);
   });
 
   test("a failure at any step puts everything back", async () => {
@@ -222,7 +283,7 @@ describe("setting it up", () => {
     expect(await refusal(setPanelTunnel(true, undefined, b.options))).toBe("An earlier Cloudflare Tunnel was not removed completely. Remove it first.");
     // The domain may point at it, so repair keeps it running.
     b.running = false;
-    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
+    expect(await keepPanelTunnel(b.options)).toBe("started again");
     b.lock(true);
     expect(await refusal(setPanelTunnel(false, undefined, b.options))).toContain("Set Panel access to Open first.");
     b.lock(false);
@@ -232,7 +293,7 @@ describe("setting it up", () => {
 
   test("it says what is missing, and warns of what the tunnel would change for the domain", async () => {
     const lacking = box(["DNS Write", "API Tokens Read"]);
-    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare.");
+    expect(await refusal(setPanelTunnel(true, undefined, lacking.options))).toBe("The tunnel cannot be set up yet. Agency's token lacks Cloudflare Tunnel: Edit.");
     const b = box();
     b.cf.settings.set(`${b.zone.id}:always_use_https`, "off");
     const first = await setPanelTunnel(true, undefined, b.options);
@@ -313,22 +374,260 @@ describe("removing it", () => {
 });
 
 describe("keeping it", () => {
-  test("repair starts a stopped tunnel and rewrites its unit, and leaves a good one alone", async () => {
+  /** A tunnel set up and connected, with what its set-up ran forgotten. */
+  const running = async () => {
     const b = box();
-    expect(keepPanelTunnel(b.options)).toBeNull();
     await change(b, true);
     b.commands.length = 0;
-    expect(keepPanelTunnel(b.options)).toBeNull();
+    return b;
+  };
+  const START = ["systemctl daemon-reload", `systemctl enable ${UNIT}`, `systemctl restart ${UNIT}`];
+  const START_NEXT = ["systemctl daemon-reload", `systemctl restart ${NEXT}`];
+  const STOP_NEXT = ["systemctl daemon-reload", `systemctl stop ${NEXT}`];
+  const OLD_UNIT = "[Service]\nExecStart=/usr/bin/cloudflared tunnel --config /dev/null run\n";
+  const isNew = (text: string) => text.includes("SystemCallFilter=");
+  const unitOf = (b: Box) => readFileSync(b.paths.unitFile, "utf8");
+  /** Has the first connector run `text`, as after an update of clp-addons. */
+  const runs = (b: Box, text: string) => {
+    writeFileSync(b.paths.unitFile, text);
+    b.start(UNIT);
+  };
+  const upgrade = (b: Box) => {
+    mkdirSync(join(b.paths.proc, String(b.pid)), { recursive: true });
+    symlinkSync("/usr/bin/cloudflared (deleted)", join(b.paths.proc, String(b.pid), "exe"));
+  };
+  /** The commands that took the panel's last connection away. */
+  const gaps = (b: Box) => {
+    const run = b.options.run!;
+    const found: string[] = [];
+    b.options.run = (command, args) => {
+      const linked = [UNIT, NEXT].filter((unit) => b.linked(unit));
+      const result = run(command, args);
+      // One that restarts is away until it is connected.
+      if (linked.length && !linked.some((unit) => b.linked(unit) && !(args[0] === "restart" && args[1] === unit))) found.push(args.join(" "));
+      return result;
+    };
+    return found;
+  };
+  const left = async (b: Box) => {
+    const before = [unitOf(b), b.pid];
+    b.commands.length = 0;
+    for (let pass = 0; pass < 3; pass++) expect(await keepPanelTunnel(b.options)).toBeNull();
     expect(b.commands).toEqual([]);
+    expect([unitOf(b), b.pid, existsSync(b.paths.nextFile)]).toEqual([...before, false]);
+  };
+
+  test("a stopped tunnel is started, and a good one is left alone", async () => {
+    const none = box();
+    expect(await keepPanelTunnel(none.options)).toBeNull();
+    const b = await running();
+    await left(b);
     b.running = false;
     expect(panelTunnelSummary(b.options)?.state).toBe("down");
-    expect(panelTunnelActionNeeded(b.options)).toEqual([`The Cloudflare Tunnel is not running, so the panel does not answer at ${HOST}. Repair starts it again.`]);
-    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
-    writeFileSync(b.paths.unitFile, "[Service]\n");
-    expect(keepPanelTunnel(b.options)).toBe("Cloudflare Tunnel: started again");
-    expect(readFileSync(b.paths.unitFile, "utf8")).toContain("DynamicUser=yes");
+    expect(panelTunnelActionNeeded(b.options)).toEqual([`The Cloudflare Tunnel is not connected, so the panel does not answer at ${HOST}. It keeps trying; check that outgoing TCP port 7844 is open.`]);
+    expect(await keepPanelTunnel(b.options)).toBe("started again");
+    expect(b.commands).toEqual(START);
+    // One that still tries to connect is started again too, which reports the outage.
+    b.udp = b.tcp = false;
+    b.start(UNIT);
+    expect(await refusal(keepPanelTunnel(b.options))).toStartWith("cloudflared did not connect to Cloudflare; something may block outgoing port 7844: ");
     rmSync(b.paths.tokenFile);
-    expect(() => keepPanelTunnel(b.options)).toThrow("its token is gone");
+    expect(keepPanelTunnel(b.options)).rejects.toThrow("its token is gone");
+  });
+
+  test("a changed unit or an upgraded cloudflared is taken up while a second connector carries the panel", async () => {
+    for (const change of [(b: Box) => runs(b, OLD_UNIT), upgrade]) {
+      const b = await running();
+      const current = unitOf(b);
+      change(b);
+      const { pid } = b;
+      const away = gaps(b);
+      expect(await keepPanelTunnel(b.options)).toBe("started again");
+      expect(b.commands).toEqual([...START_NEXT, ...START, ...STOP_NEXT]);
+      expect([unitOf(b), b.pid === pid, b.procs[NEXT], away]).toEqual([current, false, undefined, []]);
+      await left(b);
+    }
+  });
+
+  test("where the second one does not connect the first is not touched, and the next repair tries again", async () => {
+    const b = await running();
+    runs(b, OLD_UNIT);
+    const { pid } = b;
+    b.runs = (_, text) => !isNew(text);
+    const away = gaps(b);
+    for (let pass = 0; pass < 2; pass++) {
+      b.commands.length = 0;
+      expect(await refusal(keepPanelTunnel(b.options))).toStartWith("runs as before, as its update failed: ");
+      expect(b.commands).toEqual([...START_NEXT, ...STOP_NEXT]);
+      expect([unitOf(b), b.pid, b.procs[NEXT], existsSync(b.paths.nextFile)]).toEqual([OLD_UNIT, pid, undefined, false]);
+    }
+    expect(away).toEqual([]);
+    expect(panelTunnelSummary(b.options)).toMatchObject({ state: "on", problems: [] });
+  });
+
+  test("where the first does not come back its earlier unit does, and without that the second stays", async () => {
+    const b = await running();
+    const current = unitOf(b);
+    runs(b, OLD_UNIT);
+    b.runs = (unit, text) => unit === NEXT || !isNew(text);
+    const away = gaps(b);
+    expect(await refusal(keepPanelTunnel(b.options))).toStartWith("runs as before, as its update failed: ");
+    expect([unitOf(b), b.over, b.procs[NEXT]]).toEqual([OLD_UNIT, "quic", undefined]);
+    b.runs = (unit) => unit === NEXT;
+    expect(await refusal(keepPanelTunnel(b.options))).toStartWith("cloudflared did not connect to Cloudflare; ");
+    expect([b.linked(UNIT), b.linked(NEXT)]).toEqual([false, true]);
+    expect(panelTunnelSummary(b.options)?.state).toBe("on");
+    b.runs = () => true;
+    expect(await keepPanelTunnel(b.options)).toBe("started again");
+    expect([unitOf(b), b.procs[NEXT], away]).toEqual([current, undefined, []]);
+  });
+
+  test("a stopped tunnel whose new unit cannot run here gets its earlier one back", async () => {
+    const b = await running();
+    runs(b, OLD_UNIT);
+    b.runs = (_, text) => !isNew(text);
+    b.running = false;
+    expect(await refusal(keepPanelTunnel(b.options))).toStartWith("runs as before,");
+    expect([unitOf(b), b.over]).toEqual([OLD_UNIT, "quic"]);
+  });
+
+  test("a lost connection is made anew over whichever protocol is open", async () => {
+    const b = await running();
+    b.udp = false;
+    expect(await keepPanelTunnel(b.options)).toBe("started again");
+    expect(b.over).toBe("tcp");
+    await left(b);
+    b.tcp = false;
+    const { pid } = b;
+    expect(await refusal(keepPanelTunnel(b.options))).toStartWith("has lost its connection: ");
+    expect([b.pid, b.procs[NEXT]]).toEqual([pid, undefined]);
+    b.udp = true;
+    await keepPanelTunnel(b.options);
+    expect(b.over).toBe("quic");
+  });
+
+  test("a connection that is back at the second look, or that cannot be read, is not lost", async () => {
+    const b = await running();
+    b.udp = false;
+    let looks = 0;
+    b.look = () => { b.udp = ++looks > 1; };
+    await left(b);
+    b.udp = false;
+    const { run, fetch } = b.options;
+    b.options.run = (command, args) => command === "ss" ? { ok: false, stdout: "", stderr: "ss: not found" } : run!(command, args);
+    await left(b);
+    b.options.run = (command, args) => args[0] === "show" ? { ok: false, stdout: "", stderr: "Failed to connect to bus" } : run!(command, args);
+    await left(b);
+    b.options.run = run;
+    // Something in between that answers 503 for cloudflared is not cloudflared.
+    for (const reply of [() => new Response("Service Unavailable", { status: 503 }), () => { throw new Error("timed out"); }]) {
+      b.options.fetch = async (url, init) => url.endsWith("/ready") ? reply() : fetch!(url, init);
+      await left(b);
+    }
+  });
+
+  test("a repair cut off at any step never takes the panel away, and the next one finishes it", async () => {
+    const cases: Record<string, (b: Box) => void> = {
+      update: (b) => runs(b, OLD_UNIT),
+      "update that fails": (b) => { runs(b, OLD_UNIT); b.runs = (unit, text) => unit === NEXT || !isNew(text); },
+      "upgraded program": upgrade,
+      "lost UDP": (b) => { b.udp = false; },
+      stopped: (b) => { runs(b, OLD_UNIT); b.running = false; },
+      "both lost, only UDP back": (b) => { b.udp = false; b.start(UNIT); b.tcp = false; b.udp = true; },
+    };
+    for (const [name, prepare] of Object.entries(cases)) for (let at = 1; ; at++) {
+      const b = await running();
+      prepare(b);
+      const files = [b.paths.unitFile, b.paths.nextFile];
+      const { run } = b.options;
+      const read = () => files.map((path) => existsSync(path) ? readFileSync(path, "utf8") : null);
+      let steps = 0;
+      let found: (string | null)[] | undefined;
+      const cut = () => { if (found || ++steps === at) { found ??= read(); throw new Error("cut off"); } };
+      b.options.run = (command, args) => {
+        if (command !== "systemctl" || ["show", "is-active"].includes(args[0]!)) return run!(command, args);
+        cut();
+        const result = run!(command, args);
+        cut();
+        return result;
+      };
+      const away = gaps(b);
+      await refusal(keepPanelTunnel(b.options));
+      if (!found) break;
+      // What the code still wrote on its way out was never written.
+      files.forEach((path, index) => { if (found![index] === null) rmSync(path, { force: true }); else writeFileSync(path, found![index]!); });
+      b.options.run = run;
+      const after = gaps(b);
+      await refusal(keepPanelTunnel(b.options));
+      b.runs = () => true;
+      await keepPanelTunnel(b.options);
+      expect({ name, at, away: [...away, ...after], unit: isNew(unitOf(b)), linked: b.linked(UNIT) }).toEqual({ name, at, away: [], unit: true, linked: true });
+      await left(b);
+    }
+  });
+
+  test("a second connector left behind goes with the tunnel, and once it is lost", async () => {
+    const leftover = async (b: Box) => {
+      writeFileSync(b.paths.nextFile, unitOf(b));
+      b.start(NEXT);
+      return b;
+    };
+    const removed = await leftover(await running());
+    await change(removed, false);
+    untouched(removed);
+    const b = await running();
+    b.udp = false;
+    b.start(UNIT);
+    b.udp = true;
+    await leftover(b);
+    b.udp = false;
+    const { pid } = b;
+    expect(await keepPanelTunnel(b.options)).toBeNull();
+    expect([b.procs[NEXT], b.pid]).toEqual([undefined, pid]);
+  });
+
+  test("set-up and removal hold the lock repair waits for, from the first change to the last", async () => {
+    const b = box();
+    const lock = join(b.dir, "locks", "operation.lock");
+    const run = b.options.run!;
+    const held: boolean[] = [];
+    b.options.run = (command, args, env, timeoutMs) => {
+      if (command === "systemctl" && !["is-active", "show"].includes(args[0]!)) held.push(isFileLockHeldSync(lock));
+      return run(command, args, env, timeoutMs);
+    };
+    await change(b, true);
+    await change(b, false);
+    expect(held.length).toBeGreaterThan(4);
+    expect(held).not.toContain(false);
+    expect(isFileLockHeldSync(lock)).toBe(false);
+    // One cut off before its unit was written, or after it was taken away, has nothing to keep.
+    writeFileSync(b.paths.stateFile, JSON.stringify({ hostname: HOST, zoneId: "z", accountId: "a", connectionId: "agency", name: "n", records: [] }), { mode: 0o600 });
+    b.commands.length = 0;
+    expect(await keepPanelTunnel(b.options)).toBeNull();
+    expect(b.commands).toEqual([]);
+    expect(existsSync(b.paths.unitFile)).toBe(false);
+  });
+
+  test("a change at the provider has the tunnel looked at soon after, holding the lock", async () => {
+    const b = box();
+    const queued: string[] = [];
+    b.options.queue = ({ addon, verb }) => { queued.push(`${addon} ${verb}`); return true; };
+    queueTunnelCheck(b.options);
+    expect(queued).toEqual([]);
+    await change(b, true);
+    queueTunnelCheck(b.options);
+    expect(queued).toEqual(["firewall tunnel-check"]);
+    // netcup lets no UDP reply in.
+    const waits: number[] = [];
+    b.options.sleep = async (ms) => { waits.push(ms); b.udp = false; };
+    const run = b.options.run!;
+    let held = false;
+    b.options.run = (command, args, env, timeoutMs) => {
+      if (args[0] === "restart") held = isFileLockHeldSync(join(b.dir, "locks", "operation.lock"));
+      return run(command, args, env, timeoutMs);
+    };
+    expect((await checkPanelTunnel(b.options)).changed).toBe("started again");
+    expect([held, b.over, waits[0]]).toEqual([true, "tcp", 20_000]);
   });
 });
 
@@ -363,7 +662,7 @@ describe("the card", () => {
     const none = box();
     writeFileSync(join(none.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [] }), { mode: 0o600 });
     writeFileSync(join(none.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: {} }), { mode: 0o600 });
-    expect((await card(none)).html).toContain("fwEditCloudflare('', 'panelTunnel')\">Connect Cloudflare</button>");
+    expect((await card(none)).html).toContain("fwEditCloudflare('')\">Connect Cloudflare</button>");
     const lacking = await card(box(["DNS Write", "API Tokens Read"]));
     expect(lacking.html).toContain("lacks Cloudflare Tunnel: Edit");
     expect(lacking.html).toContain('disabled onclick="setPanelTunnel(true)"');
@@ -433,7 +732,7 @@ describe("the card", () => {
     symlinkSync(target, b.paths.binaries[0]!);
     await change(b, true);
     const unit = readFileSync(b.paths.unitFile, "utf8");
-    expect(unit).toContain(`ExecStart="${target}" --no-autoupdate tunnel --config /dev/null run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
+    expect(unit).toContain(`ExecStart="${target}" --no-autoupdate tunnel --config \${CREDENTIALS_DIRECTORY}/config.yml run --token-file \${CREDENTIALS_DIRECTORY}/token\n`);
   });
 
   test("startConnector computes the restart timeout after daemon-reload and enable run", async () => {

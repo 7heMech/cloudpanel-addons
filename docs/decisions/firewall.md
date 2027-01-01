@@ -164,7 +164,8 @@ Managed rules use refs `clp_fw_acme`, `clp_fw_webmail`, and `clp_fw_skip`,
 recognizing legacy `clp_dns_*` refs and equivalent enabled foreign rules only
 when no competing rule overlaps the same target. Because every host serves the
 ACME path, any enabled rule after an ACME rule setting another SSL mode
-competes with it; new ACME rules append last. Rules apply before zone settings
+competes with it; new ACME rules append last. DNS's rules for the panel hostname
+([Panel hostname](dns.md#panel-hostname)) count as neither. Rules apply before zone settings
 so ACME Full SSL is active before switching to Full (strict). Each rule is
 re-read immediately before update or delete, halting that zone if ref, action,
 expression, enabled state, or parameters drifted from planning. Only active,
@@ -254,8 +255,8 @@ approved, where active or while `trackedManagedRules` awaits cleanup as
 `readFirewallEdgeNeeds` in `lib/cloudflare/store.ts` exposes those needs to DNS,
 Redirects, and Manager. `firewallPermissionScopes` there requires Cloudflare
 Access's and the tunnel's permissions only on the connection each was set up
-with. A token with the edge scope asks for all three whatever the defaults use;
-see [DNS](dns.md) for the shared Connect Cloudflare dialog.
+with. See [DNS](dns.md#cloudflare-connections) for the shared Connect Cloudflare
+dialog, whose token has every permission.
 
 `migrateCloudflareEdgeFromDns` in `addons/firewall/migration.ts`, invoked from
 `cli/addons.ts` under `dns.lock` then `firewall-edge.lock` then
@@ -533,7 +534,15 @@ it as Action needed until the operator sets Panel access to Open, through the
 SSH tunnel if need be, and chooses the level again from the new hostname. Under Cloudflare Access,
 the pass repair queues checks Cloudflare drift and syncs active user emails into the
 Access policy; `panelGateActionNeeded()` reads only local state and saved drift
-for Setup. Verified in Docker by `tests/integration/integration-panel-gate.ts`.
+for Setup. What the token lacks is saved apart, as `lacking` with the link that
+edits it, and stands for every read that failed for want of a permission it
+names; of a token that cannot read its own permissions, the reads that failed
+name the rest. While it is set, opening the page asks Cloudflare for that token's
+permissions again and, once they changed or while such a read is listed, runs the
+whole check again, whose result is saved only if Cloudflare answered all of it.
+One just added so clears its notice at once, and what it hid
+shows at once. Verified in Docker by
+`tests/integration/integration-panel-gate.ts`.
 
 ### Port 8443 in ufw
 
@@ -578,27 +587,53 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
   unwinds in reverse. If the DNS cannot be put back, the unwinding stops and keeps
   the tunnel, as the domain may still point at it. The time budget starts before
   the locks, and a change without enough of it left is refused before it starts.
-- **The unit** runs as a dynamic user without capabilities. The token is root-only
-  in `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
-  never the command line, which takes `cloudflared` 2025.4.0. An installed
-  `cloudflared` is used as it is and stays after removal, and `--config /dev/null`
-  keeps an operator's own config out. `TUNNEL_GRACE_PERIOD` is 5 seconds, as its
-  default of 30 outlasts the guard on stopping it.
+- **The unit** runs as a dynamic user without capabilities, with system calls
+  limited to `@system-service`. The token is root-only in
+  `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
+  never the command line. A config of its own keeps an operator's out.
+  `TUNNEL_GRACE_PERIOD` is 5 seconds, as its default of 30 outlasts the guard on
+  stopping it. `ProcSubset=pid` would hide `/proc/sys`, and `IPAddressDeny` would
+  need a list of private ranges and cut off a private resolver.
+- **`cloudflared`** is used as installed and stays after removal. Set-up takes
+  2026.10.2 or later, which Cloudflare asks for since a certificate authority was
+  compromised. A tunnel that runs with an older one is kept, and the card and Setup
+  say so.
+- **UDP, then TCP.** `cloudflared` starts with QUIC (UDP 7844) and goes to HTTP/2
+  (TCP 7844) where that is dropped. By its defaults that takes nine failed dials,
+  over two minutes, and the unit's 60-second start limit comes first. With
+  `max-edge-addr-retries` at 1 it takes two, 10 to 26 seconds, on every start and
+  without anything to remember. That is a hidden flag: a later `cloudflared` without
+  it would not start with it on the command line, but only warns of it in the
+  config, which `SetCredential` holds. `TUNNEL_RETRIES=2` also counts a handshake
+  that times out, and keeps the wait between attempts under a minute after an
+  outage. QUIC comes first because `cloudflared` does not notice an HTTP/2
+  connection that dies behind something answering TCP for it.
 - **At a locked level** for the same domain it can be set up too: 8443 already
   admits this server at that domain, and under Only through its domain the card
   then offers to apply the new way in. While Panel access is locked to another
   domain, set-up is refused until Panel access is Open.
 - **Removing** restores the saved records first, unless someone has pointed the
-  name elsewhere, stops `clp-addons-tunnel.service`, clears stale connector
-  sessions (`DELETE .../cfd_tunnel/<id>/connections`) before deleting the tunnel
-  so Cloudflare does not reject the delete with 1022 while old QUIC sessions
-  expire, and is refused at a locked level. It holds Panel access's locks, so no
-  level locks to a tunnel that is going.
-- **Repair** rewrites and restarts the unit without calling Cloudflare, an
-  unfinished one's too while the unit is there. Setup shows
-  a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.
+  name elsewhere, stops `clp-addons-tunnel.service` and a second one left beside
+  it, clears stale connector sessions (`DELETE .../cfd_tunnel/<id>/connections`)
+  before deleting the tunnel so Cloudflare does not reject the delete with 1022
+  while old QUIC sessions expire, and is refused at a locked level. It holds Panel
+  access's locks, so no level locks to a tunnel that is going.
+- **Repair** keeps the unit current, running and connected without calling
+  Cloudflare's API. A process that connected over QUIC never leaves it, and the
+  package restarts nothing when `cloudflared` is upgraded, so both take a new start.
+  The tunnel may be the only way in, and Cloudflare takes several connectors for
+  one, so `clp-addons-tunnel-next.service` connects first and carries the panel while
+  the other restarts. One that cannot connect changes nothing, and the next repair
+  tries again. It is not enabled, so what a repair that was cut off leaves ends with
+  a reboot. Whether a process is connected is asked on the port `ss` shows for it:
+  `cloudflared` picks a free one, where a fixed one could be held by any local user
+  and keep it from starting. All of it takes up to five minutes, which the `runtime`
+  of `tunnel-check` allows besides its wait for the locks.
+- **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no
+  longer has.
 - **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
-  it may be the only way in.
+  it may be the only way in. No repair follows, but each
+  start still tries UDP and TCP.
 
 ## Hetzner Cloud Firewall
 
@@ -689,7 +724,8 @@ that 8443 follows Panel access going to Open.
 Root computes a digested review on preview and re-verifies on confirmation:
 
 - **Closing ports.** Compares reachability before and after across `sshd`
-  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, listening `proftpd` and
+  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, a second sshd's
+  included but no port a session forwards beside them, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
   root. TCP 8443 closing behind Panel access does not count. Unreadable
@@ -754,6 +790,13 @@ it opens anything, while holding both provider locks: a pass cut off between a
 request to close 8443 and its end could close it after it was opened again, and
 one cut off while signing in at netcup could lose the new sign-in. A watcher that finds the pass running leaves the list to the
 next repair.
+
+netcup drops the replies to a tunnel's UDP, and a firewall that changes can end a
+connection anywhere. So after each change at a provider, or one that failed,
+`queueTunnelCheck` queues `tunnel-check`: 20 seconds later, when QUIC has noticed,
+it does what repair does for the [tunnel](#cloudflare-tunnel). Letting replies from
+Cloudflare's tunnel addresses in would be a rule in policies that servers of other
+releases share and rewrite, and would not help with the operator's own.
 
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review

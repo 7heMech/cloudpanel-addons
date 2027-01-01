@@ -20,10 +20,10 @@ import { oneLine } from "../validate";
 import {
   accessView, grants, readAccess, selfReadPermission, targetFor, uncertain, type AccessView, type Reached, type TokenAccess,
 } from "./access";
-import { CloudflareApi, UnreadableToken, type CfAccount, type CfZone, type Verified } from "./api";
+import { CloudflareApi, tokenOwner, UnreadableToken, type CfAccount, type CfZone, type Verified } from "./api";
 import { DEFAULT_EDGE_DEFAULTS, edgeDefaultsDigest, EMPTY_EDGE_DEFAULTS, parseEdgeDefaults, pendingRuleCleanup } from "./edge";
 import {
-  PERMISSIONS, TOKEN_SCOPES, type EdgePermissionNeeds, type PermissionName, type PermissionScopeOptions, type PermissionScopes, type TokenScope,
+  PERMISSIONS, type EdgePermissionNeeds, type PermissionName, type PermissionScopeOptions, type PermissionScopes,
 } from "./tokens";
 
 export const MAX_CLOUDFLARE_CONNECTIONS = 12;
@@ -53,8 +53,8 @@ export interface PlanChange {
   before?: string;
   /** What gets worse, shown before anything is written. */
   warning?: string;
-  /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold. */
-  waits?: true;
+  /** Waits for an administrator: a new site's change beyond pointing its own names here, or a provider transition hold; `panel` where it would show this server's address at CloudPanel's domain. */
+  waits?: true | "panel";
 }
 
 export interface PlanLogEntry {
@@ -443,26 +443,6 @@ export function firewallPermissionScopes(options: { firewallDir?: string; rootUi
   return (id) => ({ includeDns: false, includeEdge: true, requirePanelGate: use.panelGate === id, requirePanelTunnel: use.panelTunnel === id });
 }
 
-/** Which of the Connect Cloudflare dialog's boxes start ticked. */
-export interface TokenScopePicks {
-  /** What the page and the other enabled addons use. Cloudflare Access and the tunnel, which reach the whole account, are never among them. */
-  page: TokenScope[];
-  /** What a saved connection serves besides, by id, so replacing its token does not lose it. */
-  connections: Record<string, TokenScope[]>;
-}
-
-const SCOPE_ADDONS: Partial<Record<TokenScope, string>> = { dns: "dns", redirects: "redirects", edge: "firewall" };
-
-export function tokenScopePicks(
-  page: TokenScope,
-  options: { firewallDir?: string; rootUid?: number; enabled?: (addon: string) => boolean } = {},
-): TokenScopePicks {
-  const enabled = options.enabled ?? ((addon: string) => existsSync(addonConfigFile(addon)));
-  const connections: Record<string, TokenScope[]> = {};
-  for (const [scope, id] of Object.entries(firewallPanelUse(options))) (connections[id] ??= []).push(scope as TokenScope);
-  return { page: TOKEN_SCOPES.filter((scope) => scope === page || (SCOPE_ADDONS[scope] !== undefined && enabled(SCOPE_ADDONS[scope]))), connections };
-}
-
 /** Reads only saved Cloudflare connections metadata (never touches secrets.json). */
 export function readCloudflareConnections(paths?: Partial<CloudflareStorePaths>): CloudflareConnection[] {
   const resolved = resolvePaths(paths);
@@ -590,7 +570,7 @@ export function cloudflareConnectionViews(
 
 /** Reads a token's own policies and converts them to TokenAccess. */
 export async function readTokenAccess(api: CloudflareApi, verified: Verified, reached: Reached): Promise<TokenAccess> {
-  const owner = { owner: verified.owner, accountId: verified.accountId };
+  const owner = tokenOwner(verified);
   if (!verified.id) return { ...owner, readable: false, reason: "Cloudflare did not say which token this is" };
   try {
     return readAccess(owner, await api.policies(owner, verified.id), reached);

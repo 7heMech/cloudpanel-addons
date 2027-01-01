@@ -505,7 +505,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     await env.apply("set-automatic", { automatic: true });
 
     const saved = await env.apply("set-panel-host", { name: "panel.example.com" });
-    expect(saved.panelHost).toMatchObject({ name: "panel.example.com", proxied: false, problem: null });
+    expect(saved.panelHost).toMatchObject({ name: "panel.example.com", problem: null });
     expect(env.pdns.recordsSummary("example.com")).toEqual([
       "A panel.example.com. 300 203.0.113.10",
       "AAAA panel.example.com. 300 2001:db8::10",
@@ -513,11 +513,13 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
 
     // Certificate issuance leaves PowerDNS records unproxied and emits no Cloudflare proxy message.
     const patchesBefore = env.pdns.patches().length;
+    env.custom.current = { name: "panel.example.com", issued: false };
+    expect(dashboardContent(await env.act("check"))).toContain("Waiting for CloudPanel's certificate. With port 80 closed, it never comes.</p>");
     env.custom.current = { name: "panel.example.com", issued: true };
     expect(await DNS_ADDON.certificates!.run(env.actionOptions)).toBeNull();
     expect(env.pdns.patches().length).toBe(patchesBefore);
     const afterState = await env.act("list");
-    expect(afterState.panelHost!.proxied).toBe(false);
+    expect(afterState.panelHost!.plan!.proxied).toBeUndefined();
     expect(dashboardContent(afterState)).not.toContain("proxied through Cloudflare");
     expect(dashboardContent(afterState)).toContain("pointed directly at this server");
 
@@ -530,6 +532,33 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       "AAAA *.example.com. 300 2001:db8::10",
       "AAAA example.com. 300 2001:db8::10",
     ]);
+  });
+
+  test("the panel hostname shown on PowerDNS, which has no proxy, is no agreement to show it on Cloudflare", async () => {
+    const env = setupEnv();
+    env.sites.push(makeSite(1, "shop.example.com"));
+    env.pdns.addZone("example.com");
+    await env.act("save-connection", {
+      provider: "powerdns", label: "NS", url: PDNS_URL, apiKey: PDNS_KEY, serverId: "localhost", defaultTtl: 600, createZones: false, nameservers: [],
+    });
+    await env.apply("set-automatic", { automatic: true });
+    await env.apply("set-panel-host", { name: "panel.example.com" });
+    expect(env.pdns.recordsSummary("example.com")).toHaveLength(2);
+    const file = join(env.dir, "state", "status.json");
+    const { panelShown, ...status } = JSON.parse(readFileSync(file, "utf8"));
+    expect(panelShown).toBeNull();
+    // 2.5.0 kept no such field.
+    writeFileSync(file, JSON.stringify(status), { mode: 0o600 });
+
+    await env.act("remove-connection", { id: (await env.act("list")).connections[0]!.id });
+    const agency = env.cf.account("Agency");
+    env.cf.token(CF_TOKEN, { owner: "user", accounts: [agency], zoneEdit: true });
+    env.cf.zone("example.com", agency);
+    env.cf.deniedPhases.add("http_config_settings");
+    await env.act("save-connection", { token: CF_TOKEN });
+    const state = await env.act("check");
+    expect(env.cf.recordsOf("example.com")).toEqual([]);
+    expect(state.panelHost!.plan!.changes.filter((change) => change.waits)).toHaveLength(2);
   });
 
   test("manages a mixed Cloudflare and PowerDNS fleet in one run and flags duplicate PowerDNS zones as a choice", async () => {
@@ -614,6 +643,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       createZone: false,
       autoTtl: false,
       comments: false,
+      cnameBesideOthers: false,
     });
   });
 
@@ -755,7 +785,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     env.pdns.rrsetsOf("example.com").find((r) => r.name === "panel.example.com." && r.type === "A")!.records[0]!.content = "198.51.100.1";
     const pendingPanelState = await env.act("set-automatic", { automatic: false });
     const pendingHtml = dashboardContent(pendingPanelState);
-    expect(pendingHtml).not.toContain("proxies it through Cloudflare once issued");
+    expect(pendingHtml).not.toContain("then DNS proxies");
     expect(pendingHtml).toContain("DNS asks first");
     await env.act("set-panel-host", { name: null });
     await env.apply("set-automatic", { automatic: true });
@@ -864,14 +894,12 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       nameservers: ["ns1.example.net", "ns2.example.net"],
     });
     const helper = await env.act<{
-      connected: boolean; automatic: boolean; hasCloudflare: boolean; hasPowerDns: boolean;
-      zones: string[]; zoneProviders: Record<string, string>;
+      connected: boolean; hasCloudflare: boolean; hasPowerDns: boolean; zones: string[];
     }>("panel-host-helper");
     expect(helper.connected).toBe(true);
     expect(helper.hasCloudflare).toBe(false);
     expect(helper.hasPowerDns).toBe(true);
     expect(helper.zones).toEqual(["example.com"]);
-    expect(helper.zoneProviders).toEqual({ "example.com": "powerdns" });
 
     const ipv4Only = await env.act("save-profile", {
       name: "IPv4 only",
@@ -894,7 +922,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     const prepared = await env.act("set-panel-host", { name: "panel.newzone.test", prepareOnly: true });
     expect(prepared.review!.blocked).toBe(false);
     expect(prepared.review!.text).not.toContain("Cloudflare");
-    expect(prepared.review!.text).not.toContain("DNS only");
+    expect(prepared.review!.sites[0]!.changes.at(-1)).toEqual({ action: "note", subject: "panel.newzone.test", detail: "Shows this server's address: PowerDNS has no proxy" });
 
     // Confirming a brand-new PowerDNS zone sets zoneCreated: true so the helper pauses to show nameservers.
     const confirmed = await env.act("confirm", { token: prepared.review!.token });

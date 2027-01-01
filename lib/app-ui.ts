@@ -16,7 +16,7 @@ import { accessInUse, requestUser } from "./request-user";
  * so it has no address to ask about, and asking would tell Gravatar which boxes
  * an operator administers.
  */
-const DEFAULT_AVATAR = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD//gA7Q1JFQVRPUjogZ2QtanBlZyB2MS4wICh1c2luZyBJSkcgSlBFRyB2NjIpLCBxdWFsaXR5ID0gOTAK/9sAQwADAgIDAgIDAwMDBAMDBAUIBQUEBAUKBwcGCAwKDAwLCgsLDQ4SEA0OEQ4LCxAWEBETFBUVFQwPFxgWFBgSFBUU/9sAQwEDBAQFBAUJBQUJFA0LDRQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU/8AAEQgARgBGAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/aAAwDAQACEQMRAD8A+uKKKKACiiigAooooAKKKKACiiigAooooAK7Hwx8NrzXYEurmT7FavypZcu49QOw9zVP4feH01/xDGky7raBfOkU9GweB+JI/AGvdQABgcCgDz2b4OaeYsR31ykn95wrD8sD+dcJ4n8G3/heUGcCa2c4S4j+6T6H0Ne/VS1TTYNWsJ7O5TfFKu0j09CPcdaAPnGirOp2D6XqFzaSffgkaMn1wetVqACiiigAooooA9J+DO37Rqufv7Y8fTLZ/pXqVeE+APECeH/EEckrbbaceTKx6KCeD+BA/DNe6BgwBByD0IoAdRRVHVtSg0ewmvLl9kUS7j6k9gPc9KAPFfiHt/4TLUtnTcv57Fz+tc5VnUr6TU9QuLuX/WTSNIfbJziq1ABRRRQAUUV1fgDwgPE2oPJcgixt8GTHG89lz/P/AOvQBh6XoWo6yxWys5bjHBZV+UfU9BXr/gLStc0qyMGqSxmFRiKLO50/4EOMe3P4V09tbRWcCQwRrFEgwqIMACpqACvNfiB4c8Sa1eExbLuwQ7ooYiFK/UE8n3/lXpVFAHzXeWVxYTmG6gkt5R1SRSp/WoK+iNc0Gy8QWbW15EHU/dcfeQ+oPavCPEGizeHtVnsZvmaM/K4HDKehoAzqKKKACvbfhfapbeEbZ1HzTu8jH33bf5KKKKAOuooooAKKKKACvK/jNaIl3plyB88iPGfoCCP/AEI0UUAecUUUUAf/2Q==";
+const DEFAULT_AVATAR = "data:image/webp;base64,UklGRowDAABXRUJQVlA4TH8DAAAvRUARAAVl2bbdttH/f5Qt4t30oBycc1bOEgPw7j0DSQAfqnrWg4j+T4D8b2cWYmF+wsxExqTKrFNjVREzZhZRVTUTYpU0NUuNmBCxiAgzNazCLJNPki3xwY/Lu2X3cPxht6UZm7BNTU3z29NFF953vQPHH3TGWdPUrGl/dQACT0sXy787M1KeWnNwAczniPDiAQBxccSUp7Z3DV8CSzwNL74M3B8mnQqTaKZmp+sdAOIZAD1QcLfFSsKspLW0yQ21fFo8RhR4hzg2osxkLNVp85XoezwfAwK9F+ADUSvJhGuRtRvbfP/C4N7hgbsdUiWtx6qc36NfQwfAO3yXxkRYa1nDNnuEryGwAha43ZyZTkBJdBMFMQ6xCpTiB2QiwrVSq/StRzwXMaQgVgi8NyPVVEtF7CQQWP+Z5GSs1Vj0ClVuxEhlAipzONYfS1ER5Wqk0tdxEWWj/whWmddZiooo1xO9AmJ9uBEjFa0mYidR5UxyMq6Wtog/47mIYR2wAPB2S2cTMBLZhOPZiHjJET3Ql7KnRkpWq91QpVs4IgCEDwgsAwtcWcqqqZqyydYhCiICwwu89x6fUzIV0lqcM22nawCjPNA5breSKIlKbZWc2I7wNDwGFDgc8YbEJIlxtSYnaum49yc+KArKH2FV4QlIMtomah9XgfAYAKDHVVYzUmOV2klMVZW2zxA9EAMcuNzeyKYiqsK1WuPEOWveOwVWBS8HcLarrTKziHC1GeesIjyT/KmH9y9h+W17S2bWttmEWWqzCDOLKuf28A7+UrzdoERZiJlZLNfKkjhnniXlw7voBvjjR221ySyqKvUTMRPZ1u7hBaJgaD8/PtzbeS0iosJUy1S0Pfp9G+gXAR8QALC6ujzYkiaJ5Voq2z/mQLgDgaER4QUIPHzfVWZZt7HMTKzZ/LVCoGYElj/bRllEWJTHNLspq746Ol8AHoj1oZTozw83RLKRZBnLWUnp6BZ4pmoAuHgnSTNxpjH5dU689wh4cVQNoBT4fD+lrKJpjDBttZcIeADhsT6EO4A422s0q4xOW4l/OAJPvU4A7sBva4STjlHTdg7AA+6BymVVgIe3DXEzKpMd9yhdABGAry/cHYgC/FJteZQoRxeYcJSSiZXG7aNg0h5HLMpjWH8hEJPCL1GV0XYXgE/rVlXG51IcZUqBzoTGtVHKpALwll8CAA==";
 // The header reproduces CloudPanel's own controls. Their icons are the panel's
 // own paths, copied rather than approximated, so the same control does not
 // have two shapes depending on which page it is on.
@@ -69,7 +69,7 @@ export function checkedAgo(iso: string | null, now: number): string {
 
 /** At the right of a page's title: when it was last checked, and a quiet way to check again. */
 export function pageCheckedHtml(iso: string | null, now: number, onclick: string): string {
-  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")} · <button class="text-btn" type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
+  return `<p class="page-checked">${checkedAgo(iso, now).replace(/ minutes?/, " min")}&ensp;<button class="text-btn" type="button" id="page-check" onclick="${onclick}">Check now</button></p>`;
 }
 
 /** A title, and beside it a question mark that shows, on hover, focus or a tap, what matters only to somebody about to use the control. */
@@ -200,8 +200,6 @@ export const FLEET_NONE_HTML = `<div class="empty" id="fleet-none" hidden>No sit
 export const FLEET_FOOTER_HTML = `${FLEET_NONE_HTML}
 <div class="fleet-more" id="fleet-more" hidden><button class="btn" type="button" onclick="showAllSites()">Show all sites</button></div>`;
 
-export const PHONE_CUT = 10;
-
 /** The one new sites get, in the head of a list of profiles. */
 export function newSitesHtml(id: string, onchange: string, options: string, what = ""): string {
   return `<label class="new-for">New sites: <select id="${id}"${what ? ` aria-label="New sites: ${what}"` : ""} onchange="${onchange}">${options}</select></label>`;
@@ -251,8 +249,8 @@ export interface SettingLine {
   onchange?: string;
   /** What sits where the switch would; "" for nothing. */
   control?: string;
-  /** Belongs to the setting above it. */
-  sub?: boolean;
+  /** Belongs to the setting above it, "alone" when no other does. */
+  sub?: boolean | "alone";
   /** Its title is a value, such as an address, so it is not bold. */
   plain?: boolean;
   /** Under the line: what is wrong and what to do. */
@@ -274,7 +272,7 @@ export function settingLineHtml(line: SettingLine): string {
   let control = line.control ?? switchHtml(line, `${id}-switch`);
   if (line.action) control = `<div class="setting-controls">${line.action}${control}</div>`;
   return `
-      <li class="setting${line.sub ? " is-sub" : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
+      <li class="setting${line.sub ? ` is-sub${line.sub === "alone" ? " is-alone" : ""}` : line.plain ? " is-plain" : ""}" id="${id}"${line.attrs ?? ""}>
         <div class="setting-main"><h3>${titleTipHtml(id, esc(line.title), line.tip)}</h3>${line.note ? `<p>${line.note}</p>` : ""}</div>${state || control ? `
         <div class="setting-side">${state ? `<div class="setting-state">${state}</div>` : ""}${control}</div>` : ""}${line.below ? `
         <div class="setting-below">${line.below}</div>` : ""}${details ? detailsDialogHtml(`${id}-details`, details.title, details.html) : ""}
@@ -288,10 +286,8 @@ export function settingListHtml(card: { id?: string; title: string; bare?: boole
     <ul class="lines-body${card.bare ? " is-bare" : ""}">${card.rows}</ul></div>`;
 }
 
-/** For a second long list, whose `tbody[data-phone-cut]` names the same `id`. */
-export function phoneMoreHtml(id: string, label: string): string {
-  return `<div class="fleet-more" data-phone-more="${esc(id)}" hidden><button class="btn" type="button" onclick="showAllRows('${esc(id)}')">${esc(label)}</button></div>`;
-}
+/** Puts a new value in place of the one beside it. */
+export const ROTATE_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.6L20 8.7"/><path d="M20 4v4.7h-4.7"/></svg>';
 
 import FLEET_ROW_SELECTION_JS from "./assets/fleet-row-selection.client.js" with { type: "text" };
 export { FLEET_ROW_SELECTION_JS };

@@ -269,7 +269,7 @@ describe("collecting the checklist", () => {
     const listed = SETUP_GUIDES.map((guide) => [guide.id, guide.title, guideItems({ off: false, actions: [], steps: everyStep }, guide).map((item) => item.id)]);
     expect(listed).toEqual([
       ["secure", "Secure this server", ["login-jails", "updates", "phpmyadmin", "real-ip", "panel-cert", "remote-backups"]],
-      ["domain", "Give CloudPanel its own domain", ["dns-connection", "panel-hostname", "panel-gate", "passkeys"]],
+      ["domain", "Give CloudPanel a domain", ["dns-connection", "panel-hostname", "panel-gate", "passkeys"]],
       ["new-sites", "Set up new sites automatically", ["dns-connection", "dns-automatic", "auto-ssl", "php-limits", "wordpress-plugins"]],
       ["mail", "Send site email through a mail service", ["smtp-relay", "smtp-new-sites", "smtp-sites"]],
       ["cloudflare", "Put your sites behind Cloudflare", ["dns-connection", "sites-proxied", "cloudflare-edge", "real-ip", "hetzner-firewall", "netcup-firewall", "sites-cloudflare-only"]],
@@ -445,21 +445,14 @@ describe("collecting the checklist", () => {
     expect(quiet).not.toContain("Enable in Addons");
     expect(quiet).not.toContain("data-setup-refresh");
 
-    const tile = setupPanelHtml({ ...base, steps: everyStep.map((step) => step.id === "updates" ? { ...step, state: "done" as const } : { ...step, state: "todo" as const }) })
-      .match(/<li class="setup-pick" data-setup-pick="secure">[^]*?<\/li>/)![0];
-    // The dashes are for the eye only; a screen reader hears the steps by name.
-    expect(tile.match(/<div class="setup-pick-dashes" aria-hidden="true">(.*?)<\/div>/)![1]!.split("</i>").slice(0, -1)).toEqual(
-      SETUP_GUIDES[0]!.steps.map((id) => id === "updates" ? '<i class="is-done">' : "<i>"));
-    expect(tile).toMatch(/<p class="sr-only" id="setup-pick-steps-secure">[^<]*updates \(done\)/);
-    expect(tile).not.toContain("Block repeated failed logins");
-    const partly = setupPanelHtml({ ...base, steps: everyStep.map((step) => step.id === "updates" ? { ...step, state: "na" as const } : step) })
-      .match(/data-setup-pick="secure">[^]*?<\/li>/)![0];
-    expect(partly.match(/<i>/g)).toHaveLength(SETUP_GUIDES[0]!.steps.length - 1);
+    const line = '<li data-setup-pick="secure"><button class="setup-row" type="button" data-setup-start="secure" aria-label="Secure this server: start guide"><span class="setup-title">Secure this server</span>';
+    expect(quiet).toContain(line);
+    expect(quiet).not.toContain("Block repeated failed logins");
 
     const open = setupPanelHtml({ ...base, guides: ["secure"] });
     expect(open).toContain('data-setup-guide="secure"');
     expect(open).toContain('data-setup-stop="secure"');
-    expect(open).not.toContain("steps finished");
+    expect(open).toContain("</span>1 of 2 steps finished</p>");
     // Enabling is asked on the Addons page alone, which says what it changes.
     expect(open).toContain('<a class="btn btn-primary" href="/addons/?clp-setup=enable%3Alogin-jails#addon-x" aria-label="Enable in Addons: X">Enable in Addons</a>');
     expect(open).toContain("One &lt;b&gt;");
@@ -478,9 +471,9 @@ describe("collecting the checklist", () => {
   test("started guides come first with their steps, in Setup's order, and the rest are under Other guides", () => {
     const layout = (guides: string[]) => {
       const html = setupPanelHtml({ off: false, actions: [], steps: everyStep, guides, enabledAddons: [] });
-      const heads = [...html.matchAll(/<h2 id="setup-(?:guide-title-([\w-]+)|picker-title)">([^<]*)</g)].map((match) => match[1] ?? match[2]);
+      const heads = [...html.matchAll(/<h2 id="setup-(?:guide-title-([\w-]+)|picker-title)">(?:<button[^>]*>)?([^<]*)</g)].map((match) => match[1] ?? match[2]);
       const rest = [...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1]);
-      const unfolded = [...html.matchAll(/<section class="setup-sheet setup-guide"[\s\S]*?<\/section>/g)].map(([guide]) => guide.match(/setup-step [^"]*is-open/g)?.length);
+      const unfolded = [...html.matchAll(/<section class="setup-sheet setup-guide[ "][\s\S]*?<\/section>/g)].map(([guide]) => guide.match(/setup-step [^"]*is-open/g)?.length);
       return { heads, rest, unfolded };
     };
     const all = SETUP_GUIDES.map((guide) => guide.id);
@@ -494,7 +487,57 @@ describe("collecting the checklist", () => {
     const item = (id: string, state: SetupItem["state"]): SetupItem => ({ id, title: id, href: "/", addon: null, state, reason: "r" });
     const html = setupPanelHtml({ off: false, actions: [], steps: [item("login-jails", "done"), item("smtp-relay", "todo"), item("php-limits", "skipped")] });
     expect([...html.matchAll(/data-setup-pick="([\w-]+)"/g)].map((match) => match[1])).toEqual(["mail", "secure", "new-sites"]);
-    expect(html).toContain('<h3>Skipped</h3><ul><li class="setup-had" data-setup-pick="new-sites"');
+    const said = [...html.matchAll(/data-setup-pick="([\w-]+)" data-setup-ended="\w+">[^]*?<span class="setup-note">([^<]*)</g)].map((match) => [match[1], match[2]]);
+    expect(said).toEqual([["secure", "Already set up"], ["new-sites", "Skipped"]]);
+  });
+
+  test("an open step has one button, the rest as text, and says no more than its state unless something can go wrong", () => {
+    const item = (id: string, more: Partial<SetupItem> = {}): SetupItem => ({ id, title: id, href: "/x", addon: { name: "x", title: "X", enabled: true }, state: "todo", reason: "It is off", ...more });
+    const context: NonNullable<SetupView["context"]> = { customDomain: null, dnsConnected: true, dnsAutomatic: false, dnsPanelHost: "panel.example.com", dnsZones: ["example.com"], serverIps: { ipv4: "203.0.113.10", ipv6: null } };
+    // Another open step keeps the guide of a done one started.
+    const body = (step: SetupItem) => setupPanelHtml({ off: false, actions: [], steps: [step, item("real-ip")], guides: SETUP_GUIDES.map((guide) => guide.id), context })
+      .match(new RegExp(`id="setup-body-[\\w-]+-${step.id}"[^>]*>([^]*?)\\n  </li>`))![1]!;
+    const inline = body(item("auto-ssl"));
+    expect(inline.match(/class="btn[ "]/g)).toHaveLength(1);
+    expect(inline).toMatch(/class="text-btn" href="[^"]*">Open X<[^]*class="text-btn" type="button" data-setup-skip="auto-ssl"/);
+    expect(inline).not.toContain("setup-why");
+    expect(body(item("sites-proxied", { why: "Sites stop answering." }))).toContain('<p class="setup-why">Sites stop answering.</p>');
+    expect(body(item("sites-proxied", { why: "Sites stop answering.", state: "done" }))).not.toContain("setup-why");
+    const host = body(item("panel-hostname"));
+    // Save waits for a change, so what comes next is the one button in sight.
+    expect(host.match(/class="btn[ "]/g)).toHaveLength(2);
+    expect(host).toContain('<button class="btn" type="submit" hidden>Save</button>');
+    // The link copies the name as it opens, so no second way there stands beside the button.
+    expect(host).toMatch(/enter the name under <a href="[^"]*" target="_blank" rel="noopener noreferrer" data-setup-copy="panel\.example\.com">Custom Domain<\/a>/);
+    expect(host).not.toContain("data-setup-copy-open");
+    expect(host).toContain('data-setup-skip="panel-hostname"');
+  });
+
+  test("CloudPanel's name goes in front of a connected domain, filled in while none is saved", () => {
+    const form = (more: Partial<NonNullable<SetupView["context"]>>) => setupPanelHtml({
+      off: false, actions: [], guides: ["domain"],
+      steps: [{ id: "panel-hostname", title: "CloudPanel's domain", href: "/x", addon: { name: "dns", title: "DNS", enabled: true }, state: "todo", reason: "r" }],
+      context: { customDomain: null, dnsConnected: true, dnsAutomatic: true, dnsPanelHost: null, dnsZones: ["example.com"], serverIps: { ipv4: null, ipv6: null }, ...more },
+    }).match(/<form class="setup-host-form"[^]*?<\/form>/)![0];
+    const name = (html: string) => html.match(/name="name"[^>]* value="([^"]*)"/)![1]!;
+    const fresh = form({});
+    expect(name(fresh)).toMatch(/^[a-hjkmnp-z][a-hjkmnp-z2-9]{7}$/);
+    expect(fresh).toContain('<option value="example.com" selected>.example.com</option><option value=".">As typed</option></select>');
+    expect(fresh).toContain('<button class="btn btn-primary" type="submit">Save</button>');
+    const several = form({ dnsZones: ["example.com", "example.org"] });
+    expect(several).toContain('<option value="" disabled hidden selected>Choose a domain</option>');
+    const saved = form({ dnsPanelHost: "a.b.example.com", dnsZones: ["b.example.com", "example.com"] });
+    expect(name(saved)).toBe("a");
+    expect(saved).toContain('<option value="b.example.com" selected>');
+    // CloudPanel already has a name of its own, which can be taken over instead.
+    expect(name(form({ customDomain: { name: "panel.example.com", issued: true } }))).toBe("");
+    // DNS can create a zone, so no known domain and a saved name outside them leave one free field.
+    for (const more of [{ dnsZones: [] }, { dnsPanelHost: "panel.elsewhere.example" }, { dnsPanelHost: "example.com" }]) {
+      const free = form(more);
+      expect(name(free)).toBe(more.dnsPanelHost ?? "");
+      expect(free).not.toContain('name="zone"');
+      expect(free).not.toContain("data-setup-random-host");
+    }
   });
 
   test("the marks 2.5.0 kept, and its staging guide, count for nothing", () => {
@@ -530,10 +573,8 @@ describe("collecting the checklist", () => {
     expect(blocked.find((entry) => entry.id === "panel-gate")!.blockedBy).toEqual([{ id: "dns-connection", title: "dns-connection" }]);
     const html = setupPanelHtml({ off: false, guides: ["domain", "new-sites"], actions: [], steps: blocked });
     expect(html).not.toContain("Unavailable");
-    expect(html).toContain('data-setup-branch-of="dns-connection"');
     expect(html).toContain('data-setup-jump="dns-connection"');
     expect(html).toContain("Needs dns-connection");
-    expect(html).toContain("setup-go is-up");
     // Each guide lists the step its locked one waits on.
     expect(html.match(/data-setup-step="dns-connection"/g)).toHaveLength(2);
 
@@ -598,8 +639,8 @@ describe("collecting the checklist", () => {
     const panelStart = guidedHtml.indexOf('data-setup-panel="panel-hostname"');
     const panelCard = guidedHtml.slice(panelStart, guidedHtml.indexOf("data-setup-panel=\"panel-gate\"", panelStart));
     expect(panelCard).toContain("Copy &amp; open Custom Domain");
-    expect(panelCard).toContain('href="/admin/settings?clp-setup=panel-hostname"');
-    expect(panelCard).toContain('id="setup-panel-host-name-domain" data-keep');
+    expect(panelCard).toContain('data-setup-open-url="/admin/settings?clp-setup=panel-hostname"');
+    expect(panelCard).toContain('id="setup-panel-host-whole-domain-k7m2p9x4.example.com" data-keep');
     expect(panelCard).toContain('data-setup-copy-open="k7m2p9x4.example.com"');
     expect(panelCard).not.toContain("onclick=\"setupCopy");
     expect(panelCard).not.toContain('class="setup-finding-line"');
@@ -770,7 +811,7 @@ describe("Action needed", () => {
     expect(permissionActions(state([]))).toEqual([]);
     const [action, ...rest] = permissionActions(state(["API Tokens: Read"]));
     expect(rest).toEqual([]);
-    expect(action).toMatchObject({ title: "Cloudflare token needs a permission", href: "/addons/dns/#dns-connection" });
+    expect(action).toMatchObject({ title: "Cloudflare token needs a permission", href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true });
     expect(action!.reason).toStartWith("Agency's token lacks API Tokens: Read");
     expect(permissionActions({ ...state(["API Tokens: Read"]), reports: [{ id: "cf-1", active: false, error: "x", token: unreadable, refused: ["API Tokens: Read"] }] })).toEqual([]);
   });
@@ -786,7 +827,7 @@ describe("Action needed", () => {
     }).map((action) => action.reason);
     expect(actions(base)).toEqual([]);
     expect(actions(base, { "example.com": {} })).toEqual([]);
-    const lacks = ["Agency's token lacks Zone: Edit, Account Settings: Read, which DNS needs; add them to the token in Cloudflare"];
+    const lacks = ["Agency's token lacks Zone: Edit, Account Settings: Read, which DNS needs"];
     expect(actions(base, { "example.com": { newZoneIn: "cf-1" } })).toEqual(lacks);
     expect(actions({ ...base, createIn: { connectionId: "cf-1", accountId: "a".repeat(32) } })).toEqual(lacks);
   });
@@ -1176,9 +1217,9 @@ describe("Setup client and route contracts", () => {
     expect(items.find((entry) => entry.id === "leftover")).toMatchObject({ state: "todo", reason: "Firewall is off" });
     expect(items.find((entry) => entry.id === "netcup-firewall")).toMatchObject({ state: "todo", reason: "Firewall is off" });
 
-    // The gate requires both: finishing one completes a requirement rather than unlocking it.
+    // The gate requires both, and names both.
     const htmlPartial = setupPanelHtml({ off: false, guides: ["domain"], actions: [], steps: items });
-    expect(htmlPartial).toContain("completes one requirement for panel-gate");
+    expect(htmlPartial).toContain("Needs dns-connection and panel-hostname<");
 
     // Skipping every open step ends the guide, the locked one with it.
     const file = join(dir, "setup-blocked-skip.json");

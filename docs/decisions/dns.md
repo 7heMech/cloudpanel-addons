@@ -53,7 +53,7 @@ Before diffing, `normalizeRenderedForProvider` strips `proxied` when
 
 Cloudflare-only Proxy controls hide when no Cloudflare connection exists and
 note Cloudflare-only scope when both providers are configured. On non-proxying
-zones, the panel hostname stays unproxied and ignores certificate proxy flips.
+zones, the panel hostname stays unproxied and gets no rules.
 
 ## Profiles and roles
 
@@ -67,8 +67,8 @@ so new defaults never apply retroactively.
 HTTP profiles cannot enable Mailcow or reference `{mailcow.*}`. Whole-zone
 Cloudflare edge settings belong to
 [Firewall](firewall.md#cloudflare-edge-defaults). When both roles apply,
-`composeProfiles` concatenates their rows so duplicate records and CNAME and
-SPF collisions fail before writing.
+`composeProfiles` concatenates their rows so duplicate records, SPF collisions,
+and a CNAME that cannot share its name fail before writing.
 
 Record rows specify type, `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `SRV`, or `CAA`,
 plus name, content, proxy, TTL, priority for MX and SRV, and an `apex only`
@@ -105,10 +105,22 @@ settings for review.
 
 Ownership comes from rendered names and record kinds, never record comments:
 
-- `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
-  whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
-  siblings such as verification records.
+- `A` and `AAAA` own their type plus any `CNAME` at that name; `MX`, `SRV`, and
+  `CAA` own their type; `TXT` owns only `TXT` of its own kind, SPF or DKIM, and
+  DMARC as below. No mail row owns a `CNAME`, which is what serves the
+  website, such as a tunnel made by hand. Only at a name with an underscore
+  label, such as `s1._domainkey`, where no website is, do any row and a `CNAME`
+  of either role replace each other. Generic `TXT` values are ensured without
+  touching siblings such as verification records.
+- A Mail profile's `CNAME` owns the whole name. An HTTP profile's owns only `A`,
+  `AAAA` and `CNAME` there, so that row never deletes a name's MX, SPF or
+  verification records.
+- A `CNAME` shares its name with mail records only where Cloudflare flattens it,
+  at the zone's own name or proxied, since elsewhere it hides them. For any
+  other, and on PowerDNS, which keeps a `CNAME` alone (`cnameBesideOthers`), the
+  site stops with a problem, unless one role alone writes there and nothing is
+  left to write. If Cloudflare refuses a pair all the same, the addresses the
+  `CNAME` was to replace are put back.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose
@@ -318,18 +330,104 @@ unambiguous lowercase label starting with `a-z` and continuing with `a-z` and
 `2-9` excluding `i`, `l`, `o`, `0`, and `1`. Because Let's Encrypt publishes
 leaf names to Certificate Transparency logs, a random name deters casual
 guessing while [Panel access](firewall.md#panel-access) enforces access control.
+Setup asks only for the name in front of one of the connected domains, with a
+random one filled in while none is saved. A whole name typed or pasted there is
+never saved as another: one under a connected domain is split, and a connected
+domain itself stands as typed. Any other with a dot could be meant either way,
+so Setup has the domain or **As typed** chosen before it saves. A wildcard does
+not spare it: CloudPanel requests its certificate for one exact name. DNS's page
+takes any name, as does Setup, since DNS can create a zone; while no connected
+domain is known or the saved name is outside them, Setup has one plain field.
 Records track as orphans on removal. While this name or CloudPanel's custom
 domain is a CNAME to a Cloudflare Tunnel, no plan touches it, whichever entry or
 row covers it, as addresses in its place would cut the panel off.
 
-On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
-and serves a CA-issued certificate checked by `lib/panel-custom-domain.ts`,
-then proxy or delete if covered by an unobstructed proxied wildcard. Direct
-HTTP-01 avoids Flexible SSL redirect loops on initial issuance; later renewals
-rely on Firewall's Cloudflare edge ACME Full SSL rule. The certificate watcher
-runs `sync-panel-host`, reaching Cloudflare only when desired and last proxy
-states differ and skipping under Ask first; its three-second follow-up pass
-catches `/etc/.clp_custom_domain` written right after the cert.
+On Cloudflare the name is proxied from the start, so its record never publishes
+the server's address. CloudPanel requests its certificate by HTTP-01 and redirects
+HTTP to its own self-signed certificate, so behind the proxy the check fails on a
+redirect loop under Flexible, on the certificate under Full (strict), and on a
+closed port 80. `addons/dns/panel-acme.ts` therefore keeps two rules, each for
+`/.well-known/acme-challenge/` at that one host:
+
+- `http_config_settings`: `set_config` with `ssl: "full"`, which accepts any
+  certificate at the origin. The last match wins, so it stands after every
+  enabled rule that sets another mode and is moved to the end when one follows
+  it. None is made where a rule for the whole zone, such as Firewall's, already
+  has that effect.
+- `http_request_dynamic_redirect`: a 302 from HTTP to HTTPS at the edge, so the
+  origin's port 80 is not needed.
+
+Both have the ref `clp_dns_panel_acme_` and a hash of the host. They are created,
+changed and deleted one at a time; Firewall and Redirects skip that prefix
+(`isPanelAcmeRule`), so a rule is no zone default, conflict or redirect there,
+unless someone edited it to match more than that host's check.
+The review lists them before the record, and they are written before it, also
+where the end of an unproxied wildcard gives the name its own record.
+
+A rule counts as impossible when the token's policies lack **Config Rules: Edit**
+or **Single Redirect: Edit** and it is not there yet, or Cloudflare answered 400
+or 403. A review, check or removal that involves the name reads a token's policies
+again if they lacked one of the two when last read, as it may have been added
+since. A 400 to making the phase's ruleset is first taken as someone else having
+made it: it is read and the rule added. Without the first rule, or in a zone that
+is not active, records are unproxied until the certificate is there, checked by
+`lib/panel-custom-domain.ts`, or until the rule can be made; without the second
+they stay proxied. A `note` in the plan, one sentence in the review and on the
+card, says what that means and why. What a confirmation ends with that its review
+did not say, such as the limit of rules, which shows only on writing, leads to
+another review (`panelRefused` in the pending one), of the same kind as the
+first: on the DNS page with the sites the record takes a wildcard from. The
+hostname is saved by then, so if that review is left, the checks plan the name
+and its changes wait as below. A run that is not for the name does not read its
+rules, and takes its record as proxied or not as it is. A timeout or 5xx is no
+refusal: nothing is written until the rules can be read and made.
+
+Without an administrator's agreement, no write shows anything at the name on
+Cloudflare that it did not show before. `newlyShows` in `addons/dns/engine.ts`
+is that one rule: it applies a plan's operations in turn and compares what
+answers for the name, its own records or else a wildcard's, where a proxy or a
+tunnel shows nothing and a CNAME within the zone shows what its target does. Every plan and write goes by it, and
+`tests/test-dns-panel-shown.test.ts` goes over what a zone can hold, looking
+after every request. The name's own changes then wait together, and the card
+offers the review. An administrator agrees by confirming a plan that shows it. `panelShown` in `status.json` keeps the name for
+that, so checks can follow a changed server address and put the record back. It
+ends once the name is proxied, a proxied plan is confirmed, or the hostname
+changes. What a provider without a proxy shows is no such agreement. 2.5.0 kept no
+such thing: what it left unproxied on Cloudflare, by records of its own or a
+wildcard, counts as agreed to, which the first run saves.
+
+A write for another entry can do that too, or leave the name with no address: a
+wildcard is added, deleted or loses its proxy, or a record below the name comes
+or goes. `keepPanel` first gives the name its own record: proxied if the rules can
+be made, or if it was proxied already. Where that cannot be, a site's records that
+show the name wait (`waits: "panel"`), its others are written, and its page and
+the card offer one review of both. If the record fails for now, or the write is a
+verification TXT record or a removal, that write is refused. A delegated user's
+always is, without naming the hostname. In Ask first DNS gives no name a record,
+so a removal may take the address away there, but still not show it.
+
+A proxy that is on stays on whatever happens to the rules or the certificate. That
+holds for the name's own proxied record, which then stays beside a wildcard, and,
+once CloudPanel uses the name, for a proxied wildcard that covers it. The
+certificate watcher runs `sync-panel-host`, which reaches Cloudflare only for an
+issued certificate of a name that was last seen unproxied, and never under Ask
+first; its three-second follow-up pass catches `/etc/.clp_custom_domain` written
+right after the cert.
+
+Cloudflare applies a new rule within seconds and does not say when it has done so
+everywhere. A confirmation within ten seconds of one being written, by any run
+(`panelRulesAt`), answers what is left of them as `waitMs`, and the Custom Domain
+helper submits CloudPanel's form only after it, if its dialog is still open. The
+browser waits, so `dns.lock` is free meanwhile. Asking Cloudflare's edge instead
+would tell of one location, while Let's Encrypt checks from several.
+
+The rules are tracked in `managed.json` beside the host's records, as DNS wrote
+them and with their own zone. Once the hostname is removed or another, they are
+listed and removed with those, and only while unchanged, name and ref included.
+Once the zone of the records is gone, rules of an earlier zone stay listed. A site or DNS-only
+domain that takes the name has its own records tracked there, and the rules are
+still offered, alone. A rule the token may not delete stays, as the review says,
+and stays tracked; a removal that fails halfway keeps what is left.
 
 ### Custom Domain helper on Admin Settings
 
@@ -339,32 +437,58 @@ rejects nothing. It warms CSRF via `/addons/dns/api/session` and queries
 `panel-host-helper`, answered from local state without taking `dns.lock` or
 calling providers; with no DNS connection it renders nothing.
 
-When connected, it adds the Random button, a connected-zone `<datalist>`, and a
-preparation checkbox. Submitting with it ticked posts `{ name, prepareOnly:
+When connected, it adds the Random button, a connected-zone `<datalist>`, and
+**Write its DNS record**, ticked for a name in a connected zone, with
+CloudPanel's own Save moved beside it. CloudPanel's line that a record is needed
+shows only while that is off. Submitting with it ticked posts `{ name, prepareOnly:
 true }` to `/addons/dns/api/panel-host`, planning only the panel hostname
 against live records in both Automatic and Ask first modes without touching
 other sites or Mailcow. Confirming posts `/addons/dns/api/confirm`, writes only
 the panel hostname without altering `policy.automatic`, and returns zone
-status, nameservers, and `zoneCreated`. If the zone is not `active` or was just
-created, including newly created PowerDNS zones awaiting registrar delegation,
+status, nameservers, `zoneCreated`, and `waitMs`. If the zone is not `active` or
+was just created, including newly created PowerDNS zones awaiting registrar delegation,
 the helper halts CloudPanel's form and renders `lib/nameserver-notice.ts` with
 copy buttons; otherwise it submits CloudPanel's form once.
+
+`follow-domain.client.js` then takes the browser to the saved domain, with or
+without a DNS connection. CloudPanel answers a save with a redirect to the
+address it was sent from, and removes the previous domain's vhost first, so
+whoever worked there would land on a page that is gone. The script therefore
+sends the form itself, treats a redirect or a lost answer as saved, and goes on
+only once an image loads from the new domain, which takes a trusted certificate
+and CloudPanel behind it. What keeps that from loading, such as a sign-in at
+Cloudflare Access, leaves a link. An error of CloudPanel's shows on the page.
 
 ## Cloudflare connections
 
 DNS, Redirects, and Firewall share root-owned Cloudflare connections under
 `/var/lib/clp-addons/cloudflare/` via `lib/cloudflare/store.ts` and the Connect
-Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`, whose token-template
-URL updates live as the operator picks scopes: DNS records, redirect domains,
-Cloudflare edge defaults, Panel access, and the tunnel to the panel. It opens
-with the page's own scope and those of the other enabled addons ticked
-(`tokenScopePicks` in `lib/cloudflare/store.ts`), so an operator who uses one
-addon grants what that one uses. Panel access and the tunnel reach the whole
-Cloudflare account, so they start ticked only from the control that sets them
-up, or when replacing the token of the connection they already use. A scope asks
-for all it can use whatever the settings use today, and the dialog asks to limit
-the token to the server's addresses. Using more later means editing the token,
-so what lacks a permission names it.
+Cloudflare dialog in `lib/cloudflare/connect-dialog.ts`. Its link opens
+Cloudflare's form for a new token with every permission any addon can use
+(`TOKEN_TEMPLATE`), so one token serves them all and turning something on later
+never means editing it. That includes Cloudflare Access and the tunnel, which
+reach the whole account: the token is readable by root only, the dialog asks to
+limit it to the server's addresses, and whoever wants a narrower one takes
+permissions out in Cloudflare's form. What a narrower token lacks is still
+required only once something uses it, and is then named.
+
+A connection's row has **Edit token**, which opens the token at Cloudflare in
+another tab. Its other window, for the name and a replacement, keeps the guide
+to a new token folded, unless the saved one stopped working. The same link stands
+beside what a token lacks in the window of a site or redirect, on a zone in
+Firewall, in Panel access and in Setup's Action needed; it names only the
+missing permissions. Such an error carries `TOKEN_LACKS`, by which a page knows
+it. For half an hour after the link was pressed, `cfAfterTokenEdit` has every
+token read anew each time the page is back in view, through the manager's
+`cloudflare-check`, which also drops what Cloudflare refused before the edit. The
+page's own check follows until its result was shown for what that read said, and
+each time while a token cannot read itself, so what was added counts without
+another click, also when it took several visits or a check failed. It says
+nothing when it succeeds, and never draws over an open window, picked rows or a
+form's field that differs from its saved value (`cfInUse`): it is then due at the
+next return. A search box keeps its text and holds nothing back. A link
+names its check, one of `TOKEN_CHECKS`; no text of a caller becomes code. In a
+redirect's window it does nothing while something typed there is not saved.
 
 `lib/cloudflare/tokens.ts` is the single definition of every permission's
 dashboard label, template key, API group names, scope, consumer among `dns`,
@@ -379,8 +503,9 @@ detected server IPs for Client IP Address Filtering. Refusals returning bare
 
 Saving a connection and running a full check verify the token and read its
 policies from `/user/tokens/{id}` or `/accounts/{account}/tokens/{id}`, needing
-API Tokens: Read or Account API Tokens: Read. Partial checks,
-timeouts, 429s and 5xx failures keep the previous read, with the connection's
+API Tokens: Read or Account API Tokens: Read. Partial checks (but for
+[the panel hostname's](#panel-hostname)), timeouts, 429s and 5xx failures keep
+the previous read, with the connection's
 accounts and zones and each site's zone; `withLastRead` in
 `lib/cloudflare/store.ts` decides it for every addon. A token Cloudflare
 refuses or calls inactive keeps none of it. Without self-read permission, the
@@ -410,9 +535,10 @@ locally in `lib/cloudflare/access.ts` with zero page-load API calls:
   shown as "Not added" or unknown and never missing.
 - `connectionPermissions(stored, edge, options)` feeds Setup's Action needed;
   `cloudflareTokenHolds(connectionId, permission, zone)` lets other addons
-  check permissions offline, returning `null` when unknown. **Edit in
-  Cloudflare** links to the owner's token list because Cloudflare has no
-  per-token edit URL.
+  check permissions offline, returning `null` when unknown.
+- `tokenEditUrl` links to a user token's own page by the ID Cloudflare returns
+  when it verifies the token, an address Cloudflare does not document. An
+  account's token, and one read before the ID was kept, link to the list.
 
 Tokens verify before saving. Each site matches the longest active zone across
 connections, ignoring moved, deleted, and deactivated zones. One zone reached

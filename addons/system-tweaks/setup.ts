@@ -50,27 +50,22 @@ export function updatesCheck(status: Pick<UpdatesStatus, "installed" | "enabled"
 export const SYSTEM_TWEAKS_SETUP: SetupStep[] = [
   {
     id: "panel-cert", title: "Use a unique panel certificate", href: `${PAGE}#tweak-replacePanelCert`,
-    why: "Replaces the default port 8443 certificate with one generated for this server.",
     check: () => panelCertCheck(panelCertStatus()),
   },
   {
     id: "login-jails", title: "Block failed logins", href: `${PAGE}#st-failed-logins`,
-    why: "Bans repeated failed CloudPanel and SSH login attempts with fail2ban.",
     check: () => loginJailsCheck(loginJailsStatus({ run: quick }, { details: false })),
   },
   {
     id: "real-ip", title: "Block forged visitor IPs", href: `${PAGE}#tweak-blockForgedRealIp`,
-    why: "Restricts trusted visitor IP headers to local and private proxies so clients cannot spoof their IP.",
     check: () => realIpCheck(realIpStatus()),
   },
   {
     id: "phpmyadmin", title: "Lock down phpMyAdmin", href: `${PAGE}#tweak-protectPhpMyAdmin`,
-    why: "Stops crafted phpMyAdmin addresses from getting around the panel's basic auth, and hides phpMyAdmin files nobody needs.",
     check: () => phpMyAdminCheck(phpMyAdminStatus()),
   },
   {
     id: "updates", title: "Automatic updates", href: `${PAGE}#st-updates`,
-    why: "Installs distro and CloudPanel PHP security updates automatically via unattended-upgrades.",
     check: () => updatesCheck(updatesSwitch({ run: quick })),
   },
 ];

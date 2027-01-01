@@ -34,12 +34,19 @@
 - Type-check with `bun run typecheck` (`bun check --project tsconfig.tools.json`),
   not bare `bun check` or `tsc`: it is what CI runs, and it covers `tools/`,
   `worker/`, and `tests/`, which `tsconfig.json` leaves out.
+- When a change grows something `bun run sizes` counts, first take out what it
+  repeats or leaves unused. Raise a limit only for what is left, and say why in
+  the pull request. Never save bytes by losing behavior, speed, text or tests, or
+  with dense code. Keep functions at low cyclomatic complexity: early returns,
+  tables over branches, small functions.
 - Follow the layout patterns in `docs/decisions/platform.md` under Shared
   interface and Setup checklist: replace unconfigured multi-card pages with a
   focused first-run card, omit absent vendor cards, and split multi-concern
   pages with `.section-shell` instead of stacking every tool into one scroll.
-- Before changing UI, read `docs/decisions/design.md`. When a review settles a
-  new rule of look or wording, add it there in the same change.
+- Before changing UI, read `docs/decisions/design.md`, and give it to every agent
+  you ask for UI work or a draft. When a review settles a new rule of look or
+  wording, add it there in the same change.
+- Text in the UI never explains the obvious or what a button does.
 - When changing UI, capture and inspect unconfigured, mid-setup, narrow, and
   dark views with `bun run preview:shot`.
 - Never expose global or cross-tenant controls to non-admins, even with Site

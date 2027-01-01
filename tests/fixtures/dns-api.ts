@@ -62,6 +62,12 @@ export class FakeCloudflare {
   quota: { left: number; of: number } | null = null;
   /** Refuse an update that changes a rule's ref, in case Cloudflare keeps the one a rule has. */
   keepsRefs = false;
+  /** Phases whose rules the token may not read or write. */
+  deniedPhases = new Set<string>();
+  /** Phases whose rules the token may only read. */
+  readOnlyPhases = new Set<string>();
+  /** The plan's limit of rules, by phase. */
+  maxRules: Record<string, number> = {};
   /** Per-hostname origin pulls: uploaded certificates, and each hostname's use of one. */
   originCerts = new Map<string, { id: string; zone: string; status: string; certificate: string }>();
   originHosts = new Map<string, { hostname: string; cert_id: string; enabled: boolean; status: string; cert_status: string; polls: number }>();
@@ -72,6 +78,8 @@ export class FakeCloudflare {
   accessPolicies = new Map<string, Record<string, unknown> & { id: string; account: string }>();
   /** Tunnels, with the ingress each was given. `connected` is what the fixture's cloudflared sets; a connected tunnel cannot be deleted. */
   tunnels = new Map<string, { id: string; account: string; name: string; connected: boolean; config: unknown }>();
+  /** Lets MX and TXT share a CNAME's name; off, any record there is refused. */
+  cnameBesideOthers = false;
   /** Answer this request with a 500, once, to test what a failure leaves behind. */
   failOn: ((method: string, path: string) => boolean) | null = null;
   /** Carry this request out but answer 504, once, as a reply lost on the way back. */
@@ -132,13 +140,31 @@ export class FakeCloudflare {
     return zone;
   }
 
+  /** Why a phase does not take `count` rules, or any change for 0. */
+  private refusesRules(phase: string, count: number): Response | null {
+    if (this.deniedPhases.has(phase) || this.readOnlyPhases.has(phase)) return this.error(403, 10000, "Authentication error");
+    return count > (this.maxRules[phase] ?? Infinity) ? this.error(400, 20217, `exceeded maximum number of rules in the phase ${phase}`) : null;
+  }
+
+  /** Where one of `after`, `before` and `index` puts a rule among the others; an empty ID is the end or the start. */
+  private ruleIndex(others: Record<string, unknown>[], position: Record<string, unknown>): number | null {
+    const [[kind, value] = [], ...more] = Object.entries(position);
+    if (more.length) return null;
+    if (kind === "index") return Number.isInteger(value) && Number(value) >= 1 && Number(value) <= others.length + 1 ? Number(value) - 1 : null;
+    if (kind !== "after" && kind !== "before") return null;
+    if (value === "") return kind === "after" ? others.length : 0;
+    const at = others.findIndex((rule) => rule.id === value);
+    return at < 0 ? null : kind === "after" ? at + 1 : at;
+  }
+
   private writeRecord(zone: Zone, body: Record<string, unknown>, id?: string): Response {
     const records = this.records.get(zone.id)!;
     const name = String(body.name);
     if (name !== zone.name && !name.endsWith(`.${zone.name}`)) return this.error(400, 9005, "Content for record is invalid");
     const others = records.filter((record) => record.name === name && record.id !== id);
-    if (body.type === "CNAME" && others.length) return this.error(400, 81053, "An A, AAAA, or CNAME record with that host already exists.");
-    if (others.some((record) => record.type === "CNAME")) return this.error(400, 81054, "A CNAME record with that host already exists.");
+    const clashes = (type: unknown) => !this.cnameBesideOthers || ["A", "AAAA", "CNAME", "NS"].includes(String(type));
+    if (body.type === "CNAME" && others.some((record) => clashes(record.type))) return this.error(400, 81053, "An A, AAAA, or CNAME record with that host already exists.");
+    if (clashes(body.type) && others.some((record) => record.type === "CNAME")) return this.error(400, 81054, "A CNAME record with that host already exists.");
     if ("proxied" in body && !["A", "AAAA", "CNAME"].includes(String(body.type))) return this.error(400, 9004, "This record type cannot be proxied.");
     const record: Record<string, unknown> = { ...(id ? records.find((candidate) => candidate.id === id) : { comment: null }), ...body, id: id ?? hexId() };
     if (body.type === "SRV") {
@@ -388,12 +414,15 @@ export class FakeCloudflare {
       return this.ok({ id: setting[1], value: this.settings.get(key) ?? (setting[1] === "ssl" ? "full" : "off"), editable: true });
     }
     const entrypoint = /^\/rulesets\/phases\/([a-z_]+)\/entrypoint$/.exec(rest);
+    if (entrypoint && this.deniedPhases.has(entrypoint[1]!)) return this.error(403, 10000, "Authentication error");
     if (entrypoint && method === "GET") {
       const ruleset = this.rulesets.get(`${zone.id}:${entrypoint[1]}`);
       return ruleset ? this.ok({ ...ruleset, phase: entrypoint[1], kind: "zone" }) : this.error(404, 10003, `could not find entrypoint ruleset in the '${entrypoint[1]}' phase`);
     }
     if (rest === "/rulesets" && method === "POST") {
       const key = `${zone.id}:${body!.phase}`;
+      const refused = this.refusesRules(String(body!.phase), (body!.rules as unknown[]).length);
+      if (refused) return refused;
       if (this.rulesets.has(key)) return this.error(400, 20217, "A similar configuration with rules already exists and overwriting will have unintended consequences.");
       const ruleset = { id: hexId(), rules: (body!.rules as Record<string, unknown>[]).map((rule) => ({ ...rule, id: hexId() })) };
       this.rulesets.set(key, ruleset);
@@ -401,8 +430,10 @@ export class FakeCloudflare {
     }
     const rule = /^\/rulesets\/([^/]+)\/rules(?:\/([^/]+))?$/.exec(rest);
     if (rule) {
-      const ruleset = [...this.rulesets.entries()].find(([key, set]) => key.startsWith(zone.id) && set.id === rule[1])?.[1];
-      if (!ruleset) return this.error(404, 10003, "ruleset not found");
+      const [key, ruleset] = [...this.rulesets.entries()].find(([key, set]) => key.startsWith(zone.id) && set.id === rule[1]) ?? [];
+      if (!key || !ruleset) return this.error(404, 10003, "ruleset not found");
+      const refused = this.refusesRules(key.slice(zone.id.length + 1), method === "POST" ? ruleset.rules.length + 1 : 0);
+      if (refused) return refused;
       if (method === "POST") {
         const id = hexId();
         ruleset.rules.push({ ...body, id, ref: body!.ref ?? id });
@@ -410,7 +441,15 @@ export class FakeCloudflare {
         const current = ruleset.rules.find((candidate) => candidate.id === rule[2]);
         if (!current) return this.error(404, 10003, "rule not found");
         if (this.keepsRefs && body!.ref !== undefined && body!.ref !== current.ref) return this.error(400, 20021, "the rule's ref cannot be changed");
-        ruleset.rules = ruleset.rules.map((candidate) => candidate === current ? { ...body, id: rule[2], ref: body!.ref ?? current.ref } : candidate);
+        const { position, ...changed } = body!;
+        const next = { ...changed, id: rule[2], ref: body!.ref ?? current.ref };
+        if (!position) ruleset.rules = ruleset.rules.map((candidate) => candidate === current ? next : candidate);
+        else {
+          const others = ruleset.rules.filter((candidate) => candidate !== current);
+          const at = this.ruleIndex(others, position as Record<string, unknown>);
+          if (at === null) return this.error(400, 20021, "invalid rule position");
+          ruleset.rules = [...others.slice(0, at), next, ...others.slice(at)];
+        }
       } else if (method === "DELETE") {
         if (!ruleset.rules.some((candidate) => candidate.id === rule[2])) return this.error(404, 10003, "rule not found");
         ruleset.rules = ruleset.rules.filter((candidate) => candidate.id !== rule[2]);

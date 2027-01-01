@@ -10,7 +10,7 @@ import { MAX_BACKUP_LEVEL } from "../backup-compression";
 import { DOMAIN_JAIL, JAIL_LIMITS, PANEL_JAIL, type Ban, type SshLogin } from "../login-jails";
 import { MOTD_TWEAK } from "../motd";
 import { undelivered, type AccountMailState, type SentMail } from "../account-mail";
-import type { AccountMailSwitches } from "../account-changes";
+import { ACCOUNT_MAIL_SWITCHES, type AccountMailSwitches } from "../account-changes";
 import { badge, listing, lockableRow, mismatchLine, settingLine, stateRow, statusLine, unknown, type Row, type Status } from "./rows";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -161,13 +161,12 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings, now: number
     })
     : "";
   const every = (value: UpdateSettings["schedule"], label: string) => `<option value="${value}"${settings.schedule === value ? " selected" : ""}>${label}</option>`;
-  const options = status.installed && status.managed ? [
-    settingLine({
-      key: "schedule", title: "Schedule", sub: true, state: nextRun(status),
-      control: `<select id="update-schedule" aria-label="Update schedule" data-current="${settings.schedule}" onchange="setUpdateSchedule(this)">
+  const chosen = status.installed && status.managed;
+  const schedule = chosen ? `<select id="update-schedule" aria-label="Update schedule" data-current="${settings.schedule}" onchange="setUpdateSchedule(this)">
               ${every("hourly", "Every hour")}${every("6h", "Every 6 hours")}${every("daily", "Once a day")}
-            </select>`,
-    }),
+            </select>` : "";
+  const next = nextRun(status);
+  const options = chosen ? [
     updateOption("nginx", "Nginx", settings),
     updateOption("database", "MySQL", settings, { tip: "An update restarts it, so sites lose their database for a moment." }),
     updateOption("panel", "CloudPanel", settings),
@@ -176,7 +175,7 @@ function updateRows(status: UpdatesStatus, settings: UpdateSettings, now: number
     key: "enabled",
     title: "Install updates automatically",
     tip: "The system's security updates and every CloudPanel PHP version.",
-    state: status.managed ? "" : nextRun(status),
+    state: schedule ? `<div class="st-schedule">${next ? `<span>${next}</span>` : ""}${schedule}</div>` : next,
     checked: status.managed,
     onchange: "setUpdates(this)",
     ...(status.installed ? {} : { control: `<button class="btn btn-primary" type="button" onclick="installUpdates(this)">Install it</button>` }),
@@ -370,13 +369,13 @@ function accountMailExample(now: number): string {
       <div class="st-example">
         <p class="hint">An example email</p>
         <div class="st-example-mail">
-          <div class="st-example-top">${exampleLogo(panelLogos())}</div>
+          <div class="st-example-top">${exampleLogo(panelLogos())}<span>panel.example.com</span></div>
           <strong>Your password was changed</strong>
-          <span>leo on panel.example.com</span>
-          <span>${when.slice(5, 16)}, ${when.slice(17, 22)}</span>
+          <span>leo</span>
           <ul><li class="st-example-new">New password</li><li>2FA still on</li><li>1 passkey as before</li></ul>
           <b>Not you?</b>
           <p>Set a new password.<br>Check your 2FA and passkeys.<br>Check the users in the Admin Area.</p>
+          <small>${when.slice(5, 16)}, ${when.slice(17, 22)} · These emails never have links.</small>
         </div>
       </div>`;
 }
@@ -395,7 +394,7 @@ function mailLine(mail: SentMail): string {
 
 function accountMailAttention(state: AccountMailState, now: number): "warn" | undefined {
   if (!state.from) return undefined;
-  const on = state.password || state.twoFactor || state.admins || state.signIns;
+  const on = ACCOUNT_MAIL_SWITCHES.some((key) => state[key]);
   return state.leftover || (on && (!state.running || state.problem || undelivered(state.mail, now).length)) ? "warn" : undefined;
 }
 
@@ -412,7 +411,7 @@ export function accountMailCards(state: AccountMailState, locked: boolean, now: 
     </div>`;
   }
   const line = (key: keyof AccountMailSwitches, title: string) => lockableRow("set-account-mail", { key, title, checked: state[key], onchange: "setAccountMail(this)" }, locked);
-  const on = state.password || state.twoFactor || state.admins || state.signIns;
+  const on = ACCOUNT_MAIL_SWITCHES.some((key) => state[key]);
   const status: Status = on && state.problem ? { text: `${badge("Not working", "warn")} <span>CloudPanel's accounts cannot be read, so no change is noticed.</span>`, why: state.problem }
     : on && !state.running ? mismatchLine(true, false) : state.leftover ? `${badge("Not removed", "warn")} <span>${RUN_REPAIR}</span>` : "";
   const profile = state.profiles.find(({ id }) => id === state.profileId);
@@ -423,7 +422,8 @@ export function accountMailCards(state: AccountMailState, locked: boolean, now: 
         line("password", "Password or email address changed")}${
         line("twoFactor", "2FA or passkeys changed")}${
         line("admins", "Administrators added, removed or changed")}${
-        line("signIns", "Sign-in from a new browser")}
+        line("signIns", "Sign-in from a new browser")}${
+        line("updates", "New version of the addons")}
       ${lineHtml({
         name: "Sending", onclick: "openDialog('account-mail-dialog')", count: "",
         what: `From ${esc(state.from)} through ${esc(profile?.name ?? "this server")}`,
