@@ -29,19 +29,18 @@ import {
   type JobTranscript, type PruneJobsResult,
 } from "../../lib/job-store";
 import { INSTATIC_VERBS } from "./verbs";
-import { dataElsewhere, type ContainerChange } from "./app/container";
 import { FIRST_SERVER_TAG, serverRefusal } from "./app/tags";
 import { authorizeDelegatedAction } from "../../lib/delegated-access";
-import { ensureMailBridge, MAIL_PORT } from "./mail-bridge";
+import { ensureMailBridge } from "./mail-bridge";
 import { seedRelayConnector } from "./mail-setup";
 import { endSupervision, hasOwnUnit, isSupervised, pauseSupervision, superviseInstance } from "./supervisor";
 import {
   assertSafePath, checkStorage, enforceOwnership, homeStorage, instanceDir, instanceDomains, instanceStorage, isDirectory, legacyStorage, listInstanceDirs,
-  binaryReplaced, commandCombinedOutput, panelSiteExists, pathsFor, privateStage, queryPanel, readMeta, resolveOwner, runDiagnostic, runtimeOf, secretKey, siteUserOf, waitForUpdate, whileSitesMayMove, writeMetaFile,
+  commandCombinedOutput, panelSiteExists, pathsFor, privateStage, queryPanel, readMeta, refuseDuringUpdate, resolveOwner, runDiagnostic, runtimeOf, secretKey, siteUserOf, writeMetaFile,
   writePrivateNoFollow, type InstanceStorage, type InstaticActionOptions, type InstaticActionPaths, type SnapshotSources,
 } from "./instance";
 import {
-  changedContainer, containerChange, containerExists, containerName, containerState, containerStatus, containerStatuses, removeContainer, startInstance, stopContainer,
+  containerChanged, containerExists, containerName, containerState, containerStatuses, hasChangedContainer, refuseChanged, removeContainer, startInstance, stopContainer,
 } from "./docker";
 import { installSite, removeSite, siteLogs, siteRestarts, siteState, siteStates, startSite, unitRuns, type SiteRun } from "./systemd";
 import { readSockets, socketAddress } from "./proc-net";
@@ -358,8 +357,7 @@ export function keepMailBridge(paths: InstaticActionPaths = pathsFor()): void {
  * Once per instance: the first time its Instatic has mail tables, an empty
  * mail setup gets the bridge as its connector. A connector the admin later
  * removes stays removed, and a restored site keeps what its backup had.
- * `mailPort` in the record says that no connector is left at a container's
- * port; repair tries again without it.
+ * `mailFailed` in the record has repair try again.
  */
 function connectMail(domain: string, storage: SnapshotSources, metaFile: string, paths: InstaticActionPaths): void {
   keepMailBridge(paths);
@@ -368,30 +366,15 @@ function connectMail(domain: string, storage: SnapshotSources, metaFile: string,
   // Also when it adds none: a connector from a container has the port the bridge had there.
   const seeds = recorded.mailConnected !== true;
   try {
+    const { mailFailed, ...record } = recorded;
     const result = seedRelayConnector(siteUserOf(domain, paths) ?? "", join(storage.dataDir, "instatic.db"), seeds ? `noreply@${domain}` : "", paths.actionBinary);
     if (result === "seeded") diagnostic(`[instatic] email sends through smtp-relay as noreply@${domain}\n`);
-    writeMetaFile(metaFile, JSON.stringify({ ...recorded, ...(seeds && result !== "no-mail" ? { mailConnected: true } : {}), mailPort: MAIL_PORT }, null, 2) + "\n");
+    if (!mailFailed && (result === "no-mail" || !seeds)) return;
+    writeMetaFile(metaFile, JSON.stringify({ ...record, ...result === "no-mail" ? {} : { mailConnected: true } }, null, 2) + "\n");
   } catch (error) {
     diagnostic(`[instatic] WARN: could not set up email for ${domain}: ${errorMessage(error)}\n`);
-  }
-}
-
-/** For repair: the mail setup of sites where it failed. It only writes to the site's database, so the site runs on. */
-export function retryMail(options?: InstaticActionOptions): void {
-  const paths = pathsFor(options);
-  const panel = panelSiteDomains(paths);
-  for (const domain of instanceDomains(paths, "systemd")) {
-    const meta = join(instanceDir(domain, paths), "meta.json");
-    if (!panel.domains.has(domain) || readMeta("mailPort", meta) === String(MAIL_PORT) || existsSync(changeFile(domain, paths))) continue;
-    const lock = tryAcquireFileLockSync(join(paths.lockDir, `${domain}.lock`));
-    if (!lock) continue;
-    try {
-      connectMail(domain, homeStorage(domain, paths), meta, paths);
-    } catch (error) {
-      diagnostic(`[instatic] WARN: ${domain}: ${errorMessage(error)}\n`);
-    } finally {
-      lock.release();
-    }
+    // The site runs, so a full disk does not undo what set it up.
+    try { writeMetaFile(metaFile, JSON.stringify({ ...recorded, mailFailed: true }, null, 2) + "\n"); } catch {}
   }
 }
 
@@ -416,8 +399,6 @@ interface PreviousRun {
   docker: boolean;
   present: boolean;
   state: string;
-  /** Whether its container runs another version than recorded, which the data can be of. */
-  otherVersion: boolean;
   /** After its unit was paused, which stops one that is not a container. */
   stop(): void;
   /** Makes it what runs the site again, and starts it if it ran before `change`. */
@@ -429,7 +410,7 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
     const meta = storage.metaFile!;
     const run = recordedRun(meta);
     return {
-      docker: false, present: true, state: siteState(domain), otherVersion: false,
+      docker: false, present: true, state: siteState(domain),
       stop: () => {},
       restore: async ({ wasRunning }) => {
         if (wasRunning) await startSite(domain, run, storage, paths);
@@ -443,20 +424,10 @@ function previousRun(domain: string, storage: InstanceStorage, paths: InstaticAc
   // A restore onto a new server, whose Docker is off, has none.
   catch (error) { if (isRegularFile(join(instanceDir(domain, paths), "meta.json"))) throw error; }
   if (present && containerExists(`${name}-prev`)) failAction(`previous container ${name}-prev still exists; resolve the earlier operation before retrying`);
-  // Refuses a container with the site's data elsewhere: replaced, that could be lost.
-  const changed = (): ContainerChange | null => {
-    const change = containerChange(domain, containerStatus(name), paths, storage);
-    if (change === "data") failAction(dataElsewhere(domain));
-    return change;
-  };
+  if (present) refuseChanged(domain, paths, storage);
   return {
-    docker: true, present, state: present ? containerState(name) : "", otherVersion: present && changed() === "version",
-    stop: () => {
-      if (!present) return;
-      // Again, as somebody can have made another one during a download.
-      changed();
-      stopContainer(name);
-    },
+    docker: true, present, state: present ? containerState(name) : "",
+    stop: () => { if (present) stopContainer(name); },
     restore: async (change) => {
       removeSite(domain, paths);
       if (change.container && change.wasRunning) startInstance(name, domain, storage, paths);
@@ -636,8 +607,9 @@ export async function settleSites(options?: InstaticActionOptions): Promise<numb
   if (!panel.readable) return 0;
   // Stopped on purpose is neither.
   const uneven = (domain: string) => isSupervised(domain, paths.systemdDir) === (siteState(domain) === "exited");
+  const mailFailed = (domain: string) => readMeta("mailFailed", join(instanceDir(domain, paths), "meta.json")) === "true";
   const wants = (domain: string) => existsSync(changeFile(domain, paths))
-    || runtimeOf(domain, paths) === "systemd" && (panel.domains.has(domain) ? uneven(domain) : isSupervised(domain, paths.systemdDir));
+    || runtimeOf(domain, paths) === "systemd" && (panel.domains.has(domain) ? uneven(domain) || mailFailed(domain) : isSupervised(domain, paths.systemdDir));
   let settled = 0;
   // A restore onto a new server has no instance record yet.
   for (const domain of listInstanceDirs(paths.dataBaseDir).filter(wants)) {
@@ -646,6 +618,7 @@ export async function settleSites(options?: InstaticActionOptions): Promise<numb
     try {
       if (!panel.domains.has(domain)) endSupervision(domain, paths.systemdDir);
       else if (!(await settleChange(domain, paths)) && uneven(domain)) superviseInstance(domain, paths.systemdDir);
+      if (panel.domains.has(domain) && mailFailed(domain)) connectMail(domain, homeStorage(domain, paths), join(instanceDir(domain, paths), "meta.json"), paths);
       settled++;
     } catch (error) {
       diagnostic(`[instatic] WARN: ${domain}: ${errorMessage(error)}\n`);
@@ -976,7 +949,7 @@ function startRollbackCopy(dir: string, storage: SnapshotSources): { finish(out:
 export function pruneSnapshots(dir: string): void {
   if (!isDirectory(dir)) return;
   const files = readdirSync(dir)
-    .filter((name) => !name.startsWith(".") && (name.endsWith(".tar.gz") || /^pre-(?:update|migration|recreate)-/.test(name)))
+    .filter((name) => !name.startsWith(".") && (name.endsWith(".tar.gz") || /^pre-(?:update|migration)-/.test(name)))
     .map((name) => {
       const path = join(dir, name);
       try {
@@ -1131,6 +1104,7 @@ async function provisionInstance(
     await ensureRelease(tag, paths, step);
 
     step("starting the site");
+    refuseDuringUpdate(paths);
     ensureKey(storage, domain);
     await startSite(domain, { port, tag }, storage, paths);
 
@@ -1207,13 +1181,11 @@ interface Replacement {
   tag?: string;
   /** Whether a site stopped on purpose is stopped again once its replacement was checked. */
   leaveStopped: boolean;
-  /** Called right before the site is taken down. */
-  stopping?: () => void;
 }
 
 /** Runs the site anew, at another version or off Docker, and goes back to what it was when that does not serve. */
 async function replaceInstance(
-  { domain, tag: wanted, leaveStopped, stopping }: Replacement,
+  { domain, tag: wanted, leaveStopped }: Replacement,
   paths: InstaticActionPaths,
   step: (text: string) => void = (text) => diagnostic(`[instatic] ${text}\n`),
 ): Promise<void> {
@@ -1239,21 +1211,20 @@ async function replaceInstance(
   // One that crashes or restarts in a loop is not stopped on purpose, and the update may be its cure.
   const keepStopped = leaveStopped && !wasSupervised && (before.state === "exited" || before.state === "created");
 
-  // A container's other version can have written what the recorded one does not read.
-  const snapshots = updating || storage.legacy || before.otherVersion;
+  // Also of a container somebody removed, whose version may have been another than recorded.
+  const copies = updating || storage.legacy || before.docker && !before.present;
   // Moving older storage copies it once more, into the site user's home.
-  if (snapshots) requireRoomFor(storage, storage.legacy ? [dir, dirname(dirname(dirname(destination.dataDir)))] : [dir]);
+  if (copies) requireRoomFor(storage, storage.legacy ? [dir, dirname(dirname(dirname(destination.dataDir)))] : [dir]);
   await ensureRelease(tag, paths, step);
 
   let rollbackCopy: ReturnType<typeof startRollbackCopy> | undefined;
-  if (snapshots) {
+  if (copies) {
     step("copying the uploads");
     try { rollbackCopy = startRollbackCopy(dir, storage); }
     catch (error) { failAction(`could not copy the uploads of ${domain}: ${errorMessage(error)}; nothing was changed`); }
   }
 
-  // Without `mailPort`, as another version can have mail to set up.
-  const { container: _, mailPort: __, ...recorded } = JSON.parse(readFileSync(meta, "utf8")) as Record<string, unknown>;
+  const { container: _, ...recorded } = JSON.parse(readFileSync(meta, "utf8")) as Record<string, unknown>;
   const change: Change = {
     phase: "stopping",
     record: { ...recorded, tag, runtime: "systemd", storage: "site-home", siteUser: siteUserOf(domain, paths) },
@@ -1263,19 +1234,19 @@ async function replaceInstance(
   let stopped = false;
   try {
     saveChange(domain, change, "stopping", paths);
-    stopping?.();
+    refuseDuringUpdate(paths);
     pauseSupervision(domain, paths.systemdDir);
     paused = true;
     before.stop();
     stopped = true;
     if (rollbackCopy) {
       step("snapshotting the stopped instance");
-      const kept = join(dir, "snapshots");
-      mkdirSync(kept, { recursive: true, mode: 0o700 });
-      chmodSync(kept, 0o700);
-      const name = `pre-${updating ? "update" : storage.legacy ? "migration" : "recreate"}-${previousTag}-${dateStamp()}`;
-      let out = join(kept, name);
-      for (let next = 2; existsSync(out); next++) out = join(kept, `${name}-${next}`);
+      const snapshots = join(dir, "snapshots");
+      mkdirSync(snapshots, { recursive: true, mode: 0o700 });
+      chmodSync(snapshots, 0o700);
+      const name = `pre-${updating ? "update" : "migration"}-${previousTag}-${dateStamp()}`;
+      let out = join(snapshots, name);
+      for (let next = 2; existsSync(out); next++) out = join(snapshots, `${name}-${next}`);
       try { rollbackCopy.finish(out); }
       catch (error) { failAction(`could not snapshot ${domain}: ${errorMessage(error)}; refusing to continue`); }
       change.snapshot = out;
@@ -1296,7 +1267,7 @@ async function replaceInstance(
     if (!stopped && paused && (wasRunning || wasSupervised)) keepRunning(domain, paths);
     endChange(domain, paths);
     if (problems.length) failAction(`${errorMessage(error)}; recovery failed: ${problems.join("; ")}; snapshot: ${change.snapshot || "none"}`, { logs });
-    failAction(`${errorMessage(error)}; previous instance preserved`, { failedTag: tag, restoredTag: previousTag, logs });
+    failAction(`${errorMessage(error)}; previous instance preserved`, stopped ? { failedTag: tag, restoredTag: previousTag, logs } : undefined);
   } finally {
     rollbackCopy?.discard();
   }
@@ -1315,7 +1286,7 @@ async function cmdUpdate(action: ParsedInstaticAction, paths: InstaticActionPath
   if (!isRegularFile(meta)) failAction(`no such instance: ${domain}`);
   const fromTag = validateTag(readMeta("tag", meta));
   if (tag === fromTag) failAction(`already running tag ${tag}`);
-  refuseDataElsewhere(domain, paths);
+  if (runtimeOf(domain, paths) === "docker") refuseChanged(domain, paths);
   const id = queueJob({
     addon: "instatic",
     jobsDir: paths.jobsDir,
@@ -1332,12 +1303,15 @@ async function cmdUpdate(action: ParsedInstaticAction, paths: InstaticActionPath
   emitActionOk({ job: id, domain, tag, status: "queued" });
 }
 
-/** Whether a failed move is to be left alone for now: one that took the site down until its record expires, any other for a day. */
-function waitsAfter(move: string): boolean {
-  const started = jobGet(move, "startedAt") !== "";
-  // One a reboot ended while it waited for its turn, not one systemd refused to run.
-  if (!started && !jobGet(move, "error").startsWith("could not start")) return false;
-  return started && jobGet(move, "untouched") !== "yes" || !findOlderThan(join(move, "state"), 60 * 60 * 1000, 23);
+/** Whether a move that failed is to be left alone for now: one that took the site down until its record expires, any other for a day. */
+function moveFailed(domain: string, paths: InstaticActionPaths): boolean {
+  return listJobIds(paths.jobsDir).some((id) => {
+    const dir = jobDir(paths.jobsDir, id);
+    if (jobGet(dir, "domain") !== domain || jobKind(dir) !== "move" || jobGet(dir, "state") !== "failed") return false;
+    // One a reboot ended while it waited for its turn.
+    if (!jobGet(dir, "startedAt")) return false;
+    return jobGet(dir, "untouched") !== "yes" || !findOlderThan(join(dir, "state"), 60 * 60 * 1000, 23);
+  });
 }
 
 /**
@@ -1346,8 +1320,6 @@ function waitsAfter(move: string): boolean {
  */
 export function queueMoves(options?: InstaticActionOptions): number {
   const paths = pathsFor(options);
-  // The installed release can be one that knows no moves.
-  if (binaryReplaced(paths)) return 0;
   let queued = 0;
   for (const domain of instanceDomains(paths, "docker")) {
     const meta = join(instanceDir(domain, paths), "meta.json");
@@ -1355,14 +1327,13 @@ export function queueMoves(options?: InstaticActionOptions): number {
       const { port, tag } = recordedRun(meta);
       const site = panelSiteExists(domain, paths);
       // One with a unit of its own is what a rollback could not finish: its data is for an operator to see to.
-      if (serverRefusal(tag) || !site.ok || !site.exists || hasOwnUnit(domain, paths.systemdDir)) continue;
-      const jobs = listJobIds(paths.jobsDir).map((id) => jobDir(paths.jobsDir, id)).filter((dir) => jobGet(dir, "domain") === domain);
-      if (jobs.some((dir) => isActiveJobState(jobGet(dir, "state")))) continue;
-      const failed = jobs.filter((dir) => jobKind(dir) === "move" && jobGet(dir, "state") === "failed");
+      if (serverRefusal(tag) || !site.ok || !site.exists || hasOwnUnit(domain, paths.systemdDir) || moveFailed(domain, paths)) continue;
+      const busy = listJobIds(paths.jobsDir).some((id) => {
+        const dir = jobDir(paths.jobsDir, id);
+        return jobGet(dir, "domain") === domain && isActiveJobState(jobGet(dir, "state"));
+      });
       // A Docker that does not answer throws, and no job is made that could only fail.
-      if (failed.some(waitsAfter) || changedContainer(domain, paths)) continue;
-      // This try takes the place of the last one, so a site that never can move keeps one record.
-      for (const dir of failed) rmSync(dir, { recursive: true, force: true });
+      if (busy || hasChangedContainer(domain, paths)) continue;
       queueJob({
         addon: "instatic",
         jobsDir: paths.jobsDir,
@@ -1439,7 +1410,6 @@ async function runReplaceJob(jDir: string, kind: "update" | "move", paths: Insta
   const domain = jobGet(jDir, "domain");
   const tag = validateTag(jobGet(jDir, "tag"));
   const transcript = startJobTranscript(join(jDir, "log"));
-  if (kind === "move") jobSet(jDir, "untouched", "yes");
   markJobRunning(jDir);
   const step = (text: string) => setStep(jDir, text);
   try {
@@ -1450,16 +1420,14 @@ async function runReplaceJob(jDir: string, kind: "update" | "move", paths: Insta
       markJobDone(jDir);
       return emitActionOk({ domain, status: siteState(domain) });
     }
-    const stopping = () => {
-      if (changedContainer(domain, paths)) failAction("its container is not as recorded");
-      jobSet(jDir, "untouched", "no");
-    };
-    await replaceInstance({ domain, leaveStopped: true, ...kind === "update" ? { tag } : { stopping } }, paths, step);
+    await replaceInstance({ domain, tag: kind === "update" ? tag : undefined, leaveStopped: true }, paths, step);
     step(kind === "update" ? `updated to ${tag}` : "runs without Docker");
     markJobDone(jDir);
   } catch (error) {
     const data = error instanceof ActionFailure ? error.data as { logs?: string } | undefined : undefined;
     if (data?.logs) diagnostic(`[instatic] what the new server said:\n${data.logs}\n`);
+    // Only a failure after the site was stopped comes with data.
+    if (!data) jobSet(jDir, "untouched", "yes");
     recordJobFailure("instatic", jDir, errorMessage(error), { finishedAt: true });
     throw error;
   } finally {
@@ -1509,11 +1477,6 @@ async function cmdRecreate(action: ParsedInstaticAction, paths: InstaticActionPa
   else await replaceInstance({ domain: action.domain, leaveStopped: false }, paths);
 }
 
-/** What removes its container could lose the site's only data. */
-function refuseDataElsewhere(domain: string, paths: InstaticActionPaths): void {
-  if (runtimeOf(domain, paths) === "docker" && changedContainer(domain, paths) === "data") failAction(dataElsewhere(domain));
-}
-
 /** Returns the final archive's path. */
 export function deleteInstaticInstance(
   action: Pick<ParsedInstaticAction, "domain" | "confirm">,
@@ -1545,7 +1508,7 @@ export function deleteInstaticInstance(
   }
 
   // The archive would be without that data.
-  refuseDataElsewhere(domain, paths);
+  if (runtimeOf(domain, paths) === "docker") refuseChanged(domain, paths);
   step("archiving instance data before deletion");
   mkdirSync(paths.backupDir, { recursive: true });
   chmodSync(paths.backupDir, 0o700);
@@ -1852,6 +1815,7 @@ async function restoreNativeBackup(action: ParsedInstaticAction, paths: Instatic
     let stopped = false;
     try {
       saveChange(domain, change, "stopping", paths);
+      refuseDuringUpdate(paths);
       pauseSupervision(domain, paths.systemdDir);
       paused = true;
       before.stop();
@@ -1920,26 +1884,22 @@ function cmdList(paths: InstaticActionPaths, owned: "all" | Set<string> = "all")
   const inDocker = ({ meta }: { meta: (key: string) => string }) => meta("runtime") !== "systemd";
   const statuses = containerStatuses(found.filter(inDocker).map(({ domain }) => containerName(domain)));
   const states = siteStates(found.filter((entry) => !inDocker(entry)).map(({ domain }) => domain));
-  const changeOf = (domain: string) => {
-    const status = statuses.get(containerName(domain));
-    try { return status ? containerChange(domain, status, paths) : null; }
-    catch { return null; }
-  };
   const instances: Array<Record<string, unknown>> = [];
   for (const entry of found) {
     const { domain, meta } = entry;
     const docker = inDocker(entry);
     const portText = meta("port");
     const port = /^\d+$/.test(portText) ? Number(portText) : 0;
+    const container = docker ? statuses.get(containerName(domain)) : undefined;
     const { state, mail } = docker
-      ? statuses.get(containerName(domain)) ?? { state: "absent", mail: false }
+      ? container ?? { state: "absent", mail: false }
       : { state: states.get(domain) ?? "exited", mail: true };
     instances.push({
       domain,
       port,
       tag: meta("tag"),
       docker,
-      containerChange: changeOf(domain),
+      changed: container !== undefined && containerChanged(domain, container, paths),
       siteUser: meta("siteUser"),
       createdAt: meta("createdAt"),
       state: docker ? shownState(domain, state, paths) : state,
@@ -2100,44 +2060,25 @@ export async function runInstaticAction(argv: string[], options?: InstaticAction
       await withFileLock(lock, 300, `job ${action.job} is already active`, async () => {
         const dir = requireJobDir(paths.jobsDir, action.job);
         const domain = validateDomain(jobGet(dir, "domain"), paths.panelIdentityFile);
-        try {
-          await waitForUpdate(paths, 300);
-          // The job lock prevents duplicate runners; the domain lock also
-          // serializes its initial backup with update, restore and deletion.
-          await withFileLock(join(paths.lockDir, `${domain}.lock`), 300,
-            `another operation is already running for ${domain}`, async () => {
-              await whileSitesMayMove(paths, async () => {
-                await settleChange(domain, paths);
-                await dispatch(action, paths, owned);
-              });
-            });
-        } catch (error) {
-          // Refused before it ran, which its page would not say.
-          if (jobGet(dir, "state") === "queued") recordJobFailure("instatic", dir, errorMessage(error), { finishedAt: true });
-          throw error;
-        }
+        // The job lock prevents duplicate runners; the domain lock also
+        // serializes its initial backup with update, restore and deletion.
+        await withFileLock(join(paths.lockDir, `${domain}.lock`), 300,
+          `another operation is already running for ${domain}`, async () => {
+            await settleChange(domain, paths);
+            await dispatch(action, paths, owned);
+          });
       });
     } else {
       const refuse = () => {
         if (action.isAsync || action.verb === "update" || LIFECYCLE_VERBS.has(action.verb)) refuseWhileJobRuns(action.domain, paths);
       };
       refuse();
-      const writes = INSTATIC_WRITE_VERBS.has(action.verb);
-      const lifecycle = LIFECYCLE_VERBS.has(action.verb);
-      // The job an --async verb queues waits itself.
-      const changes = writes && (lifecycle || !action.isAsync);
-      // Before the site's lock, which its supervisor needs to start a container that ended. The panel gives a start
-      // or stop a minute, most of which is for the work.
-      if (changes) await waitForUpdate(paths, lifecycle ? 20 : 300);
       const lock = join(paths.lockDir, `${action.domain}.lock`);
       await withFileLock(lock, 300, `another operation is already running for ${action.domain}`, async () => {
         // One may have been queued while this waited.
         refuse();
-        const act = async () => {
-          if (writes) await settleChange(action.domain, paths);
-          await dispatch(action, paths, owned);
-        };
-        await (changes ? whileSitesMayMove(paths, act) : act());
+        if (INSTATIC_WRITE_VERBS.has(action.verb)) await settleChange(action.domain, paths);
+        await dispatch(action, paths, owned);
       });
     }
     return 0;

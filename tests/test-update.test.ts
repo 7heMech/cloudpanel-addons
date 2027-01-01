@@ -13,13 +13,12 @@ const lockDir = nodeFs.mkdtempSync(join(tmpdir(), "clp-update-lock-"));
 afterAll(() => nodeFs.rmSync(lockDir, { recursive: true, force: true }));
 mock.module("../lib/paths", () => ({ ...realPaths, LOCK_DIR: lockDir, CONFFILES_RELEASED_FLAG: join(lockDir, "conffiles-released") }));
 
-const { DEFAULT_INSTATIC_ACTION_PATHS: instaticPaths, holdSites, waitForUpdate, whileSitesMayMove } = await import("../addons/instatic/instance");
-Object.assign(instaticPaths, { lockDir, dataBaseDir: join(lockDir, "instatic"), systemdDir: join(lockDir, "systemd"), procDir: join(lockDir, "proc") });
+const { DEFAULT_INSTATIC_ACTION_PATHS: instaticPaths } = await import("../addons/instatic/instance");
+Object.assign(instaticPaths, { lockDir, dataBaseDir: join(lockDir, "instatic"), systemdDir: join(lockDir, "systemd") });
 
 const calls: string[] = [];
-/** What happens on the server while the release downloads, and while the installed copy runs. */
+/** What happens on the server while the release downloads. */
 let whileDownloading = () => {};
-let whileHandedOff = () => {};
 mock.module("../lib/php-guard", () => ({ reconcilePhpGuard: () => calls.push("reconcilePhpGuard") }));
 let hasInstalledAddon = true;
 let artifactsAvailable = false;
@@ -65,7 +64,7 @@ function installedOnBox(binary: boolean, manifest = binary): void {
   if (manifest) present.add(ARTIFACT_MANIFEST_PATH);
 }
 function resetState(): void {
-  whileDownloading = whileHandedOff = () => {};
+  whileDownloading = () => {};
   calls.length = 0;
   hasInstalledAddon = true;
   artifactsAvailable = false;
@@ -305,7 +304,6 @@ mock.module("../lib/command", () => ({
   ...__realCommand,
   run: (cmd: string, args: string[], options?: { env?: Record<string, string> }) => {
     calls.push(`run:${cmd} ${args.join(" ")}`);
-    if (cmd === CLI_BIN && args[0] === "update") whileHandedOff();
     if (handoffReport) nodeFs.writeFileSync(options!.env!.CLP_ADDONS_UPDATE_REPORT!, JSON.stringify(handoffReport));
     if (handoffExit && cmd === CLI_BIN && args[0] === "update") throw new __realCommand.CommandError(`Command failed: ${cmd}`, handoffExit, "", "");
     if (handoffFailure && cmd === CLI_BIN && args[0] === "update") throw new Error("target handoff failed");
@@ -659,95 +657,32 @@ test("a downgrade below 2.2 waits until the addons whose settings it cannot read
   expect(downgradeRefusal("2.1.3", "2.2.0", ["dns"])).toBeNull();
 });
 
-test("a downgrade to a release that knows no Instatic site without Docker is refused while there is one, also with the addon off", async () => {
+test("a downgrade to a release that knows no Instatic site without Docker is refused while there is one, also one that moves during the download", async () => {
   const { downgradeRefusal } = await import("../cli/update");
-  const state = instaticPaths.dataBaseDir;
-  const record = (domain: string, text: string, file = "meta.json") => {
-    nodeFs.mkdirSync(join(state, domain), { recursive: true });
-    nodeFs.writeFileSync(join(state, domain, file), text);
-  };
+  const put = (path: string) => { nodeFs.mkdirSync(join(path, ".."), { recursive: true }); nodeFs.writeFileSync(path, "{}"); };
+  const site = (domain: string, file: string) => join(instaticPaths.dataBaseDir, domain, file);
+  resolvedReleaseTag = "v1.2.2";
   try {
     // No Instatic here, or only sites still in Docker.
     expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
-    record("docker.example.com", "{}");
+    for (const domain of ["a", "b", "c"]) put(site(`${domain}.example.com`, "meta.json"));
     expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
-    record("b.example.com", JSON.stringify({ runtime: "systemd" }));
-    // Its move is under way.
-    record("a.example.com", "{}");
-    record("a.example.com", "{}", "change.json");
-    for (const [current, target] of [["2.6.0", "2.5.1"], ["2.6.0-rc.1", "2.5.1"], ["2.6.1", "2.5.0"], ["2.7.0", "2.5.2-rc.1"], ["2.5.1", "2.5.0"], ["0.0.0-dev", "2.5.1"]] as const) {
-      expect(downgradeRefusal(current, target, [])).toContain("moved off Docker: a.example.com, b.example.com; stay on 2.6.0 or later, or delete these sites");
+    whileDownloading = () => {
+      // One moved, and one on its way.
+      put(join(instaticPaths.systemdDir, "clp-instatic@b.example.com.service"));
+      put(site("a.example.com", "change.json"));
+    };
+    hasInstalledAddon = false;
+    for (const downloads of [1, 0]) {
+      calls.length = 0;
+      await expect(cmdUpdate(["--version=v1.2.2"])).rejects.toThrow("a.example.com, b.example.com; stay on 2.6.0");
+      expect(calls.filter((call) => call === "fetchRelease").length).toBe(downloads);
+      expect(calls.filter((call) => /^(link|copy|rename|write)/.test(call))).toEqual([]);
     }
     for (const target of ["2.6.0-rc.1", "2.6.0", "2.7.0"]) expect(downgradeRefusal("2.6.1", target, [])).toBeNull();
-    hasInstalledAddon = false;
-    await expect(cmdUpdate(["--version=v1.2.2"])).rejects.toThrow("a.example.com, b.example.com");
-    expect(calls).not.toContain("fetchRelease");
-    // A record that cannot be read is not taken for a site in Docker.
-    record("b.example.com", "{");
-    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toContain(`could not be read: ${join(state, "b.example.com", "meta.json")}: `);
-    expect(downgradeRefusal("2.6.0", "2.6.0-rc.1", [])).toBeNull();
   } finally {
-    nodeFs.rmSync(state, { recursive: true, force: true });
+    for (const dir of [instaticPaths.dataBaseDir, instaticPaths.systemdDir]) nodeFs.rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test("a downgrade waits for a site being changed, checks again after the download, and lets none move until it is over", async () => {
-  const { downgradeRefusal } = await import("../cli/update");
-  const site = join(instaticPaths.dataBaseDir, "a.example.com");
-  resolvedReleaseTag = "v1.2.2";
-  try {
-    await whileSitesMayMove(instaticPaths, async () => {
-      expect(downgradeRefusal("2.6.0", "2.5.1", [])).toContain("wait until that has finished");
-      expect(downgradeRefusal("2.6.1", "2.6.0", [])).toBeNull();
-    });
-    // Whether it goes well or is rolled back.
-    for (const fails of [false, true]) {
-      calls.length = 0;
-      handoffFailure = fails;
-      const free = () => { const hold = holdSites(); hold?.release(); return hold !== null; };
-      let during: boolean | undefined;
-      whileHandedOff = () => { during = free(); };
-      const update = cmdUpdate(["--version=v1.2.2"]);
-      await (fails ? expect(update).rejects.toThrow("v1.2.3 is back") : update);
-      expect([during, free()]).toEqual([false, true]);
-    }
-    calls.length = 0;
-    whileDownloading = () => {
-      nodeFs.mkdirSync(site, { recursive: true });
-      nodeFs.writeFileSync(join(site, "meta.json"), JSON.stringify({ runtime: "systemd" }));
-    };
-    await expect(cmdUpdate(["--version=v1.2.2"])).rejects.toThrow("a.example.com");
-    expect(calls).toContain("fetchRelease");
-    expect(calls.filter((call) => /^(link|copy|rename|write)/.test(call))).toEqual([]);
-  } finally {
-    nodeFs.rmSync(instaticPaths.dataBaseDir, { recursive: true, force: true });
-  }
-});
-
-test("a site change waits while any update runs, not for another operation or a dead one's note, and does nothing once replaced", async () => {
-  const { acquireFileLockSync } = await import("../lib/file-lock");
-  const path = join(lockDir, "operation.lock");
-  const wait = () => waitForUpdate(instaticPaths, 0.2);
-  // Nobody holds it, whatever the file says.
-  nodeFs.writeFileSync(path, "update\n");
-  await wait();
-  const repair = acquireFileLockSync(path, 1, "held", { note: "repair\n" });
-  await wait();
-  repair.release();
-  // The holder of the second has not written its note yet.
-  for (const note of ["update\n", undefined]) {
-    const update = acquireFileLockSync(path, 1, "held", { note });
-    try { await expect(wait()).rejects.toThrow("clp-addons is being updated; nothing was changed"); }
-    finally { update.release(); }
-  }
-  const change = () => whileSitesMayMove(instaticPaths, async () => "changed");
-  expect(await change()).toBe("changed");
-  // The update was rolled back, which replaces the binary this runs from.
-  const exe = join(instaticPaths.procDir, "self", "exe");
-  nodeFs.mkdirSync(join(exe, ".."), { recursive: true });
-  nodeFs.symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
-  try { await expect(change()).rejects.toThrow("clp-addons was replaced"); }
-  finally { nodeFs.rmSync(exe); }
 });
 
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {

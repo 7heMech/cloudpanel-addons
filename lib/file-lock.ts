@@ -57,8 +57,6 @@ type LockTimeoutMessage = string | ((holder: string | null) => string);
 interface FileLockOptions {
   /** Kept in the lock file while the lock is held, for a waiter to read. */
   note?: string;
-  /** Held beside others that share it, never beside one that does not. */
-  shared?: boolean;
 }
 
 function lstatOrNull(path: string): Stats | null {
@@ -189,7 +187,7 @@ export async function acquireFileLock(
   const fd = openLockFile(path);
   const deadline = Date.now() + timeoutSeconds * 1000;
   try {
-    while (libc.symbols.flock(fd, (options.shared ? LOCK_SH : LOCK_EX) | LOCK_NB) !== 0) {
+    while (libc.symbols.flock(fd, LOCK_EX | LOCK_NB) !== 0) {
       if (Date.now() >= deadline) lockTimeout(onTimeout, path);
       await Bun.sleep(100);
     }

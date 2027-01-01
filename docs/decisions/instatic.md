@@ -170,20 +170,14 @@ and enabling the addon queue a move for each one whose version has a server:
 - A failed move is named on the site's row and not tried again while its job
   record is kept, since each try takes the site down. One that failed before that,
   as at the download or for want of disk space, is tried again after a day, and one
-  a reboot ended while it waited is tried again at once. The new try's job record
-  replaces the failed one. While Docker does not answer, no move is queued.
-- A container that is not as the site's record says was made by hand. It is not
-  moved, and the site's row says why. This is compared again right before the site
-  is taken down.
-  - With other data or uploads directories, or none, it can have the only copy of the
-    site's data, so nothing replaces or removes it: a move, an update, a recreate, a
-    restore and a deletion, whose archive would be without that data, are refused, and
-    the window and the refusal say how to save the data and remove the container. Until
-    then it starts, stops and runs under its unit as it is, also one the repair of 2.5
-    had stopped.
-  - With only another image it has the site's own data, which that version can have
-    changed. An update or a recreate asked for goes by the record, after a snapshot.
-    When the new version does not serve, that same container is started again.
+  a reboot ended while it waited is tried again at once. While Docker does not
+  answer, no move is queued.
+- A container with another image or other directories than the site's record says
+  was made by hand, and can have the only copy of the site's data. Nothing replaces
+  or removes it: a move, an update, a recreate, a restore and a deletion are refused,
+  and the window says how to save the data and remove the container. Until then it
+  starts, stops and runs under its unit as it is. The recreate after that takes a
+  snapshot first, as the version it ran can have changed the data.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place
@@ -211,9 +205,8 @@ this, and checks each path Docker is given around it:
 
 A container that fails a check is left stopped. One that binds the paths in the
 site home is made again at its next start, at the version and port in the
-instance record. One that is not as the record says is started as it is, since its
-data can be elsewhere or of another version. Of its directories, the check after the
-start leaves out those that are not the site's.
+instance record. One made by hand is started as it is, and its directories are not
+compared when they are others.
 
 ## Docker that is left
 
@@ -289,9 +282,8 @@ when the mail setup was already there, so a connector the admin removes is not
 added again. An Instatic without mail tables is tried again at the next update. A
 site restored from backup has the mail setup of its backup, also when that is
 none. In both, a connector for `smtp-relay:2525`, from when the site was in
-Docker, gets the new port. The record then keeps `mailPort`. Without it, as when
-the database was locked, repair tries again, which changes only the database.
-Installing another version removes it.
+Docker, gets the new port. When this fails, as on a locked database, the record
+keeps `mailFailed` and repair tries again, which changes only the database.
 
 `MAIL_ALLOW_PRIVATE_HOSTS` also lets an Instatic admin point a connector at
 other private addresses: the server's own services, and the rest of the server's
@@ -359,8 +351,8 @@ starts again. If those units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 
-An update, and a recreate that moves older storage or replaces a container of
-another version than recorded, take a clean local snapshot before the new version
+An update, and a recreate that moves older storage or finds no container of a site
+still in Docker, take a clean local snapshot before the new version
 starts. The uploads are copied while the site still serves; once it is stopped,
 only those whose change time or inode moved on since are copied again, and any
 written less than a second before its first copy, as a later write might not show;

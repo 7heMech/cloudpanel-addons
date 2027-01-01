@@ -74,7 +74,7 @@ test("a container that ended is checked, started and waited for, and its end fai
     expect(before).toBeGreaterThanOrEqual(0);
     expect(before).toBeLessThan(start);
   }
-  expect(result.calls.findIndex((call) => call.some((arg) => arg.includes("{{.State.Pid}}")))).toBeGreaterThan(start);
+  expect(result.calls.findIndex((call) => call.includes("{{.State.Pid}}"))).toBeGreaterThan(start);
 }));
 
 test("a container killed after uploads became a link to another site is not started again", () => withFixture((f) => {
@@ -135,7 +135,7 @@ test("a container that is not as recorded is started as it is, never made again 
   });
 });
 
-test("a container with its data elsewhere is started, stopped and kept running like any other, and its uploads are still checked", () => {
+test("a container with its data elsewhere is started, stopped and kept running like any other", () => {
   withFixture((f) => {
     contain(f, installCommands(f), "running", "unless-stopped");
     remake(f, { data: place(f, "custom-data") });
@@ -148,11 +148,6 @@ test("a container with its data elsewhere is started, stopped and kept running l
       const result = action(f, [verb, "--domain", domain]);
       expect([result.reply.ok, result.containers, supervised(f)], verb).toEqual([true, { [site]: state }, state === "running"]);
     }
-  });
-  withFixture((f) => {
-    enabled(f, "exited");
-    remake(f, { data: place(f, "custom-data") });
-    expect(transitions(supervise(f, { BLIND_DOCKER: place(f, "victim") }).calls)).toEqual(["start site", "kill site"]);
   });
 });
 

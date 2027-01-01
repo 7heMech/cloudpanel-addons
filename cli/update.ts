@@ -11,7 +11,6 @@ import {
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { keepNewsSince, recordNewsSince } from "../manager/action";
-import type { FileLockHandle } from "../lib/file-lock";
 import { operationLockEnv, withOperationLock } from "../lib/operation-lock";
 import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, packedName, RECONCILE_SERVICE } from "../lib/paths";
 import {
@@ -26,7 +25,7 @@ import { parseFlags } from "./flags";
 import { CommandError, run, tryRun } from "../lib/command";
 import { compareSemver, isPrerelease, VERSION_TAG_RE } from "../lib/semver";
 import { lockState } from "../lib/root-locks";
-import { holdSites, movedSites } from "../addons/instatic/instance";
+import { movedSites } from "../addons/instatic/instance";
 import { prepareStepUp } from "../manager/step-up";
 import {
   CLOUDPANEL_RANGE, CLOUDPANEL_RANGE_ASSET, describeRange, panelRefusal, parseRange, rangeFit, readPanelVersion,
@@ -108,11 +107,7 @@ interface HandoffReport { warnings: string[]; error?: string }
 export async function cmdUpdate(argv: string[], options: UpdateOptions = {}): Promise<string> {
   requireRoot("update");
   const reportFile = process.env[REPORT_ENV];
-  const update = () => withOperationLock("update", async () => {
-    const holds: FileLockHandle[] = [];
-    try { return await applyUpdate(argv, options, holds); }
-    finally { for (const hold of holds) hold.release(); }
-  });
+  const update = () => withOperationLock("update", () => applyUpdate(argv, options));
   if (!reportFile) return update();
   const report: HandoffReport = { warnings: [] };
   try {
@@ -179,21 +174,9 @@ const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
 /** Before every pre-release of 2.6.0, the release that runs Instatic sites without Docker. */
 const INSTATIC_MOVE_SINCE = "2.6.0-0";
 
-/** For a target that knows no Instatic site without Docker: keeps more from leaving it, or says why it cannot be installed. */
-function holdInstaticSites(target: string): { hold?: FileLockHandle; refusal?: string } {
-  if (compareSemver(target, INSTATIC_MOVE_SINCE) >= 0) return {};
-  let hold: FileLockHandle | null = null;
-  try {
-    hold = holdSites();
-    if (!hold) return { refusal: `an Instatic site is being changed, and clp-addons ${target} cannot run one that moved off Docker; wait until that has finished, then try again` };
-    const sites = movedSites();
-    if (!sites.length) return { hold };
-    hold.release();
-    return { refusal: `clp-addons ${target} cannot run Instatic sites that moved off Docker: ${sites.join(", ")}; stay on 2.6.0 or later, or delete these sites in Instatic CMS first` };
-  } catch (error) {
-    hold?.release();
-    return { refusal: `clp-addons ${target} cannot run Instatic sites that moved off Docker, and whether there are any could not be read: ${errorMessage(error)}` };
-  }
+function movedRefusal(target: string): string | null {
+  const sites = compareSemver(target, INSTATIC_MOVE_SINCE) < 0 ? movedSites() : [];
+  return sites.length ? `clp-addons ${target} cannot run Instatic sites that moved off Docker, or are being changed: ${sites.join(", ")}; stay on 2.6.0 or later, or delete these sites in Instatic CMS first` : null;
 }
 
 /**
@@ -206,9 +189,8 @@ function holdInstaticSites(target: string): { hold?: FileLockHandle; refusal?: s
  * also while the addon is off.
  */
 export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
-  const instatic = holdInstaticSites(target);
-  instatic.hold?.release();
-  if (instatic.refusal) return instatic.refusal;
+  const moved = movedRefusal(target);
+  if (moved) return moved;
   const before = (release: string) => compareSemver(current, release) >= 0 && compareSemver(target, release) < 0;
   if (before(RESOURCE_LIMITS_SINCE) && enabled.includes("resource-limits")) {
     return `clp-addons ${target} predates Resource Limits, which would leave its MySQL, Redis and OOM settings behind; run clp-addons disable resource-limits first`;
@@ -228,8 +210,7 @@ async function beforeInstalling<T>(current: string, handedOff: boolean, work: ()
   }
 }
 
-/** `holds` are released once it is over, rolled back or not. */
-async function applyUpdate(argv: string[], options: UpdateOptions, holds: FileLockHandle[]): Promise<string> {
+async function applyUpdate(argv: string[], options: UpdateOptions): Promise<string> {
   const { flags } = parseFlags(argv);
   const requested = typeof flags.version === "string" ? flags.version : "latest";
   const started = Date.now();
@@ -278,10 +259,9 @@ async function applyUpdate(argv: string[], options: UpdateOptions, holds: FileLo
     }));
     checkPanelRange(current, target, verified.range);
     artifacts = verified.artifacts;
-    // Again, as a site can have moved during the download. From here none can until this is over.
-    const { hold, refusal: moved } = holdInstaticSites(target);
+    // Again, as a site can have moved during the download. From here none does, see refuseDuringUpdate.
+    const moved = movedRefusal(target);
     if (moved) fatal(`${moved}.\nNothing was changed: v${current} is still installed`);
-    if (hold) holds.push(hold);
   }
 
   if (artifacts) {

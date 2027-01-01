@@ -13,14 +13,12 @@ import { basename, dirname, join } from "node:path";
 import { ActionCommandFailure, failAction } from "../../lib/action";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { runCommand } from "../../lib/command";
-import { errorMessage } from "../../lib/errors";
-import { tryAcquireFileLockSync, withFileLock, type FileLockHandle } from "../../lib/file-lock";
 import { isDirectory as isDir, isRegularFile, readable, readFlatJsonField } from "../../lib/files";
 import { diagnostic, forwardCommandOutput } from "../../lib/job-store";
 import { at, openFileNoFollow, readFileNoFollow, withDirNoFollow } from "../../lib/no-follow";
 import { hasSite, withPanelDb } from "../../lib/panel-db";
 import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, PANEL_IDENTITY_PATH, SYSTEMD_DIR } from "../../lib/paths";
-import { runningOperation } from "../../lib/operation-lock";
+import { updateRuns } from "../../lib/operation-lock";
 import { hasOwnUnit } from "./supervisor";
 
 export interface InstaticActionPaths {
@@ -316,54 +314,20 @@ export function instanceDomains(paths: InstaticActionPaths, runtime?: Runtime): 
     isRegularFile(join(paths.dataBaseDir, domain, "meta.json")) && (!runtime || runtimeOf(domain, paths) === runtime));
 }
 
-const runtimeLock = (paths: InstaticActionPaths) => join(paths.lockDir, "instatic-runtime.lock");
-
-/** Whether another release was installed since this process started. */
-export function binaryReplaced(paths: InstaticActionPaths): boolean {
-  try { return readlinkSync(join(paths.procDir, "self", "exe")).endsWith(" (deleted)"); } catch { return false; }
-}
-
 /**
- * Until no update of clp-addons runs: one from 2.5 that fails puts back a
- * release that knows no site without Docker, and does not know the lock below.
+ * Refuses right before a site leaves Docker or is made without it while an update of clp-addons runs, as one that
+ * fails can put back a release that knows no such site, or once this release was replaced by another.
  */
-export async function waitForUpdate(paths: InstaticActionPaths, seconds: number): Promise<void> {
-  const deadline = Date.now() + seconds * 1000;
-  // "" has only just taken the lock.
-  while (["update", ""].includes(runningOperation(paths.lockDir) ?? "none")) {
-    if (Date.now() >= deadline) failAction("clp-addons is being updated; nothing was changed, so try again when that has finished");
-    await Bun.sleep(100);
-  }
+export function refuseDuringUpdate(paths: InstaticActionPaths): void {
+  let replaced = false;
+  try { replaced = readlinkSync(join(paths.procDir, "self", "exe")).endsWith(" (deleted)"); } catch {}
+  if (replaced || updateRuns(paths.lockDir)) failAction("clp-addons is being updated; try again when that has finished");
 }
 
-/** Runs what can take a site off Docker or make one without it. Not while `holdSites` holds, nor once another release is installed. */
-export function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>): Promise<T> {
-  return withFileLock(runtimeLock(paths), 5, "an older clp-addons release is being installed; nothing was changed", async () => {
-    if (binaryReplaced(paths)) failAction("clp-addons was replaced while this waited; nothing was changed, so try again");
-    return body();
-  }, { shared: true });
-}
-
-/** For an update to a release that knows no site without Docker: none comes until this is released. Null while one is being changed. */
-export function holdSites(paths: InstaticActionPaths = pathsFor()): FileLockHandle | null {
-  return tryAcquireFileLockSync(runtimeLock(paths));
-}
-
-/**
- * The sites that run without Docker, are on their way there, or have a unit
- * left of a rollback that failed, which an older release would start beside the
- * container. Throws when a record cannot be read, which must not pass for none.
- */
+/** The sites with a unit of their own, also one a failed rollback left, or a change under way, which can be a move. */
 export function movedSites(paths: InstaticActionPaths = pathsFor()): string[] {
-  if (!existsSync(paths.dataBaseDir)) return [];
-  return readdirSync(paths.dataBaseDir).sort().filter((domain) => {
-    const dir = join(paths.dataBaseDir, domain);
-    if (hasOwnUnit(domain, paths.systemdDir) || existsSync(join(dir, "change.json"))) return true;
-    const meta = join(dir, "meta.json");
-    if (!existsSync(meta)) return false;
-    try { return (JSON.parse(readFileSync(meta, "utf8")) as { runtime?: unknown }).runtime === "systemd"; }
-    catch (error) { throw new Error(`${meta}: ${errorMessage(error)}`); }
-  });
+  return listInstanceDirs(paths.dataBaseDir).filter((domain) =>
+    hasOwnUnit(domain, paths.systemdDir) || existsSync(join(paths.dataBaseDir, domain, "change.json")));
 }
 
 /** Writes a file only root can read into a directory the site user may be able to change. */

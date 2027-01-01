@@ -17,7 +17,7 @@ import { at, withDirNoFollow } from "../../lib/no-follow";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { unitActive } from "../../lib/systemd";
 import { validatePort, validateTag } from "../../lib/validate";
-import type { ContainerChange } from "./app/container";
+import { changedByHand } from "./app/container";
 import {
   checkStorage, enforceOwnership, inodeOf, instanceDir, instanceDomains, instanceStorage, panelSiteExists, pathsFor, readMeta, resolveOwner,
   runDiagnostic, secretKey, withPrivateFile, writePrivateNoFollow, type BoundDirs, type InstanceStorage, type InstaticActionOptions,
@@ -118,47 +118,48 @@ function withPinnedDirs<T>(domain: string, storage: SnapshotSources, dirs: Bound
   }
 }
 
-const DIRS = ["data", "uploads"] as const;
-type Dir = (typeof DIRS)[number];
-type Places = Pick<SnapshotSources, "dataDir" | "uploadsDir">;
-
-/** Which of a container's two directories Docker looks up at none of `places`. `mounts` is its JSON. */
-function dirsElsewhere(mounts: string, ...places: Places[]): Dir[] {
+/** Whether Docker looks up each of a container's directories at one of `places`. `mounts` is its JSON. */
+function binds(mounts: string, ...places: Pick<SnapshotSources, "dataDir" | "uploadsDir">[]): boolean {
   let listed: Array<{ Type?: unknown; Source?: unknown; Destination?: unknown }> = [];
   try {
     const parsed: unknown = JSON.parse(mounts);
     if (Array.isArray(parsed)) listed = parsed;
   } catch {}
-  return DIRS.filter((dir) => {
+  return (["data", "uploads"] as const).every((dir) => {
     // Also one mounted inside, such as another database in the site's own directory.
     const bound = listed.filter((mount) => `${mount.Destination}/`.startsWith(`/app/${dir}/`));
-    return bound.length !== 1 || bound[0]!.Type !== "bind" || !places.some((place) => place[`${dir}Dir`] === bound[0]!.Source);
+    return bound.length === 1 && bound[0]!.Type === "bind" && places.some((place) => place[`${dir}Dir`] === bound[0]!.Source);
   });
 }
 
-/** What of a container is not as its site's record says, as in one somebody made by hand. */
-export function containerChange(
-  domain: string, { image, mounts }: ContainerStatus, paths: InstaticActionPaths, storage = instanceStorage(domain, paths),
-): ContainerChange | null {
-  if (dirsElsewhere(mounts, pinnedDirs(domain, paths), storage).length) return "data";
-  return image === `${REGISTRY_IMAGE}:${readMeta("tag", storage.metaFile!)}` ? null : "version";
+/** Whether a container is not as its site's record says, as one somebody made by hand. */
+export function containerChanged(domain: string, { image, mounts }: ContainerStatus, paths: InstaticActionPaths, storage = instanceStorage(domain, paths)): boolean {
+  // Without a record, as for a restore, there is no version to compare.
+  const tag = readMeta("tag", join(instanceDir(domain, paths), "meta.json"));
+  return !binds(mounts, pinnedDirs(domain, paths), storage) || tag !== "" && image !== `${REGISTRY_IMAGE}:${tag}`;
 }
 
-/** As `containerChange`, for a site that can be without a container. Throws while Docker does not answer. */
-export function changedContainer(domain: string, paths: InstaticActionPaths): ContainerChange | null {
+/** As `containerChanged`, for a site that can be without a container. Throws while Docker does not answer. */
+export function hasChangedContainer(domain: string, paths: InstaticActionPaths, storage?: InstanceStorage): boolean {
   const name = containerName(domain);
-  return containerExists(name) ? containerChange(domain, containerStatus(name), paths) : null;
+  return containerExists(name) && containerChanged(domain, containerStatus(name), paths, storage);
 }
 
-/** Whether running container `name` has the directories of `wanted`, but for those somebody gave it; null once it has ended. */
-function hasDirs(name: string, domain: string, storage: SnapshotSources, paths: InstaticActionPaths, wanted: (dir: Dir) => string): boolean | null {
-  // At once, as a container with the wrong ones runs until this is known.
-  const [pid = "", ...mounts] = runCommand("docker", ["inspect", "-f", "{{.State.Pid}} {{json .Mounts}}", name]).stdout.trim().split(" ");
+/** For what removes a site's container, which could lose the only copy of its data. */
+export function refuseChanged(domain: string, paths: InstaticActionPaths, storage?: InstanceStorage): void {
+  if (hasChangedContainer(domain, paths, storage)) failAction(changedByHand(domain));
+}
+
+/** The directories the running container `name` has; null once it has ended. */
+function mountedDirs(name: string, paths: InstaticActionPaths): BoundDirs | null {
+  const pid = runCommand("docker", ["inspect", "-f", "{{.State.Pid}}", name]).stdout.trim();
   if (!/^[1-9]\d*$/.test(pid)) return null;
-  const other = dirsElsewhere(mounts.join(" "), pinnedDirs(domain, paths), storage);
   const app = join(paths.procDir, pid, "root", "app");
   try {
-    return DIRS.every((dir) => other.includes(dir) || inodeOf(statSync(join(app, dir), { bigint: true })) === wanted(dir));
+    return {
+      data: inodeOf(statSync(join(app, "data"), { bigint: true })),
+      uploads: inodeOf(statSync(join(app, "uploads"), { bigint: true })),
+    };
   } catch {
     return null;
   }
@@ -171,10 +172,12 @@ function startContainer(
   const result = withPinnedDirs(domain, storage, dirs, paths, () => runCommand("docker", [verb, name]));
   forwardCommandOutput(result);
   if (!result.ok) throw commandFailure("docker", result);
-  const right = hasDirs(name, domain, storage, paths, (dir) => dirs[dir]);
-  if (right) return;
+  const mounted = mountedDirs(name, paths);
+  if (mounted?.data === dirs.data && mounted.uploads === dirs.uploads) return;
+  // One made by hand has the directories somebody gave it.
+  if (mounted && !binds(containerStatus(name).mounts, pinnedDirs(domain, paths), storage)) return;
   const killed = runDiagnostic("docker", ["kill", name]);
-  if (right === null) failAction(`${name} did not stay up long enough for its directories to be checked`);
+  if (!mounted) failAction(`${name} did not stay up long enough for its directories to be checked`);
   failAction(`${name} started with a directory that is not its site's, ${killed ? "so it was stopped" : "and Docker could not stop it"}`);
 }
 
@@ -192,13 +195,13 @@ export function dropRestartPolicy(name: string): void {
  * Starts the existing container `name` with its site's own directories, or
  * leaves it stopped. One an earlier release made looks up paths in the site
  * home, which its site user can change at any moment, so it is made again. Not
- * one that is not as recorded: its data can be elsewhere, or of another version.
+ * one made by hand: its data can be elsewhere, or of another version.
  */
 export function startInstance(name: string, domain: string, storage: InstanceStorage, paths: InstaticActionPaths, verb: "start" | "restart" = "start"): void {
   const status = containerStatus(name);
   dropRestartPolicy(name);
-  const pinned = !dirsElsewhere(status.mounts, pinnedDirs(domain, paths)).length;
-  if (pinned || storage.legacy || containerChange(domain, status, paths, storage)) {
+  const pinned = binds(status.mounts, pinnedDirs(domain, paths));
+  if (pinned || storage.legacy || containerChanged(domain, status, paths)) {
     startContainer(name, domain, storage, enforceOwnership(storage, resolveOwner(domain, paths)), paths, verb);
     return;
   }
@@ -245,8 +248,19 @@ function createContainer(name: string, port: number, tag: string, domain: string
   ]));
   forwardCommandOutput(result);
   if (!result.ok) throw commandFailure("docker", result);
-  if (dirsElsewhere(containerStatus(name).mounts, pins).length) failAction(`Docker did not give ${name} its site's directories`);
+  if (!binds(containerStatus(name).mounts, pins)) failAction(`Docker did not give ${name} its site's directories`);
   return dirs;
+}
+
+/** Whether running container `name` still has its site's directories, by the paths they have now. */
+function hasOwnDirs(name: string, storage: SnapshotSources, paths: InstaticActionPaths): boolean {
+  const mounted = mountedDirs(name, paths);
+  try {
+    const now = (path: string) => withDirNoFollow(path, (fd) => inodeOf(fstatSync(fd, { bigint: true })));
+    return mounted?.data === now(storage.dataDir) && mounted.uploads === now(storage.uploadsDir);
+  } catch {
+    return false;
+  }
 }
 
 /** False when there is nothing to supervise. */
@@ -260,8 +274,7 @@ function bringUp(domain: string, paths: InstaticActionPaths): boolean {
   const storage = instanceStorage(domain, paths);
   if (containerState(name) === "running") {
     dropRestartPolicy(name);
-    const now = (dir: Dir) => withDirNoFollow(storage[`${dir}Dir`], (fd) => inodeOf(fstatSync(fd, { bigint: true })));
-    if (hasDirs(name, domain, storage, paths, now)) return true;
+    if (hasOwnDirs(name, storage, paths) || !binds(containerStatus(name).mounts, pinnedDirs(domain, paths), storage)) return true;
     diagnostic(`[instatic] ${name} runs with a directory that is not its site's now, so it is started again\n`);
     docker("stop", name);
   }

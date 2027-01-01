@@ -2855,7 +2855,7 @@ function instaticDashboard(url?: URL): string {
     ...instaticArchiveJobs,
   ];
   return dashboardView(
-    [...instances.map((i) => url?.searchParams.has("moving") && i.tag === "0.0.18" ? { ...i, docker: true } : url?.searchParams.has("moving") ? { ...i, docker: true, containerChange: "data" as const } : i), { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
+    [...instances.map((i) => url?.searchParams.has("moving") && i.tag === "0.0.18" ? { ...i, docker: true } : url?.searchParams.has("moving") ? { ...i, docker: true, changed: true } : i), { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
     available,
     jobs,
     // ?docker: what earlier releases installed, with nothing left in it.

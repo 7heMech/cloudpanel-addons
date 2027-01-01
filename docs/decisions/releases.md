@@ -507,19 +507,12 @@ them. A downgrade below 2.2 likewise waits until DNS, Firewall and Redirects are
 disabled: earlier releases cannot read DNS's saved policy and do not know the
 other two, whose rules and redirects would stay with nothing managing them.
 A downgrade below 2.6, its pre-releases not included, is refused while an Instatic
-site runs without Docker, is on its way there, or has a unit left of a failed
-rollback, which Start removes, also with Instatic disabled: those releases would
-start a container beside the site's own server, on the same data. Records that
-cannot be read refuse it too, and while a site is being changed the refusal says
-to wait. This is checked before the download and again before the binary is
-replaced. From then until the update is over, rolled back or not, it holds a lock
-that every action that changes a site shares, and such an action does nothing once
-its own binary has been replaced. Putting the previous release back after a failed
-update asks none of this. That can be 2.5, which does not know the lock, so such
-an action first waits while any update runs, before it takes the site's own lock:
-a job for at most five minutes, Start, Stop, Restart and Recreate for 20 seconds,
-which leaves most of the time the panel gives them. What only queues a job does
-not wait.
+site has a unit of its own or a change under way, also with Instatic disabled: those
+releases would start a container beside the site's own server, on the same data. This
+is checked before the download and again before the binary is replaced. A failed
+update can put 2.5 back without asking, so while any update runs, or once its own
+binary was replaced, an action refuses right before it takes a site off Docker or
+makes one. It notes the change first, so either it or the downgrade sees the other.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`
