@@ -530,7 +530,10 @@ function dnsShowSite(domain) {
   else {
     html += planProblemsHtml(plan.problems, planTokenLink(plan.zone, dnsState.connections, 'dns')) + nameserverNoticeHtml(plan.zone, DNS_CLIPBOARD) +
       zoneChoiceHtml(plan.zoneChoices, 'dns-zone-choice', 'dnsChooseZone()', 'dns');
-    if (plan.held && !plan.problems.length) {
+    if (!plan.problems.length && plan.changes.some(function (change) { return change.waits === 'panel'; })) {
+      html += '<div class="notice">The changes marked below would show this server\'s address at CloudPanel\'s domain, and wait until you review them.</div>';
+    }
+    else if (plan.held && !plan.problems.length) {
       html += '<div class="notice">CloudPanel created this site, so its own address records went in straight away. The changes marked below reach further and wait until you review them.</div>';
     }
     else if (dnsWaits(plan) && !plan.problems.length) {
@@ -880,13 +883,12 @@ function dnsAdoptPanelHost(name) {
 }
 
 async function dnsRemovePanelHost() {
-  const viaWildcard = Boolean(dnsState.panelHost.plan && dnsState.panelHost.plan.wildcard);
   const panelProvider = dnsState.panelHost.plan && dnsState.panelHost.plan.zone && dnsState.panelHost.plan.zone.provider === 'powerdns'
     ? 'PowerDNS'
     : dnsProviderLabel();
   const accepted = await confirmAction({
     title: 'Remove ' + dnsState.panelHost.name + ' from DNS?',
-    text: (viaWildcard ? '' : 'Its records stay in ' + panelProvider + ', listed with those of deleted sites. ') + 'CloudPanel keeps its custom domain.',
+    text: 'What DNS wrote for it stays in ' + panelProvider + ', listed with the records of deleted sites. CloudPanel keeps its custom domain.',
     confirmLabel: 'Remove', danger: true,
   });
   if (accepted) dnsPost('/api/panel-host', { name: null });

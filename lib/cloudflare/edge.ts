@@ -9,7 +9,7 @@ import { failAction } from "../action";
 import { compareAscii } from "../compare";
 import { booleanFlag } from "../dns-name";
 import { canonicalIp } from "../ip-address";
-import type { CfRuleset, RuleWrite } from "./api";
+import type { CfRule, CfRuleset, RuleWrite } from "./api";
 
 export const SSL_MODES = ["off", "flexible", "full", "strict"] as const;
 export type SslMode = (typeof SSL_MODES)[number];
@@ -94,8 +94,18 @@ export const RULE_PHASES: Record<EdgeRuleKey, string> = {
   skip: FIREWALL_PHASE,
 };
 
-const ACME_PATH = "/.well-known/acme-challenge/";
-const ACME_EXPRESSION = `starts_with(http.request.uri.path, "${ACME_PATH}")`;
+export const ACME_PATH = "/.well-known/acme-challenge/";
+export const ACME_EXPRESSION = `starts_with(http.request.uri.path, "${ACME_PATH}")`;
+/** Begins the ref of each rule DNS keeps for the panel hostname alone. */
+export const PANEL_ACME_REF = "clp_dns_panel_acme_";
+/** What those rules match at a host: all of it, or what came by HTTP. */
+export function panelAcmeExpressions(host = ""): [all: string, http: string] {
+  const check = `http.host eq "${host}" and ${ACME_EXPRESSION}`;
+  return [`(${check})`, `(not ssl and ${check})`];
+}
+/** Whether a rule is one of those, neither a zone's default nor a redirect. One edited to match anything else counts as any other. */
+export const isPanelAcmeRule = ({ ref, expression }: CfRule): boolean =>
+  ref.startsWith(PANEL_ACME_REF) && panelAcmeExpressions(expression.split('"')[1]).includes(normalizeExpression(expression));
 const WEBMAIL_EXPRESSION = 'starts_with(http.host, "webmail.")';
 const SKIP_PHASES = ["http_request_sbfm", "http_request_firewall_managed"] as const;
 
@@ -257,7 +267,7 @@ function sorted(value: unknown): unknown {
   return value;
 }
 
-function normalizeExpression(expression: string): string {
+export function normalizeExpression(expression: string): string {
   return expression.replace(/\s+/g, " ").trim();
 }
 
@@ -337,7 +347,7 @@ function touchesRuleTarget(rule: CfRuleset["rules"][number], key: EdgeRuleKey): 
  * serves the challenge path, so even a rule for one hostname can match it, and
  * Cloudflare applies the last setting.
  */
-function laterSslRules(rules: CfRuleset["rules"], target: CfRuleset["rules"][number], key: EdgeRuleKey): CfRuleset["rules"] {
+export function laterSslRules(rules: CfRuleset["rules"], target: CfRuleset["rules"][number], key: EdgeRuleKey): CfRuleset["rules"] {
   if (key !== "acme") return [];
   return rules.slice(rules.indexOf(target) + 1).filter((rule) => {
     const ssl = paramsObject(rule.action_parameters).ssl;
@@ -463,7 +473,7 @@ export function planZoneEdge(defaults: EdgeDefaults, live: LiveZoneEdgeState): Z
     const phase = RULE_PHASES[key];
     if (!(phase in live.rulesets)) continue;
     const ruleset = live.rulesets[phase] ?? null;
-    const rules = ruleset?.rules ?? [];
+    const rules = (ruleset?.rules ?? []).filter((rule) => !isPanelAcmeRule(rule));
     const ours = rules.filter((rule) => MANAGED_RULE_REFS[key].includes(rule.ref));
     if (ours.length > 0) managedRules.push(key);
 

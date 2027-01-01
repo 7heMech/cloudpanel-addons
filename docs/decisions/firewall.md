@@ -164,7 +164,8 @@ Managed rules use refs `clp_fw_acme`, `clp_fw_webmail`, and `clp_fw_skip`,
 recognizing legacy `clp_dns_*` refs and equivalent enabled foreign rules only
 when no competing rule overlaps the same target. Because every host serves the
 ACME path, any enabled rule after an ACME rule setting another SSL mode
-competes with it; new ACME rules append last. Rules apply before zone settings
+competes with it; new ACME rules append last. DNS's rules for the panel hostname
+([Panel hostname](dns.md#panel-hostname)) count as neither. Rules apply before zone settings
 so ACME Full SSL is active before switching to Full (strict). Each rule is
 re-read immediately before update or delete, halting that zone if ref, action,
 expression, enabled state, or parameters drifted from planning. Only active,
