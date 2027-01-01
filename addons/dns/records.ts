@@ -21,7 +21,7 @@ import { PROXIABLE, type ComposedProfile, type Profile, type RecordTemplate } fr
 import {
   normalizeRecordForProvider, type DnsRecord, type ProviderCapabilities, type RecordOp, type RecordWrite,
 } from "./provider";
-import { isSpf, mergeSpf } from "./spf";
+import { isSpf, mergeSpf, movedSpf } from "./spf";
 
 export { wildcardSource, ZoneRecordIndex, type RecordOp };
 
@@ -31,6 +31,8 @@ export interface SiteVars {
   /** Empty when the server has none of that family; null when it could not be told. */
   ipv4: string | null;
   ipv6: string | null;
+  /** The IPv6 a name has already, which its own AAAA row keeps. */
+  ipv6At?: (name: string) => string | null;
   mailcowHost: string;
   /** Null when the profile does not use Mailcow, or the selector is not known yet. */
   mailcowSelector: string | null;
@@ -214,7 +216,7 @@ export function renderProfile(profile: ComposedProfile, vars: SiteVars, skipName
       rendered.problems.push(`Record ${index + 1} (${row.type} ${row.name}): this server's IPv6 address could not be detected; set it under Server addresses`);
       continue;
     }
-    const content = fill(row.content, vars, sub);
+    const content = fill(row.content, row.type === "AAAA" && vars.ipv6At ? { ...vars, ipv6: vars.ipv6At(name) ?? vars.ipv6 } : vars, sub);
     if (content === null) {
       // Only the DKIM key can be missing at this point; the selector was checked with the name.
       rendered.claims.push({ name, type: "TXT", kind: "dkim" });
@@ -432,6 +434,8 @@ export interface DiffOptions {
   zoneRecords?: RecordWrite[];
   /** Claims of other sites in the same zone, so planned wildcard updates supersede stale published wildcards. */
   zoneClaims?: Claim[];
+  /** Addresses of this server that took another's place, for a published SPF at `name` that still names the old one. */
+  moves?: { name: string; from: string; to: string }[];
   /** Pre-indexed view of `published` records in `rendered.zone`, reused across sites in one pass. */
   publishedIndex?: ZoneRecordIndex<DnsRecord>;
   /** Pre-indexed sibling layer for `zoneRecords`, avoiding O(N^2) per-site array copies during fleet planning. */
@@ -557,13 +561,14 @@ export function diffRecords(rendered: Rendered, published: DnsRecord[], options:
         if (current.type === "TXT" && isSpf(current.content)) existing.push(current.content);
       }
     }
-    const merged = mergeSpf(record.content, existing);
+    const moved = existing.map((value) => movedSpf(value, record.content, options.moves?.filter(({ name }) => name === record.name)));
+    const merged = mergeSpf(record.content, moved);
     if (!merged.ok) {
       diff.problems.push(`${record.name}: ${merged.problem}`);
       continue;
     }
     // An SPF record that already lists every sender the profile needs is left exactly as written.
-    diff.wanted.push({ ...record, content: merged.changed ? merged.value : existing[0]! });
+    diff.wanted.push({ ...record, content: merged.changed || moved.some((value, i) => value !== existing[i]) ? merged.value : existing[0]! });
   }
 
   if (options.allowWildcard !== false && !diff.problems.length) {

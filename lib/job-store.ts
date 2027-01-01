@@ -11,7 +11,7 @@ import {
 import { writeFileAtomic } from "./atomic-write";
 import { dirname, join } from "node:path";
 import { emitActionOk, failAction } from "./action";
-import { runCommand } from "./command";
+import { runCommand, runCommandAsync } from "./command";
 import { ensureLockDir } from "./file-lock";
 import { isDirectory } from "./files";
 import { CLI_BIN } from "./paths";
@@ -517,33 +517,46 @@ export function queueJob(options: QueueJobOptions): string {
   return id;
 }
 
-/**
- * In a transient unit, so work that waits on the network or on a site's own
- * code never holds repair's operation lock.
- */
-export function queueAddonPass(options: {
+interface AddonPass {
   addon: string;
   verb: string;
   description: string;
   runtime: number;
   actionBinary?: string;
-}): boolean {
-  const unit = `clp-addon-${options.addon}-${options.verb}`;
-  const running = () => runCommand("systemctl", ["is-active", "--quiet", unit]).ok;
-  if (running()) return false;
-  const started = runCommand("systemd-run", [
-    `--unit=${unit}`,
-    `--description=${options.description}`,
+}
+
+const passUnit = ({ addon, verb }: AddonPass) => `clp-addon-${addon}-${verb}`;
+
+function passArguments(pass: AddonPass): string[] {
+  return [
+    `--unit=${passUnit(pass)}`,
+    `--description=${pass.description}`,
     "--collect",
     "--no-block",
     ...BACKGROUND_JOB_PROPERTIES.map((property) => `--property=${property}`),
-    `--property=RuntimeMaxSec=${options.runtime}`,
+    `--property=RuntimeMaxSec=${pass.runtime}`,
     "--",
-    options.actionBinary ?? CLI_BIN, "action", options.addon, options.verb,
-  ]);
+    pass.actionBinary ?? CLI_BIN, "action", pass.addon, pass.verb,
+  ];
+}
+
+/**
+ * In a transient unit, so work that waits on the network or on a site's own
+ * code never holds repair's operation lock.
+ */
+export function queueAddonPass(pass: AddonPass): boolean {
+  const unit = passUnit(pass);
+  const running = () => runCommand("systemctl", ["is-active", "--quiet", unit]).ok;
+  if (running()) return false;
+  const started = runCommand("systemd-run", passArguments(pass));
   if (started.ok) return true;
   if (running()) return false;
   throw new Error(`could not queue ${unit}: ${started.stderr.trim() || "systemd-run failed"}`);
+}
+
+/** The same without blocking this process; false while one runs, or when systemd does not start it. */
+export async function queueAddonPassAsync(pass: AddonPass): Promise<boolean> {
+  return (await runCommandAsync("systemd-run", passArguments(pass), 10_000)).ok;
 }
 
 /**

@@ -43,6 +43,17 @@ export function runCommand(
   }
 }
 
+/** `runCommand` for a process that has to go on answering meanwhile. */
+export async function runCommandAsync(command: string, args: string[], timeoutMs: number): Promise<CommandResult> {
+  try {
+    const child = Bun.spawn([command, ...args], { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
+    const [stdout, stderr, exitCode] = await Promise.all([child.stdout.text(), child.stderr.text(), child.exited]);
+    return { ok: exitCode === 0, stdout, stderr, exitCode };
+  } catch (error) {
+    return { ok: false, stdout: "", stderr: errorMessage(error), exitCode: null };
+  }
+}
+
 export function commandOutput(result: CommandResult, lines?: number): string {
   const said = (result.stderr || result.stdout).trim();
   return lines === undefined ? said : said.split("\n").slice(-lines).join(" ");

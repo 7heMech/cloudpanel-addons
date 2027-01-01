@@ -1,7 +1,10 @@
+import { rmSync } from "node:fs";
 import { defineAddon } from "../../lib/addon-definition";
 import { queueAddonPass } from "../../lib/job-store";
 import { tryRun } from "../../lib/command";
+import { lookFile } from "../../lib/addresses";
 import { executeDnsAction, runDnsAction, type DnsActionOptions } from "./action";
+import { DNS_PASS } from "./address-watch";
 import { handle } from "./app/index";
 import { DNS_TARGETS } from "./inject/nameservers";
 import { DNS_ACTIONS, DNS_SETUP } from "./setup";
@@ -14,7 +17,7 @@ export const DNS_ADDON = defineAddon({
   disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider."],
   added: "2.0.0",
   changed: [
-    { in: "2.6.0", note: "A new Cloudflare token gets every permission the addons can use, so one serves them all. Edit token opens the one you have." },
+    { in: "2.6.0", note: "One Cloudflare token now serves every addon, and DNS finds and follows the public address of a server behind a router." },
     { in: "2.5.0", note: "PowerDNS is a new provider, web and mail have separate profiles, and DMARC is a setting." },
   ],
   targets: DNS_TARGETS,
@@ -27,6 +30,8 @@ export const DNS_ADDON = defineAddon({
   selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],
   withdrawn: () => {
     tryRun("systemctl", ["stop", "clp-addon-dns-reconcile"]);
+    // Nothing keeps the address found current any more, and others read it.
+    rmSync(lookFile(), { force: true });
   },
   newSites: {
     label: "DNS",
@@ -45,7 +50,7 @@ export const DNS_ADDON = defineAddon({
   repair: {
     label: "DNS",
     run: () => {
-      queueAddonPass({ addon: "dns", verb: "reconcile", description: "Check and enforce DNS for CloudPanel sites", runtime: 1800 });
+      queueAddonPass(DNS_PASS);
       return null;
     },
   },

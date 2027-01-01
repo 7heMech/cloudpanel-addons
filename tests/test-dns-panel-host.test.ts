@@ -969,6 +969,33 @@ describe("the panel hostname", () => {
       });
     });
 
+    test("a new site's change still waits for the site's own review once it shows nothing of the name any more", async () => {
+      const env = setup();
+      env.unprotected();
+      await env.automatic();
+      const row = (name: string) => ({ type: "A", name, content: "{ipv4}", proxied: false, ttl: 1, priority: null, apexOnly: false });
+      await env.apply("save-profile", { name: "Open", role: "http", records: [row("{domain}"), row("*.{domain}")] });
+      env.cf.record("example.com", { type: "A", name: "*.sub.example.com", content: "198.51.100.9", proxied: false });
+      const file = join(env.dir, "state", "policy.json");
+      const policy = () => JSON.parse(readFileSync(file, "utf8"));
+      writeFileSync(file, JSON.stringify({ ...policy(), defaultHttpProfileId: "open", panelHost: "panel.sub.example.com" }));
+      env.sites.push({ ...site(2, "sub.example.com"), createdAt: START });
+      const wildcard = async () => {
+        await env.act("check");
+        const { plan } = (await env.act("list")).sites.find((entry) => entry.domain === "sub.example.com")!;
+        expect(env.records()).toContain("A *.sub.example.com 198.51.100.9");
+        expect(policy().held).toEqual(["sub.example.com"]);
+        return plan!.changes.find((change) => change.subject === "A *.sub.example.com")!.waits;
+      };
+      expect(await wildcard()).toBe("panel");
+      expect((await env.act("set-panel-host", { name: "panel.sub.example.com" })).review!.text).toStartWith("2 changes will be made now");
+      env.cf.deniedPhases.clear();
+      expect(await wildcard()).toBe(true);
+      expect(env.records()).toContain("A panel.sub.example.com 203.0.113.10 proxied");
+      await env.apply("assign", { domains: ["sub.example.com"], httpProfileId: "open" });
+      expect(env.records()).toContain("A *.sub.example.com 203.0.113.10");
+    });
+
     test("given a proxied record as its wildcard ends, it has its rules first", async () => {
       const env = setup();
       env.unprotected();

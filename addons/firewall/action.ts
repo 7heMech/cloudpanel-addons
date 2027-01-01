@@ -1,6 +1,6 @@
 import { LOCK_DIR, addonStateDir, PANEL_DB, DISTRO_NGINX_SITES_DIR } from "../../lib/paths";
 import { writeFileAtomic } from "../../lib/atomic-write";
-import { detectAddresses } from "../../lib/addresses";
+import { detectAddresses, tokenAddresses } from "../../lib/addresses";
 import {
   cloudflareConnectionViews, firewallPermissionScopes, readFirewallEdgeNeeds,
   type CloudflareConnectionView, type CloudflareStoreOptions,
@@ -345,8 +345,7 @@ function cloudflareForFirewall(options?: CloudflareStoreOptions, edgeOptions?: E
   } catch { /* unreadable store renders empty */ }
   let serverIps: string[] = [];
   try {
-    const detected = detectAddresses();
-    serverIps = [detected.ipv4, detected.ipv6].filter((ip): ip is string => Boolean(ip));
+    serverIps = tokenAddresses(detectAddresses());
   } catch { /* best effort */ }
   return {
     connections,

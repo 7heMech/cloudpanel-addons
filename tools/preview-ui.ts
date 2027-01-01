@@ -4,6 +4,7 @@ import { accessPage, accessPreviewPage, indexPage, notFoundPage, setupPage, upda
 import { accessContent, accessPreviewBanner, accessPreviewDenied, type AccessPreviewMeta } from "../manager/access-view";
 import type { AccessAdminView, AddonProgress, ManagerJobView } from "../manager/action";
 import { isDelegatableAddon, STAGER_SITE_TYPES } from "../lib/delegated-addons";
+import { tokenAddresses } from "../lib/addresses";
 import { allOffAccessPolicy, defaultAccessPolicy, effectiveRoleGrants, parseAccessPolicy, type AccessPolicy } from "../lib/delegated-access";
 import { siteFragment as dnsSiteFragment, siteLayout as dnsSiteLayout, siteView as dnsSiteView } from "../addons/dns/app/site-view";
 import DNS_SITE_CSS from "../addons/dns/app/site.css" with { type: "text" };
@@ -47,7 +48,7 @@ import { dashboardView as dnsDashboardView, layout as dnsLayout } from "../addon
 import type { DnsState, Review as DnsReview } from "../addons/dns/action";
 import { accessView as dnsAccessView, readAccess as dnsReadAccess, type AccessView as DnsAccessView, type TokenAccess as DnsTokenAccess } from "../lib/cloudflare/access";
 import { dmarcSection } from "../addons/dns/dmarc";
-import type { SitePlan as DnsSitePlan } from "../addons/dns/engine";
+import { offTunnel, type SitePlan as DnsSitePlan } from "../addons/dns/engine";
 import type { SiteFit as DnsSiteFit } from "../addons/dns/takeover";
 import { describePanelRule } from "../addons/dns/panel-acme";
 import { mailcowSeededProfile as dnsMailcowProfile, presetsFor as dnsPresetsFor, seededPolicy as dnsSeededPolicy } from "../addons/dns/presets";
@@ -226,6 +227,22 @@ function dnsPreviewFresh(base: DnsState, url: URL): DnsState {
   };
 }
 
+/** Behind a router: ?address=home, moved, late, vpn or new. */
+function dnsPreviewServer(kind: string | null): DnsState["server"] {
+  const at = "2026-10-15T06:30:00.000Z";
+  const found = { ipv4: "203.0.113.10", confirmedAt: at };
+  const server = (look: DnsState["server"]["look"]): DnsState["server"] =>
+    ({ ipv4: "", ipv6: "", detected: { ipv4: look.ipv4, ipv6: "2001:db8::10", behindRouter: true }, look });
+  switch (kind) {
+    case "home": return server(found);
+    case "moved": return server({ ...found, next: { ipv4: "198.51.100.7", at } });
+    case "late": return server({ ...found, failed: "Cloudflare could not be asked" });
+    case "vpn": return server({ ipv4: null, confirmedAt: null, failed: "its traffic leaves through wg0, as with a VPN", misled: true });
+    case "new": return server({ ipv4: null, confirmedAt: null, next: { ipv4: "203.0.113.10", at } });
+    default: return { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" }, look: { ipv4: null, confirmedAt: null } };
+  }
+}
+
 function dnsPreviewState(url: URL): DnsState {
   const setup = url.searchParams.has("setup");
   const automatic = !setup && !url.searchParams.has("ask");
@@ -301,7 +318,7 @@ function dnsPreviewState(url: URL): DnsState {
   ]) : sortSites([
     dnsSite("example.com", "wordpress", "web", "google", plan("example.com", {
       mailProfileId: "google", certificateNames: ["example.com", "www.example.com"],
-      ...url.searchParams.get("panelhost") === "review" && { changes: [{ action: "create", subject: "A *.example.com", detail: "203.0.113.10 · DNS only", waits: "panel" }] },
+      ...url.searchParams.get("panelhost") === "review" && { changes: [{ action: "create", subject: "A *.example.com", detail: "203.0.113.10 · DNS only", waits: "panel", ...url.searchParams.has("tunnel") && { warning: offTunnel(previewTunnel(url).tunneled!) } }], ...previewTunnel(url) },
     })),
     dnsSite("shop.example.com", "php", "web", "dmarc", plan("shop.example.com", { mailProfileId: "dmarc", changes: [
       { action: "update", subject: "A shop.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
@@ -340,8 +357,8 @@ function dnsPreviewState(url: URL): DnsState {
     { at: previewAt(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "Cloudflare zone",
       detail: "In Example Agency; nameservers ada.ns.cloudflare.com, bob.ns.cloudflare.com" },
     { at: previewAt(3), cause: "New site", sites: ["new-client.example.org"], zone: "example.org", action: "create", subject: "A new-client.example.org", detail: "203.0.113.10 · proxied" },
-    { at: previewAt(64), cause: "Scheduled check", sites: ["example.com"], zone: "example.com", action: "update", subject: "A www.example.com",
-      detail: "203.0.113.10 · proxied", before: "198.51.100.4 · DNS only" },
+    { at: previewAt(64), cause: "Scheduled check: address changed from 198.51.100.4 to 203.0.113.10", sites: ["example.com"], zone: "example.com", action: "update",
+      subject: "A www.example.com", detail: "203.0.113.10 · proxied", before: "198.51.100.4 · proxied" },
     ...Array.from({ length: 12 }, (_, n) => ({ at: previewAt(1440 + n), cause: "Confirmed review", sites: [`site-${n}.example.com`], zone: "example.com",
       action: "create" as const, subject: `A site-${n}.example.com`, detail: "203.0.113.10 · proxied" })),
   ];
@@ -377,6 +394,7 @@ function dnsPreviewState(url: URL): DnsState {
   const accounts = connections.flatMap((conn) =>
     conn.id === "cf-3" ? [] : conn.accounts.map((acc) => ({ connectionId: conn.id, accountId: acc.id, label: `${acc.name} (${conn.label})` })),
   );
+  const server = dnsPreviewServer(url.searchParams.get("address"));
   const state: DnsState = {
     automatic, createIn: null, profiles, defaultHttpProfileId: setup ? null : "web", defaultMailProfileId: null,
     sites, connections, accounts,
@@ -385,7 +403,7 @@ function dnsPreviewState(url: URL): DnsState {
       ? { url: "https://mail.example.net", host: "mail.example.net", dkimSource: "example.net", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "relay@example.net", hasKey: true, linked: true, affectedSites: [] }
       : { url: "", host: "", dkimSource: "", dkimSelector: "dkim", dkimBits: 2048, sharedMailbox: "", hasKey: false, linked: false, affectedSites },
     smtpRelays: [{ profile: "Mailcow", host: "mail.example.net", username: "relay@example.net" }],
-    server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
+    server, tokenIps: tokenAddresses(server.detected),
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
@@ -396,6 +414,9 @@ function dnsPreviewState(url: URL): DnsState {
 
 /** A zone Cloudflare refused, as each addon's check words it: ?lacks in DNS and Redirects, ?edge=lacks in Firewall. */
 const PREVIEW_REFUSED = (permission: string) => `Cloudflare: the token lacks ${permission} for this zone (Authentication error (10000))`;
+
+/** With &tunnel, what waits also takes names off a Cloudflare Tunnel. */
+const previewTunnel = (url: URL): Partial<DnsSitePlan> => url.searchParams.has("tunnel") ? { tunneled: ["example.com", "k7m2p9x4.example.com"] } : {};
 
 /** ?panelhost=new|waiting|kept|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
 function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, extra: Partial<DnsSitePlan>) => DnsSitePlan, powerdnsOnly = false): DnsState["panelHost"] {
@@ -420,7 +441,7 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   return {
     name,
     problem: stage === "clash" ? `CloudPanel has a site ${name}; remove the panel hostname or delete the site` : null,
-    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...proxied }), panel: true, changes },
+    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...proxied, ...stage === "review" && previewTunnel(url) }), panel: true, changes },
     customDomain: stage === "proxied" ? { name, issued: true } : ["new", "review", "clash"].includes(stage) ? null : { name, issued: false },
   };
 }
@@ -469,7 +490,8 @@ function dnsPreviewReview(state: DnsState): DnsReview {
   const sites = [...warned, ...plans.filter((plan) => !warned.includes(plan))];
   return {
     token: "preview", title: "Turn on Automatic",
-    text: "9 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone. DMARC gets weaker or leaves its host on 1 site, listed first.",
+    text: "9 changes will be made now. From then on DNS keeps every site's records to its profile, and creates a missing zone, on its own. Records at names a profile does not write are left alone. DMARC gets weaker or leaves its host on 1 site, listed first."
+      + plans.filter((plan) => plan.tunneled).map((plan) => ` It takes ${plan.tunneled!.join(", ")} off the Cloudflare Tunnel.`).join(""),
     sites, blocked: false, confirmLabel: "Apply and turn on Automatic", danger: true,
   };
 }
