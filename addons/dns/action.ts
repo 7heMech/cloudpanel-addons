@@ -2299,6 +2299,7 @@ class Action {
       plan.zone ? null : (run?.creationTarget(plan.domain) ?? null),
       plan.changes,
       plan.problems,
+      plan.tunneled ?? [],
     ]));
   }
 
@@ -2352,7 +2353,7 @@ class Action {
   private async review(before: Policy, next: Policy, domains: string[], notice?: string, mailcowKey?: string, error?: string, panelRefused?: Refusals): Promise<DnsReply> {
     const { run, plans } = await this.planReview(before, { policy: next, domains, mailcowKey, panelRefused });
     const blocked = plans.some((plan) => plan.problems.length > 0);
-    const changes = plans.reduce((count, plan) => count + writesOf(plan).length, 0);
+    const changes = plans.reduce((count, plan) => count + writesOf(plan).filter((change) => !change.waits).length, 0);
     const turningOn = !before.automatic;
     const weaker = plans.filter((plan) => plan.changes.some((change) => change.warning?.includes("DMARC")));
     const warned = plans.filter((plan) => plan.changes.some((change) => change.warning));

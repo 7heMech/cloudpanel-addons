@@ -197,8 +197,8 @@ as each operation leaves it.
 `waiting` in `addons/dns/engine.ts` is the one record of what a plan holds back, for a
 tunnel, lost DMARC, a new site or the panel hostname. A change can wait for several of
 them. One that would show the panel hostname says so (`waits: "panel"`), which brings that
-name into its review, and the review then settles every reason it showed. A new site's
-stays held until its own review, also once the panel hostname is out of it.
+name into its review, and the review then settles every reason it showed, but for a new
+site's: that one stays held until its own review.
 
 **Sync DNS** is refused then, as is a verification `TXT` that would end the tunnel for a
 name, since giving that name an address instead would cut it off too. **Remove records**

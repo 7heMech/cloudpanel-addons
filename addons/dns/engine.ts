@@ -1117,7 +1117,7 @@ export class DnsRun {
     const waiting: Waiting = { ops: new Set(), names: new Set(), holds: false };
     for (const [index, op] of diff.ops.entries()) {
       const holds = allWait || unseen.has(op.record.name) || Boolean(plan.held && !pointsOwnName(site.domain, op, state.records));
-      // Its review then has the panel hostname in it, and settles the rest too.
+      // Its review then has the panel hostname in it, and settles the rest too, but for a held site's.
       const waits = showing?.has(op.record.name) ? "panel" : holds;
       plan.changes.push(waits ? { ...changes[index]!, waits } : changes[index]!);
       if (!waits) continue;

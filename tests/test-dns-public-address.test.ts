@@ -716,6 +716,18 @@ describe("a server at home", () => {
       expect(review!.text).toContain("It takes one.shop.example.com, two.shop.example.com off the Cloudflare Tunnel.");
     });
 
+    test("a site that comes to the tunnel between a review and its confirmation is shown first", async () => {
+      const { env } = await onWildcard();
+      env.cf.record("example.com", { type: "TXT", name: "_dmarc.example.com", content: '"v=DMARC1; p=reject"' });
+      await env.act("save-profile", { name: "Loose", role: "mail", replaceDmarc: true, records: [
+        { type: "TXT", name: "_dmarc.{domain}", content: "v=DMARC1; p=none", proxied: false, ttl: 1, priority: null, apexOnly: false }] });
+      const first = await env.act("assign", { domains: ["shop.example.com"], mailProfileId: "loose" });
+      expect(first.review!.text).toContain("It takes shop.example.com off the Cloudflare Tunnel.");
+      env.sites.push(site(3, "x.shop.example.com"));
+      const second = await env.confirm(first);
+      expect(second.review!.text).toContain("x.shop.example.com");
+    });
+
     test("removing a deleted site's records names the sites that reached the tunnel by them", async () => {
       const { env, published } = await onWildcard();
       await env.act("save-profile", { name: "Tunnel", role: "http", records: [

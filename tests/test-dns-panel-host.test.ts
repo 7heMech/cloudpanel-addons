@@ -988,6 +988,7 @@ describe("the panel hostname", () => {
         return plan!.changes.find((change) => change.subject === "A *.sub.example.com")!.waits;
       };
       expect(await wildcard()).toBe("panel");
+      expect((await env.act("set-panel-host", { name: "panel.sub.example.com" })).review!.text).toStartWith("2 changes will be made now");
       env.cf.deniedPhases.clear();
       expect(await wildcard()).toBe(true);
       expect(env.records()).toContain("A panel.sub.example.com 203.0.113.10 proxied");
