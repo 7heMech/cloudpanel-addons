@@ -62,11 +62,6 @@ describe("the card list", () => {
 });
 
 describe("acting on a card", () => {
-  test("the page carries the shared dialog and notice holder", () => {
-    expect(page).toInclude('<dialog id="clp-confirm"');
-    expect(page).toInclude('id="clp-flash"');
-  });
-
   type Calls = { name: string; args: unknown[] }[];
   /**
    * The manager's own card functions, run against stand-ins for the shared

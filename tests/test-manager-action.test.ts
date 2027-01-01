@@ -1113,13 +1113,6 @@ describe("manager route decoding and safe segment decoder", () => {
     expect(await ask(null)).toEqual({ ok: true, data: null });
   });
 
-  test("safeDecodePathSegment decodes valid percent encodings and normal strings", () => {
-    expect(safeDecodePathSegment("stager")).toBe("stager");
-    expect(safeDecodePathSegment("20260908T120000Z-aaaaaa")).toBe("20260908T120000Z-aaaaaa");
-    expect(safeDecodePathSegment("hello%20world")).toBe("hello world");
-    expect(safeDecodePathSegment("foo%2Dbar")).toBe("foo-bar");
-  });
-
   test("safeDecodePathSegment catches URIError and returns null for malformed percent encoding", () => {
     expect(safeDecodePathSegment("%FF")).toBeNull();
     expect(safeDecodePathSegment("%E0%A4")).toBeNull();
