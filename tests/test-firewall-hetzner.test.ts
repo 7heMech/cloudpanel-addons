@@ -8,6 +8,7 @@ import {
   connectHetzner, desiredRules, disconnectHetzner, followGateHetzner, hetznerGateClosed, hetznerSetupState, hetznerView, openRules, OWNER_SELECTOR,
   parseCloudflareRanges, readCloudflareRanges, rulesSignature, hetznerListChanged, setHetznerSites, sshPorts, syncHetzner, type HetznerOptions,
 } from "../addons/firewall/hetzner";
+import type { CommandResult } from "../lib/command";
 import { followPanelGate } from "../addons/firewall/server-access";
 import { withFileLock } from "../lib/file-lock";
 import { dashboardView } from "../addons/firewall/app/views";
@@ -492,7 +493,44 @@ describe("safeguards", () => {
     expect(sshPorts(() => ({ ok: true, stdout: `LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=9,fd=3))\nLISTEN 0 128 [::]:2222 [::]:* users:(("sshd",pid=9,fd=4))\n`, stderr: "" }))).toEqual([2222]);
     expect(sshPorts((command) => command === "ss"
       ? { ok: true, stdout: `LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("systemd",pid=1,fd=50))\n`, stderr: "" }
-      : { ok: true, stdout: "port 22\nport 2200\naddressfamily any\n", stderr: "" })).toEqual([22, 2200]);
+      : { ok: true, stdout: "port 22\nport 2200\naddressfamily any\n", stderr: "" })).toEqual([22]);
+    expect(sshPorts((command) => command === "ss" ? { ok: false, stdout: "", stderr: "" } : { ok: true, stdout: "port 22\nport 2200\n", stderr: "" })).toEqual([22, 2200]);
+    const forwarded = (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss" ? [22, 8080].map((port) => `LISTEN 0 128 127.0.0.1:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\n",
+    });
+    expect(sshPorts(forwarded)).toEqual([22]);
+    // sshd -T prints port 22 beside a ListenAddress that names another, and a container may hold 22.
+    const elsewhere = (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss"
+        ? 'LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("docker-proxy",pid=8,fd=4))\nLISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n'
+        : "port 22\nlistenaddress 0.0.0.0:2222\nlistenaddress [::]:2222\n",
+    });
+    expect(sshPorts(elsewhere)).toEqual([2222]);
+    // GatewayPorts lets a user forward a port to every address.
+    const gateway = (command: string) => ({
+      ok: true, stderr: "", stdout: command === "ss" ? [22, 8080].map((port) => `LISTEN 0 128 0.0.0.0:${port} 0.0.0.0:* users:(("sshd",pid=9,fd=3))\n`).join("") : "port 22\n",
+    });
+    expect(sshPorts(gateway)).toEqual([22]);
+  });
+
+  test("a second sshd with its own configuration counts, a port a session forwards beside it does not", () => {
+    const run = (command: string): CommandResult => ({
+      ok: true, stderr: "", stdout: command === "ss"
+        ? [[22, 9], [2222, 10], [8080, 11]].map(([port, pid]) => `LISTEN 0 128 0.0.0.0:${port} 0.0.0.0:* users:(("sshd",pid=${pid},fd=3))\n`).join("")
+        : command === "ps"
+          ? "      9 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\n     10 sshd: /usr/sbin/sshd -f /etc/ssh/second [listener] 0 of 10-100 startups\n     11 sshd: site@pts/0\n"
+          : command === "sshd" ? "port 22\n" : "",
+    });
+    expect(sshPorts(run)).toEqual([22, 2222]);
+  });
+
+  test("an active ssh.socket says SSH's port, which sshd's configuration does not know and sshd -T cannot print before the first login", () => {
+    const socket = (state: string, sshd: CommandResult) => (command: string): CommandResult => command === "systemctl"
+      ? { ok: true, stderr: "", stdout: `Listen=0.0.0.0:2222 (Stream)\nListen=[::]:2222 (Stream)\nActiveState=${state}\n` }
+      : command === "ss" ? { ok: true, stderr: "", stdout: `LISTEN 0 4096 0.0.0.0:2222 0.0.0.0:* users:(("systemd",pid=1,fd=50))\n` } : sshd;
+    const failed = { ok: false, stdout: "", stderr: "Missing privilege separation directory: /run/sshd" };
+    expect(sshPorts(socket("active", failed))).toEqual([2222]);
+    expect(sshPorts(socket("inactive", { ok: true, stdout: "port 22\n", stderr: "" }))).toEqual([22]);
   });
 
   test("the sites switch names every hostname that reaches this server outside Cloudflare, aliases and the panel's included", async () => {
@@ -1370,6 +1408,17 @@ describe("the token", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ token: TOKEN });
     const view = await hetznerView(server.options);
     expect(JSON.stringify(view)).not.toContain(TOKEN);
+  });
+
+  test("with Read alone is refused before it is saved, and checking that creates nothing", async () => {
+    const fake = new FakeHetzner(TOKEN);
+    const server = box(fake);
+    fake.readOnly = true;
+    expect(await refusal(connectHetzner({ token: TOKEN }, server.options))).toBe("This token is read-only; generate another with Read & Write");
+    expect(existsSync(join(server.dir, "state", "hetzner-token.json"))).toBe(false);
+    fake.readOnly = false;
+    await connectHetzner({ token: TOKEN }, server.options);
+    expect(fake.firewalls).toEqual([]);
   });
 
   test("before a token, the card names the server so the operator finds its project", async () => {

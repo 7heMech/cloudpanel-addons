@@ -67,8 +67,8 @@ so new defaults never apply retroactively.
 HTTP profiles cannot enable Mailcow or reference `{mailcow.*}`. Whole-zone
 Cloudflare edge settings belong to
 [Firewall](firewall.md#cloudflare-edge-defaults). When both roles apply,
-`composeProfiles` concatenates their rows so duplicate records and CNAME and
-SPF collisions fail before writing.
+`composeProfiles` concatenates their rows so duplicate records, SPF collisions,
+and a CNAME that cannot share its name fail before writing.
 
 Record rows specify type, `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `SRV`, or `CAA`,
 plus name, content, proxy, TTL, priority for MX and SRV, and an `apex only`
@@ -105,10 +105,22 @@ settings for review.
 
 Ownership comes from rendered names and record kinds, never record comments:
 
-- `A` and `AAAA` own their type plus any `CNAME` at that name; `CNAME` owns the
-  whole name; `MX`, `SRV`, and `CAA` own their type; `TXT` owns only `TXT` of
-  its own kind, SPF or DKIM, and DMARC as below. Generic `TXT` values are ensured without touching
-  siblings such as verification records.
+- `A` and `AAAA` own their type plus any `CNAME` at that name; `MX`, `SRV`, and
+  `CAA` own their type; `TXT` owns only `TXT` of its own kind, SPF or DKIM, and
+  DMARC as below. No mail row owns a `CNAME`, which is what serves the
+  website, such as a tunnel made by hand. Only at a name with an underscore
+  label, such as `s1._domainkey`, where no website is, do any row and a `CNAME`
+  of either role replace each other. Generic `TXT` values are ensured without
+  touching siblings such as verification records.
+- A Mail profile's `CNAME` owns the whole name. An HTTP profile's owns only `A`,
+  `AAAA` and `CNAME` there, so that row never deletes a name's MX, SPF or
+  verification records.
+- A `CNAME` shares its name with mail records only where Cloudflare flattens it,
+  at the zone's own name or proxied, since elsewhere it hides them. For any
+  other, and on PowerDNS, which keeps a `CNAME` alone (`cnameBesideOthers`), the
+  site stops with a problem, unless one role alone writes there and nothing is
+  left to write. If Cloudflare refuses a pair all the same, the addresses the
+  `CNAME` was to replace are put back.
 - Unrendered names are never written, and removing a row leaves existing
   records untouched. Delegated NS sub-zones, NS or SOA replaced by a CNAME, and
   cross-site conflicts at the same name stop the affected sites. A site whose
@@ -324,7 +336,13 @@ row covers it, as addresses in its place would cut the panel off.
 
 On Cloudflare, records stay unproxied until CloudPanel's custom domain matches
 and serves a CA-issued certificate checked by `lib/panel-custom-domain.ts`,
-then proxy or delete if covered by an unobstructed proxied wildcard. Direct
+then proxy or delete if covered by an unobstructed proxied wildcard. A proxy
+that is on without a valid certificate stays on, whether a person or DNS turned
+it on: a lapsed certificate that turned it off would publish the server's
+address. That holds for the name's own proxied record, which then stays beside a
+wildcard, and, once CloudPanel uses the name, for a proxied wildcard that covers
+it. Only Custom Domain's preparation step turns the proxy off, for a first
+certificate on a server with port 80 open. Direct
 HTTP-01 avoids Flexible SSL redirect loops on initial issuance; later renewals
 rely on Firewall's Cloudflare edge ACME Full SSL rule. The certificate watcher
 runs `sync-panel-host`, reaching Cloudflare only when desired and last proxy

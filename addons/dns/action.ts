@@ -1336,7 +1336,7 @@ class Action {
 
   /**
    * Run whenever CloudPanel writes a certificate: proxies the panel hostname
-   * once its own certificate is issued, and stops proxying it if that changes.
+   * once its own certificate is issued.
    */
   panelHostDue(): boolean {
     const policy = this.files.policy();
@@ -1355,10 +1355,13 @@ class Action {
     await run.discover();
     await run.load([host]);
     await run.enforce([host]);
-    await this.record(run, run.planAll([host], true), [host]);
-    const provider = run.resolvedProvider(host);
-    if (!provider?.capabilities.proxy) return null;
-    return run.panelProxied ? `${host} is proxied through Cloudflare` : `${host} is no longer proxied`;
+    const plans = run.planAll([host], true);
+    await this.record(run, plans, [host]);
+    const plan = plans.find((candidate) => candidate.domain === host);
+    // What could not be written is on the page, and the next check tries it again.
+    if (!run.resolvedProvider(host)?.capabilities.proxy || !plan || plan.problems.length || plan.changes.some((change) => change.action !== "note")) return null;
+    if (!plan.proxied) return `${host} is not proxied through Cloudflare`;
+    return run.panelProxied ? `${host} is proxied through Cloudflare` : `${host} stays proxied through Cloudflare, without a valid certificate`;
   }
 
   /** `asUser` names a non-administrator, who is told whether DNS is ready but not why. */

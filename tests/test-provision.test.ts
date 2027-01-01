@@ -659,7 +659,7 @@ test("warnIfPanelSessionUnreadable stays quiet when the session directory is emp
 });
 
 test("warnIfPanelSessionUnreadable never aborts, even when the session directory does not exist at all", () => {
-  const missingDir = `${mkdtempSync(`${tmpdir()}/panel-session-missing-`)}/does-not-exist`;
+  const missingDir = `${tmpdir()}/clp-no-such-sessions/does-not-exist`;
   const result = panelSessionWarningProbe(missingDir);
   expect(result.threw).toBe(false);
   expect(result.warnings.some((line) => line.includes("panel session check failed"))).toBe(true);

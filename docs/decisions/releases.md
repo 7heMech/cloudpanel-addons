@@ -376,7 +376,10 @@ answer within five seconds, falls back to GitHub's releases API as before
 Worker's `/releases/latest` ([Release fallback](#release-fallback)). A custom
 `repo` asks GitHub only. The Worker only decides whether to update: `clp-addons
 update` still resolves, downloads and verifies the release from GitHub, so a
-held-back release is still installed by an explicit `clp-addons update`.
+held-back release is still installed by an explicit `clp-addons update`. **Install update**
+and the menu install what the check offers, read once the update holds its lock, and
+nothing while it offers nothing. Without an answer they take the newest. A process
+whose own binary was replaced meanwhile refuses, as it could go back a release.
 
 ## Opt-in addon usage sharing
 
@@ -508,8 +511,8 @@ On a box running a release, the update notice and a plain `clp-addons update`
 never look past "latest", so it gets a pre-release only when asked:
 `clp-addons update --allow-prerelease` installs the newest published release,
 pre-releases included, and adding `--version` names one. A box running a pre-release
-follows them without being asked: the notice, the panel's Update and a plain
-`clp-addons update` all take the newest published release. A nightly or rc build
+follows them without being asked: the check and a plain `clp-addons update` take
+the newest published release. A nightly or rc build
 therefore moves to the next one, and to the release once that is the newest,
 which puts the box back on releases. No setting records the choice; the
 installed version is the channel. The newest is picked from the latest 100

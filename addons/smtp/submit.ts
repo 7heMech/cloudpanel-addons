@@ -139,8 +139,10 @@ export function prepareSubmission(message: Uint8Array, rule: SmtpRewriteRule): {
   } catch {
     sender = senderFor(rule.sender, rule.site);
   }
+  // WordPress's own From when an app gives none, which is nobody's mailbox. It leaves out a www.
+  const placeholder = local === "wordpress" && (domain === rule.site || `www.${domain}` === rule.site);
   // Whoever the app named as the sender should still get the replies.
-  if (address && address !== sender && !hasReplyTo) {
+  if (address && address !== sender && !hasReplyTo && !placeholder) {
     kept.unshift(`Reply-To: ${from!.display ? `${from!.display} <${address}>` : address}`);
   }
   kept.unshift(`From: ${from?.display ? `${from.display} <${sender}>` : sender}`);

@@ -2,7 +2,7 @@ import { enabledAddons } from "../addons/catalog";
 import { busySites, withdrawSupervisor } from "../addons/instatic/supervisor";
 import { purgeTwigCache } from "./inject";
 import { withOperationLockSync } from "../lib/operation-lock";
-import { CLI_BIN, LIBEXEC_DIR, PANEL_TUNNEL_UNIT, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
+import { CLI_BIN, LIBEXEC_DIR, PANEL_TUNNEL_NEXT_UNIT, PANEL_TUNNEL_UNIT, STATE_DIR, SYSTEMD_DIR } from "../lib/paths";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { reconcilePanelIdentity, stopUnits } from "./provision";
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
@@ -23,13 +23,14 @@ export function cmdSelfUninstall(argv: string[]): void {
     if (enabled.length > 0) {
       fatal(`disable every addon first, on the Addons page or with: clp-addons disable ${enabled.join(" ")}`);
     }
-    const tunnelKept = existsSync(`${SYSTEMD_DIR}/${PANEL_TUNNEL_UNIT}`);
+    // The second one is there only after a repair that was cut off; nothing starts it at boot.
+    const tunnelKept = [PANEL_TUNNEL_UNIT, PANEL_TUNNEL_NEXT_UNIT].filter((unit) => existsSync(`${SYSTEMD_DIR}/${unit}`)).join(" and ");
     if (flags.yes !== true) {
       fatal(
         "self-uninstall removes\n" +
         `  - ${CLI_BIN}, its services and its CloudPanel changes\n` +
         `  - nothing in ${STATE_DIR}, where addon data is kept\n` +
-        (tunnelKept ? `  - not ${PANEL_TUNNEL_UNIT}, which stays running so a tunneled panel stays reachable\n` : "") +
+        (tunnelKept ? `  - not ${tunnelKept}, which stays running so a tunneled panel stays reachable\n` : "") +
         "Re-run with --yes to proceed.",
       );
     }
@@ -49,7 +50,7 @@ export function cmdSelfUninstall(argv: string[]): void {
     purgeTwigCache();
     stopUnits();
     if (unsupervised.length) log.warn(`nothing starts these Instatic sites again after a crash or a reboot now: ${unsupervised.join(", ")}`);
-    if (tunnelKept) log.warn(`${PANEL_TUNNEL_UNIT} was left running because the panel may still be reached through it`);
+    if (tunnelKept) log.warn(`${tunnelKept} was left running because the panel may still be reached through it`);
     const refused = refusedLogins();
     if (refused.length) log.warn(`Postfix still refuses mail from these staging copies' logins, through authorized_submit_users in main.cf: ${refused.join(", ")}`);
     reconcilePanelIdentity(true, []);

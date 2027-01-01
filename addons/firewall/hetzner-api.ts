@@ -111,6 +111,20 @@ export class HetznerApi {
     return { id: server.id, name: server.name, firewalls: server.public_net?.firewalls ?? [] };
   }
 
+  /**
+   * Whether Hetzner refuses this token any write, which no read tells. It asks
+   * for a firewall without the name one must have, so nothing is created;
+   * an answer other than that refusal settles nothing.
+   */
+  async readOnly(): Promise<boolean> {
+    try {
+      await this.call("/firewalls", "POST", {});
+      return false;
+    } catch (error) {
+      return error instanceof HetznerError && error.code === "forbidden";
+    }
+  }
+
   /** Every firewall in the project, or those a label selector picks. */
   async firewalls(labelSelector?: string): Promise<HetznerFirewall[]> {
     const all: HetznerFirewall[] = [];

@@ -575,27 +575,53 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
   unwinds in reverse. If the DNS cannot be put back, the unwinding stops and keeps
   the tunnel, as the domain may still point at it. The time budget starts before
   the locks, and a change without enough of it left is refused before it starts.
-- **The unit** runs as a dynamic user without capabilities. The token is root-only
-  in `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
-  never the command line, which takes `cloudflared` 2025.4.0. An installed
-  `cloudflared` is used as it is and stays after removal, and `--config /dev/null`
-  keeps an operator's own config out. `TUNNEL_GRACE_PERIOD` is 5 seconds, as its
-  default of 30 outlasts the guard on stopping it.
+- **The unit** runs as a dynamic user without capabilities, with system calls
+  limited to `@system-service`. The token is root-only in
+  `/etc/clp-addons/panel-tunnel/token` and reaches it through `LoadCredential`,
+  never the command line. A config of its own keeps an operator's out.
+  `TUNNEL_GRACE_PERIOD` is 5 seconds, as its default of 30 outlasts the guard on
+  stopping it. `ProcSubset=pid` would hide `/proc/sys`, and `IPAddressDeny` would
+  need a list of private ranges and cut off a private resolver.
+- **`cloudflared`** is used as installed and stays after removal. Set-up takes
+  2026.10.2 or later, which Cloudflare asks for since a certificate authority was
+  compromised. A tunnel that runs with an older one is kept, and the card and Setup
+  say so.
+- **UDP, then TCP.** `cloudflared` starts with QUIC (UDP 7844) and goes to HTTP/2
+  (TCP 7844) where that is dropped. By its defaults that takes nine failed dials,
+  over two minutes, and the unit's 60-second start limit comes first. With
+  `max-edge-addr-retries` at 1 it takes two, 10 to 26 seconds, on every start and
+  without anything to remember. That is a hidden flag: a later `cloudflared` without
+  it would not start with it on the command line, but only warns of it in the
+  config, which `SetCredential` holds. `TUNNEL_RETRIES=2` also counts a handshake
+  that times out, and keeps the wait between attempts under a minute after an
+  outage. QUIC comes first because `cloudflared` does not notice an HTTP/2
+  connection that dies behind something answering TCP for it.
 - **At a locked level** for the same domain it can be set up too: 8443 already
   admits this server at that domain, and under Only through its domain the card
   then offers to apply the new way in. While Panel access is locked to another
   domain, set-up is refused until Panel access is Open.
 - **Removing** restores the saved records first, unless someone has pointed the
-  name elsewhere, stops `clp-addons-tunnel.service`, clears stale connector
-  sessions (`DELETE .../cfd_tunnel/<id>/connections`) before deleting the tunnel
-  so Cloudflare does not reject the delete with 1022 while old QUIC sessions
-  expire, and is refused at a locked level. It holds Panel access's locks, so no
-  level locks to a tunnel that is going.
-- **Repair** rewrites and restarts the unit without calling Cloudflare, an
-  unfinished one's too while the unit is there. Setup shows
-  a tunnel that is down, unfinished, or for a domain CloudPanel no longer has.
+  name elsewhere, stops `clp-addons-tunnel.service` and a second one left beside
+  it, clears stale connector sessions (`DELETE .../cfd_tunnel/<id>/connections`)
+  before deleting the tunnel so Cloudflare does not reject the delete with 1022
+  while old QUIC sessions expire, and is refused at a locked level. It holds Panel
+  access's locks, so no level locks to a tunnel that is going.
+- **Repair** keeps the unit current, running and connected without calling
+  Cloudflare's API. A process that connected over QUIC never leaves it, and the
+  package restarts nothing when `cloudflared` is upgraded, so both take a new start.
+  The tunnel may be the only way in, and Cloudflare takes several connectors for
+  one, so `clp-addons-tunnel-next.service` connects first and carries the panel while
+  the other restarts. One that cannot connect changes nothing, and the next repair
+  tries again. It is not enabled, so what a repair that was cut off leaves ends with
+  a reboot. Whether a process is connected is asked on the port `ss` shows for it:
+  `cloudflared` picks a free one, where a fixed one could be held by any local user
+  and keep it from starting. All of it takes up to five minutes, which the `runtime`
+  of `tunnel-check` allows besides its wait for the locks.
+- **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no
+  longer has.
 - **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
-  it may be the only way in.
+  it may be the only way in. No repair follows, but each
+  start still tries UDP and TCP.
 
 ## Hetzner Cloud Firewall
 
@@ -673,7 +699,8 @@ that 8443 follows Panel access going to Open.
 Root computes a digested review on preview and re-verifies on confirmation:
 
 - **Closing ports.** Compares reachability before and after across `sshd`
-  ports from `ss`, `sshd -T`, or fallback 22, listening `proftpd` and
+  ports from `ss`, `ssh.socket`, `sshd -T`, or fallback 22, a second sshd's
+  included but no port a session forwards beside them, listening `proftpd` and
   `PassivePorts` where ufw allows them, and CloudPanel firewall rules by
   address family. Closing any port requires typing the server name, verified by
   root. TCP 8443 closing behind Panel access does not count. Unreadable
@@ -696,8 +723,11 @@ Root computes a digested review on preview and re-verifies on confirmation:
 ### The token and Setup state
 
 Read & Write project tokens arrive on stdin, validate as 32 to 128
-alphanumerics, verify with `GET /servers/<id>`, store in root-owned `0600`
-`hetzner-token.json`, send only via `Authorization`, and redact from errors.
+alphanumerics, verify with `GET /servers/<id>`, and are refused when Hetzner
+answers `forbidden` to a `POST /firewalls` without the required name, which
+creates nothing: no read tells a read-only token. Any other answer to it lets the
+token through, so a hiccup does not block connecting. Tokens store in root-owned
+`0600` `hetzner-token.json`, send only via `Authorization`, and redact from errors.
 Removal is refused while a Cloudflare role firewall is attached unless Hetzner
 is unreachable or rejects the token, ensuring leaked tokens stay removable.
 When the metadata service does not answer and `hetzner.json` cannot be read,
@@ -731,6 +761,13 @@ it opens anything, while holding both provider locks: a pass cut off between a
 request to close 8443 and its end could close it after it was opened again, and
 one cut off while signing in at netcup could lose the new sign-in. A watcher that finds the pass running leaves the list to the
 next repair.
+
+netcup drops the replies to a tunnel's UDP, and a firewall that changes can end a
+connection anywhere. So after each change at a provider, or one that failed,
+`queueTunnelCheck` queues `tunnel-check`: 20 seconds later, when QUIC has noticed,
+it does what repair does for the [tunnel](#cloudflare-tunnel). Letting replies from
+Cloudflare's tunnel addresses in would be a rule in policies that servers of other
+releases share and rewrite, and would not help with the operator's own.
 
 Hetzner and netcup share `addons/firewall/cloud-firewall.ts` for IP-list
 parsing, role and server-rule generation, attachment planning, review

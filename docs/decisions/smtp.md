@@ -76,8 +76,9 @@ The wrapper reads `/etc/clp-addons/smtp/<uid>.json`, root-owned and readable
 only by that site's group. It keeps the requested From when the template uses it
 and its domain is the site's own or granted, otherwise applies the template. It
 keeps the display name, moves the requested address to `Reply-To` whenever the
-address changes and the message has none, and replaces `-f` with the result. A
-site in no profile, or a blocked one, has a rule with no From: the wrapper
+address changes and the message has none, except for `wordpress@` the site's
+domain, WordPress's default that is nobody's mailbox, and replaces `-f` with the
+result. A site in no profile, or a blocked one, has a rule with no From: the wrapper
 leaves its message alone and only drops an `-f` outside its domains, which
 Postfix would refuse, so the mail still goes out under its login. When it cannot
 apply a rule (no rule file, an untrusted one, unknown flags, or a message it

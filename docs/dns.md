@@ -72,7 +72,10 @@ card. Once connected, the page splits into **Sites**, **Profiles**,
    unless another record at or below the subdomain blocks the wildcard. To keep
    a subdomain free of mail records, set its HTTP role to **Web** and its Mail
    role to **None**, and send its transactional mail as the apex domain in SMTP
-   Relay.
+   Relay. A CNAME row in an HTTP profile leaves a name's MX and TXT records alone, and
+   a Mail profile leaves the CNAME a site is reached at, such as a tunnel's.
+   Where a name cannot hold both, on PowerDNS or for a subdomain's CNAME that is
+   not proxied, the site shows a problem and nothing is deleted.
 4. **Assign roles** under **Sites**, in a site's row or for the rows you click
    (HTTP, Mail, or both). A site you set to **DNS-only** and **None** is left
    alone until you give it a role. DNS starts in **Ask first**. **Check
@@ -95,8 +98,8 @@ with what uses each. **Zone: Edit** and **Account Settings: Read** are required
 only once DNS has a zone to create there. To add a permission an older or narrower token
 lacks, **Edit in Cloudflare** opens your API tokens there. A token created without
 **API Tokens: Read**, or **Account API Tokens: Read** for an account-owned
-token, cannot inspect its own permissions; until you add it, the row lists only
-what Cloudflare has refused it. While a token lacks a permission DNS needs,
+token, cannot inspect its own permissions; until you add it, the row says so and
+**Permissions** lists only what Cloudflare has refused it, if anything. While a token lacks a permission DNS needs,
 **Setup** shows it under **Action needed**.
 
 ## Everyday use
@@ -165,7 +168,12 @@ block requests that have not passed a Cloudflare Access sign-in.
 
 On Cloudflare, the proxy waits for the certificate because CloudPanel asks Let's
 Encrypt the moment you save, and a check sent through Cloudflare can fail on the
-zone's SSL settings. Enable **Full SSL for Let's Encrypt checks** under
+zone's SSL settings. The certificate never comes while port 80 is closed to Let's
+Encrypt, and the record shows this server's address until then. If you turn the
+proxy on in Cloudflare yourself, DNS keeps it, also when the certificate expires.
+To get a certificate with the proxy off, with port 80 open, save the name again
+under **Admin → Settings → Custom Domain** with the DNS preparation checkbox
+checked. Enable **Full SSL for Let's Encrypt checks** under
 **Firewall → Cloudflare edge** so CloudPanel's renewals still reach this server
 once the name is proxied. Removing the panel hostname leaves any explicit
 records it still has in your DNS provider, listed with the records of deleted

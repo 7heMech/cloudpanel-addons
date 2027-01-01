@@ -11,7 +11,7 @@ import {
 import { reconcileAnchors, reconcileNginx, reconcilePanelBlocks } from "./reconcile";
 import { reconcilePhpGuard } from "../lib/php-guard";
 import { keepNewsSince, recordNewsSince } from "../manager/action";
-import { operationLockEnv, withOperationLock } from "../lib/operation-lock";
+import { binaryReplaced, operationLockEnv, withOperationLock } from "../lib/operation-lock";
 import { CLI_BIN, LEGACY_GH, MANAGER_UNIT, packedName, RECONCILE_SERVICE } from "../lib/paths";
 import {
   ensureAuthHelperReady, ensureDirs, ensureServiceUser, installUnits, managerState, reconcilePanelIdentity,
@@ -19,6 +19,7 @@ import {
 } from "./provision";
 import { unitActive } from "../lib/systemd";
 import { CLI_VERSION } from "../lib/version";
+import type { CliUpdateInfo } from "../lib/update-check";
 import { type FetchedArtifact, fetchRelease, resolveRelease } from "./release";
 import { collectWarnings, fatal, log, noteWarning, type OnProgress, requireRoot } from "../lib/log";
 import { parseFlags } from "./flags";
@@ -94,6 +95,8 @@ type UpdateOptions = {
   beforeManagerRestart?: () => void;
   onStep?: (step: string) => void;
   onProgress?: OnProgress;
+  /** The check's answer, for the panel's button and the menu, which install what it offers: it can hold the newest release back. */
+  offered?: () => CliUpdateInfo | null;
 };
 
 /** Set for the installed copy: when the update began, and where to leave what the outgoing process should know. */
@@ -202,7 +205,9 @@ async function beforeInstalling<T>(current: string, handedOff: boolean, work: ()
 
 async function applyUpdate(argv: string[], options: UpdateOptions): Promise<string> {
   const { flags } = parseFlags(argv);
-  const requested = typeof flags.version === "string" ? flags.version : "latest";
+  if (binaryReplaced()) fatal("clp-addons was updated while this waited; try again");
+  const offer = options.offered?.() ?? null;
+  const requested = offer ? `v${offer.latest}` : typeof flags.version === "string" ? flags.version : "latest";
   const started = Date.now();
   const current = CLI_VERSION.replace(/^v/, "");
   // A box running a pre-release keeps following them; a release takes it back to releases.
@@ -216,13 +221,14 @@ async function applyUpdate(argv: string[], options: UpdateOptions): Promise<stri
   const handedOff = flags["no-self-update"] === true && typeof flags["updated-from"] === "string" && VERSION_TAG_RE.test(requested)
     && currentArtifactsMatch(requested.replace(/^v/, ""));
   const step = options.onStep ?? log.step;
-  if (!handedOff && requested === "latest") step("Looking for the latest release");
-  const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
   const unchanged = (line: string) => {
     log.ok(line);
     suggestLock();
     return line;
   };
+  if (offer && !offer.hasUpdate) return unchanged(`clp-addons ${current} is up to date`);
+  if (!handedOff && requested === "latest") step("Looking for the latest release");
+  const target = (handedOff ? requested : (await resolve()).tag).replace(/^v/, "");
 
   // Without a named version an update only moves forward, whatever GitHub lists.
   if (requested === "latest" && compareSemver(target, current) < 0) {

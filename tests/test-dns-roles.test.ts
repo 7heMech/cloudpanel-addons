@@ -112,6 +112,91 @@ function mailcowPanelHtml(html: string): string {
   return end < 0 ? html.slice(start) : html.slice(start, end);
 }
 
+describe("an HTTP profile leaves a name's mail alone", () => {
+  const row = (type: string, name: string, content: string, proxied = false) => ({ type, name, content, proxied, ttl: 1, priority: null, apexOnly: false });
+  const MAIL = ["MX example.com mx.zoho.com", "TXT example.com v=spf1 include:zohomail.com ~all", "TXT example.com zoho-verification=zb1"];
+  /** A site with only an HTTP profile, on a name that receives mail. */
+  async function webOnly(records: ReturnType<typeof row>[]) {
+    const env = setup();
+    env.cf.record("example.com", { type: "MX", name: "example.com", content: "mx.zoho.com", priority: 10 });
+    env.cf.record("example.com", { type: "TXT", name: "example.com", content: "v=spf1 include:zohomail.com ~all" });
+    env.cf.record("example.com", { type: "TXT", name: "example.com", content: "zoho-verification=zb1" });
+    env.cf.record("example.com", { type: "A", name: "example.com", content: "198.51.100.7", proxied: true });
+    await env.connect();
+    await env.act("save-profile", { id: null, name: "Own web", role: "http", records });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: "own-web", mailProfileId: null });
+    const changes = (reply: DnsReply) => reply.review!.sites.flatMap((plan) => plan.changes.map((change) => `${change.action} ${change.subject}`));
+    return { ...env, changes, mail: () => env.records().filter((record) => !/^(A|AAAA|CNAME) /.test(record)).map((record) => record.replaceAll('"', "")) };
+  }
+
+  test("a CNAME takes the place of the addresses there, and MX, SPF and verification records stay", async () => {
+    const env = await webOnly([row("CNAME", "{domain}", "site.example.net", true)]);
+    env.cf.cnameBesideOthers = true;
+    const review = await env.act("set-automatic", { automatic: true });
+    expect(env.changes(review)).toEqual(["delete A example.com", "create CNAME example.com"]);
+    await env.act("confirm", { token: review.review!.token });
+    expect(env.records()).toContain("CNAME example.com site.example.net proxied");
+    expect(env.mail()).toEqual(MAIL);
+    // Once it is there, a check finds nothing more to do.
+    const settled = (await env.act("check")).sites.find((entry) => entry.domain === "example.com")!;
+    expect(settled.plan).toMatchObject({ changes: [], problems: [] });
+    expect(env.mail()).toEqual(MAIL);
+  });
+
+  test("a CNAME Cloudflare refuses loses nothing: the address is put back and the mail was never touched", async () => {
+    const env = await webOnly([row("CNAME", "{domain}", "site.example.net", true)]);
+    await env.apply("set-automatic", { automatic: true });
+    expect(env.records()).toContain("A example.com 198.51.100.7 proxied");
+    expect(env.records().some((record) => record.startsWith("CNAME example.com"))).toBe(false);
+    expect(env.mail()).toEqual(MAIL);
+  });
+
+  test("the address is put back too when another record of the name was written before the CNAME", async () => {
+    const env = await webOnly([row("TXT", "{domain}", "verify=1"), row("CNAME", "{domain}", "site.example.net", true)]);
+    await env.apply("set-automatic", { automatic: true });
+    expect(env.records()).toContain("A example.com 198.51.100.7 proxied");
+    expect(env.records().some((record) => record.startsWith("CNAME example.com"))).toBe(false);
+  });
+
+  test("a CNAME that cannot come back beside a record written meanwhile is reported as gone", async () => {
+    const env = setup();
+    env.cf.record("example.com", { type: "CNAME", name: "example.com", content: "old.example.net", proxied: false });
+    await env.connect();
+    await env.act("save-profile", { id: null, name: "Own web", role: "http", records: [row("TXT", "{domain}", "verify=1"), row("A", "{domain}", "{ipv4}")] });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: "own-web", mailProfileId: null });
+    const review = await env.act("set-automatic", { automatic: true });
+    let creates = 0;
+    env.cf.failOn = (method, path) => method === "POST" && path.includes("/dns_records") && ++creates === 2;
+    const reply = await env.act("confirm", { token: review.review!.token });
+    const problems = reply.sites.find((entry) => entry.domain === "example.com")!.plan!.problems.join(" ");
+    expect(problems).toContain("it was to replace is gone, and could not be put back");
+    expect(problems).not.toContain("is there all the same");
+  });
+
+  test("a Mail profile leaves the CNAME that serves the site, also one made by hand while Automatic is on", async () => {
+    const env = setup();
+    env.cf.cnameBesideOthers = true;
+    const serve = () => env.cf.record("example.com", { type: "CNAME", name: "example.com", content: "abc.cfargotunnel.com", proxied: true });
+    serve();
+    await env.connect();
+    await env.act("save-profile", { id: null, name: "Own mail", role: "mail", records: [{ ...row("MX", "{domain}", "mx.example.org"), priority: 10 }] });
+    await env.act("assign", { domains: ["example.com"], httpProfileId: null, mailProfileId: "own-mail" });
+    const review = await env.act("set-automatic", { automatic: true });
+    expect(review.review!.sites.flatMap((plan) => plan.changes.map((change) => `${change.action} ${change.subject}`))).toEqual(["create MX example.com"]);
+    await env.act("confirm", { token: review.review!.token });
+    await env.act("check");
+    expect(env.records()).toEqual(expect.arrayContaining(["CNAME example.com abc.cfargotunnel.com proxied", "MX example.com mx.example.org"]));
+  });
+
+  test("the default Web profile changes only addresses", async () => {
+    const env = await webOnly([row("A", "{domain}", "{ipv4}", true)]);
+    const review = await env.act("set-automatic", { automatic: true });
+    expect(env.changes(review)).toEqual(["update A example.com"]);
+    await env.act("confirm", { token: review.review!.token });
+    expect(env.mail()).toEqual(MAIL);
+  });
+});
+
 describe("composable HTTP and Mail roles", () => {
   test("composes Site and DNS-only HTTP roles independently with Mail roles, on sites and DNS-only domains", async () => {
     const env = setup();

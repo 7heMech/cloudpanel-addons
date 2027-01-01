@@ -42,7 +42,8 @@ domain contains a dot and is not another CloudPanel site. For example, `www.exam
 `www.example.com`. `{from.local}` and
 `{from.domain}` keep the app's From only on the site's own domain or one of its
 extra sending domains (**Domains** on its row). Whenever the address changes, the original moves to
-`Reply-To` unless the message already has one, and the display name is kept.
+`Reply-To`, unless the message already has one or the original is WordPress's own
+`wordpress@` address, which is no mailbox. The display name is kept.
 
 ## Other apps
 

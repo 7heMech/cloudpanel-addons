@@ -156,7 +156,7 @@ export async function cmdMenu(): Promise<void> {
           // just replaced, so it ends here.
           view.release();
           stdio.out("\n");
-          await cmdUpdate([]);
+          await cmdUpdate([], { offered: savedUpdate });
           return;
         default:
           if (key === null || QUIT_KEYS.includes(key)) return;

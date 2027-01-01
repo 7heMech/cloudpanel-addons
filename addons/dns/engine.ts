@@ -100,6 +100,8 @@ export type Change = PlanChange;
 /** One write DNS made, for the page's change log. */
 export type LogEntry = PlanLogEntry;
 
+export type PanelProxy = "record" | "wildcard" | "tunnel";
+
 export interface SitePlan {
   domain: string;
   httpProfileId: string | null;
@@ -124,6 +126,8 @@ export interface SitePlan {
   wildcard?: string;
   /** Why a matching wildcard in the zone cannot cover this entry (RFC 4592). */
   wildcardBlocked?: string;
+  /** What proxies the panel hostname through Cloudflare now, before this plan's changes. */
+  proxied?: PanelProxy;
   /** The DMARC the domain has, in a few words, once its zone is read. */
   dmarc?: string;
 }
@@ -165,8 +169,8 @@ export interface RunContext {
 export const PANEL_PROFILE_ID = "panel-hostname";
 
 /**
- * What the panel hostname is held to: its addresses here, proxied only once
- * CloudPanel has its certificate.
+ * What the panel hostname is held to: its addresses here, proxied once
+ * CloudPanel has its certificate. A proxy that is on before that is kept.
  */
 export function panelProfile(proxied: boolean): Profile {
   const row = (type: "A" | "AAAA", content: string) => ({ type, name: "{domain}", content, proxied, ttl: 1, priority: null, apexOnly: false });
@@ -272,6 +276,23 @@ const WEB_TYPES = new Set(["A", "AAAA", "CNAME"]);
 function addressWildcard(name: string, zone: string, records: readonly { type: string; name: string }[]): string | null {
   const source = wildcardSource(name, zone, records);
   return source?.records.some((record) => WEB_TYPES.has(record.type)) ? source.wildcard : null;
+}
+
+/** What proxies `name` through Cloudflare in these records, if anything does. */
+function proxiedBy(name: string, zone: string, records: readonly DnsRecord[]): PanelProxy | null {
+  const proxied = (at: readonly DnsRecord[]) => at.some((record) => WEB_TYPES.has(record.type) && record.proxied);
+  const own = records.filter((record) => record.name === name && WEB_TYPES.has(record.type));
+  if (own.some(isTunnel)) return "tunnel";
+  if (own.length) return proxied(own) ? "record" : null;
+  return proxied(wildcardSource(name, zone, records)?.records ?? []) ? "wildcard" : null;
+}
+
+function withProxy(rendered: Rendered): Rendered {
+  return { ...rendered, records: rendered.records.map((record) => ({ ...record, proxied: true })) };
+}
+
+function isTunnel(record: DnsRecord): boolean {
+  return record.type === "CNAME" && record.content.toLowerCase().endsWith(".cfargotunnel.com");
 }
 
 export class DnsRun {
@@ -908,11 +929,16 @@ export class DnsRun {
     if (state.error) plan.problems.push(state.error);
     const zoneKey = `zone:${key}`;
     const tunneled = this.tunneledPanelNames(state.records);
-    const rendered = render(resolved.ref.zone.name, provider, tunneled);
+    const proxy = site.panel && provider.capabilities.proxy ? proxiedBy(site.domain, resolved.ref.zone.name, state.records) : null;
+    if (proxy) plan.proxied = proxy;
+    const keepsProxy = this.keepsPanelProxy(site.domain, proxy);
+    const planned = render(resolved.ref.zone.name, provider, tunneled);
+    const rendered = keepsProxy ? withProxy(planned) : planned;
     const ctx = this.siblingContext(siblings, zoneKey, site.domain);
     const publishedIndex = this.publishedIndexFor(state);
     const diff = diffRecords(rendered, state.records, {
-      allowWildcard: true,
+      // The name's own record is what tells that its proxy is on, so it stays.
+      allowWildcard: !(keepsProxy && proxy === "record"),
       publishedIndex,
       siblingLayer: ctx?.siblingLayer,
       zoneRecords: ctx?.zoneRecords,
@@ -993,12 +1019,21 @@ export class DnsRun {
     }
   }
 
+  /**
+   * Whether the panel hostname's proxy, which is on, stays on without a valid
+   * certificate: turning it off would publish this server's address. A wildcard
+   * is not the name's own proxy until CloudPanel uses the name.
+   */
+  private keepsPanelProxy(domain: string, by: PanelProxy | null): boolean {
+    return !this.context.panelProxied && !this.context.panelOnly
+      && (by === "record" || (by === "wildcard" && this.context.panelDomain === domain));
+  }
+
   /** Names the panel answers at through a Cloudflare Tunnel: addresses in the tunnel's place would cut the panel off. */
   private tunneledPanelNames(published: DnsRecord[]): Set<string> {
     const kept = new Set<string>();
     for (const name of [this.panelHost, this.context.panelDomain]) {
-      if (name && published.some((record) =>
-        record.type === "CNAME" && record.name === name && record.content.toLowerCase().endsWith(".cfargotunnel.com"))) {
+      if (name && published.some((record) => record.name === name && isTunnel(record))) {
         kept.add(name);
       }
     }
@@ -1347,7 +1382,8 @@ export class DnsRun {
       const profile = this.profileOf(plan.domain);
       if (!state?.records || !provider || !profile) continue;
       const tunneled = this.tunneledPanelNames(state.records);
-      const rendered = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
+      const planned = normalizeRenderedForProvider(renderProfile(profile, this.vars(plan.domain, state.ref.zone.name, profile), tunneled), provider);
+      const rendered = this.keepsPanelProxy(plan.domain, plan.proxied ?? null) ? withProxy(planned) : planned;
       const diff = diffRecords(rendered, state.records, { allowWildcard: false, publishedIndex: this.publishedIndexFor(state) });
       if (diff.problems.length) continue;
       const ops = diff.ops
