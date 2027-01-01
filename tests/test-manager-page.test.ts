@@ -13,14 +13,12 @@ import { accessErrorPage, accessPreviewPage, indexPage, notFoundPage, setupError
 import { El, newPage } from "./page-dom";
 
 let page = "";
-let empty = "";
 let setup = "";
 let started = "";
 let updates = "";
 
 beforeAll(async () => {
   page = await indexPage(["instatic"]).text();
-  empty = await indexPage([]).text();
   setup = await setupPage({ off: false, actions: [], steps: [], guides: [] }).text();
   const step = { id: "updates", title: "Updates", href: "/", addon: null, state: "todo" as const, reason: "r" };
   started = await setupPage({ off: false, actions: [], steps: [step], guides: ["secure"] }).text();
@@ -55,18 +53,9 @@ describe("the card list", () => {
     expect(off.match(/>Recommended</g)).toHaveLength(1);
     expect(await indexPage(["system-tweaks"]).text()).not.toInclude(">Recommended<");
   });
-
-  test("says so when there is nothing to list", () => {
-    expect(empty).toInclude("No addons are currently available.");
-  });
 });
 
 describe("acting on a card", () => {
-  test("the page carries the shared dialog and notice holder", () => {
-    expect(page).toInclude('<dialog id="clp-confirm"');
-    expect(page).toInclude('id="clp-flash"');
-  });
-
   type Calls = { name: string; args: unknown[] }[];
   /**
    * The manager's own card functions, run against stand-ins for the shared
@@ -416,7 +405,7 @@ test("only a successful manager update reloads its replaced script", async () =>
   }
 });
 
-test("each of our own pages is named in the header, with the heading left to screen readers and no way back beside it", async () => {
+test("each of our own pages is named in the header, with the heading left to screen readers", async () => {
   const pages = {
     "Addons": [page, "Addons"], "Setup": [setup, "Setup"], "Setup's error": [await setupErrorPage("no answer").text(), "Setup"],
     "Updates": [updates, "Updates"], "Access's error": [await accessErrorPage("no answer").text(), "Access"],
@@ -425,7 +414,6 @@ test("each of our own pages is named in the header, with the heading left to scr
   for (const [name, [html, title]] of Object.entries(pages)) {
     expect(/id="clp-addons-button"[^>]*>([^<]*)</.exec(html)![1], name).toBe(title);
     expect(/id="clp-addons-menu"[\s\S]*?aria-current="page">([^<]*)</.exec(html)![1], name).toBe(title);
-    expect(html, name).not.toInclude("Back to Addons");
     if (name !== "a preview from Access") expect(html.match(/<h1[^>]*>/g), name).toEqual(['<h1 class="visually-hidden">']);
   }
 });

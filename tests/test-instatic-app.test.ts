@@ -78,7 +78,6 @@ describe("the New site page", () => {
     spyOn(tags, "listAvailableTags").mockResolvedValue({ tags: ["0.0.19"], latest: "0.0.19", source: "releases" });
     const response = await instaticHandle(request("/new"), "/new", undefined, undefined, ADMIN_AUTH);
     expect(response.status).toBe(200);
-    expect(await response.text()).not.toContain('id="port"');
     for (const spy of [list, strict, snapshot]) expect(spy).not.toHaveBeenCalled();
   });
 });

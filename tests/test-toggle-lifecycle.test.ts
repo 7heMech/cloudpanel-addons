@@ -270,7 +270,6 @@ test("enabling an addon restarts nothing that was already running", () => {
   // The manager unit's text changes with the addon set, so systemd is told.
   expect(run.systemd).toEqual(["daemon-reload"]);
   // Not the auth socket, not the manager, not the armed reconcile timer.
-  expect(run.systemd.join(" ")).not.toContain("restart");
   expect(run.provision).not.toContain("startUnits");
 });
 

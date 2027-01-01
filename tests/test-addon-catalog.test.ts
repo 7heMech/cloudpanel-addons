@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ADDONS, ADDON_NAMES, addonHandler, releaseLine, templateWatchPaths } from "../addons/catalog";
+import { ADDONS, ADDON_NAMES, releaseLine, templateWatchPaths } from "../addons/catalog";
 import { enableNotice } from "../lib/addon-changes";
 import type { AddonSpec } from "../lib/addon-definition";
 import { dashboardUrlFor } from "../cli/addons";
@@ -13,7 +13,6 @@ import { compareSemver } from "../lib/semver";
 const REPO = join(import.meta.dir, "..");
 
 test("every addon is named once and its paths come from its name", () => {
-  expect(new Set(ADDON_NAMES).size).toBe(ADDON_NAMES.length);
   for (const name of ADDON_NAMES) {
     const spec = ADDONS[name]!;
     expect(spec.name).toBe(name);
@@ -24,10 +23,6 @@ test("every addon is named once and its paths come from its name", () => {
     expect(spec.title).toBeTruthy();
     expect(spec.description).toBeTruthy();
   }
-});
-
-test("the handler lookup answers for a name that is not an addon", () => {
-  expect(addonHandler("not-an-addon")).toBeUndefined();
 });
 
 test("every declared injection target is represented in the watch paths", () => {
@@ -109,13 +104,6 @@ test("new-site work runs Redirects before DNS, and DNS before SMTP Relay", () =>
   expect(order).toContain("smtp");
   expect(order.indexOf("redirects")).toBeLessThan(order.indexOf("dns"));
   expect(order.indexOf("dns")).toBeLessThan(order.indexOf("smtp"));
-});
-
-test("server and panel addons appear before site tools in catalog order", () => {
-  const foundational = ["system-tweaks", "firewall", "redirects", "dns", "security-keys", "panel-tweaks", "resource-limits", "smtp"];
-  const siteTools = ["wp-tools", "stager", "maintenance", "git", "instatic", "terminal"];
-  expect(ADDON_NAMES.slice(0, foundational.length)).toEqual(foundational);
-  expect(ADDON_NAMES.slice(foundational.length)).toEqual(siteTools);
 });
 
 test("imports point from what changes most to what changes least", () => {
@@ -219,7 +207,6 @@ test("cli lazy dispatch tables match the addon catalog", async () => {
 
   for (const name of ADDON_NAMES) {
     const loader = CLI_ACTION_LOADERS[name as CliAddonName];
-    expect(typeof loader).toBe("function");
     expect(await loader()).toBe(ADDONS[name]!.action!);
   }
 

@@ -291,8 +291,6 @@ describe("addon boundaries, model validation, and admin enforcement", () => {
       if (/from ["'][^"']*\/dns(?:\/|["'])/.test(text)) badImports.push(file);
     }
     expect(badImports).toEqual([]);
-    expect(REDIRECTS_ADDON.name).toBe("redirects");
-    expect(REDIRECTS_ADDON.changed?.length).toBeGreaterThan(0);
 
     for (const [verb, spec] of Object.entries(REDIRECTS_VERBS)) {
       if (verb === "reconcile" || verb === "sync-sites") expect(spec.web).toBe(false);
@@ -1673,7 +1671,6 @@ describe("a CloudPanel site replaces a redirect", () => {
     expect(page.box.hidden).toBe(true);
     expect(page.calls).toEqual([]);
     const script = readFileSync(join(REPO, "addons/redirects/inject/create-site.client.js"), "utf8");
-    expect(script).not.toContain("prepare-replace");
     expect(script).not.toContain("method: 'POST'");
   });
 

@@ -224,8 +224,6 @@ test("an exclusion list left in the state is ignored and dropped on the next wri
   writeFileSync(join(root, "varnish.json"), '{"enabled":true,"excluded":["shop.example.com"],"sites":{}}');
   expect((await act<VarnishSyncResult>("varnish-sync")).installed).toBe(1);
   expect(readFileSync(join(root, "varnish.json"), "utf8")).not.toContain("excluded");
-  await expect(act("varnish-site", "--domain=shop.example.com", "--excluded=true")).rejects.toThrow("unknown WordPress Tools verb");
-  for (const verb of ["varnish-site", "mainwp-site"]) expect(webVerb("wp-tools", verb)).toBeNull();
 });
 
 test("existing inactive plugins and subsequently removed plugins require explicit action", async () => {

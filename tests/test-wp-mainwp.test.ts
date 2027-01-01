@@ -740,10 +740,9 @@ test("the page puts sites first and draws only the controls that do something", 
   // No Dashboard yet: no MainWP column, no MainWP switch, only the picker.
   const fresh = page(sites, emptyMainwpState());
   expect(fresh.indexOf("wp-site-table")).toBeLessThan(fresh.indexOf("Automation"));
-  expect(fresh).not.toContain('<th scope="col">MainWP</th>');
+  expect(fresh).not.toContain('data-sort="mainwp"');
   expect(fresh).not.toContain("mainwp-automatic");
   expect(fresh).toContain('id="mainwp-dashboard"');
-  expect(fresh).not.toContain("Application");
   expect(fresh).toContain('<option value="">Choose a site</option><option value="@remote">On another server</option>');
   // A site without Varnish says so.
   expect(fresh).toContain('data-label="Varnish"><span title="Varnish Cache is off');

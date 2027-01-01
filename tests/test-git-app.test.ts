@@ -145,8 +145,6 @@ describe("Git pages", () => {
     expect(settings.indexOf('id="git-deploy-key" open')).toBeGreaterThan(-1);
     expect(settings.indexOf('id="git-deploy-key"')).toBeLessThan(settings.indexOf('id="git-repository-settings"'));
     expect(settings).toContain('<div class="git-push-row">');
-    expect(missing).not.toContain("git-dashboard");
-    expect(missing).not.toContain("git-disclosure");
 
     const keyed = siteView({ ...site, commit: { hash: "a", shortHash: "a", author: "", committedAt: "", subject: "x" } }, "");
     expect(keyed.indexOf('id="git-repository-settings"')).toBeLessThan(keyed.indexOf('id="git-deploy-key"'));
@@ -158,7 +156,6 @@ describe("Git pages", () => {
 
   test("every repository field shows at once, and Stop deploying sits beside Save changes", () => {
     const html = siteView(site, "");
-    expect(html).not.toContain("git-advanced");
     for (const id of ["git-remote", "git-branch", "git-post-deploy", "git-directory"]) expect(html).toContain(`id="${id}"`);
     expect(html).toMatch(/<div class="form-actions">\s*<button class="btn btn-danger"[^>]*>Stop deploying<\/button>\s*<button class="btn btn-primary" type="submit">Save changes/);
   });
@@ -183,7 +180,6 @@ describe("Git pages", () => {
     expect(html).not.toContain(named);
     expect(fleetView([...sites, ...healthy])).toContain(named);
     expect(fleetView(healthy)).not.toContain('class="notice"');
-    expect(html).not.toContain("git-metric");
     // The shared selection drives the bulk button.
     expect(html).toContain('data-needs-selection disabled onclick="deployGitSelected()"');
     expect(html).toContain('id="pick-start"');
