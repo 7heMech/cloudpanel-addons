@@ -86,7 +86,7 @@ export async function textAssetPaths(): Promise<string[]> {
     for (const [, specifier] of (await Bun.file(file).text()).matchAll(TEXT_IMPORT)) found.add(resolve(dirname(file), specifier!));
   }
   const kind = (path: string) => path.slice(path.lastIndexOf("."));
-  return [...found].sort((a, b) => kind(a).localeCompare(kind(b)) || a.localeCompare(b));
+  return [...found].sort((a, b) => kind(b).localeCompare(kind(a)) || a.localeCompare(b));
 }
 
 /** Each text as the binary holds it: scripts and stylesheets minified, everything else as written. */

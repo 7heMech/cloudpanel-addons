@@ -49,7 +49,7 @@ function recordRow(record: SiteDnsRecordRow): string {
   if (record.priority !== null) details.push(`priority ${record.priority}`);
   if (record.proxied !== undefined) details.push(record.proxied ? "proxied" : "DNS only");
   if (!record.proxied && record.ttl !== 1) details.push(`TTL ${record.ttl}`);
-  const meta = details.length ? `<div class="hint">${esc(details.join(" · "))}</div>` : "";
+  const meta = details.length ? `<div class="hint">${esc(details.join(", "))}</div>` : "";
   const current = record.current ? `<div class="hint">Published: ${esc(record.current)}</div>` : "";
   return `<tr>
     <td data-label="Type"><code>${esc(record.type)}</code></td>
@@ -146,7 +146,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       <div>
         <dt>DNS zone</dt>
         <dd>${detail.zone
-          ? `${esc(detail.zone.name)}<div class="hint">${esc(detail.zone.provider)} · ${esc(detail.zone.status)}</div>${activeNameservers}`
+          ? `${esc(detail.zone.name)}<div class="hint">${esc(detail.zone.provider)}, ${esc(detail.zone.status)}</div>${activeNameservers}`
           : '<span class="tone-muted">No zone connected</span>'}</dd>
       </div>
       <div>

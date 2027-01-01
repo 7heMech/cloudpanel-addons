@@ -580,7 +580,7 @@ test("the global confirmation says what visitors get, and names only the excepti
     let asked: any;
     const root = { getElementById: () => null, querySelector: () => null, querySelectorAll: (selector: string) => selector.startsWith(".maintenance-fleet-table") ? rows : [], addEventListener() {} };
     const { toggle } = new Function("CLP_ROOT", "document", "confirmAction", "plural",
-      `${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\nreturn { toggle: toggleGlobalMaintenance };`)(
+      `const CLP_MOUNT = CLP_ROOT;\n${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\nreturn { toggle: toggleGlobalMaintenance };`)(
       root, { addEventListener() {} }, async (options: unknown) => { asked = options; return false; }, (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`,
     ) as { toggle: (enabled: boolean) => Promise<void> };
     await toggle(enabled);
@@ -627,6 +627,7 @@ test("both bypass lists offer the operator's IP and hold Save until the list cha
   expect(fleet).toContain(`onclick="addCurrentIp('global-bypass-ips', '198.51.100.4')"`);
   expect(fleet).toContain('data-bypass-save="global-bypass-ips" disabled');
   const page = siteView(site(), { domain: "one.example.com", custom: false, html: "" }, "198.51.100.4");
+  expect(page).toContain('href="/addons/maintenance/" data-list-back="one.example.com">All sites');
   expect(page).toContain(`onclick="addCurrentIp('bypass-ips', '198.51.100.4')"`);
   expect(page).toContain('data-bypass-save="bypass-ips" disabled');
   expect(page).toContain('<span class="hint" id="bypass-ips-count">None</span>');
@@ -694,7 +695,7 @@ function repaintHarness(options: { value: string; focused?: boolean }) {
     querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, activeElement: options.focused ? inner : null,
   };
   const { repaintFleet } = new Function("CLP_ROOT", "document", "repaintView", "notify", "clpBusyFocus", "stubInit",
-    `${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\ninitTemplateEditor = stubInit;\nreturn { repaintFleet };`)(
+    `const CLP_MOUNT = CLP_ROOT;\n${CLIENT_JS.replace(/\nif \(document\.readyState[\s\S]*$/, "")}\ninitTemplateEditor = stubInit;\nreturn { repaintFleet };`)(
     root, { addEventListener() {} }, () => { painted = true; }, () => {}, null, () => { reinitialised = true; },
   ) as { repaintFleet: (reply: { html: string }) => void };
   repaintFleet({ html: "<p>fleet</p>" });
@@ -982,7 +983,7 @@ function templatePage(options: { editing?: boolean; mounted?: boolean } = {}) {
     "template-editor": stubElement({ value: "<p>saved</p>" }),
     "template-ace": stubElement({ hidden: true }),
     "edit-template": stubElement({ checked: options.editing ?? false }),
-    "template-preview": stubElement({ hidden: true }),
+    "template-preview": stubElement({ hidden: true, cloneNode: () => ({}), replaceWith() {} }),
   };
   const scripts: StubElement[] = [];
   const copied: unknown[] = [];

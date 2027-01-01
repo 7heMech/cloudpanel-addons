@@ -113,6 +113,185 @@ describe("the panel hostname", () => {
     expect(env.cf.calls.length).toBe(calls);
   });
 
+  describe("a proxy that is on without a valid certificate", () => {
+    const NAME = "panel.example.com";
+    const PROXIED = ["A panel.example.com 203.0.113.10 proxied", "AAAA panel.example.com 2001:db8::10 proxied"];
+    const GREY = ["A panel.example.com 203.0.113.10", "AAAA panel.example.com 2001:db8::10"];
+    const proxyByHand = (env: ReturnType<typeof setup>, on = true, type?: string) => {
+      for (const record of env.cf.recordsOf("example.com")) if (record.name === NAME && (!type || record.type === type)) record.proxied = on;
+    };
+    /** The name is written, and CloudPanel uses it on its placeholder certificate. */
+    const waiting = async () => {
+      const env = setup();
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      env.custom.current = { name: NAME, issued: false };
+      await env.act("check");
+      return env;
+    };
+    const card = (state: DnsReply) => /<p class="dns-panel-host-next">(.*?)<\/p>/.exec(dashboardContent(state))![1]!;
+    /** Whether a further check leaves everything as it is. */
+    const settled = async (env: ReturnType<typeof setup>) => {
+      const before = env.cf.writes().length;
+      await env.act("check");
+      return env.cf.writes().length === before;
+    };
+
+    test("turned on by hand, survives checks and a new server address", async () => {
+      const env = await waiting();
+      proxyByHand(env);
+      const writes = env.cf.writes().length;
+      await env.act("check");
+      expect(env.records()).toEqual(PROXIED);
+      await env.act("check");
+      expect(env.cf.writes().length).toBe(writes);
+      env.options.addresses = () => ({ ipv4: "203.0.113.99", ipv6: "2001:db8::10" });
+      await env.act("check");
+      expect(env.records()).toEqual(["A panel.example.com 203.0.113.99 proxied", "AAAA panel.example.com 2001:db8::10 proxied"]);
+      expect(await settled(env)).toBe(true);
+    });
+
+    test("on one of the two addresses, covers both", async () => {
+      const env = await waiting();
+      proxyByHand(env, true, "AAAA");
+      await env.act("check");
+      expect(env.records()).toEqual(PROXIED);
+      expect(await settled(env)).toBe(true);
+    });
+
+    test("turned on by DNS, stays when the certificate lapses, and the watcher says so", async () => {
+      const env = await waiting();
+      env.custom.current = { name: NAME, issued: true };
+      expect(await DNS_ADDON.certificates!.run(env.options)).toBe(`${NAME} is proxied through Cloudflare`);
+      env.custom.current = { name: NAME, issued: false };
+      expect(await DNS_ADDON.certificates!.run(env.options)).toBe(`${NAME} stays proxied through Cloudflare, without a valid certificate`);
+      expect(env.records()).toEqual(PROXIED);
+      // Once is enough: the next certificate CloudPanel writes for another site reaches nothing.
+      const calls = env.cf.calls.length;
+      expect(await DNS_ADDON.certificates!.run(env.options)).toBeNull();
+      expect(env.cf.calls.length).toBe(calls);
+      expect(await settled(env)).toBe(true);
+      env.custom.current = { name: NAME, issued: true };
+      expect(await DNS_ADDON.certificates!.run(env.options)).toBe(`${NAME} is proxied through Cloudflare`);
+      expect(env.records()).toEqual(PROXIED);
+    });
+
+    test("turned off by hand before the certificate lapses, stays off, and the watcher says so", async () => {
+      const env = await waiting();
+      env.custom.current = { name: NAME, issued: true };
+      await DNS_ADDON.certificates!.run(env.options);
+      proxyByHand(env, false);
+      env.custom.current = { name: NAME, issued: false };
+      expect(await DNS_ADDON.certificates!.run(env.options)).toBe(`${NAME} is not proxied through Cloudflare`);
+      expect(env.records()).toEqual(GREY);
+    });
+
+    test("is not claimed by the watcher when Cloudflare refuses the change", async () => {
+      const env = await waiting();
+      env.custom.current = { name: NAME, issued: true };
+      const { fetch } = env.options;
+      const refusing = { ...env.options, fetch: (async (url: string, init?: RequestInit) => init?.method && init.method !== "GET" && String(url).includes("/dns_records")
+        ? Response.json({ success: false, errors: [{ code: 9999, message: "refused" }], result: null }, { status: 400 })
+        : fetch(url as never, init as never)) as typeof fetch };
+      expect(await DNS_ADDON.certificates!.run(refusing)).toBeNull();
+      expect(env.records()).toEqual(GREY);
+    });
+
+    test("is adopted with a record that was already there, a CNAME included", async () => {
+      for (const record of [{ type: "A", content: "203.0.113.10" }, { type: "CNAME", content: "example.com" }]) {
+        const env = setup();
+        env.cf.record("example.com", { ...record, name: NAME, proxied: true });
+        await env.automatic();
+        await env.apply("set-panel-host", { name: NAME });
+        expect(env.records()).toEqual(PROXIED);
+        expect(await settled(env)).toBe(true);
+      }
+    });
+
+    test("beside a proxied wildcard, keeps its own record until the certificate comes", async () => {
+      const env = setup();
+      env.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
+      env.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      const own = () => env.records().filter((record) => record.includes(NAME));
+      expect(own()).toEqual(GREY);
+      proxyByHand(env);
+      await env.act("check");
+      expect(own()).toEqual(PROXIED);
+      expect(await settled(env)).toBe(true);
+
+      // Issued, the wildcard takes over; lapsed, it goes on without a record of its own.
+      env.custom.current = { name: NAME, issued: true };
+      await DNS_ADDON.certificates!.run(env.options);
+      expect(own()).toEqual([]);
+      env.custom.current = { name: NAME, issued: false };
+      expect(await DNS_ADDON.certificates!.run(env.options)).toContain("stays proxied");
+      expect(own()).toEqual([]);
+      expect(await settled(env)).toBe(true);
+
+      // The way out writes unproxied records, which stay.
+      await env.apply("set-panel-host", { name: NAME, prepareOnly: true });
+      expect(own()).toEqual(GREY);
+      expect(await settled(env)).toBe(true);
+      expect(own()).toEqual(GREY);
+    });
+
+    test("of a wildcard, goes over to the name's own records when a TXT record below it ends the wildcard", async () => {
+      const env = setup();
+      env.cf.record("example.com", { type: "A", name: "*.example.com", content: "203.0.113.10", proxied: true });
+      env.cf.record("example.com", { type: "AAAA", name: "*.example.com", content: "2001:db8::10", proxied: true });
+      env.custom.current = { name: NAME, issued: true };
+      env.sites.push(site(2, `a.${NAME}`));
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      env.custom.current = { name: NAME, issued: false };
+      await env.act("check");
+      await executeDnsAction(["site-txt-add", `--domain=a.${NAME}`], { ...env.options, input: JSON.stringify({ name: `_verify.a.${NAME}`, content: "token=1" }) });
+      expect(env.records().filter((record) => record.includes(` ${NAME} `))).toEqual(PROXIED);
+    });
+
+    test("is turned off by preparing the name again, or by hand, and stays off until the certificate comes", async () => {
+      const env = await waiting();
+      proxyByHand(env);
+      const review = (await env.act("set-panel-host", { name: NAME, prepareOnly: true })).review!;
+      expect(review.sites[0]!.changes.map((change) => change.detail)).toEqual(["203.0.113.10 · DNS only", "2001:db8::10 · DNS only"]);
+      expect(card(await env.act("confirm", { token: review.token }))).toContain("Waiting for CloudPanel's certificate");
+      expect(env.records()).toEqual(GREY);
+      expect(await settled(env)).toBe(true);
+      proxyByHand(env);
+      await env.act("check");
+      proxyByHand(env, false);
+      expect(await settled(env)).toBe(true);
+      expect(env.records()).toEqual(GREY);
+    });
+
+    test("is told apart on the page from one that waits", async () => {
+      const env = await waiting();
+      expect(card(await env.act("list"))).toBe("Waiting for CloudPanel's certificate, then DNS proxies the name. With port 80 closed, it never comes.");
+      proxyByHand(env);
+      const kept = card(await env.act("check"));
+      expect(kept).toContain("Proxied, but CloudPanel has no valid certificate. If port 80 is open, save the name again under");
+      expect(kept).toContain("the proxy then stays off until the certificate comes.");
+      expect(kept).not.toContain("Waiting for");
+      proxyByHand(env, false);
+      await env.act("check");
+      const asks = card(await env.act("set-automatic", { automatic: false }));
+      expect(asks).toBe("Waiting for CloudPanel's certificate. With port 80 closed, it never comes.");
+    });
+
+    test("through a Cloudflare Tunnel is not offered a way out that would change nothing", async () => {
+      const env = setup();
+      env.cf.record("example.com", { type: "CNAME", name: NAME, content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true });
+      env.custom.current = { name: NAME, issued: false };
+      await env.automatic();
+      await env.apply("set-panel-host", { name: NAME });
+      const text = card(await env.act("check"));
+      expect(text).toContain("Proxied, but CloudPanel has no valid certificate.");
+      expect(text).not.toContain("port 80");
+    });
+  });
+
   test("behind a Cloudflare Tunnel keeps its record", async () => {
     const env = setup();
     env.cf.record("example.com", { type: "CNAME", name: "panel.example.com", content: "0b0e7a5e-0000.cfargotunnel.com", proxied: true });
@@ -397,30 +576,23 @@ describe("the panel hostname", () => {
     const before = await env.act<PanelHostHelper>("panel-host-helper");
     expect(before).toEqual({
       connected: false,
-      automatic: false,
       hasCloudflare: false,
       hasPowerDns: false,
       zones: [],
-      zoneProviders: {},
       panelHost: null,
-      serverIps: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" },
     });
     expect(env.cf.calls.length).toBe(0);
 
     await env.act("save-connection", { token: TOKEN });
-    await env.act("save-server", { ipv4: "198.51.100.7", ipv6: "" });
     await env.act("set-panel-host", { name: "panel.example.com" });
     const callsBeforeHelper = env.cf.calls.length;
     const after = await env.act<PanelHostHelper>("panel-host-helper");
     expect(after).toEqual({
       connected: true,
-      automatic: false,
       hasCloudflare: true,
       hasPowerDns: false,
       zones: ["example.com"],
-      zoneProviders: { "example.com": "cloudflare" },
       panelHost: "panel.example.com",
-      serverIps: { ipv4: "198.51.100.7", ipv6: "2001:db8::10" },
     });
     expect(env.cf.calls.length).toBe(callsBeforeHelper);
   });

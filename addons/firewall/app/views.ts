@@ -50,7 +50,7 @@ function protocolsCard(status: FirewallPageState["protocols"]): string {
         : "";
   const on = !("error" in status) && status.enabled;
   return `
-    <div class="card split-card cf-policy">
+    <div class="card split-card switch-above">
       <div><h2>Protocols</h2>
         <p class="hint">Adds a Protocol choice to each rule on CloudPanel's ${link} page: TCP, UDP or both.</p>${detail}</div>
       <label class="switch"><input id="protocols-switch" type="checkbox" aria-label="Protocols on CloudPanel's Firewall page" ${on ? "checked" : ""} ${"error" in status ? "disabled" : ""} onchange="setProtocols(this)"><span></span></label>
@@ -309,7 +309,7 @@ function sshRow(provider: Provider, view: ConnectedView): string {
   const row = (list: number[], on: boolean, hint: string, spare = false) => {
     const ports = esc(list.join(", "));
     return `
-      <div class="pv-row">
+      <div class="pv-row switch-above">
         <div><h3>SSH on port ${ports}</h3>${hint}</div>
         <label class="switch"><input type="checkbox" aria-label="SSH on port ${ports}" data-ports="${ports}"${spare ? ` data-spare="${noun}"` : ""} ${on ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloudSsh(this, '${provider}')"><span></span></label>
       </div>`;
@@ -363,7 +363,7 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
     ...view.panel.drift,
   ]);
   return `${problems(provider, view)}
-      <div class="pv-row">
+      <div class="pv-row switch-above">
         <div><h3>${SITES_SWITCH}</h3><p class="hint">${SITES_SWITCH_HINT}</p>${notes}</div>
         <label class="switch"><input id="${provider}-web" type="checkbox" aria-label="${SITES_SWITCH}" ${info.on ? "checked" : ""} ${view.blocked ? "disabled" : ""} onchange="setCloud(this, '${provider}')"><span></span></label>
       </div>${sshRow(provider, view)}
@@ -373,7 +373,7 @@ function connectedBody(provider: Provider, view: ConnectedView, where: string): 
 /** A connected provider's card until it answers: the switch as last seen, which cannot be changed yet. */
 function pendingBody(provider: Provider, view: CloudPendingView): string {
   return `
-      <div class="pv-row">
+      <div class="pv-row switch-above">
         <div><h3>${SITES_SWITCH}</h3><p class="hint">${SITES_SWITCH_HINT}</p></div>
         <label class="switch"><input type="checkbox" aria-label="${SITES_SWITCH}" ${view.web ? "checked" : ""} disabled><span></span></label>
       </div>
@@ -469,7 +469,7 @@ function visitorIpCard(state: FirewallPageState["visitorIp"], lock: LockState): 
       ? `<p class="hint">Locked by root: it can go on but not off. To unlock, run ${commandHtml("clp-addons unlock firewall")} as root.</p>`
       : "";
   return `
-    <div class="card split-card cf-policy" id="visitor-ip-card">
+    <div class="card split-card switch-above" id="visitor-ip-card">
       <div><h2>Cloudflare visitor IPs</h2>
         <p class="hint">Site access logs and PHP get the visitor's IP from Cloudflare's proxy or a Cloudflare Tunnel on this server, never from other remote clients. When off, they get Cloudflare's or the tunnel's address.</p>
         <p class="hint">Error logs, Cloudflare-only access and CloudPanel's IP rules always see the connecting address, so put a vhost's IP rules in its first server block, not in the one on port 8080.</p>
@@ -695,7 +695,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
     <div class="card card-table" id="fw-edge-zones-card">
       <div class="card-header${picks ? " toolbar" : ""}">
         <div class="fw-edge-zones-title">
-          <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")} · ${checkedText}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(" · "))} · <button class="text-btn" type="button" onclick="fwCheckEdge()">Check now</button></p></div>
+          <div><h2>Cloudflare zones</h2><p class="hint">${esc([edge.zones.length ? `${plural(edge.zones.length, "zone")}, ${checkedText.charAt(0).toLowerCase()}${checkedText.slice(1)}` : checkedText, edge.approved && edge.unread ? `${edge.unread} more to read in the next checks` : ""].filter(Boolean).join(", "))}&ensp;<button class="text-btn" type="button" onclick="fwCheckEdge()">Check now</button></p></div>
         </div>
         ${picks ? `<div class="fw-edge-zones-picks" role="group" aria-label="Selected zones">
           <span class="visually-hidden" id="fw-edge-picking-hint">Selecting zones shows what can be done with them.</span>

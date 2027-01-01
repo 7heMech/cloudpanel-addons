@@ -473,6 +473,11 @@ every site the account may see, ordered by domain, to a template that loops over
 all of them. Hiding rows in the browser therefore cannot drop a site from a
 later page or put a count out of step with the server.
 
+The search, the application and the sort are in the address as `find`, `show` and
+`sort`, as in [the addons' own lists](platform.md), and by the same rules: nothing for
+a list as it comes, what the list does not have is dropped, and other parameters
+stay. The rows are not drawn until the script has followed such an address.
+
 ## Which columns are on is the browser's answer, not the box's
 
 Every column is built for every row and hidden by a rule rather than left out,

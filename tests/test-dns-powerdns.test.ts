@@ -513,6 +513,8 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
 
     // Certificate issuance leaves PowerDNS records unproxied and emits no Cloudflare proxy message.
     const patchesBefore = env.pdns.patches().length;
+    env.custom.current = { name: "panel.example.com", issued: false };
+    expect(dashboardContent(await env.act("check"))).toContain("Waiting for CloudPanel's certificate. With port 80 closed, it never comes.</p>");
     env.custom.current = { name: "panel.example.com", issued: true };
     expect(await DNS_ADDON.certificates!.run(env.actionOptions)).toBeNull();
     expect(env.pdns.patches().length).toBe(patchesBefore);
@@ -614,6 +616,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       createZone: false,
       autoTtl: false,
       comments: false,
+      cnameBesideOthers: false,
     });
   });
 
@@ -755,7 +758,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     env.pdns.rrsetsOf("example.com").find((r) => r.name === "panel.example.com." && r.type === "A")!.records[0]!.content = "198.51.100.1";
     const pendingPanelState = await env.act("set-automatic", { automatic: false });
     const pendingHtml = dashboardContent(pendingPanelState);
-    expect(pendingHtml).not.toContain("proxies it through Cloudflare once issued");
+    expect(pendingHtml).not.toContain("then DNS proxies");
     expect(pendingHtml).toContain("DNS asks first");
     await env.act("set-panel-host", { name: null });
     await env.apply("set-automatic", { automatic: true });
@@ -864,14 +867,12 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       nameservers: ["ns1.example.net", "ns2.example.net"],
     });
     const helper = await env.act<{
-      connected: boolean; automatic: boolean; hasCloudflare: boolean; hasPowerDns: boolean;
-      zones: string[]; zoneProviders: Record<string, string>;
+      connected: boolean; hasCloudflare: boolean; hasPowerDns: boolean; zones: string[];
     }>("panel-host-helper");
     expect(helper.connected).toBe(true);
     expect(helper.hasCloudflare).toBe(false);
     expect(helper.hasPowerDns).toBe(true);
     expect(helper.zones).toEqual(["example.com"]);
-    expect(helper.zoneProviders).toEqual({ "example.com": "powerdns" });
 
     const ipv4Only = await env.act("save-profile", {
       name: "IPv4 only",

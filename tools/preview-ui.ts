@@ -393,7 +393,7 @@ function dnsPreviewState(url: URL): DnsState {
 /** A zone Cloudflare refused, as each addon's check words it: ?lacks in DNS and Redirects, ?edge=lacks in Firewall. */
 const PREVIEW_REFUSED = (permission: string) => `Cloudflare: the token lacks ${permission} for this zone (Authentication error (10000))`;
 
-/** ?panelhost=new|waiting|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
+/** ?panelhost=new|waiting|kept|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
 function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, extra: Partial<DnsSitePlan>) => DnsSitePlan, powerdnsOnly = false): DnsState["panelHost"] {
   const stage = url.searchParams.get("panelhost") ?? (setup ? null : "new");
   if (!stage || stage === "none" || stage === "adopt") return null;
@@ -405,8 +405,8 @@ function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, ex
   return {
     name,
     problem: stage === "clash" ? `CloudPanel has a site ${name}; remove the panel hostname or delete the site` : null,
-    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...(stage === "proxied" ? { wildcard: "*.example.com" } : {}) }), panel: true, changes },
-    customDomain: stage === "waiting" ? { name, issued: false } : stage === "proxied" ? { name, issued: true } : null,
+    plan: stage === "clash" ? null : { ...plan(name, { httpProfileId: "panel-hostname", mailProfileId: null, certificateNames: [], ...(stage === "proxied" ? { wildcard: "*.example.com" } : stage === "kept" ? { proxied: "record" } : {}) }), panel: true, changes },
+    customDomain: stage === "waiting" || stage === "kept" ? { name, issued: false } : stage === "proxied" ? { name, issued: true } : null,
     proxied: !powerdnsOnly && stage === "proxied",
   };
 }
@@ -1353,7 +1353,7 @@ function accountMailPreviewState(url: URL): SystemTweaksState["accountMail"] {
   const hours = (count: number) => now - count * 3_600_000;
   const failed = mode === "failed";
   return {
-    password: true, twoFactor: true, admins: true, signIns: false, from: mode === "none" ? "" : "security@example.com",
+    password: true, twoFactor: true, admins: true, signIns: false, updates: true, from: mode === "none" ? "" : "security@example.com",
     profileId: mode === "none" || mode === "relayoff" ? null : "postmark", profiles: mode === "relayoff" ? [] : [{ id: "postmark", name: "Postmark" }, { id: "agency", name: "Agency mailbox" }],
     ...mode === "relayoff" && { relayOff: true as const }, testTo: { admin: "anna@example.com" }, running: mode !== "none", leftover: false, problem: mode === "unread" ? "no such table: user" : "",
     mail: mode === "none" ? [] : [
@@ -2960,7 +2960,7 @@ const SETUP_PREVIEW_FOUND: Record<string, SetupCheck> = {
   "sites-cloudflare-only": { state: "todo", reason: "www.example.com and docs.example.org also answer visitors who go around Cloudflare" },
   "smtp-sites": { state: "todo", reason: "blog.example.com, docs.example.org, shop.example.org and 2 more send straight from this server" },
   "wordpress-plugins": { state: "todo", reason: "No plugins are chosen" },
-  "cloudflare-edge": { state: "todo", reason: "Review and approve Cloudflare edge defaults once so new zones inherit them automatically" },
+  "cloudflare-edge": { state: "todo", reason: "Not approved yet" },
   "panel-gate": { state: "todo", reason: "Anyone can reach CloudPanel's sign-in on port 8443" },
   passkeys: { state: "todo", reason: "No administrator has a security key yet" },
   "auto-ssl": { state: "todo", reason: "New sites start on a self-signed certificate" },
@@ -3032,6 +3032,8 @@ const setupPreviewPrefs: {
 /**
  * Setup opens with no guide started; ?guides=secure,mail starts those.
  * ?setup=fresh shows an unconfigured server with prerequisites blocking later steps,
+ * ?host= shows CloudPanel's domain with no name saved, and ?zones=example.com the connected domains,
+ * ?selfsigned one whose certificate is still CloudPanel's own,
  * ?setup=done shows a server with every checked step done, ?setup=fallback one
  * whose DNS token lacks a permission a newer release needs, and ?setup=off root's
  * switch off. ?action=mixed adds Action needed, ?action=only with every
@@ -3101,6 +3103,7 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     } else if (scenario === "done" || scenario === "fallback") {
       mapped = { ...mapped, state: "done", reason: SETUP_PREVIEW_DONE[step.id] ?? step.reason };
     }
+    if (step.id === "panel-hostname" && page.has("selfsigned")) mapped = { ...mapped, reason: "panel.example.com is still on a self-signed certificate" };
     if (fresh && (step.id === "netcup-firewall" || step.id === "cloudflare-edge")) mapped = { ...mapped, state: "na", reason: "Only for sites behind Cloudflare, which is not connected" };
     if (addon && !addon.enabled && mapped.state === "todo") mapped = { ...mapped, reason: `${addon.title} is off` };
     return mapped;
@@ -3120,11 +3123,11 @@ function setupPreviewView(page: URLSearchParams, trackShareParam = true): SetupV
     ...(scenario === "off" ? {} : { usageSharing }),
     news: { since: page.get("since") ?? (page.get("firstrun") === "update" || page.has("unread") ? "2.1.3" : SETUP_PREVIEW_RELEASE), seen: [] },
     context: {
-      customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : null,
+      customDomain: scenario === "done" || scenario === "fallback" ? { name: "panel.example.com", issued: true } : page.has("selfsigned") ? { name: "panel.example.com", issued: false } : null,
       dnsConnected: !fresh,
       dnsAutomatic: scenario === "done" || scenario === "fallback",
-      dnsPanelHost: scenario === "done" || scenario === "fallback" ? "panel.example.com" : fresh ? null : "k7m2p9x4.example.com",
-      dnsZones: fresh ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
+      dnsPanelHost: scenario === "done" || scenario === "fallback" ? "panel.example.com" : fresh ? null : (page.get("host") ?? "k7m2p9x4.example.com") || null,
+      dnsZones: fresh ? [] : page.get("zones")?.split(",").filter(Boolean) ?? ["church.example", "example-brand.net", "example.com", "example.net", "example.org"],
       serverIps: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" },
     },
   };

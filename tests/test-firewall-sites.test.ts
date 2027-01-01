@@ -255,7 +255,7 @@ function loadDashboard(
 ): DashboardClient {
   const factory = new Function(
     "CLP_ROOT", "document", "window", "plural", "call", "busy", "notify", "announce", "rowShown", "clearNotice", "confirmAction", "repaintView",
-    `${CLIENT_JS}\nreturn { setOne, setSelectedSites, paintFleetSelection, toggleAllSites, toggleSiteSelection };`,
+    `const CLP_MOUNT = CLP_ROOT;\n${CLIENT_JS}\nreturn { setOne, setSelectedSites, paintFleetSelection, toggleAllSites, toggleSiteSelection };`,
   ) as (...args: unknown[]) => DashboardClient;
   return factory(
     // BASE_CLIENT_JS supplies these; on this page, which never mounts in a

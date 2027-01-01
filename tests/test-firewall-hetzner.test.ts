@@ -517,6 +517,18 @@ describe("safeguards", () => {
     expect(sshPorts(gateway)).toEqual([22]);
   });
 
+  test("a second sshd with its own configuration counts, a port a session forwards beside it does not", () => {
+    const run = (command: string): CommandResult => ({
+      ok: true, stderr: "", stdout: command === "ss"
+        ? [[22, 9], [2222, 10], [8080, 11]].map(([port, pid]) => `LISTEN 0 128 0.0.0.0:${port} 0.0.0.0:* users:(("sshd",pid=${pid},fd=3))\n`).join("")
+        : command === "ps"
+          ? "      9 sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\n     10 sshd: /usr/sbin/sshd -f /etc/ssh/second [listener] 0 of 10-100 startups\n     11 sshd: site@pts/0\n"
+          : command === "sshd" ? "port 22\n" : "",
+    });
+    expect(sshPorts(run)).toEqual([22, 2222]);
+    expect(sshPortsToOpen(run)).toEqual([22]);
+  });
+
   test("an active ssh.socket says SSH's port, which sshd's configuration does not know and sshd -T cannot print before the first login", () => {
     const socket = (state: string, sshd: CommandResult) => (command: string): CommandResult => command === "systemctl"
       ? { ok: true, stderr: "", stdout: `Listen=0.0.0.0:2222 (Stream)\nListen=[::]:2222 (Stream)\nActiveState=${state}\n` }

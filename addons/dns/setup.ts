@@ -154,12 +154,11 @@ function panelHostContext(): { panelHost: string | null; connected: boolean } {
 export const DNS_SETUP: SetupStep[] = [
   {
     id: "dns-connection", title: "Connect DNS", href: `${PAGE}#dns-connection`,
-    why: "Lets DNS add and update records in Cloudflare or PowerDNS for you, for your sites and CloudPanel's own domain. Skip it to add them yourself.",
+    why: "Skip this to add DNS records yourself.",
     check: () => connectionCheck(dnsState()),
   },
   {
     id: "panel-hostname", title: "CloudPanel's domain", href: `${PAGE}#dns-panel-host`, whileOff: true,
-    why: "Gives CloudPanel its own HTTPS hostname on port 443, unlocking passkeys and Cloudflare Access.",
     check: () => {
       const { panelHost, connected } = panelHostContext();
       return panelHostCheck(panelCustomDomainCertificate([0, panelUserUid() ?? 0]), panelHost, connected);
@@ -168,7 +167,6 @@ export const DNS_SETUP: SetupStep[] = [
   {
     id: "dns-automatic", title: "Automatic DNS records", href: `${PAGE}#dns-mode`,
     requires: ["dns-connection"],
-    why: "Writes new sites' records and corrects drift automatically instead of stopping at Ask first.",
     check: () => automaticCheck(dnsState()),
   },
 ];

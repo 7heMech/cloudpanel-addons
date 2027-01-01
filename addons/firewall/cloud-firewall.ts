@@ -490,22 +490,34 @@ function configuredSshPorts(run: (command: string, args: string[]) => CommandRes
  * The TCP ports sshd listens on: those `ss` shows as sshd's, or as systemd's
  * for a socket-activated one; the configured ones when it shows none. A port
  * a user forwards with `ssh -R` is sshd's in `ss` too, so one that is not
- * configured counts only where no configured one listens, and never on loopback.
+ * configured counts only where no configured one listens or where a server and
+ * not a session holds it, as with a second sshd, and never on loopback.
  */
 export function sshPorts(run: (command: string, args: string[]) => CommandResult = (command, args) => runCommand(command, args, 10_000)): number[] {
   const configured = configuredSshPorts(run);
   const ports = new Set<number>();
-  const others = new Set<number>();
+  const others: { port: number; pids: string[] }[] = [];
   const ss = run("ss", ["-Htlnp"]);
   for (const line of ss.ok ? ss.stdout.split("\n") : []) {
     const [, address = "", digits] = /^(.*):(\d{1,5})$/.exec(line.trim().split(/\s+/)[3] ?? "") ?? [];
     const port = Number(digits);
-    const own = /\("sshd",pid=/.test(line);
-    if (!(port > 0 && port < 65536) || (!own && !/\("systemd",pid=/.test(line))) continue;
+    const pids = [...line.matchAll(/\("sshd",pid=(\d+)/g)].map((match) => match[1]!);
+    if (!(port > 0 && port < 65536) || (!pids.length && !/\("systemd",pid=/.test(line))) continue;
     if (configured.includes(port)) ports.add(port);
-    else if (own && !/^(127\.|\[::1\]|\[::ffff:127\.)/.test(address)) others.add(port);
+    else if (pids.length && !/^(127\.|\[::1\]|\[::ffff:127\.)/.test(address)) others.push({ port, pids });
   }
-  return (ports.size ? [...ports] : others.size ? [...others] : configured).sort((a, b) => a - b);
+  if (!ports.size) return inOrder(others.length ? others.map(({ port }) => port) : configured);
+  const servers = others.length ? sshdServers(run) : new Set<string>();
+  for (const { port, pids } of others) if (pids.some((pid) => servers.has(pid))) ports.add(port);
+  return inOrder(ports);
+}
+
+const inOrder = (ports: Iterable<number>) => [...new Set(ports)].sort((a, b) => a - b);
+
+/** The sshd processes that are servers: OpenSSH titles one "sshd: … [listener] …", and a session after its user. */
+function sshdServers(run: (command: string, args: string[]) => CommandResult): Set<string> {
+  const listed = run("ps", ["-C", "sshd", "-o", "pid=,args="]);
+  return new Set([...(listed.ok ? listed.stdout : "").matchAll(/^\s*(\d+) sshd: .*\[listener\]/gm)].map((match) => match[1]!));
 }
 
 /** The ports the SSH switch may open, only ever ones sshd's configuration names. */

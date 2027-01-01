@@ -8,8 +8,6 @@
 .cf-off-only:hover { color: var(--text); }
 .cf-off-only:has(input:checked) { color: var(--link); font-weight: 600; }
 .cf-off-only:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
-.cf-policy { flex-wrap: nowrap; }
-.split-card.cf-policy > .switch { flex-basis: auto; }
 .hz-fw-name { font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; }
 .dialog-steps { margin: 0 0 22px; padding-left: 16px; color: var(--muted); }
 .dialog-steps li + li { margin-top: 6px; }
