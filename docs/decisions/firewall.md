@@ -606,9 +606,8 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
   it would not start with it on the command line, but only warns of it in the
   config, which `SetCredential` holds. `TUNNEL_RETRIES=2` also counts a handshake
   that times out, and keeps the wait between attempts under a minute after an
-  outage. The start limit stays, as a process that fell back never tries QUIC
-  again: each new start tries both. QUIC comes first because `cloudflared` does not
-  notice an HTTP/2 connection that dies behind something answering TCP for it.
+  outage. QUIC comes first because `cloudflared` does not notice an HTTP/2
+  connection that dies behind something answering TCP for it.
 - **At a locked level** for the same domain it can be set up too: 8443 already
   admits this server at that domain, and under Only through its domain the card
   then offers to apply the new way in. While Panel access is locked to another
@@ -616,51 +615,25 @@ comes through Cloudflare's proxy. A tunnel that exists stays in view.
 - **Removing** restores the saved records first, unless someone has pointed the
   name elsewhere, stops `clp-addons-tunnel.service` and a second one left beside
   it, clears stale connector sessions (`DELETE .../cfd_tunnel/<id>/connections`)
-  before deleting the tunnel so Cloudflare does not reject the delete with 1022 while old QUIC sessions
-  expire, and is refused at a locked level. It holds Panel access's locks, so no
-  level locks to a tunnel that is going.
+  before deleting the tunnel so Cloudflare does not reject the delete with 1022
+  while old QUIC sessions expire, and is refused at a locked level. It holds Panel
+  access's locks, so no level locks to a tunnel that is going.
 - **Repair** keeps the unit current, running and connected without calling
-  Cloudflare's API, an unfinished one's too while the unit is there. It holds the
-  operation lock, as set-up and removal do. The tunnel may be the only way in, and
-  Cloudflare takes several connectors for one tunnel, so a running one is never
-  restarted in the hope that it returns. Repair starts the unit it wants as
-  `clp-addons-tunnel-next.service` beside it; `Type=notify` has that return once it
-  is connected:
-  - it does not connect: it is removed, and the running one was not touched. The
-    next repair tries again, so there is nothing to remember. Repair's log says why,
-    and not the card, as the tunnel works.
-  - it connects: the first unit is written and restarted while the second carries the
-    panel, and then the second is removed. If the first does not connect, its earlier
-    unit is put back, and the second stays until either does.
-
-  It does so when the unit differs, when `cloudflared` was upgraded under it
-  (`/proc/<pid>/exe` is a deleted file, as the package restarts nothing), and when
-  the connection is lost: `/ready` counts none at two looks 10 seconds apart. A
-  process that ever connected over QUIC stays with it, so after a loss the unit says
-  `TUNNEL_TRANSPORT_PROTOCOL=http2`, as UDP that failed once may do so again. Lost
-  again, it gets both, so neither protocol is a dead end.
-
-  A unit that is not running has nothing to protect: it is started at once, with both
-  protocols, and gets its earlier text back if it does not connect, as the new one may
-  not run on this server. One still connecting is left to systemd, which starts it
-  again each minute.
-
-  A second unit that an earlier repair left is taken for the one that connected while
-  it has a connection, and repair goes on from there; otherwise it is removed. It is
-  not enabled, so a restart of the server starts the first alone. The page counts
-  either as connected.
-
-  `/ready` is asked on the port `ss` shows for the process: `cloudflared` picks a
-  free one, where a fixed one could be held by any local user and keep it from
-  starting. What cannot be read is not taken for a loss.
-
-  With every start and stop at its limit this takes about five minutes, which the
-  `runtime` of `tunnel-check` holds besides its wait for the locks.
+  Cloudflare's API. A process that connected over QUIC never leaves it, and the
+  package restarts nothing when `cloudflared` is upgraded, so both take a new start.
+  The tunnel may be the only way in, and Cloudflare takes several connectors for
+  one, so `clp-addons-tunnel-next.service` connects first and carries the panel while
+  the other restarts. One that cannot connect changes nothing, and the next repair
+  tries again. It is not enabled, so what a repair that was cut off leaves ends with
+  a reboot. Whether a process is connected is asked on the port `ss` shows for it:
+  `cloudflared` picks a free one, where a fixed one could be held by any local user
+  and keep it from starting. All of it takes up to five minutes, which the `runtime`
+  of `tunnel-check` allows besides its wait for the locks.
 - **Setup** shows a tunnel that is down, unfinished, or for a domain CloudPanel no
   longer has.
 - **Disabling Firewall and `self-uninstall`** leave it running, with a warning, as
-  it may be the only way in. Disabling removes a second unit if the first is active.
-  No repair follows, but each start still tries UDP and TCP.
+  it may be the only way in. No repair follows, but each
+  start still tries UDP and TCP.
 
 ## Hetzner Cloud Firewall
 

@@ -10,7 +10,7 @@ import { FIREWALL_ACTIONS, FIREWALL_SETUP } from "./setup";
 import { reconcileCloudflareEdge } from "./edge";
 import { keepPanelGateNginx, repairPanelGate, withdrawPanelGate } from "./panel-gate";
 import { panelGateOn } from "./panel-gate-state";
-import { dropSecondConnector, keepPanelTunnel, panelTunnelSummary, queueTunnelCheck } from "./panel-tunnel";
+import { keepPanelTunnel, panelTunnelSummary, queueTunnelCheck } from "./panel-tunnel";
 import { gateClosedAtProvider, providersInUse, runFirewallCommand, stopProviderSync } from "./server-access";
 import {
   DEFAULT_VISITOR_IP_PATHS, UNTRUSTED_LOOPBACK, VISITOR_IP, keepVisitorIp, releaseVisitorIp, restoreVisitorIp, withdrawVisitorIp,
@@ -85,8 +85,8 @@ async function repair(options?: Record<string, unknown>): Promise<string | null>
   } catch (error) { failures.push(errorMessage(error)); }
   try {
     const changed = await keepPanelTunnel();
-    if (changed) lines.push(changed);
-  } catch (error) { failures.push(errorMessage(error)); }
+    if (changed) lines.push(`Cloudflare Tunnel: ${changed}`);
+  } catch (error) { failures.push(`Cloudflare Tunnel: ${errorMessage(error)}`); }
   try { if (providersInUse()) queueProviderSync(); }
   catch (error) { failures.push(errorMessage(error)); }
   if (failures.length) throw new Error([...failures, ...lines].join("; "));
@@ -107,7 +107,7 @@ async function firewallRules(): Promise<string | null> {
       if (changed) lines.push(changed);
     } catch (error) { failures.push(errorMessage(error)); }
   }
-  if (lines.length || failures.length) queueTunnelCheck();
+  queueTunnelCheck();
   if (failures.length) throw new Error([...failures, ...lines].join("; "));
   return lines.join("; ") || null;
 }
@@ -180,8 +180,6 @@ export const FIREWALL_ADDON = defineAddon({
       const tunnel = panelTunnelSummary();
       if (tunnel) log.warn(`The Cloudflare Tunnel for ${tunnel.hostname} keeps running as ${PANEL_TUNNEL_UNIT}; to remove it, enable Firewall and remove it under Panel access.`);
     } catch (error) { log.warn(`Whether Firewall runs a Cloudflare Tunnel could not be read: ${errorMessage(error)}`); }
-    try { dropSecondConnector(); }
-    catch (error) { log.warn(`The Cloudflare Tunnel's second connector was left running: ${errorMessage(error)}`); }
   },
   activate: () => {
     try { restoreVisitorIp(); }

@@ -489,16 +489,17 @@ export async function reconcileNewSites(
   });
 }
 
-/** Unless nothing changed; a change that failed may have been made part way. */
+/**
+ * Also after a change that failed, as it may have been made part way. Not after a
+ * review: a check still waiting then would stand in for the one after the change.
+ */
 async function thenCheckTunnel<T extends object>(tunnel: TunnelOptions, change: Promise<T>): Promise<T> {
-  let unchanged = false;
+  let review = false;
   try {
     const reply = await change;
-    unchanged = "review" in reply || ("changed" in reply && reply.changed === null);
+    review = "review" in reply;
     return reply;
-  } finally {
-    if (!unchanged) queueTunnelCheck(tunnel);
-  }
+  } finally { if (!review) queueTunnelCheck(tunnel); }
 }
 
 export async function runFirewallAction(argv: string[], options: FirewallActionOptions = {}): Promise<number> {

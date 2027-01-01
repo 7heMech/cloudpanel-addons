@@ -23,7 +23,7 @@ export function cmdSelfUninstall(argv: string[]): void {
     if (enabled.length > 0) {
       fatal(`disable every addon first, on the Addons page or with: clp-addons disable ${enabled.join(" ")}`);
     }
-    // Disabling Firewall took the second one away, unless it is the one that is connected.
+    // The second one is there only after a repair that was cut off; nothing starts it at boot.
     const tunnelKept = [PANEL_TUNNEL_UNIT, PANEL_TUNNEL_NEXT_UNIT].filter((unit) => existsSync(`${SYSTEMD_DIR}/${unit}`)).join(" and ");
     if (flags.yes !== true) {
       fatal(
