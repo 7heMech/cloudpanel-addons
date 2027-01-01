@@ -14,6 +14,7 @@ import { copyBlock, copyChip, jobLogBlock } from "../../../lib/notices";
 const BASE = mountPath("instatic");
 import type { InstanceView, InstaticJobView } from "./service";
 import { MAIL_HOST, MAIL_PORT } from "../mail-bridge";
+import { dataElsewhere } from "./container";
 import { FIRST_SERVER_TAG, isNewerThan, serverRefusal, type AvailableTags } from "./tags";
 
 import STYLE from "./views.css" with { type: "text" };
@@ -94,8 +95,8 @@ export function dashboardView(
   // Badging instances against the one-version offline fallback would invent
   // updates that do not exist.
   const latest = available.source === "fallback" ? null : available.latest;
-  // An instance whose site is gone is only ever deleted, so it is never behind.
-  const behindOf = (i: InstanceView) => i.panelSite !== false && latest !== null && isNewerThan(latest, i.tag);
+  // An instance whose site is gone is only ever deleted, and a container with its data elsewhere is never replaced.
+  const behindOf = (i: InstanceView) => i.panelSite !== false && i.containerChange !== "data" && latest !== null && isNewerThan(latest, i.tag);
   const outdated = instances.filter(behindOf).length;
   const creations = pendingCreations(jobs, instances);
   const newest = newestJobs(jobs);
@@ -131,14 +132,14 @@ export function dashboardView(
         ...failedMove ? [{ job: failedMove, what: "Move off Docker failed" }] : [],
       ];
       const noMail = i.mail === false && i.state !== "absent" && !missing;
-      const differs = i.differs && !missing;
+      const change = missing ? null : i.containerChange;
       const mailNote = `can't send mail until ${behind ? "updated" : "recreated"}`;
       const badge = running ? `<span class="badge state-running">${RUNNING_LABELS[running.kind!]}</span>`
         : missing ? '<span class="badge state-absent" title="Its CloudPanel site was deleted">Deleted</span>'
         : `<span class="badge ${stateClass(i.state)}">${esc(STATE_LABELS[i.state] ?? i.state)}</span>`;
       const step = running ? rowText(running.step, i.domain) : "";
       const state = running ? `${badge}${step && `: ${esc(step)}`}`
-        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}${differs ? ", stays in Docker: container changed" : ""}`;
+        : `${badge}${failed.map(({ what }) => `, <span class="badge tone-bad">${esc(what[0]!.toLowerCase() + what.slice(1))}</span>`).join("")}${noMail ? `, ${mailNote}` : ""}${change ? `, stays in Docker: its container ${change === "data" ? "keeps its data elsewhere" : "runs another version"}` : ""}`;
 
       // What the row opens. While a job holds the site, root refuses anything that changes it.
       const link = (path: string, label: string) => `<li><a href="https://${domain}${path}" target="_blank" rel="noreferrer noopener">${label}</a></li>`;
@@ -151,7 +152,7 @@ export function dashboardView(
           i.state === "running" ? button(`askStop('${d}')`, "Stop", "Offline until you start it again") : button(`act('${d}','start')`, "Start"),
           button(`act('${d}','restart')`, "Restart", "Offline for a few seconds"),
           button(`takeSnapshot('${d}')`, "Snapshot", "Saves its database and files on this server"),
-          button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`),
+          ...change === "data" ? [] : [button(`act('${d}','recreate')`, "Recreate", serverRefusal(i.tag) ? `Updates to ${FIRST_SERVER_TAG} and keeps its data` : `Rebuilds ${esc(i.tag)} and keeps its data`)],
         ],
         button(`showLogs('${d}', '${escJs(String(i.port ?? ""))}')`, "Logs"),
         ...canWrite && canDelete && !running ? [button(`askDelete('${d}')`, "Delete", "Archives it first", "is-danger")] : [],
@@ -160,7 +161,8 @@ export function dashboardView(
         running ? `<p class="instatic-state">${logLink(running, step ? step[0]!.toUpperCase() + step.slice(1) : "Log")}</p>` : ""}${
         failed.map(({ job, what }) => `<div class="alert">${logLink(job, job.error ? `${what}: ${rowText(job.error, i.domain)}` : what)}</div>`).join("")}${
         noMail ? `<div class="notice">Can't${mailNote.slice(5)}.</div>` : ""}${
-        differs ? `<p class="instatic-state">Its container's version or directories are not the recorded ones, so it stays in Docker. Recreate uses the recorded ones.</p>`
+        change === "data" ? `<div class="notice">${esc(dataElsewhere(i.domain))}</div>`
+        : change ? `<p class="instatic-state">Its container runs another version than recorded, so it stays in Docker. Recreate takes a snapshot, then runs the recorded version.</p>`
         : i.docker && !running && !missing && !failedMove ? `<p class="instatic-state">Runs in Docker until ${behind ? "updated" : "recreated"}.</p>` : ""}<ul class="action-list">${actions}</ul>`;
 
       const tone = missing || failed.length ? "bad" : running ? "info" : stateClass(i.state).slice("tone-".length) as keyof typeof ATTENTION_RANK;

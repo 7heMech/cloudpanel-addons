@@ -176,10 +176,10 @@ const RESOURCE_LIMITS_SINCE = "2.1.0-rc.1";
 /** The release that split DNS into DNS, Firewall and Redirects, whose saved settings earlier ones cannot read. */
 const DNS_SPLIT_SINCE = "2.2.0-rc.3";
 const DNS_SPLIT_ADDONS = ["dns", "firewall", "redirects"];
-/** Before every pre-release of 2.6.0, the release that runs Instatic sites without Docker. No 2.5 release knows such a site. */
+/** Before every pre-release of 2.6.0, the release that runs Instatic sites without Docker. */
 const INSTATIC_MOVE_SINCE = "2.6.0-0";
 
-/** Keeps Instatic sites where they run, for a target that must find none off Docker; or says why it cannot have that. */
+/** For a target that knows no Instatic site without Docker: keeps more from leaving it, or says why it cannot be installed. */
 function holdInstaticSites(target: string): { hold?: FileLockHandle; refusal?: string } {
   if (compareSemver(target, INSTATIC_MOVE_SINCE) >= 0) return {};
   let hold: FileLockHandle | null = null;
@@ -202,9 +202,8 @@ function holdInstaticSites(target: string): { hold?: FileLockHandle; refusal?: s
  * drop-ins it leaves, so they would stay with nothing to change or remove them.
  * One before the DNS split likewise leaves Firewall's and Redirects' work in
  * place, and its DNS stops on a policy it cannot read. One before the Instatic
- * move would run a container beside a moved site's server, on the same data;
- * sites run while the addon is off, and this build moves them whatever its own
- * version is, so neither `enabled` nor `current` counts there.
+ * move would run a container beside a moved site's server, on the same data,
+ * also while the addon is off.
  */
 export function downgradeRefusal(current: string, target: string, enabled: string[]): string | null {
   const instatic = holdInstaticSites(target);

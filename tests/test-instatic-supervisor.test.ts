@@ -74,7 +74,7 @@ test("a container that ended is checked, started and waited for, and its end fai
     expect(before).toBeGreaterThanOrEqual(0);
     expect(before).toBeLessThan(start);
   }
-  expect(result.calls.findIndex((call) => call.includes("{{.State.Pid}}"))).toBeGreaterThan(start);
+  expect(result.calls.findIndex((call) => call.some((arg) => arg.includes("{{.State.Pid}}")))).toBeGreaterThan(start);
 }));
 
 test("a container killed after uploads became a link to another site is not started again", () => withFixture((f) => {
@@ -117,16 +117,42 @@ test("a running container is taken over as it is, unless it has a directory that
   });
 });
 
+/** Gives the site's container something its record does not say. */
+function remake(f: Fixture, changed: Record<string, string>): void {
+  const file = join(f.root, "containers.json.details");
+  const details = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...details, [site]: { ...details[site], ...changed } }));
+}
+
 test("a container that is not as recorded is started as it is, never made again from the record", () => {
-  for (const other of ["image", "data"] as const) withFixture((f) => {
-    enabled(f, "exited", "unless-stopped");
-    const file = join(f.root, "containers.json.details");
-    const details = JSON.parse(readFileSync(file, "utf8"));
-    details[site][other] = other === "image" ? "ghcr.io/corebunch/instatic:1.2.0" : place(f, "custom-data");
-    writeFileSync(file, JSON.stringify(details));
+  // `no` is what the repair of 2.5 left, which then refused to start one with other directories.
+  for (const policy of ["no", "unless-stopped"]) for (const other of ["image", "data"] as const) withFixture((f) => {
+    enabled(f, "exited", policy);
+    remake(f, { [other]: other === "image" ? "ghcr.io/corebunch/instatic:1.2.0" : place(f, "custom-data") });
     const result = supervise(f);
     expect(result.stderr).toContain(`${site} ended`);
-    expect(transitions(result.calls)).toEqual([`update --restart ${other === "image" ? "no" : "unless-stopped"} site`, "start site", "wait site"]);
+    expect(transitions(result.calls)).toEqual([...policy === "no" ? [] : ["update --restart no site"], "start site", "wait site"]);
+  });
+});
+
+test("a container with its data elsewhere is started, stopped and kept running like any other, and its uploads are still checked", () => {
+  withFixture((f) => {
+    contain(f, installCommands(f), "running", "unless-stopped");
+    remake(f, { data: place(f, "custom-data") });
+    // Moved away, not copied.
+    rmSync(f.storage.dataDir, { recursive: true });
+    const repaired = repair(f).calls;
+    expect(transitions(repaired)).toEqual(["update --restart no site", "unit enable"]);
+    expect(transitions(supervise(f).calls.slice(repaired.length))).toEqual(["wait site"]);
+    for (const [verb, state] of [["stop", "exited"], ["start", "running"], ["restart", "running"]] as const) {
+      const result = action(f, [verb, "--domain", domain]);
+      expect([result.reply.ok, result.containers, supervised(f)], verb).toEqual([true, { [site]: state }, state === "running"]);
+    }
+  });
+  withFixture((f) => {
+    enabled(f, "exited");
+    remake(f, { data: place(f, "custom-data") });
+    expect(transitions(supervise(f, { BLIND_DOCKER: place(f, "victim") }).calls)).toEqual(["start site", "kill site"]);
   });
 });
 

@@ -13,7 +13,7 @@ const lockDir = nodeFs.mkdtempSync(join(tmpdir(), "clp-update-lock-"));
 afterAll(() => nodeFs.rmSync(lockDir, { recursive: true, force: true }));
 mock.module("../lib/paths", () => ({ ...realPaths, LOCK_DIR: lockDir, CONFFILES_RELEASED_FLAG: join(lockDir, "conffiles-released") }));
 
-const { DEFAULT_INSTATIC_ACTION_PATHS: instaticPaths, holdSites, whileSitesMayMove } = await import("../addons/instatic/instance");
+const { DEFAULT_INSTATIC_ACTION_PATHS: instaticPaths, holdSites, waitForUpdate, whileSitesMayMove } = await import("../addons/instatic/instance");
 Object.assign(instaticPaths, { lockDir, dataBaseDir: join(lockDir, "instatic"), systemdDir: join(lockDir, "systemd"), procDir: join(lockDir, "proc") });
 
 const calls: string[] = [];
@@ -724,42 +724,30 @@ test("a downgrade waits for a site being changed, checks again after the downloa
   }
 });
 
-test("a site change waits while any update runs, not for another operation, a dead one's note or the update it is part of", async () => {
+test("a site change waits while any update runs, not for another operation or a dead one's note, and does nothing once replaced", async () => {
   const { acquireFileLockSync } = await import("../lib/file-lock");
-  const { OPERATION_LOCK_ENV } = await import("../lib/operation-lock");
   const path = join(lockDir, "operation.lock");
-  const exe = join(instaticPaths.procDir, "self", "exe");
-  const change = () => whileSitesMayMove(instaticPaths, async () => "changed");
-  const soon = (work: Promise<string>) => Promise.race([work, Bun.sleep(250).then(() => "waits")]);
+  const wait = () => waitForUpdate(instaticPaths, 0.2);
   // Nobody holds it, whatever the file says.
   nodeFs.writeFileSync(path, "update\n");
-  expect(await soon(change())).toBe("changed");
+  await wait();
   const repair = acquireFileLockSync(path, 1, "held", { note: "repair\n" });
-  expect(await soon(change())).toBe("changed");
+  await wait();
   repair.release();
   // The holder of the second has not written its note yet.
   for (const note of ["update\n", undefined]) {
     const update = acquireFileLockSync(path, 1, "held", { note });
-    try {
-      const waiting = change();
-      expect(await soon(waiting)).toBe("waits");
-      await expect(whileSitesMayMove(instaticPaths, async () => "changed", 0.2)).rejects.toThrow("clp-addons is being updated; nothing was changed");
-      process.env[OPERATION_LOCK_ENV] = "update";
-      expect(await soon(change())).toBe("changed");
-      delete process.env[OPERATION_LOCK_ENV];
-      // It was rolled back, which replaces the binary this runs from.
-      if (note) {
-        nodeFs.mkdirSync(join(exe, ".."), { recursive: true });
-        nodeFs.symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
-      }
-      update.release();
-      await (note ? expect(waiting).rejects.toThrow("clp-addons was replaced") : expect(waiting).resolves.toBe("changed"));
-    } finally {
-      delete process.env[OPERATION_LOCK_ENV];
-      update.release();
-      nodeFs.rmSync(exe, { force: true });
-    }
+    try { await expect(wait()).rejects.toThrow("clp-addons is being updated; nothing was changed"); }
+    finally { update.release(); }
   }
+  const change = () => whileSitesMayMove(instaticPaths, async () => "changed");
+  expect(await change()).toBe("changed");
+  // The update was rolled back, which replaces the binary this runs from.
+  const exe = join(instaticPaths.procDir, "self", "exe");
+  nodeFs.mkdirSync(join(exe, ".."), { recursive: true });
+  nodeFs.symlinkSync("/usr/local/bin/clp-addons (deleted)", exe);
+  try { await expect(change()).rejects.toThrow("clp-addons was replaced"); }
+  finally { nodeFs.rmSync(exe); }
 });
 
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {

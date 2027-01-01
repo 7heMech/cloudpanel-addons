@@ -172,14 +172,17 @@ and enabling the addon queue a move for each one whose version has a server:
   as at the download or for want of disk space, is tried again after a day, and one
   a reboot ended while it waited is tried again at once. The new try's job record
   replaces the failed one. While Docker does not answer, no move is queued.
-- A container with another image, or other data or uploads directories, than the
-  site's record gives was made by hand. It is not moved, since the recorded ones
-  could be older data, and the site's row says so. A move compares again right
-  before it takes the site down. A recreate or an update asked for still uses the
-  record, after a snapshot of the recorded directories. Others the container had
-  stay where they are. When the new version does not serve, that same container is
-  started again. One with other directories keeps Docker's restart policy and is not
-  put under a unit, and repair leaves it alone.
+- A container that is not as the site's record says was made by hand. It is not
+  moved, and the site's row says why. This is compared again right before the site
+  is taken down.
+  - With other data or uploads directories, or none, it can have the only copy of the
+    site's data, so nothing replaces it: a move, an update, a recreate and a restore
+    are refused, and the window and the refusal say how to save the data and remove
+    the container. Until then it starts, stops and runs under its unit as it is,
+    also one the repair of 2.5 had stopped.
+  - With only another image it has the site's own data, which that version can have
+    changed. An update or a recreate asked for goes by the record, after a snapshot.
+    When the new version does not serve, that same container is started again.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place
@@ -207,9 +210,9 @@ this, and checks each path Docker is given around it:
 
 A container that fails a check is left stopped. One that binds the paths in the
 site home is made again at its next start, at the version and port in the
-instance record. One with another image is started as it is, since the data can be
-of that version, with only the check after the start. One with other directories is
-started by its unit as it is, if it has one, and not by Start.
+instance record. One that is not as the record says is started as it is, since its
+data can be elsewhere or of another version. Of its directories, the check after the
+start leaves out those that are not the site's.
 
 ## Docker that is left
 
@@ -282,11 +285,12 @@ tables and neither a connector nor mail defaults, it adds a login-free SMTP conn
 the row Instatic's own form writes, and makes it the default sender as
 `noreply@<domain>`. The instance record then keeps `mailConnected`, set too
 when the mail setup was already there, so a connector the admin removes is not
-added again. An Instatic without mail tables is tried again at the next
-update. A restore from backup brings its own mail setup. In both, a
-connector for `smtp-relay:2525`, from when the site was in Docker, gets the new
-port. The record then keeps `mailPort`. Without it, as when the database was locked,
-or after another version was installed, repair tries the setup again, which changes only the database and not what runs.
+added again. An Instatic without mail tables is tried again at the next update. A
+site restored from backup has the mail setup of its backup, also when that is
+none. In both, a connector for `smtp-relay:2525`, from when the site was in
+Docker, gets the new port. The record then keeps `mailPort`. Without it, as when
+the database was locked, repair tries again, which changes only the database.
+Installing another version removes it.
 
 `MAIL_ALLOW_PRIVATE_HOSTS` also lets an Instatic admin point a connector at
 other private addresses: the server's own services, and the rest of the server's
@@ -354,13 +358,13 @@ starts again. If those units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 
-An update, and a recreate that moves older storage or replaces a container that
-differs from its record, take a clean local snapshot
-before the new version starts. The uploads are copied while the site still
-serves; once it is stopped, only those whose change time or inode moved on since
-are copied again, and any written less than a second before its first copy, as a
-later write might not show; then the database and the key. Storage from an older
-release is also copied into the site's home while the site is stopped, so moving
+An update, and a recreate that moves older storage or replaces a container of
+another version than recorded, take a clean local snapshot before the new version
+starts. The uploads are copied while the site still serves; once it is stopped,
+only those whose change time or inode moved on since are copied again, and any
+written less than a second before its first copy, as a later write might not show;
+then the database and the key. Storage from an older release is also copied
+into the site's home while the site is stopped, so moving
 it takes as long as its uploads do. The snapshot stays the directory
 this made, as compressing media takes minutes, saves nothing, and would have the
 site wait. Updates run one at a time, each unit waiting in `flock` for its turn,

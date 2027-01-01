@@ -260,11 +260,7 @@ if (command === 'docker') {
     process.exit(names.every((name) => name in state) ? 0 : 1);
   }
   if (args[0] === 'inspect' && args.some((arg) => arg.includes('RestartPolicy'))) { console.log(state[args.at(-1)] + ' ' + of(args.at(-1)).policy); process.exit(0); }
-  if (args[0] === 'inspect' && args.includes('{{.State.Pid}}')) { console.log(String(state[args.at(-1)] === 'running' ? of(args.at(-1)).pid || 0 : 0)); process.exit(0); }
-  if (args[0] === 'inspect' && args.includes('{{json .Mounts}}')) {
-    console.log(mounts(args.at(-1)));
-    process.exit(0);
-  }
+  if (args[0] === 'inspect' && args.some((arg) => arg.includes('{{.State.Pid}}'))) { console.log((state[args.at(-1)] === 'running' ? of(args.at(-1)).pid || 0 : 0) + ' ' + mounts(args.at(-1))); process.exit(0); }
   if (args[0] === 'inspect') { console.log(state[args.at(-1)] ?? 'absent'); process.exit(0); }
   if (args[0] === 'stop' || args[0] === 'kill') {
     if (process.env.FAIL_STOP) process.exit(1);
@@ -301,7 +297,6 @@ if (command === 'docker') {
     const [when, how] = (process.env.SWAP_UPLOADS ?? '').split(':');
     if (when === 'create') swapUploads(how);
   }
-  if (args[0] === 'start' && process.env.FAIL_DOCKER_START) { console.error('no such image'); process.exit(1); }
   if ((args[0] === 'start' || args[0] === 'restart') && state[args[1]] !== 'created') boot(args[1]);
   else if (args[0] === 'start') {
     const name = args[1];

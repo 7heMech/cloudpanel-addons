@@ -1,6 +1,7 @@
 import { getNextAvailablePort, readPanelSnapshot, type PanelSnapshot } from "../../../lib/snapshot-reader";
 import { createAddonAction, type ActionResult, type GatewayStream } from "../../../lib/gateway-client";
 import { watchGatewayJob, type JobWatcher } from "../../../lib/job-stream";
+import type { ContainerChange } from "./container";
 export { type ActionResult };
 
 // create downloads a version and waits on a health check; recreate may snapshot
@@ -26,8 +27,8 @@ export interface InstanceView {
   tag: string;
   /** Still in a container an earlier release made. */
   docker?: boolean;
-  /** That container is not what the site's record says, so the site is not moved. */
-  differs?: boolean;
+  /** What of that container is not as the site's record says, so the site is not moved. */
+  containerChange?: ContainerChange | null;
   siteUser: string;
   createdAt: string;
   state: string;

@@ -280,8 +280,8 @@ An older release cannot read all that a newer one saved, so `install` refuses to
 replace a newer one. Releases up to 2.5.1 do not, so with `--version` the script
 stops when another version is installed and names `clp-addons update --version`,
 which checks what can go back and keeps the replaced binary for a rollback. Without
-`--version` it asks the downloaded binary for its version, once the checksum matched,
-and stops when the installed one is newer, such as a pre-release.
+`--version` the script does not compare, so while the latest release is 2.5.1 or
+older it replaces a newer pre-release.
 
 `install` takes the installed release from the artifact manifest, not from the
 binary's `--version`: the 2.5.0 `install.sh`, which an operator may have saved, puts
@@ -513,12 +513,13 @@ start a container beside the site's own server, on the same data. Records that
 cannot be read refuse it too, and while a site is being changed the refusal says
 to wait. This is checked before the download and again before the binary is
 replaced. From then until the update is over, rolled back or not, it holds a lock
-that every action that changes a site shares, and such an action does nothing
-once its own binary has been replaced. Such an action
-also waits while any update runs, for at most five minutes, or 45 seconds for Start,
-Stop and Restart, which the panel gives a minute: a failed one can put back a
-release that knows no such site, and one from 2.5 does not know that lock.
-Putting the previous release back after a failed update asks none of this.
+that every action that changes a site shares, and such an action does nothing once
+its own binary has been replaced. Putting the previous release back after a failed
+update asks none of this. That can be 2.5, which does not know the lock, so such
+an action first waits while any update runs, before it takes the site's own lock:
+a job for at most five minutes, Start, Stop, Restart and Recreate for 20 seconds,
+which leaves most of the time the panel gives them. What only queues a job does
+not wait.
 Updating again reads everything back. Merely moving the restart would not be sufficient:
 the old process could still write old Twig or unit definitions after installing
 a new release. The manager job records `Restarting the Addons services`

@@ -1,6 +1,6 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ActionFailure } from "./action";
-import { readFileSync } from "node:fs";
 import { acquireFileLock, acquireFileLockSync, isFileLockHeldSync, type FileLockHandle } from "./file-lock";
 import { LOCK_DIR } from "./paths";
 import { Fatal } from "./log";

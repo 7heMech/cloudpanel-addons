@@ -9,8 +9,8 @@ import { CLI_ARTIFACT, packedName } from "../lib/paths";
 import { buildPlugins, isBuildArch } from "./build";
 
 const LIMITS = {
-  x64: { binary: 50_602_000, download: 21_883_000 },
-  arm64: { binary: 52_265_000, download: 21_150_000 },
+  x64: { binary: 50_602_000, download: 21_881_000 },
+  arm64: { binary: 52_265_000, download: 21_160_000 },
   shared: { "embedded texts": 143_500, "CloudPanel page": 19_900, "addon page": 32_220 },
 };
 

@@ -6,7 +6,7 @@
 import type { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
 import {
-  chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync,
+  chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -20,7 +20,7 @@ import { diagnostic, forwardCommandOutput } from "../../lib/job-store";
 import { at, openFileNoFollow, readFileNoFollow, withDirNoFollow } from "../../lib/no-follow";
 import { hasSite, withPanelDb } from "../../lib/panel-db";
 import { addonStateDir, CLI_BIN, LOCK_DIR, PANEL_DB, PANEL_IDENTITY_PATH, SYSTEMD_DIR } from "../../lib/paths";
-import { OPERATION_LOCK_ENV, runningOperation } from "../../lib/operation-lock";
+import { runningOperation } from "../../lib/operation-lock";
 import { hasOwnUnit } from "./supervisor";
 
 export interface InstaticActionPaths {
@@ -318,28 +318,33 @@ export function instanceDomains(paths: InstaticActionPaths, runtime?: Runtime): 
 
 const runtimeLock = (paths: InstaticActionPaths) => join(paths.lockDir, "instatic-runtime.lock");
 
+/** Whether another release was installed since this process started. */
+export function binaryReplaced(paths: InstaticActionPaths): boolean {
+  try { return readlinkSync(join(paths.procDir, "self", "exe")).endsWith(" (deleted)"); } catch { return false; }
+}
+
 /**
- * Runs what can take a site off Docker or make one without it. An update to a
- * release that knows no such site keeps this from starting until it is over,
- * and from going on in a process that is left of the replaced release. Nor does
- * this start during any other update, which can still go back to such a release;
- * one from 2.5 does not know the lock here. An update's own steps do not wait.
+ * Until no update of clp-addons runs: one from 2.5 that fails puts back a
+ * release that knows no site without Docker, and does not know the lock below.
  */
-export async function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>, waitSeconds = 300): Promise<T> {
-  const deadline = Date.now() + waitSeconds * 1000;
-  while (!process.env[OPERATION_LOCK_ENV] && ["", "update"].includes(runningOperation(paths.lockDir) ?? "none")) {
+export async function waitForUpdate(paths: InstaticActionPaths, seconds: number): Promise<void> {
+  const deadline = Date.now() + seconds * 1000;
+  // "" has only just taken the lock.
+  while (["update", ""].includes(runningOperation(paths.lockDir) ?? "none")) {
     if (Date.now() >= deadline) failAction("clp-addons is being updated; nothing was changed, so try again when that has finished");
     await Bun.sleep(100);
   }
-  return withFileLock(runtimeLock(paths), Math.max(1, Math.ceil((deadline - Date.now()) / 1000)), "an older clp-addons release is being installed", async () => {
-    let program = "";
-    try { program = readlinkSync(join(paths.procDir, "self", "exe")); } catch {}
-    if (program.endsWith(" (deleted)")) failAction("clp-addons was replaced while this waited; nothing was changed, so try again");
+}
+
+/** Runs what can take a site off Docker or make one without it. Not while `holdSites` holds, nor once another release is installed. */
+export function whileSitesMayMove<T>(paths: InstaticActionPaths, body: () => Promise<T>): Promise<T> {
+  return withFileLock(runtimeLock(paths), 5, "an older clp-addons release is being installed; nothing was changed", async () => {
+    if (binaryReplaced(paths)) failAction("clp-addons was replaced while this waited; nothing was changed, so try again");
     return body();
   }, { shared: true });
 }
 
-/** Keeps every site where it runs until released; null while one is being moved, made or replaced. */
+/** For an update to a release that knows no site without Docker: none comes until this is released. Null while one is being changed. */
 export function holdSites(paths: InstaticActionPaths = pathsFor()): FileLockHandle | null {
   return tryAcquireFileLockSync(runtimeLock(paths));
 }
@@ -347,29 +352,18 @@ export function holdSites(paths: InstaticActionPaths = pathsFor()): FileLockHand
 /**
  * The sites that run without Docker, are on their way there, or have a unit
  * left of a rollback that failed, which an older release would start beside the
- * container. Throws when a record cannot be read: what depends on this must not
- * take that for none.
+ * container. Throws when a record cannot be read, which must not pass for none.
  */
 export function movedSites(paths: InstaticActionPaths = pathsFor()): string[] {
-  const unlessMissing = <T>(read: () => T, missing: T): T => {
-    try { return read(); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return missing;
-      throw error;
-    }
-  };
-  return unlessMissing(() => readdirSync(paths.dataBaseDir, { withFileTypes: true }), [])
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
-    .map((entry) => entry.name)
-    .filter((domain) => {
-      const file = (name: string) => join(paths.dataBaseDir, domain, name);
-      const read = (name: string) => unlessMissing(() => readFileSync(file(name), "utf8"), null);
-      if (hasOwnUnit(domain, paths.systemdDir) || read("change.json") !== null) return true;
-      const meta = read("meta.json");
-      try { return meta !== null && (JSON.parse(meta) as { runtime?: unknown }).runtime === "systemd"; }
-      catch (error) { throw new Error(`${file("meta.json")}: ${errorMessage(error)}`); }
-    })
-    .sort();
+  if (!existsSync(paths.dataBaseDir)) return [];
+  return readdirSync(paths.dataBaseDir).sort().filter((domain) => {
+    const dir = join(paths.dataBaseDir, domain);
+    if (hasOwnUnit(domain, paths.systemdDir) || existsSync(join(dir, "change.json"))) return true;
+    const meta = join(dir, "meta.json");
+    if (!existsSync(meta)) return false;
+    try { return (JSON.parse(readFileSync(meta, "utf8")) as { runtime?: unknown }).runtime === "systemd"; }
+    catch (error) { throw new Error(`${meta}: ${errorMessage(error)}`); }
+  });
 }
 
 /** Writes a file only root can read into a directory the site user may be able to change. */

@@ -2825,7 +2825,7 @@ function instaticDashboard(url?: URL): string {
       instaticFailedSnapshot,
       { ...instaticCreationJob, kind: "delete" as const, id: "preview-delete", domain: "old.example.com", state: "running" as const, step: "archiving instance data before deletion" },
     ] : [],
-    // ?moving: a site leaving Docker, and one that could not.
+    // ?moving: a site leaving Docker, one that could not, and one whose container is never replaced.
     ...url?.searchParams.has("moving") ? [
       { ...instaticCreationJob, kind: "move" as const, id: "preview-move", domain: "docs.example.com", tag: "0.0.18", state: "running" as const, step: "waiting for health check" },
       { ...instaticCreationJob, kind: "move" as const, id: "preview-move-failed", domain: "preview.example.com", tag: "0.0.18", state: "failed" as const, step: "", error: "health check failed for preview.example.com at 0.0.18; previous instance preserved" },
@@ -2833,7 +2833,7 @@ function instaticDashboard(url?: URL): string {
     ...instaticArchiveJobs,
   ];
   return dashboardView(
-    [...instances.map((i) => url?.searchParams.has("moving") && i.tag === "0.0.18" ? { ...i, docker: true } : i), { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
+    [...instances.map((i) => url?.searchParams.has("moving") && i.tag === "0.0.18" ? { ...i, docker: true } : url?.searchParams.has("moving") ? { ...i, docker: true, containerChange: "data" as const } : i), { ...instances[0]!, domain: "old.example.com", tag: "0.0.18", panelSite: false }],
     available,
     jobs,
     // ?docker: what earlier releases installed, with nothing left in it.

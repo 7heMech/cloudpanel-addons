@@ -60,8 +60,16 @@ describe("Instatic dashboard replies", () => {
 test("a site whose container is not as recorded says that it stays in Docker", () => {
   const site: InstanceView = { domain: "pages.example.com", port: 39000, tag: "1.1.0", siteUser: "pages", createdAt: "", state: "running", docker: true };
   const available = { tags: ["1.1.0"], latest: "1.1.0", source: "releases" as const };
-  expect(instaticView([{ ...site, differs: true }], available, [])).toContain(", stays in Docker: container changed</td>");
-  expect(instaticView([site], available, [])).not.toContain("container changed");
+  const newer = { tags: ["1.2.0", "1.1.0"], latest: "1.2.0", source: "releases" as const };
+  const plain = instaticView([site], available, []);
+  expect(plain).not.toContain("stays in Docker");
+  const version = instaticView([{ ...site, containerChange: "version" }], newer, []);
+  expect(version).toContain(", stays in Docker: its container runs another version</td>");
+  // Neither can go well for a container that is not replaced, so the row has the way out instead.
+  const data = instaticView([{ ...site, containerChange: "data" }], newer, []);
+  expect(data).toContain(", stays in Docker: its container keeps its data elsewhere</td>");
+  expect(data).toContain("docker rm -f instatic-pages.example.com");
+  for (const offered of ["askUpdate('pages", "'recreate')", "data-behind"]) expect([version.includes(offered), data.includes(offered)], offered).toEqual([true, false]);
 });
 
 describe("the New site page", () => {
