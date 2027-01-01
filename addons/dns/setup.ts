@@ -1,5 +1,5 @@
 import type { ActionNeeded, ActionNeededCheck, SetupCheck, SetupStep } from "../../lib/addon-definition";
-import { connectionPermissions, type StoredAccess } from "../../lib/cloudflare/access";
+import { connectionPermissions, tokenFix, type StoredAccess } from "../../lib/cloudflare/access";
 import { hasSharedCloudflareStore, readCloudflareStore } from "../../lib/cloudflare/store";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
@@ -106,8 +106,8 @@ export function permissionActions(state: DnsSetupState): ActionNeeded[] {
     if (!missing.length) return [];
     return [{
       title: missing.length > 1 ? "Cloudflare token needs permissions" : "Cloudflare token needs a permission",
-      reason: `${connection.label}'s token lacks ${missing.join(", ")}, which DNS needs; add ${missing.length > 1 ? "them" : "it"} to the token in Cloudflare`,
-      href: `${PAGE}#dns-connection`,
+      reason: `${connection.label}'s token lacks ${missing.join(", ")}, which DNS needs`,
+      ...tokenFix(report!, `${PAGE}#dns-connection`),
     }];
   });
 }

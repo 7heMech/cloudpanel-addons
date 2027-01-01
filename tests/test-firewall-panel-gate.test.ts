@@ -931,7 +931,7 @@ describe("turning it on", () => {
     expect(view.on).toBe(false);
     expect(view.problems.join(" ")).toContain("lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit");
     expect(view.problems.join(" ")).toContain(`${HOST} is not proxied through Cloudflare`);
-    expect(view.editUrl).toBe("https://dash.cloudflare.com/profile/api-tokens");
+    expect(view.editUrl).toBe(`https://dash.cloudflare.com/profile/api-tokens/${b.cf.tokens.get(TOKEN)!.id}`);
     await expect(setPanelGate("access", undefined, b.options)).rejects.toThrow("cannot be turned on yet");
     expect(b.cf.writes()).toEqual([]);
     expect(sitesVhost(b)).toBe(CUSTOM_DOMAIN);
@@ -1137,10 +1137,110 @@ describe("keeping it and turning it off", () => {
     await repairPanelGate(b.options);
     const view = await panelGateView(b.options);
     expect(view.on).toBe(true);
-    expect(view.drift.join(" ")).toContain("lacks SSL and Certificates: Edit");
+    expect(view.drift.join(" ")).toContain("Agency's token lacks SSL and Certificates: Edit");
+    expect(panelGateCard(view)).toContain(`href="${view.editUrl}"`);
+    expect(view.editUrl).toStartWith("https://dash.cloudflare.com/profile/api-tokens/");
     expect(view.checkedAt).not.toBeNull();
     writeFileSync(join(b.dir, "panel", "cloudpanel.conf"), PANEL);
     expect((await panelGateView(b.options)).drift).toContain("Port 8443 answers more than loopback; the next repair puts the rule back.");
+  });
+
+  test("a permission added at Cloudflare counts as soon as the page is read again, there and in Setup", async () => {
+    const b = box();
+    await turnOn(b);
+    const { policies } = b.cf.tokens.get(TOKEN)!;
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
+    await repairPanelGate(b.options);
+    expect(panelGateActionNeeded(b.options)).toEqual([expect.stringContaining("Agency's token lacks")]);
+    // Cloudflare not answering says nothing new.
+    expect((await panelGateView({ ...b.options, fetch: async () => { throw new TypeError("fetch failed"); } })).editUrl).not.toBeNull();
+    b.cf.tokens.get(TOKEN)!.policies = policies;
+    expect(await panelGateView(b.options)).toMatchObject({ on: true, drift: [], editUrl: null });
+    expect(panelGateActionNeeded(b.options)).toEqual([]);
+    const calls = b.cf.calls.length;
+    await panelGateView(b.options);
+    expect(b.cf.calls.length).toBe(calls);
+  });
+
+  test("what else changed is found as soon as the missing permission is there, not at the next repair", async () => {
+    const b = box();
+    await turnOn(b);
+    const { policies } = b.cf.tokens.get(TOKEN)!;
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
+    b.cf.accessApps.delete(readGateState(b.options).appId!);
+    b.cf.originHosts.clear();
+    await repairPanelGate(b.options);
+    b.cf.tokens.get(TOKEN)!.policies = policies;
+    const found = [
+      expect.stringContaining("no longer presents the origin-pull certificate"),
+      expect.stringContaining("so Cloudflare asks no one to sign in"),
+    ];
+    expect(await panelGateView(b.options)).toMatchObject({ drift: found, editUrl: null });
+    expect(panelGateActionNeeded(b.options)).toEqual(found);
+  });
+
+  test("a token that cannot read its own permissions has the refused ones named too, each once and only while missing", async () => {
+    const b = box();
+    await turnOn(b);
+    const own = "Agency's token lacks API Tokens: Read.";
+    const pulls = expect.stringContaining("the token lacks SSL and Certificates: Edit");
+    const access = expect.stringContaining("the token lacks Access: Apps and Policies: Edit");
+    const options: GateOptions = { ...b.options, fetch: async (url, init) => /\/user\/tokens\/[a-f0-9]{32}$/.test(String(url))
+      ? Response.json({ success: false, errors: [{ code: 9109, message: "Unauthorized to access requested resource" }] }, { status: 403 }) : b.cf.fetch(url, init) };
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write"], ALL_ZONES)];
+    await repairPanelGate(options);
+    expect(panelGateActionNeeded(options)).toEqual([own, pulls, access]);
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "SSL and Certificates Write"], ALL_ZONES)];
+    expect((await panelGateView(options)).drift).toEqual([own, access]);
+  });
+
+  test("a page opened while Cloudflare stops answering part way keeps what was saved, for Setup too, until it answers", async () => {
+    const b = box();
+    await turnOn(b);
+    const { policies } = b.cf.tokens.get(TOKEN)!;
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
+    await repairPanelGate(b.options);
+    const saved = readGateState(b.options);
+    b.cf.tokens.get(TOKEN)!.policies = policies;
+    // Every request from the nth on fails, so each read in turn is the first without an answer.
+    let failed = true;
+    let most = 0;
+    for (; failed; most++) {
+      failed = false;
+      let left = most;
+      const fetch: typeof b.cf.fetch = async (...args) => {
+        if (left-- > 0) return b.cf.fetch(...args);
+        failed = true;
+        throw new TypeError("fetch failed");
+      };
+      const view = await panelGateView({ ...b.options, fetch });
+      if (failed) {
+        expect(readGateState(b.options)).toEqual(saved);
+        expect(view.editUrl).toBe(saved.lacking.editUrl);
+      }
+    }
+    expect(most).toBeGreaterThan(6);
+    expect(panelGateActionNeeded(b.options)).toEqual([]);
+  });
+
+  test("a page still asking about the token writes nothing over an Access turned off meanwhile", async () => {
+    const b = box();
+    await turnOn(b);
+    const { policies } = b.cf.tokens.get(TOKEN)!;
+    b.cf.tokens.get(TOKEN)!.policies = [policy(["DNS Write", "API Tokens Read"], ALL_ZONES)];
+    await repairPanelGate(b.options);
+    b.cf.tokens.get(TOKEN)!.policies = policies;
+    let off: Record<string, unknown> | null = null;
+    const fetch: typeof b.cf.fetch = async (...args) => {
+      if (!off) {
+        off = {};
+        await panelGateOffLocally(b.options);
+        off = readGateState(b.options);
+      }
+      return b.cf.fetch(...args);
+    };
+    expect(await panelGateView({ ...b.options, fetch })).toMatchObject({ on: false });
+    expect(readGateState(b.options)).toEqual(off!);
   });
 
   test("a second policy on the Access app is reported", async () => {
@@ -1410,7 +1510,7 @@ describe("review fixes", () => {
     writeFileSync(join(b.dir, "cloudflare", "secrets.json"), JSON.stringify({ version: 1, tokens: { renamed: other } }), { mode: 0o600 });
     writeFileSync(join(b.dir, "cloudflare", "connections.json"), JSON.stringify({ version: 1, connections: [{ id: "renamed", label: "Agency" }] }), { mode: 0o600 });
     await repairPanelGate(b.options);
-    expect(readGateState(b.options).drift).toEqual([expect.stringContaining("lacks Access: Organizations, Identity Providers, and Groups")]);
+    expect(readGateState(b.options)).toMatchObject({ drift: [], lacking: { text: expect.stringContaining("lacks Access: Organizations, Identity Providers, and Groups") } });
     const review = await setPanelGate("open", undefined, b.options);
     expect(await setPanelGate("open", "review" in review && review.review.digest, b.options)).toEqual({ notice: "Panel access is Open." });
     expect([b.cf.accessApps.size, b.cf.accessPolicies.size, b.cf.originCerts.size]).toEqual([0, 0, 0]);
@@ -1985,21 +2085,6 @@ describe("the page's script", () => {
     ) as { loadPanelGate: () => Promise<void>; choosePanelAccess: (level: string) => Promise<void>; setCloud: (input: { checked: boolean }, provider: string) => Promise<void> };
     return { client, said };
   }
-
-  test("Connect Cloudflare asks for what the button sets up in place of the edge defaults", () => {
-    const asked: { id: string; scopes?: string[] }[] = [];
-    const tokenScopes = { page: ["dns", "edge"], connections: {} };
-    const edit = new Function("CLP_ROOT", "cfFillConnectionDialog", "document",
-      `function paintFleetSelection() {}\nfunction siteRows() { return []; }\n${source}\nreturn fwEditCloudflare;`)(
-      { getElementById: (id: string) => id !== "fw-cf-connection-dialog" ? null : ({ dataset: { fwCf: JSON.stringify({ connections: [], serverIps: [], tokenScopes }) } }), querySelector: () => null },
-      (_prefix: string, options: { id: string; scopes?: string[] }) => { asked.push(options); return null; },
-      { readyState: "complete", addEventListener() {}, createElement: () => ({}) },
-    ) as (id: string, scope?: string) => void;
-    edit("");
-    edit("", "panelGate");
-    edit("", "panelTunnel");
-    expect(asked.map((options) => options.scopes)).toEqual([undefined, ["dns", "panelGate"], ["dns", "panelTunnel"]]);
-  });
 
   test("a failed read says so on its own status, opens Other choices when it sits there, and leaves Only through its domain's notice", async () => {
     const domainNotice = { textContent: "This page came in through a Cloudflare Tunnel at panel.example.com instead." };

@@ -6,8 +6,9 @@ import {
 } from "../../../lib/app-ui";
 import { CLIPBOARD } from "../../../lib/clipboard";
 import {
-  CLOUDFLARE_SCOPE_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml,
+  CLOUDFLARE_CONNECT_JS, cloudflareConnectDialogHtml, cloudflareConnectionRowHtml, tokenEditLinkHtml,
 } from "../../../lib/cloudflare/connect-dialog";
+import { TOKEN_LACKS } from "../../../lib/cloudflare/api";
 import { SSL_LABELS } from "../../../lib/cloudflare/edge";
 import { compareAscii } from "../../../lib/compare";
 import { mountPath } from "../../../lib/mount";
@@ -32,7 +33,7 @@ const OFF_ONLY_HTML = `<label class="cf-off-only" id="fleet-show"><input class="
 
 export const CLIENT_JS = `
 ${SITE_TABLE_JS}
-${CLOUDFLARE_SCOPE_JS}
+${CLOUDFLARE_CONNECT_JS}
 ${CLIENT_JS_BODY}`;
 
 export const { layout } = createAddonChrome({ base: BASE, css: STYLE, script: CLIENT_JS });
@@ -81,8 +82,8 @@ function accessLevels(levels: AccessLevel[]): string {
 const paList = (lines: string[]) => `<ul class="pg-list">${lines.map((line) => `<li>${linkPanelSettings(commandsHtml(line))}</li>`).join("")}</ul>`;
 const paWarn = (body: string) => `<div class="notice pa-warn" role="status">${body}</div>`;
 /** What no longer is as the choice in force left it. */
-const paDrift = (lines: string[]) => lines.length
-  ? taskNotice({ title: "Changed since this was set", items: lines.map((line) => linkPanelSettings(commandsHtml(line))) }) : "";
+const paDrift = (lines: string[], action = "") => lines.length
+  ? taskNotice({ title: "Changed since this was set", items: lines.map((line) => linkPanelSettings(commandsHtml(line))), action }) : "";
 /** What a choice lacks before it can be made: plain, since nothing is wrong while it is not chosen. */
 const paNeeds = (lines: string[], fixes = "") =>
   `<div class="pa-note pa-need">${lines.length === 1 ? `<p>${linkPanelSettings(commandsHtml(lines[0]!))}</p>` : `<p>It needs:</p>${paList(lines)}`}${fixes}</div>`;
@@ -91,13 +92,13 @@ const paNeeds = (lines: string[], fixes = "") =>
 function accessNote(view: PanelGateView): string {
   if (view.level === "access") {
     const checked = view.checkedAt ? ` Cloudflare checked ${esc(view.checkedAt.replace("T", " ").slice(0, 16))} UTC.` : "";
-    return `<div class="pa-note"><p>On for <strong>${esc(view.hostname ?? "")}</strong>.${checked} <a href="#fw-cf-card">Manage connections</a></p>${paDrift(view.drift)}</div>`;
+    return `<div class="pa-note"><p>On for <strong>${esc(view.hostname ?? "")}</strong>.${checked} <a href="#fw-cf-card">Manage connections</a></p>${paDrift(view.drift, view.editUrl ? tokenEditLinkHtml(view.editUrl, "firewall", "btn pa-small") : "")}</div>`;
   }
   if (view.pending) return `<div class="pa-note"><p class="pa-pending" role="status">Checking what it needs in Cloudflare…</p></div>`;
   if (!view.problems.length) return `<div class="pa-note"><p>Ready for <strong>${esc(view.hostname ?? "")}</strong>.</p></div>`;
   return paNeeds(view.problems, [
-    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('', 'panelGate')">Connect Cloudflare</button>` : "",
-    view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "",
+    view.connect ? `<button class="btn pa-small" type="button" onclick="fwEditCloudflare('')">Connect Cloudflare</button>` : "",
+    view.editUrl ? tokenEditLinkHtml(view.editUrl, "firewall", "btn pa-small") : "",
   ].join(""));
 }
 
@@ -146,8 +147,8 @@ function tunnelRow(view: PanelTunnelView | undefined): string {
     const text = view.proxied
       ? `Optional: ${host} already comes through Cloudflare's proxy. A tunnel is for a server that cannot take incoming connections.`
       : `Optional: brings ${host} to this server without an open port. A proxied DNS record works too.`;
-    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('', 'panelTunnel')"));
-    const edit = view.editUrl ? `<a class="btn pa-small" href="${esc(view.editUrl)}" target="_blank" rel="noopener">Edit the token in Cloudflare ↗</a>` : "";
+    if (view.connect) return row(text, button("Connect Cloudflare", "fwEditCloudflare('')"));
+    const edit = view.editUrl ? tokenEditLinkHtml(view.editUrl, "firewall", "btn pa-small") : "";
     return row(text, button("Set up", "setPanelTunnel(true)", view.problems.length > 0),
       view.problems.length ? paNeeds(view.problems, edit) : "");
   }
@@ -482,6 +483,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
     prefix: "fw-cf",
     onEdit: "fwEditCloudflare",
     onRemove: "fwRemoveCloudflare",
+    check: "firewall",
   })).join("");
   const body = cf.connections.length
     ? `<div class="dns-setting-list">${rows}</div>`
@@ -493,7 +495,7 @@ function cloudflareConnectionsCard(cf: FirewallPageState["cloudflare"]): string 
   return `
     <div class="card hz-card" id="fw-cf-card">
       <div class="card-header"><div><h2>Cloudflare connections</h2>
-        <p class="hint">Shared with DNS. Used by Cloudflare edge defaults and Cloudflare Access for the panel.</p></div>${headerButton}</div>
+        <p class="hint">Shared with DNS and Redirects. Used by Cloudflare edge defaults, and by Panel access.</p></div>${headerButton}</div>
       ${body}
     </div>`;
 }
@@ -553,7 +555,7 @@ function zoneStatusCell(zone: EdgeZoneStatus, approved: boolean): string {
 
 const reviewable = (zone: EdgeZoneStatus, approved: boolean) => approved && !zone.zoneChoices?.length && (zone.status === "needs_review" || zone.status === "pending");
 
-function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
+function zoneActionCell(zone: EdgeZoneStatus, approved: boolean, connections: FirewallPageState["cloudflare"]["connections"]): string {
   if (zone.zoneChoices && zone.zoneChoices.length > 0) {
     const opts = ['<option value="">Choose connection…</option>']
       .concat(zone.zoneChoices.map((choice) =>
@@ -564,7 +566,8 @@ function zoneActionCell(zone: EdgeZoneStatus, approved: boolean): string {
   if (reviewable(zone, approved)) {
     return `<button class="btn" type="button" onclick="fwReviewEdgeZones(['${esc(zone.zoneKey)}'])">Review</button>`;
   }
-  return "";
+  const access = zone.error?.includes(TOKEN_LACKS) ? connections.find((connection) => connection.id === zone.connectionId)?.access : null;
+  return access ? tokenEditLinkHtml(access.editUrl, "firewall") : "";
 }
 
 /** On a phone the status is a word after the name, and a zone in sync is one line until it is opened. */
@@ -636,7 +639,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
         ${headerActions}
       </div>
       ${migrationBanner}
-      <form id="fw-edge-form" onsubmit="fwSaveEdgeForm(event)">
+      <form id="fw-edge-form" autocomplete="off" onsubmit="fwSaveEdgeForm(event)">
         <div class="form-grid fw-edge-grid">
           <div class="form-field">
             <label for="fw-edge-ssl">SSL/TLS mode</label>
@@ -685,7 +688,7 @@ function cloudflareEdgePanel(edge: FirewallPageState["cloudflareEdge"], cf: Fire
       <td class="site-cell">${zoneNameCell(zone, edge.approved, singleConn)}</td>
       <td data-label="Current edge">${zoneCurrentSummary(zone)}</td>
       <td data-label="Status">${zoneStatusCell(zone, edge.approved)}</td>
-      <td data-label="Action" class="action-cell">${zoneActionCell(zone, edge.approved)}</td>
+      <td data-label="Action" class="action-cell">${zoneActionCell(zone, edge.approved, cf.connections)}</td>
     </tr>`).join("");
 
   const zonesCard = `
@@ -777,12 +780,11 @@ export function dashboardView(state: FirewallPageState, lock: LockState = "unloc
     ${netcupCard(state.netcup)}${hetznerCard(state.hetzner)}
     ${visitorIpCard(state.visitorIp, lock)}`;
 
-  const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label }) => ({ id, label })), serverIps: state.cloudflare.serverIps, tokenScopes: state.cloudflare.tokenScopes }));
+  const cfData = esc(JSON.stringify({ connections: state.cloudflare.connections.map(({ id, label, access }) => ({ id, label, access: access && { editUrl: access.editUrl } })), serverIps: state.cloudflare.serverIps }));
   const cfDialog = cloudflareConnectDialogHtml({
     prefix: "fw-cf",
     onSubmit: "fwSaveCloudflare(event)",
     copyFn: "copyText",
-    templates: state.cloudflare.templates,
     clipboardIcon: CLIPBOARD,
   }).replace('<dialog id="fw-cf-connection-dialog"', `<dialog id="fw-cf-connection-dialog" data-fw-cf="${cfData}"`);
 

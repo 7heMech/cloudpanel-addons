@@ -54,8 +54,6 @@ import { dashboardView as redirectsDashboardView, layout as redirectsLayout } fr
 import type { Found as RedirectsFound, RedirectsState, Review as RedirectsReview } from "../addons/redirects/action";
 import { appliedChangeCount, type RedirectPlan } from "../addons/redirects/engine";
 import { createSiteRedirectSnippet } from "../addons/redirects/inject/create-site";
-import { tokenScopePicks } from "../lib/cloudflare/store";
-import { tokenTemplates as cloudflareTokenTemplates } from "../lib/cloudflare/tokens";
 import {
   dashboardView as panelTweaksDashboardView, layout as panelTweaksLayout,
 } from "../addons/panel-tweaks/app/views";
@@ -327,7 +325,7 @@ function dnsPreviewState(url: URL): DnsState {
     dnsSite("docs.example.com", "static", null, null, null),
     brandDomain(altProvider),
     dnsSite("status.example.org", "domain", null, "dmarc", plan("status.example.org", { httpProfileId: null, mailProfileId: "dmarc", zone: zone("example.org", "active", altProvider), certificateNames: [] })),
-    dnsSite("book.example.com", "static", "web", null, plan("book.example.com", { certificateNames: ["book.example.com"] }),
+    dnsSite("book.example.com", "static", "web", null, plan("book.example.com", { certificateNames: ["book.example.com"], problems: url.searchParams.has("lacks") ? [PREVIEW_REFUSED("DNS: Edit")] : [] }),
       redirectedBy("book.example.com", "https://shop.example.org/products/the-example-handbook-second-edition")),
   ]);
   const log: DnsState["log"] = setup ? [] : powerdnsOnly ? [
@@ -386,12 +384,14 @@ function dnsPreviewState(url: URL): DnsState {
     server: { ipv4: "", ipv6: "", detected: { ipv4: "203.0.113.10", ipv6: "2001:db8::10" } },
     orphans: setup ? [] : [{ domain: "retired.example.com", zone: "example.com", records: 4 }],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("dns", { enabled: () => true }),
     firewallEnabled: true, presets: dnsPresetsFor(mailcowLinked), log, panelHost, customDomain,
     taken: null,
   };
   return url.searchParams.has("fresh") ? dnsPreviewFresh(state, url) : state;
 }
+
+/** A zone Cloudflare refused, as each addon's check words it: ?lacks in DNS and Redirects, ?edge=lacks in Firewall. */
+const PREVIEW_REFUSED = (permission: string) => `Cloudflare: the token lacks ${permission} for this zone (Authentication error (10000))`;
 
 /** ?panelhost=new|waiting|kept|proxied|clash|adopt|none picks the panel hostname's state; a first visit has none. */
 function dnsPreviewPanelHost(url: URL, setup: boolean, plan: (domain: string, extra: Partial<DnsSitePlan>) => DnsSitePlan, powerdnsOnly = false): DnsState["panelHost"] {
@@ -446,7 +446,7 @@ const REDIRECTS_PREVIEW_FOUND: RedirectsFound = {
     redirectsFoundRule("example-press.com", "https://shop.example.org/products/the-example-handbook-second-edition"),
     redirectsFoundRule("examplebooks.net", "https://example.com/books"),
   ],
-  notes: ["3 zones could not be read: Cloudflare: the token lacks Single Redirect: Edit for this zone; add it to the token in Cloudflare (Authentication error (10000))"],
+  notes: ["3 zones could not be read: Cloudflare: the token lacks Single Redirect: Edit for this zone (Authentication error (10000))"],
 };
 
 function dnsPreviewReview(state: DnsState): DnsReview {
@@ -499,7 +499,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
       changes: automatic ? [] : [{ action: "create", subject: "Stand-in site", detail: "302 to https://example.com/offer · keeps the query string" }],
     }, { status: 302, keepPath: false, mode: "local", standIn: true }),
   ] : [
-    entry("example-brand.net", "https://example.com", { zone: cfPreviewZone("example-brand.net") }),
+    entry("example-brand.net", "https://example.com", { zone: cfPreviewZone("example-brand.net"), problems: url.searchParams.has("lacks") ? [PREVIEW_REFUSED("Single Redirect: Edit")] : [] }),
     entry("book.example.com", "https://shop.example.org/products/the-example-handbook-second-edition", {
       zone: cfPreviewZone("example.com"),
       changes: [
@@ -553,7 +553,7 @@ function redirectsPreviewState(url: URL): RedirectsState {
     automatic, redirects, connections,
     zones: setup || localOnly ? [] : ["church.example", "example-brand.net", "example.com", "example.net", "example.org", "legacy.example.net"],
     checkedAt: setup ? null : previewAt(4), waitUntil: 0,
-    tokens: cloudflareTokenTemplates(), tokenScopes: tokenScopePicks("redirects", { enabled: () => false }), serverIps: PREVIEW_SERVER_IPS, log,
+    serverIps: PREVIEW_SERVER_IPS, log,
   };
 }
 
@@ -959,12 +959,14 @@ function panelGatePreviewState(mode: string | null, noCf = false, route: PanelRo
     ? { connect: true, problems: ["Needs a Cloudflare connection whose token reaches the zone of panel.example.com."] }
     : {
       editUrl: "https://dash.cloudflare.com/profile/api-tokens",
-      problems: ["The token of Cloudflare connection Agency lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit. Add them to the token in Cloudflare."],
+      problems: ["Agency's token lacks SSL and Certificates: Edit, Access: Organizations, Identity Providers, and Groups: Edit."],
     };
   if (mode === "on" || mode === "drift") {
     return {
       ...base, level: "access", on: true, checkedAt: "2026-11-19T04:45:12.000Z",
+      editUrl: mode === "drift" ? "https://dash.cloudflare.com/profile/api-tokens" : null,
       drift: mode === "drift" ? [
+        "Agency's token lacks SSL and Certificates: Edit.",
         "The Access application for panel.example.com was changed in Cloudflare.",
         "Port 8443 answers more than loopback; the next repair puts the rule back.",
       ] : [],
@@ -1004,7 +1006,7 @@ function tunnelPreview(url: URL, locked = false): PanelTunnelView | undefined {
   if (url.searchParams.get("cf") === "none") return { state: "off", hostname, problems: ["Needs a Cloudflare connection."], connect: true };
   return {
     state: "off", hostname, editUrl: "https://dash.cloudflare.com/profile/api-tokens", proxied: "plan" in here && here.plan.route === "proxied",
-    problems: mode === "needs" ? ["The token of Cloudflare connection Agency lacks Cloudflare Tunnel: Edit. Add it to the token in Cloudflare."] : [],
+    problems: mode === "needs" ? ["Agency's token lacks Cloudflare Tunnel: Edit."] : [],
   };
 }
 
@@ -1067,7 +1069,7 @@ async function panelAccessPreviewApi(req: Request, path: string): Promise<Respon
   return reply({ review: domainReview(state, plan, view.customDomain ?? undefined, followers) });
 }
 
-/** ?edge=unapproved|migration|stale|waiting|reading|error: Firewall's Cloudflare edge defaults states. */
+/** ?edge=unapproved|migration|stale|lacks|waiting|reading|error: Firewall's Cloudflare edge defaults states. */
 function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView | { error: string } {
   const mode = url.searchParams.get("edge");
   if (mode === "error") return { error: "Cloudflare edge defaults could not be read: file is malformed" };
@@ -1136,7 +1138,7 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
         conflicts: ["Conflicting Cloudflare rule (“Custom ACME override”) overlaps with Full SSL for Let's Encrypt; resolve it in Cloudflare first."],
         status: "conflict", managedRules: [], error: stale && stale.replace("Agency", "Church"),
       }),
-      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending", ...(stale ? { status: "error" as const, error: stale } : {}) }),
+      edgeZone("4", "fresh-client.example", "cf-1", "Agency", "Example Agency", { zoneStatus: "pending", ...(mode === "lacks" ? { status: "error" as const, error: PREVIEW_REFUSED("Zone Settings: Edit") } : {}), ...(stale ? { status: "error" as const, error: stale } : {}) }),
     ],
     log: unapproved ? [] : [
       { at: previewAt(12), cause: "New zone", zone: "fresh-client.example", action: "update", subject: "SSL/TLS mode", detail: "Full (strict)", before: "Full" },
@@ -1146,7 +1148,7 @@ function cloudflareEdgePreviewState(url: URL, connected: boolean): EdgePageView 
   };
 }
 
-/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|stale|waiting|reading|error, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
+/** ?sites=all|none|mixed, ?auto=off, ?visitorip=off, ?cf=none, ?edge=unapproved|migration|stale|lacks|waiting|reading|error, ?many (search and filter), ?protocols=off and ?noudp cover the states the controls describe. */
 function firewallPreviewState(url: URL) {
   const all = url.searchParams.get("sites");
   const sites = [...cloudflareSites, ...(url.searchParams.has("many") ? cloudflareMoreSites : [])].map((site) => all === "all"
@@ -1183,8 +1185,6 @@ function firewallPreviewState(url: URL) {
           access: dnsAccessView({ token: DNS_PREVIEW_TOKENS.church }, previewEdge, { includeDns: false, includeEdge: true }),
         },
       ],
-      templates: cloudflareTokenTemplates(),
-      tokenScopes: tokenScopePicks("edge", { enabled: () => false }),
       serverIps: ["203.0.113.10", "2001:db8::10"],
     },
   };
@@ -2991,7 +2991,7 @@ const SETUP_PREVIEW_ACTIONS: ActionItem[] = [
   },
   {
     id: "dns-permissions", addon: { name: "dns", title: "DNS" }, title: "Cloudflare token needs a permission",
-    reason: "Agency's token lacks API Tokens: Read, which this release uses to check what the token may do", href: "/addons/dns/#dns-connection",
+    reason: "Agency's token lacks API Tokens: Read, which DNS needs", href: "https://dash.cloudflare.com/profile/api-tokens", label: "Edit token ↗", cloudflareToken: true,
   },
 ];
 const SETUP_PREVIEW_2FA: ActionItem = {

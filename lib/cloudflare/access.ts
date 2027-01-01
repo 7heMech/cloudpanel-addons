@@ -3,6 +3,7 @@
  * calling Cloudflare again.
  * https://developers.cloudflare.com/fundamentals/api/how-to/create-via-api/
  */
+import type { ActionNeeded } from "../addon-definition";
 import { DEFAULT_EDGE_DEFAULTS } from "./edge";
 import {
   listedPermissions, PERMISSIONS, type EdgePermissionNeeds, type PermissionDef, type PermissionName, type PermissionScopeOptions,
@@ -33,7 +34,8 @@ export interface Coverage {
   lackingCount?: number;
 }
 
-export type TokenOwner = { owner: "user" | "account"; accountId: string | null };
+/** `tokenId` is not a secret: it only names the token at Cloudflare. */
+export type TokenOwner = { owner: "user" | "account"; accountId: string | null; tokenId?: string };
 
 export type TokenAccess = TokenOwner & (
   | { readable: true; grants: Grant[]; coverage: Partial<Record<PermissionName, Coverage>>; reach: string }
@@ -179,11 +181,19 @@ export function selfReadPermission(owner: TokenOwner["owner"]): string {
   return owner === "account" ? "Account API Tokens: Read" : PERMISSIONS.tokens.label;
 }
 
-/** Where the token is edited: Cloudflare has no address for one token, so its owner's token list. */
-export function tokenListUrl(owner: TokenOwner): string {
-  return owner.owner === "account" && owner.accountId
-    ? `https://dash.cloudflare.com/${owner.accountId}/api-tokens`
-    : "https://dash.cloudflare.com/profile/api-tokens";
+/**
+ * Where the token is edited: its own page, an address the dashboard uses but
+ * Cloudflare does not document. An account's token, and one Cloudflare did not
+ * name, lead to the list it is in.
+ */
+export function tokenEditUrl({ owner, accountId, tokenId }: TokenOwner): string {
+  if (owner === "account" && accountId) return `https://dash.cloudflare.com/${accountId}/api-tokens`;
+  return `https://dash.cloudflare.com/profile/api-tokens${tokenId ? `/${tokenId}` : ""}`;
+}
+
+/** How Setup offers to fix what a token lacks: the token itself, or the page while no check has read which token it is. */
+export function tokenFix({ token }: StoredAccess, page: string): Pick<ActionNeeded, "href" | "label" | "cloudflareToken"> {
+  return token ? { href: tokenEditUrl(token), label: "Edit token ↗", cloudflareToken: true } : { href: page };
 }
 
 /** What a connection's token holds against what the caller uses, as the page shows it. */
@@ -223,7 +233,7 @@ export function accessView(
       ? `Not on ${coverage.lacking.join(", ")}${more > 0 ? ` and ${more} more` : ""}` : undefined;
     return { ...base, held: coverage.held, ...(detail ? { detail } : {}) };
   });
-  return { reach: token.readable ? token.reach : null, note: token.readable ? null : token.reason, editUrl: tokenListUrl(token), rows };
+  return { reach: token.readable ? token.reach : null, note: token.readable ? null : token.reason, editUrl: tokenEditUrl(token), rows };
 }
 
 /**

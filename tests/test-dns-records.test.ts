@@ -3,7 +3,7 @@ import type { CfRecord } from "../lib/cloudflare/api";
 import { composeProfiles, parseProfile, type Profile } from "../addons/dns/model";
 import { mailcowSeededProfile, PRESETS, seededPolicy } from "../addons/dns/presets";
 import { diffRecords, normalizeRenderedForProvider, renderProfile, wildcardSource, type SiteVars } from "../addons/dns/records";
-import { tokenTemplate } from "../lib/cloudflare/tokens";
+import { PERMISSIONS, TOKEN_TEMPLATE } from "../lib/cloudflare/tokens";
 
 const vars = (domain: string, zone = "example.com", extra: Partial<SiteVars> = {}): SiteVars => ({
   domain, zone, ipv4: "203.0.113.10", ipv6: "2001:db8::10", mailcowHost: "mail.example.net",
@@ -179,41 +179,19 @@ describe("profiles", () => {
   });
 });
 
-describe("the Cloudflare token template", () => {
-  test("is a user token for any account and every zone, with DNS permissions when DNS scope is chosen", () => {
-    const template = tokenTemplate({ dns: true });
-    const url = new URL(template.url);
-    expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
-    expect(url.searchParams.get("accountId")).toBe("*");
-    expect(url.searchParams.get("zoneId")).toBe("all");
-    expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
-      { key: "dns", type: "edit" }, { key: "zone", type: "edit" }, { key: "account_settings", type: "read" },
-      { key: "api_tokens", type: "read" },
-    ]);
-    expect(template.permissions).not.toContain("Single Redirect: Edit");
-    expect(template.permissions).not.toContain("Zone Settings: Edit");
-    expect(template.permissions).not.toContain("Config Rules: Edit");
-
-    const redirectsTemplate = tokenTemplate({ redirects: true });
-    const redirectsUrl = new URL(redirectsTemplate.url);
-    expect(JSON.parse(redirectsUrl.searchParams.get("permissionGroupKeys")!)).toEqual([
-      { key: "zone", type: "read" }, { key: "dns", type: "edit" },
-      { key: "dynamic_redirect", type: "edit" }, { key: "api_tokens", type: "read" },
-    ]);
-    expect(redirectsTemplate.permissions).toContain("Single Redirect: Edit");
-    expect(redirectsTemplate.permissions).toContain("DNS: Edit");
-  });
-
-  test("asks for Zone Settings, Config Rules, and WAF only with the Cloudflare edge scope", () => {
-    const template = tokenTemplate({ dns: true, edge: true });
-    const keys = JSON.parse(new URL(template.url).searchParams.get("permissionGroupKeys")!);
-    expect(keys).toContainEqual({ key: "zone", type: "edit" });
-    expect(keys).toContainEqual({ key: "zone_settings", type: "edit" });
-    expect(keys).toContainEqual({ key: "config_settings", type: "edit" });
-    expect(keys).toContainEqual({ key: "zone_waf", type: "edit" });
-    expect(template.permissions).toContain("Zone WAF: Edit");
-    expect(keys).not.toContainEqual({ key: "firewall_services", type: "edit" });
-  });
+test("the Cloudflare token form is a user token's, for any account and every zone, with the keys the dashboard knows", () => {
+  const url = new URL(TOKEN_TEMPLATE.url);
+  expect(url.origin + url.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
+  expect([url.searchParams.get("accountId"), url.searchParams.get("zoneId"), url.searchParams.get("name")]).toEqual(["*", "all", "CloudPanel Addons"]);
+  expect(JSON.parse(url.searchParams.get("permissionGroupKeys")!)).toEqual([
+    { key: "dns", type: "edit" }, { key: "zone", type: "edit" }, { key: "account_settings", type: "read" },
+    { key: "dynamic_redirect", type: "edit" }, { key: "zone_settings", type: "edit" }, { key: "config_settings", type: "edit" },
+    { key: "zone_waf", type: "edit" }, { key: "ssl_and_certificates", type: "edit" }, { key: "access", type: "edit" },
+    { key: "access_acct", type: "edit" }, { key: "argotunnel", type: "edit" }, { key: "api_tokens", type: "read" },
+  ]);
+  // Every permission the form fills in has its reason beside it.
+  expect(TOKEN_TEMPLATE.purposes.flatMap(({ permissions }) => permissions).sort()).toEqual(Object.values(PERMISSIONS).map((permission) => permission.label).sort());
+  expect(TOKEN_TEMPLATE.purposes.every(({ permissions }) => permissions.length > 0)).toBe(true);
 });
 
 describe("a CNAME row at a name that holds other records", () => {

@@ -277,16 +277,30 @@ function fwCloudflareData() {
   try { return JSON.parse(node.dataset.fwCf || '{}'); } catch (e) { return { connections: [], serverIps: [] }; }
 }
 
-// `scope`, from a control that sets up Cloudflare Access or the tunnel, asks for that in place of the edge defaults.
-function fwEditCloudflare(id, scope) {
+function fwEditCloudflare(id) {
   const data = fwCloudflareData();
   const connection = id ? (data.connections || []).find(function (c) { return c.id === id; }) : null;
-  const picks = data.tokenScopes;
-  const filled = cfFillConnectionDialog('fw-cf', {
-    id: id, connection: connection, serverIps: data.serverIps, picks: picks,
-    scopes: scope && picks ? picks.page.filter(function (each) { return each !== 'edge'; }).concat(scope) : undefined,
-  });
+  const filled = cfFillConnectionDialog('fw-cf', { id: id, connection: connection, serverIps: data.serverIps });
   if (filled) openDialog('fw-cf-connection-dialog');
+}
+
+/** What `cfAfterTokenEdit` runs: the zones, and what Panel access needs of the token. */
+function fwTokenCheck() {
+  return {
+    root: 'clp-content',
+    read: async function () {
+      let failure = null;
+      try { await fwPost('/api/edge/check', {}); } catch (error) { failure = error; }
+      const state = await readState();
+      if (!state.ok) throw new Error(state.error);
+      return { html: state.html, failure: failure };
+    },
+    paint: function (reply) {
+      forgetPanelGate();
+      repaintView(CLP_ROOT.getElementById('clp-content'), reply.html);
+      loadPending();
+    },
+  };
 }
 
 async function fwSaveCloudflare(event) {
@@ -313,7 +327,7 @@ async function fwRemoveCloudflare(id) {
   const connection = (fwCloudflareData().connections || []).find(function (c) { return c.id === id; });
   const accepted = await confirmAction({
     title: 'Remove ' + (connection ? connection.label : 'Cloudflare connection') + '?',
-    text: 'DNS and Firewall stop using it. Its token stays valid until you delete it in Cloudflare.',
+    text: 'DNS, Redirects and Firewall stop using it. Its token stays valid until you delete it in Cloudflare.',
     confirmLabel: 'Remove', danger: true,
   });
   if (!accepted) return;
