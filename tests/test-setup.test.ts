@@ -269,7 +269,7 @@ describe("collecting the checklist", () => {
     const listed = SETUP_GUIDES.map((guide) => [guide.id, guide.title, guideItems({ off: false, actions: [], steps: everyStep }, guide).map((item) => item.id)]);
     expect(listed).toEqual([
       ["secure", "Secure this server", ["login-jails", "updates", "phpmyadmin", "real-ip", "panel-cert", "remote-backups"]],
-      ["domain", "Give CloudPanel its own domain", ["dns-connection", "panel-hostname", "panel-gate", "passkeys"]],
+      ["domain", "Give CloudPanel a domain", ["dns-connection", "panel-hostname", "panel-gate", "passkeys"]],
       ["new-sites", "Set up new sites automatically", ["dns-connection", "dns-automatic", "auto-ssl", "php-limits", "wordpress-plugins"]],
       ["mail", "Send site email through a mail service", ["smtp-relay", "smtp-new-sites", "smtp-sites"]],
       ["cloudflare", "Put your sites behind Cloudflare", ["dns-connection", "sites-proxied", "cloudflare-edge", "real-ip", "hetzner-firewall", "netcup-firewall", "sites-cloudflare-only"]],
