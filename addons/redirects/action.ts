@@ -20,6 +20,7 @@ import {
   type CloudflareConnectionView, type CloudflareStorePaths, type PlanReview,
 } from "../../lib/cloudflare/store";
 import { issuedForAll } from "../../lib/panel-custom-domain";
+import { clpctlIssue, giveSiteCertificate } from "../../lib/site-certificate";
 import { readPanelSites } from "../../lib/panel-db";
 import { addonConfigFile, addonStateDir, LOCK_DIR, NGINX_CERTIFICATES_DIR, PANEL_DB } from "../../lib/paths";
 import { type ApiFetch } from "../../lib/provider-http";
@@ -37,8 +38,8 @@ import {
 import { redirectsUse } from "./setup";
 import { redirectHosts, standInHosts, type FoundRedirect } from "./rules";
 import {
-  clpctlIssue, clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
-  type CertificateIssue, type StandInAccounts, type StandInPaths, type StandIns,
+  clpctlStandIns, lockStandInUsers, readStandIns, retryStandInCertificates, STAND_IN_ACCOUNTS,
+  type StandInAccounts, type StandInPaths, type StandIns,
 } from "./stand-in";
 import { REDIRECTS_VERBS, type RedirectsVerbResults } from "./verbs";
 
@@ -85,7 +86,7 @@ export interface RedirectsActionOptions {
   fetch?: ApiFetch;
   sites?: () => PanelSiteInfo[];
   addresses?: () => Addresses;
-  issue?: CertificateIssue;
+  issue?: ReturnType<typeof clpctlIssue>;
   now?: () => number;
   standIns?: () => StandIns;
 }
@@ -552,7 +553,16 @@ class Action {
         || null;
       return issuedForAll(pem, hosts, now);
     };
-    await retryStandInCertificates(this.standInPaths(), covered, this.options.issue ?? clpctlIssue(this.paths.clpctl), now);
+    const issue = async (domain: string, others: string[]) => {
+      let own = false;
+      // DNS orders in its own check: this one holds the Redirects lock.
+      const result = await giveSiteCertificate(domain, () => {
+        own = true;
+        return clpctlIssue(this.paths.clpctl)(domain, others);
+      }, [domain, ...others], { later: true });
+      return result === "issued" && (own || "shared");
+    };
+    await retryStandInCertificates(this.standInPaths(), covered, this.options.issue ?? issue, now);
   }
 
   // -------------------------------------------------------------------------

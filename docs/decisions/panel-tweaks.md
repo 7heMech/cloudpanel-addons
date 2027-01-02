@@ -281,7 +281,8 @@ unnamed because Symfony rejects a field its form does not declare. Everything
 else is CloudPanel's: the browser submits the panel's own Let's Encrypt form
 with its CSRF token and the operator's session, so issuance, permissions and
 renewal stay the panel's, and site managers get it too. Panel Tweaks has no
-gateway verb or manager route for it.
+gateway verb or manager route for it. Where DNS writes the site's zone, the page
+asks DNS for a [shared certificate](dns.md#shared-certificates) instead.
 
 Submitting a creation form with the box checked adds its domain to the
 `__Host-clp_addons_ssl` cookie for 15 minutes. `__Host-` means no other host can

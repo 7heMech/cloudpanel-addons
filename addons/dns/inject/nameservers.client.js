@@ -116,7 +116,7 @@
       syncBtn.addEventListener('click', function () { runAction('/api/site/sync', syncBtn, 'Syncing…'); });
       actions.appendChild(syncBtn);
     }
-    if (canWrite && detail.ssl && !detail.ssl.installed && detail.httpRole) {
+    if (canWrite && detail.ssl && (!detail.ssl.installed || detail.ssl.failing) && detail.httpRole) {
       var sslBtn = document.createElement('button');
       sslBtn.type = 'button';
       sslBtn.className = 'btn btn-sm btn-outline-primary';
@@ -148,12 +148,13 @@
     summary.textContent = parts.join(' \u00b7 ');
     body.appendChild(summary);
 
-    if (detail.status && detail.status.hint) {
+    [detail.status && detail.status.hint, detail.ssl && detail.ssl.note].forEach(function (text) {
+      if (!text) return;
       var hint = document.createElement('p');
       hint.className = 'text-muted small mb-0';
-      hint.textContent = detail.status.hint;
+      hint.textContent = text;
       body.appendChild(hint);
-    }
+    });
 
     if (detail.zone && detail.zone.status !== 'active' && detail.zone.nameServers && detail.zone.nameServers.length) {
       var nsBox = document.createElement('div');

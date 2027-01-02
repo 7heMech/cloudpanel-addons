@@ -729,10 +729,12 @@ tried once more, without creating a zone for a non-admin. Newly created zones
 record `connectionId:zoneId`, timestamp, and nameservers in `status.json` for
 `NEW_SITE_WINDOW` so `provision` pauses immediate Let's Encrypt issuance even on
 PowerDNS Native zones that immediately report `status: "active"`. With `--ssl`,
-`provision` records an automatic SSL request; the 15-minute pass retries `clpctl
-lets-encrypt:install:certificate` after two minutes, then 5, 15, 60, and 360
-minutes up to five attempts, saving the count before invoking `clpctl`. As in a
-manual retry, `dns.lock` is free while `clpctl` runs, so each site is judged
+`provision` records an automatic SSL request. `shared` in its answer has the page
+call `POST /addons/dns/api/certificate`, the first attempt at a
+[shared certificate](#shared-certificates), instead of posting CloudPanel's form.
+The 15-minute pass goes on after two minutes, then 5, 15, 60, and 360 minutes up
+to five attempts, or hourly without end for a shared one, saving the count before
+each. As in a manual retry, `dns.lock` is free meanwhile, so each site is judged
 again, by its last saved plan, when its turn comes. Real certificates end the
 request; unassigned sites drop it.
 
@@ -743,6 +745,135 @@ when that fails, `GET /addons/dns/api/site` displays `lib/nameserver-notice.ts`
 with per-nameserver copy buttons while the zone is pending. Both answer from
 cached state with zero provider calls or lock waits. The injected
 script's API URL is written server-side, never read from the page.
+
+## Shared certificates
+
+`addons/dns/shared-certificates.ts` keeps one certificate per zone that DNS
+writes, `example.com` with `*.example.com`, for all its sites. Every name a
+certificate is issued for stays on public Certificate Transparency lists, so a
+certificate per site would give each subdomain away; a wildcard shows none.
+
+- **Names.** `sharedNames` alone decides them, and sites with the same names share
+  one. A deeper `a.b.example.com` gets `*.b.example.com`, which shows `b` only. A
+  name below the zone is never ordered except as a wildcard. A zone that is a
+  subdomain itself is named for its own site, and sites below it get its wildcard
+  alone. `www.shop.example.com` is not covered, as that would take showing `shop`.
+- **Which sites.** `sharing` answers with the names, `own` or `wait`. The names need
+  Automatic, an HTTP role, an active zone a connection reaches, and a token not
+  known to lack DNS: Edit. `own` is for a site DNS positively does not manage. A
+  missing zone is that only where the plan says `noZone`: there is no connection, or all
+  answered and there is no account to create it in, or a token or provider that cannot. Every
+  other missing zone, such as one in two connections or with two accounts and none
+  chosen, one not created yet, a role that could not be planned or a provider that
+  does not answer, is `wait`, as is a pending one: nobody asks for a certificate.
+  Whoever creates a site thus
+  gets a certificate only where DNS would already point that name here for them,
+  and never its key: that is in root's state and CloudPanel's database, and
+  `/etc/nginx` is closed to site users.
+- **CloudPanel's own method** stays for every other site. For a shared one it
+  stands in only at a registered domain and its `www`, on a placeholder or in the
+  last seven days, only after an order really failed, and then after an hour, six
+  hours and once a day. A subdomain never falls back, as that would publish it.
+  For the same reason only names still secret make a site `wait`: one that serves
+  nothing but registered domains and their `www` gets CloudPanel's own meanwhile.
+- **One way in.** `giveCertificate` serves the page of a new site, **Retry Let's
+  Encrypt** and the pass. Redirects, Instatic and Stager ask by
+  `lib/site-certificate.ts`, which runs `clp-addons action dns new-certificate`,
+  so they import nothing of DNS. While DNS fails the answer is `pending`, not
+  CloudPanel's method. Redirects, which holds its lock meanwhile, adds `--later`,
+  and DNS orders in its own next check.
+- **Somebody else's certificate.** `clpctl site:install:certificate` removes every
+  other certificate of the site but self-signed ones, and CloudPanel calls ours
+  imported like an uploaded one. Ours are told apart by fingerprint from
+  `certificates.json`, never by issuer. Right before each install all the site's
+  rows are read: one imported certificate that is not ours, used or not, leaves the
+  site alone. So does a Let's Encrypt one that has, or whose vhost serves, a name
+  the shared one lacks. The site's own `www` and `www1`, which CloudPanel writes into
+  every vhost, count only when the certificate has them. On a placeholder, or on
+  ours, other vhost names do not count: neither covers them, and leaving the site
+  alone would leave it without a certificate.
+- **A lost record.** A damaged `certificates.json` is an error and an Action needed
+  item, since read as empty it would make ours look uploaded. With the file gone,
+  an imported certificate near its end with exactly the shared names is reported,
+  never replaced. A fingerprint stays on record while a site has the certificate,
+  and a failure dated in the future holds nothing up, so a wrong clock heals.
+- **Installing.** Key, certificate and chain go to `clpctl` as root-only files in a
+  root-only directory, removed whatever happens. It counts once the database has
+  the new fingerprint.
+- **Renewal.** In the pass, which asks Let's Encrypt for its window every few hours.
+  The old certificate stays until the new one is checked. Sites get it one after
+  the other, past any that fails; the next pass finds those by fingerprint. Failed
+  orders are tried again after 10 and 30 minutes, 2 hours, then every 6, and after a
+  week of failing once a day. A CloudPanel certificate moves to the shared one with
+  a third of it left, well before CloudPanel's own renewal at seven days, at most
+  ten sites a check. None moves while a renewal fails, or to one that ends sooner.
+  The check starts no order after ten minutes and no install after 25, as it is
+  stopped after 30.
+- **Telling the administrator.** Action needed from 14 days before the end: twice
+  CloudPanel's seven days, since nothing else renews a subdomain, and only once two
+  checks in a row found the site behind, as 45-day lifetimes start renewal just a
+  day before that. **Retry Let's Encrypt** then works for it too. A site's own pages
+  give the reason to administrators only: for a placeholder what the site's own last
+  try ended with, the order or the installing. After a retry by hand that failed,
+  the check starts over with the site's tries.
+  The addons have no mail to administrators to use for it.
+- **Looking up.** `challenge-lookup.ts` asks the zone's nameservers directly and
+  takes only authoritative answers, by whichever address answers. A silent one is
+  waited for half a minute, then left out. Where none can
+  be reached, `cloudflare-dns.com` is asked over HTTPS, after half a minute, since a
+  resolver that misses the records remembers that.
+- **Records.** TXT values go beside others at the name with their TTL. A `CNAME` or
+  `NS` there, or an `NS` that hands a name above it to other nameservers, is named
+  before anything is ordered. Two servers that write the same PowerDNS zone at the
+  same moment can undo each other's values, as it replaces a whole set; the order
+  then fails and is tried again. A record below a name ends a wildcard's
+  address for it (RFC 4592), so for a deeper wildcard the sites concerned get
+  addresses of their own first. The change log leaves these records out.
+- **CloudPanel's domain** does not use this yet. `SharedCertificates.current` gives
+  the certificate without a site. It would go to
+  `/etc/nginx/ssl-certificates/custom-domain.key` and `.crt`, with an Nginx reload,
+  and has to be renewed before its last seven days, when CloudPanel orders its own.
+
+## The ACME engine
+
+`addons/dns/acme.ts`, `acme-certificate.ts` and `acme-issue.ts` get a
+certificate from Let's Encrypt by DNS-01 (RFC 8555), wildcards included.
+`issueCertificate` takes the functions that write, remove and look up TXT
+values, and its caller installs the result.
+
+- **Records.** All values of an order are written at once, since a zone and its
+  wildcard are both proven at the zone's own `_acme-challenge` name. They go on a
+  cleanup list first, and an order removes only its own, as soon as the names are
+  proven or it fails. `removeLeftovers` is a pass of its own for what runs that
+  died left: it takes only what is older than an order can last, so orders can
+  run side by side. What cannot be removed is reported and stays listed, and
+  `remove` has to throw for a zone it cannot reach. The list has a lock of its
+  own, held for a moment; `dns.lock` is for the caller's writes, never for a whole
+  order. A damaged list counts as empty, one root should not trust is refused.
+- **Looking up.** Let's Encrypt is asked only once every authoritative nameserver
+  shows the records, because five failed checks an hour block a name.
+- **Time.** An order has 15 minutes in all and can be stopped by a signal; both
+  end every request, wait and DNS call. Removing its records has a minute of its
+  own. A refused nonce is replaced, and a `Retry-After` of up to a minute is
+  waited for. A longer one goes to the caller as `retryAt`, at most a day away.
+- **Lost answers.** Only one loop repeats requests. A check or finalize without
+  an answer is sent again only while the order reads as unchanged.
+- **Runs that die.** `save` gets the private key and the order's address before
+  the order is finalized. With them as `resume`, the next run finishes that order
+  instead of using up one of five equal certificates a week. An order that came to
+  nothing is made anew.
+- **Certificates.** A new P-256 key each time. The `classic` profile is named,
+  as the others leave out the common name that CloudPanel needs; a name over 64
+  characters alone is refused before ordering. What comes back is checked for
+  key, names, chain and common name.
+- **Renewal.** At a point in the window Let's Encrypt gives (RFC 9773), else when
+  a third of the lifetime is left. No number of days is fixed, since lifetimes go
+  from 90 to 64 and then 45 days. The order names the certificate it replaces,
+  which exempts it from rate limits only within that window, and is made without
+  that when Let's Encrypt refuses it.
+- **Secrets.** Signed requests go only to the directory's own origin. Let's
+  Encrypt's error text is shown with its links, without the tokens, thumbprint
+  and signed parts of the run.
 
 ## Site DNS tab and delegated access
 

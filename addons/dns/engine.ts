@@ -95,6 +95,8 @@ interface ZoneView {
   connection: string;
   connectionId?: string;
   provider?: ProviderKind;
+  /** The connection's token is known not to write its records. */
+  readOnly?: true;
 }
 
 export type Change = PlanChange;
@@ -135,6 +137,8 @@ export interface SitePlan {
   held?: true;
   /** The connection DNS would create this entry's zone through, while no connection reaches one. */
   newZoneIn?: string;
+  /** No connection has its zone and none may create it, for certain: what only could not be read or is still to be chosen is not that. */
+  noZone?: true;
   /** The panel hostname. */
   panel?: true;
   /** The zone wildcard that covers this entry's own address records, when explicit ones are omitted. */
@@ -621,9 +625,16 @@ export class DnsRun {
 
   /** Whether a connection's token holds a permission on the zone, DNS: Edit if none is named, from its own policies; null when not known. */
   private writesRecords(ref: ZoneRef, permission: PermissionName = "dns"): boolean | null {
-    if (ref.provider !== "cloudflare") return true;
-    const token = this.connections.find((connection) => connection.id === ref.connectionId)?.token ?? this.context.tokens?.[ref.connectionId];
-    return tokenHoldsPermissions(token, { id: ref.zone.id, accountId: ref.zone.account.id }, [permission]);
+    return ref.provider !== "cloudflare" || this.tokenHolds(ref.connectionId, { id: ref.zone.id, accountId: ref.zone.account.id }, permission);
+  }
+
+  private tokenHolds(connectionId: string, zone: { id: string; accountId: string }, permission: PermissionName): boolean | null {
+    const token = this.connections.find((connection) => connection.id === connectionId)?.token ?? this.context.tokens?.[connectionId];
+    return tokenHoldsPermissions(token, zone, [permission]);
+  }
+
+  private cannotCreate({ connectionId, accountId }: { connectionId: string; accountId: string }): boolean {
+    return this.providers.get(connectionId)?.capabilities.createZone === false || this.tokenHolds(connectionId, { id: "", accountId }, "zone") === false;
   }
 
   plannedDomains(): string[] {
@@ -869,6 +880,7 @@ export class DnsRun {
       id: zone.id, name: zone.name, status: zone.status, nameServers: zone.nameServers,
       account: zone.account.name || zone.account.id, connection: this.connectionLabel(ref.connectionId),
       connectionId: ref.connectionId, provider: ref.provider,
+      ...(this.writesRecords(ref) === false && { readOnly: true as const }),
     };
   }
 
@@ -1003,6 +1015,7 @@ export class DnsRun {
     const resolved = cached.resolved ?? (cached.resolved = this.resolve(site.domain));
     if (resolved.kind === "unreachable") {
       plan.problems.push(resolved.reason);
+      if (!this.connections.length) plan.noZone = true;
       return plan;
     }
     if (resolved.kind === "choose") {
@@ -1036,6 +1049,7 @@ export class DnsRun {
     if (resolved.kind === "missing") {
       const { createIn } = resolved;
       if (createIn) plan.newZoneIn = createIn.connectionId;
+      if (createIn ? this.cannotCreate(createIn) : !resolved.accounts) plan.noZone = true;
       const account = createIn && this.connections.find((c) => c.id === createIn.connectionId)?.accounts.find((a) => a.id === createIn.accountId);
       const createProvider = createIn ? this.providers.get(createIn.connectionId) : undefined;
       if (!createIn) {
@@ -2062,6 +2076,40 @@ export class DnsRun {
       await this.loadZone(resolved.ref);
     }
     return this.zoneStateFor(domain);
+  }
+
+  /** The nameservers of `domain`'s zone: those its provider gives, else its own NS records. */
+  nameServersOf(domain: string): string[] {
+    const target = this.zoneStateFor(domain);
+    if (!target) return [];
+    const { name, nameServers } = target.ref.zone;
+    return nameServers.length ? nameServers : (target.state.records ?? []).filter((record) => record.type === "NS" && record.name === name)
+      .map((record) => record.content.toLowerCase().replace(/\.$/, ""));
+  }
+
+  /** What adds `values` to the TXT records at `name`, or takes them away, leaving what else is there. */
+  async challengeOps(name: string, values: string[], action: "create" | "delete"): Promise<RecordOp[]> {
+    const { state: { records } } = await this.requireSiteZoneRecords(name);
+    const at = records.filter((record) => record.name === name);
+    if (action === "delete") return at.filter((record) => record.type === "TXT" && values.includes(record.content)).map((current) => ({ action, record: current, current }));
+    const cut = records.find((record) => record.type === "NS" && record.name !== this.zoneNameOf(name) && name.endsWith(`.${record.name}`));
+    if (cut) failAction(`${cut.name} is delegated to other nameservers by NS records, so a certificate cannot be proven here`);
+    const other = at.find((record) => record.type === "CNAME" || record.type === "NS");
+    if (other) failAction(`${name} has a ${other.type} record, which leaves no room for the TXT record a certificate needs`);
+    const there = at.filter((record) => record.type === "TXT");
+    // PowerDNS has one TTL for all records of a name and type.
+    const ttl = there[0]?.ttl ?? 60;
+    return values.filter((value) => !there.some((record) => record.content === value))
+      .map((content) => ({ action, record: { type: "TXT", name, content, proxied: false, ttl, priority: null } }));
+  }
+
+  /** Writes what `challengeOps` gave. They are gone again in a minute, so the change log leaves them out. */
+  async writeChallenge(name: string, ops: RecordOp[]): Promise<void> {
+    if (!ops.length) return;
+    const { ref, state, provider } = await this.requireSiteZoneRecords(name);
+    // Taking them away only brings back what was there before.
+    if (ops[0]!.action === "create") await this.keepPanel(state, ops);
+    await provider.applyRecords(ref.zone, ops, state.records, { comment: RECORD_COMMENT, onApplied: (_, records) => { state.records = records; } });
   }
 
   private async requireSiteZoneRecords(domain: string): Promise<{ ref: ZoneRef; state: ZoneState & { records: DnsRecord[] }; provider: DnsProvider }> {

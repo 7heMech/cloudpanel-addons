@@ -3,11 +3,13 @@ import { connectionPermissions, tokenFix, type StoredAccess } from "../../lib/cl
 import { hasSharedCloudflareStore, readCloudflareStore } from "../../lib/cloudflare/store";
 import { panelCustomDomainCertificate } from "../../lib/panel-custom-domain";
 import { addonStateDir, CLOUDFLARE_STATE_DIR } from "../../lib/paths";
+import { errorMessage } from "../../lib/errors";
 import { readState } from "../../lib/root-state";
 import { panelUserUid } from "../../lib/sso-auth";
 import { isMailcowLinked, parsePolicy, parseSecrets, type Policy } from "./model";
 import { createsZones, type SitePlan } from "./engine";
 import { seededPolicy } from "./presets";
+import { endingCertificates, shorten } from "./shared-certificates";
 
 const PAGE = "/addons/dns/";
 
@@ -133,7 +135,33 @@ export function mailcowActions(state: DnsSetupState): ActionNeeded[] {
   }];
 }
 
+const NAMED = 5;
+
+/** One item for all: what keeps one from being renewed mostly keeps the others. */
+export function certificateActions(ending: ReturnType<typeof endingCertificates>, now = Date.now()): ActionNeeded[] {
+  const [first] = ending;
+  if (!first) return [];
+  const days = Math.floor((first.until - now) / 86_400_000);
+  const ends = days < 0 ? "has ended" : days === 0 ? "ends today" : `ends in ${days} ${days === 1 ? "day" : "days"}`;
+  const others = ending.slice(1, NAMED).map(({ domain }) => domain);
+  if (ending.length > NAMED) others.push(`${ending.length - NAMED} more`);
+  return [{
+    title: ending.length > 1 ? "Certificates could not be renewed" : "Certificate could not be renewed",
+    reason: `${first.domain}'s ${ends}${others.length ? `; also ${others.join(", ")}` : ""}: ${shorten(first.reason, 300)}`,
+    href: PAGE,
+  }];
+}
+
+export function savedCertificateActions(stateDir = addonStateDir("dns"), rootUid = 0): ActionNeeded[] {
+  try {
+    return certificateActions(endingCertificates(stateDir, rootUid));
+  } catch (error) {
+    return [{ title: "Certificates are not renewed", reason: `DNS cannot read its record of them: ${errorMessage(error)}`, href: PAGE }];
+  }
+}
+
 export const DNS_ACTIONS: ActionNeededCheck[] = [
+  { id: "dns-certificates", check: () => savedCertificateActions() },
   { id: "dns-permissions", check: () => permissionActions(dnsState()) },
   { id: "dns-mailcow", check: () => mailcowActions(dnsState()) },
 ];

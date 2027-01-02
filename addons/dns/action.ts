@@ -49,7 +49,13 @@ import { decisionKey, parseDecisions, type Decisions, type SiteFit } from "./tak
 import { canonical, describeRecord, recordsOwnedBy, renderProfile, sameRecord, ZoneRecordIndex } from "./records";
 import { coveredHosts, readEdgeSources, readRedirectDomains, type RedirectDomain } from "../../lib/redirect-domains";
 import { isStandInSite, readStandInMarks } from "../../lib/stand-ins";
-import { clpctlIssue, MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
+import {
+  type CertificateHost, covers, isPublicName, type OrderOptions, SharedCertificates, sharedNames, type Sharing, type SharingOf, sslLockPath,
+} from "./shared-certificates";
+import type { ChallengeDns, ChallengeTxt } from "./acme-issue";
+import { missingRecords } from "./challenge-lookup";
+import { clpctlIssue, type SiteCertificateResult } from "../../lib/site-certificate";
+import { MANUAL_RETRY_COOLDOWN, NEW_SITE_WINDOW, requestSsl, beginAttempt, dueRequests, endAttempt, type Issue, type SslRequest } from "./ssl";
 import { accessView, type AccessView } from "../../lib/cloudflare/access";
 import {
   cloudflarePathsFor, cloudflareTokenHolds, hasSharedCloudflareStore, jsonHash, JsonStateDir,
@@ -67,7 +73,7 @@ type DnsVerb = keyof typeof DNS_VERBS;
 
 const VERBS = Object.keys(DNS_VERBS) as DnsVerb[];
 const NO_BODY: DnsVerb[] = [
-  "list", "panel-host-helper", "check", "provision", "site-status", "site-detail", "site-sync", "site-retry-ssl",
+  "list", "panel-host-helper", "check", "provision", "new-certificate", "request-ssl", "site-status", "site-detail", "site-sync", "site-retry-ssl",
   "reconcile", "sync-sites", "sync-panel-host",
 ];
 const MAX_BODY = 256 * 1024;
@@ -126,6 +132,8 @@ export interface DnsActionOptions {
   addresses?: () => Addresses;
   look?: LookOptions;
   issue?: Issue;
+  /** Test fixtures may stand in for Let's Encrypt, and for the nameservers that show a record. */
+  acme?: CertificateHost["acme"] & { missing?: ChallengeDns["missing"] };
   now?: () => number;
   /** Test fixtures may stand in for CloudPanel's custom domain and its certificate. */
   customDomain?: () => { name: string; issued: boolean } | undefined;
@@ -312,6 +320,10 @@ export interface SiteDnsDetail {
     state: string;
     canRetry: boolean;
     certificateNames: string[];
+    /** How a certificate DNS gets is renewed, or why it was not. */
+    note?: string;
+    /** It is not renewed, so there is something to retry. */
+    failing?: true;
   };
   problems: string[];
   checkedAt: string | null;
@@ -330,6 +342,8 @@ export interface ProvisionReply {
   /** True when provisioning created a brand-new zone that still needs registrar delegation. */
   zoneCreated?: boolean;
   certificateNames: string[];
+  /** DNS gets this site's certificate itself: CloudPanel is not to ask for one that names it. */
+  shared?: true;
 }
 
 // ---------------------------------------------------------------------------
@@ -546,6 +560,7 @@ class Action {
   private cachedAddresses: Addresses | null = null;
   private readonly runs: DnsRun[] = [];
   private mailcowTrial: MailcowApi | null = null;
+  private cachedCertificates?: SharedCertificates;
   /** What the change log says made this invocation's writes. */
   cause = "Scheduled check";
 
@@ -1570,7 +1585,8 @@ class Action {
       ...(nameServers?.length ? { nameServers } : {}),
       ...(ready.zone && provider ? { provider } : {}),
       ...(zoneCreated ? { zoneCreated: true } : {}),
-      certificateNames: ready.ready ? plan!.certificateNames : [],
+      certificateNames: ready.ready ? this.certificateNames(plan!) : [],
+      ...(ready.ready && this.isShared(domain) ? { shared: true as const } : {}),
     };
   }
 
@@ -1750,12 +1766,13 @@ class Action {
                 : { label: "In sync", tone: "ok", hint: plan?.wildcard ? `Covered by ${plan.wildcard}` : (zoneInfo?.name ?? "") };
 
     const sslInstalled = !site.selfSigned;
+    const certificate = this.certificateNote(site, delegated);
     const sslState = sslInstalled
       ? "Let's Encrypt or custom certificate installed"
       : request && request.siteId === site.id && request.state
         ? request.state
         : "Using self-signed placeholder certificate";
-    const canRetrySsl = !sslInstalled && Boolean(httpRole) && readyInfo.ready && (plan?.certificateNames.length ?? 0) > 0;
+    const canRetrySsl = (!sslInstalled || Boolean(certificate.failing)) && Boolean(httpRole) && readyInfo.ready && (plan?.certificateNames.length ?? 0) > 0;
 
     return {
       domain,
@@ -1779,7 +1796,8 @@ class Action {
         installed: sslInstalled,
         state: sslState,
         canRetry: canRetrySsl,
-        certificateNames: readyInfo.ready ? [...(plan?.certificateNames ?? [])] : [],
+        certificateNames: readyInfo.ready && plan ? this.certificateNames(plan) : [],
+        ...certificate,
       },
       problems,
       checkedAt: this.files.status().checkedAt,
@@ -1914,7 +1932,7 @@ class Action {
    */
   async prepareSslRetry(domain: string, delegated: boolean): Promise<SslRetry> {
     const site = this.site(domain);
-    if (!site.selfSigned) {
+    if (!site.selfSigned && !this.certificateNote(site, delegated).failing) {
       failAction(`${domain} already has a certificate installed`);
     }
     const policy = this.files.policy();
@@ -1955,11 +1973,19 @@ class Action {
     const installed = issued && !refreshedSite.selfSigned;
     const requests = this.files.ssl();
     const current = requests[domain]?.siteId === retry.site.id ? requests[domain] : undefined;
+    const shared = this.isShared(domain);
+    const { ours, failure } = this.certificates.statusOf(domain, refreshedSite.certificatePem ?? "");
+    const goesOn = shared && !installed && (ours || refreshedSite.selfSigned);
     if (current) {
       requests[domain] = installed
         ? { ...current, done: true, state: "Certificate installed" }
         : { ...current, state: "Manual retry did not install a certificate" };
+      // The scheduled check goes on with one that nobody else gives the site.
+      if (goesOn) Object.assign(requests[domain]!, { done: false, attempts: 0, nextAttemptAt: 0, state: "No certificate yet; trying again later" });
       this.files.saveSsl(requests);
+    }
+    if (!installed && shared) {
+      failAction(`No certificate for ${domain} yet${!delegated && failure ? `: ${failure.replace(/\.$/, "")}` : ""}.${goesOn ? " DNS goes on trying." : ""}`);
     }
     if (!installed) {
       failAction(`Let's Encrypt did not issue a certificate for ${domain}. Check that DNS has propagated and try again shortly.`);
@@ -1968,10 +1994,180 @@ class Action {
     return { detail, notice: `Let's Encrypt certificate installed for ${domain}.` };
   }
 
-  /** Requests the certificate for a prepared retry; runs outside the DNS lock, since CloudPanel's CLI may take minutes. */
-  issueSslRetry(domain: string, retry: Pick<SslRetry, "alternativeNames">): Promise<boolean> {
-    const issue = this.options.issue ?? clpctlIssue(this.paths.clpctl);
-    return issue(domain, retry.alternativeNames);
+  /** CloudPanel's own method, whose certificate names the site. */
+  private issue(domain: string, alternativeNames: string[]): Promise<boolean> {
+    return (this.options.issue ?? clpctlIssue(this.paths.clpctl))(domain, alternativeNames);
+  }
+
+  get certificates(): SharedCertificates {
+    const { paths, options } = this;
+    return this.cachedCertificates ??= new SharedCertificates({
+      stateDir: paths.stateDir, rootUid: paths.rootUid, lockFile: paths.lockFile, panelDb: paths.panelDb, clpctl: paths.clpctl,
+      now: () => this.now, dns: (domain) => this.challengeDns(domain), checkPlace: (names) => this.checkPlace(names), acme: { fetch: options.fetch, ...options.acme },
+    });
+  }
+
+  /**
+   * Which certificate each site shares, as of the last check or by newer `read`
+   * plans. DNS gets it only where it writes the site's web records by itself, so
+   * whoever creates a site has one for no zone DNS would not point here for them
+   * anyway. CloudPanel's own method is for a site only once it is sure that DNS
+   * does not manage it: whatever is not settled yet waits.
+   */
+  sharing(read: Record<string, SitePlan> = {}): SharingOf {
+    const policy = this.files.policy();
+    const plans = { ...this.files.status().plans, ...read };
+    const looked = new Set(this.sites().map((site) => site.domain));
+    return (domain) => {
+      if (!looked.has(domain) || domain === policy.panelHost) return undefined;
+      const http = policy.assignments[domain]?.http;
+      if (!http) return { own: "DNS has no HTTP role for it" };
+      if (!policy.automatic) return { own: "DNS is set to Ask first" };
+      const plan = plans[domain];
+      return plan?.httpProfileId === http ? this.zoneSharing(plan) : { wait: "DNS has not checked it yet" };
+    };
+  }
+
+  private zoneSharing(plan: SitePlan): Sharing {
+    const { zone, domain, problems, noZone } = plan;
+    if (!zone) {
+      const reason = problems[0] ?? "its DNS zone is not there yet";
+      return noZone ? { own: reason } : { wait: reason };
+    }
+    if (zone.readOnly) return { own: `the Cloudflare token may not write ${zone.name}` };
+    if (zone.status !== "active") return { wait: `zone ${zone.name} is ${zone.status}` };
+    // PowerDNS calls a zone active from the start, whether or not its nameservers are set at the registrar.
+    if (zone.provider === "powerdns" && this.recentCreatedZone(zoneMapKey(zone.connectionId ?? "", zone.id))) return { wait: `zone ${zone.name} was just created` };
+    return { names: sharedNames(domain, zone.name) };
+  }
+
+  /** Whether DNS gets the site's certificate, now or once things are settled. */
+  isShared(domain: string): boolean {
+    const sharing = this.sharing()(domain);
+    return sharing !== undefined && !("own" in sharing);
+  }
+
+  /** The names a certificate will have of those DNS gives an address. A shared one has no `www` below a subdomain. */
+  private certificateNames({ domain, zone, certificateNames }: SitePlan): string[] {
+    const names = zone && this.isShared(domain) ? sharedNames(domain, zone.name) : null;
+    return certificateNames.filter((name) => !names || covers(names, name));
+  }
+
+  /** Before an order, which would fail for the same reasons later. */
+  private async checkPlace(names: string[]): Promise<void> {
+    const run = this.run(this.files.policy());
+    await run.discover(false);
+    for (const base of new Set(names.map((name) => name.replace("*.", "")))) await run.challengeOps(`_acme-challenge.${base}`, [], "create");
+  }
+
+  /** `domain` is the site an order is for; what runs that died left needs none. */
+  challengeDns(domain?: string): ChallengeDns {
+    let nameServers: string[] = [];
+    let written = 0;
+    const change = (records: ChallengeTxt[], action: "create" | "delete", signal: AbortSignal) => underDnsLock(this, this.paths, 50, async () => {
+      // The wait for the lock can outlast the order.
+      signal.throwIfAborted();
+      nameServers = await this.changeChallenge(records, action, domain);
+      written = this.now;
+    });
+    return {
+      write: (records, signal) => change(records, "create", signal),
+      remove: (records, signal) => change(records, "delete", signal),
+      missing: this.options.acme?.missing
+        ?? ((records, signal) => missingRecords(nameServers, records, this.now - written, signal, { fetch: this.options.fetch })),
+    };
+  }
+
+  private async changeChallenge(records: ChallengeTxt[], action: "create" | "delete", domain?: string): Promise<string[]> {
+    const policy = this.files.policy();
+    const run = this.run(policy);
+    await run.discover(false);
+    const names = [...new Set(records.map(({ name }) => name))];
+    for (const name of names) {
+      const ops = await run.challengeOps(name, records.filter((record) => record.name === name).map(({ value }) => value), action);
+      if (action === "create" && domain && name !== `_acme-challenge.${run.zoneNameOf(name)}`) await this.keepAddresses(run, domain, ops, policy);
+      await run.writeChallenge(name, ops);
+    }
+    return run.nameServersOf(names[0]!);
+  }
+
+  /** A record below a name ends a wildcard's answers there, so each site that relies on them gets its own address first. */
+  private async keepAddresses(run: DnsRun, domain: string, ops: RecordOp[], policy: Policy): Promise<void> {
+    await run.load([domain]);
+    run.planAll([domain], true);
+    const target = run.zoneStateFor(domain);
+    const tunneled = target?.state.records ? run.takesOffTunnel(ops, new ZoneRecordIndex(target.ref.zone.name, target.state.records)) : new Map();
+    if (tunneled.size) failAction("the record it needs would end a Cloudflare Tunnel's record");
+    const ended = await this.wildcardEnds(run, domain, ops, policy, false);
+    if (!ended.names.length) return;
+    await run.giveAddresses(ended.owners, ended.names, run.zoneKeyOf(domain) ?? undefined);
+    const touched = [...new Set([domain, ...ended.owners])];
+    await this.record(run, run.planAll(touched, true), touched);
+  }
+
+  /**
+   * The one way a site gets a certificate: the one it shares where DNS writes
+   * its zone, else CloudPanel's own. That names the site, where everyone can
+   * look it up for good, so it stands in only for a registered domain itself.
+   * Runs outside the DNS lock, as it takes minutes.
+   */
+  async giveCertificate(domain: string, alternativeNames: string[], options: OrderOptions & { quick?: boolean; plan?: SitePlan }): Promise<boolean> {
+    const sharing = this.sharing(options.plan && { [domain]: options.plan })(domain);
+    if (!sharing || "own" in sharing) return this.issue(domain, alternativeNames);
+    if ("wait" in sharing) return false;
+    const since = this.now;
+    try {
+      await this.certificates.give(domain, sharing.names, options);
+      return true;
+    } catch (error) {
+      log.warn(`DNS certificate for ${domain}: ${errorMessage(error)}`);
+      return !options.quick && !options.signal.aborted && this.fallBack(domain, sharing.names, alternativeNames, since);
+    }
+  }
+
+  private async fallBack(domain: string, names: string[] | null, alternativeNames: string[], since: number): Promise<boolean> {
+    return isPublicName(domain) && this.certificates.takeFallback(domain, names, since) && this.issue(domain, alternativeNames.filter(isPublicName));
+  }
+
+  /** Renews what the sites use. What fails until the end is near is an administrator's to look at. */
+  async keepCertificates(options: OrderOptions): Promise<void> {
+    await this.certificates.tidy(this.challengeDns());
+    const since = this.now;
+    const sharingOf = this.sharing();
+    for (const domain of await this.certificates.keep(sharingOf, options)) {
+      const sharing = sharingOf(domain);
+      if (options.signal.aborted || !sharing) continue;
+      const lock = tryAcquireFileLockSync(sslLockPath(this.paths.lockFile, domain));
+      if (!lock) continue;
+      const others = this.files.status().plans[domain]?.certificateNames.filter((name) => name !== domain) ?? [];
+      try { await this.fallBack(domain, "names" in sharing ? sharing.names : null, others, since); }
+      finally { lock.release(); }
+    }
+  }
+
+  /** What a site's own pages say of a certificate DNS gets. Only an administrator is told why there is none. */
+  private certificateNote(site: PanelSite, delegated: boolean): Pick<SiteDnsDetail["ssl"], "note" | "failing"> {
+    const { ours, problem, failure } = this.certificates.statusOf(site.domain, site.certificatePem ?? "");
+    if (problem) {
+      return { failing: true, note: delegated ? "Could not be renewed yet. Contact an administrator if this continues." : `Could not be renewed: ${problem}` };
+    }
+    if (ours) return { note: "Renews automatically through DNS." };
+    return failure && site.selfSigned && !delegated && this.isShared(site.domain) ? { note: failure } : {};
+  }
+
+  /** Lets a site's first request run now: whoever opened its page is waiting for it. */
+  hurrySsl(domain: string): void {
+    const requests = this.files.ssl();
+    const request = requests[domain];
+    if (!request || request.attempts || !this.isShared(domain)) return;
+    request.nextAttemptAt = this.now;
+    this.files.saveSsl(requests);
+  }
+
+  /** Has the scheduled check go on with a site that is still on its placeholder. */
+  queueSsl(domain: string): void {
+    const requests = this.files.ssl();
+    if (requestSsl(requests, this.site(domain), this.now, true)) this.files.saveSsl(requests);
   }
 
   /**
@@ -2158,7 +2354,8 @@ class Action {
     const requests = this.files.ssl();
     const request = requests[domain];
     if (request?.siteId !== attempt.siteId) return;
-    endAttempt(request, issued && this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned === false);
+    const installed = issued && this.sites(true).find((site) => site.id === attempt.siteId)?.selfSigned === false;
+    endAttempt(request, installed, this.isShared(domain));
     this.files.saveSsl(requests);
   }
 
@@ -3086,19 +3283,23 @@ interface SiteVerbArguments {
   asUser: string;
   accessLevel: string;
   previewUser: string;
+  /** All the names a new site serves. */
+  hosts: string[];
+  later: boolean;
   ssl: boolean;
   cached: boolean;
 }
 
 function provisionArguments(args: string[]): SiteVerbArguments {
   const { values, booleans } = parseActionFlags(args, {
-    values: ["--domain", ...DELEGATED_FLAG_NAMES],
-    booleans: ["--ssl", "--cached"],
+    values: ["--domain", "--hosts", ...DELEGATED_FLAG_NAMES],
+    booleans: ["--ssl", "--cached", "--later"],
   });
   if (!values["--domain"]) failAction("this needs --domain");
   const domain = hostname(values["--domain"], "the site");
   const { asUser, accessLevel, previewUser } = parseDelegatedFlags(values);
-  return { domain, asUser, accessLevel, previewUser, ssl: Boolean(booleans["--ssl"]), cached: Boolean(booleans["--cached"]) };
+  const hosts = values["--hosts"]?.split(",").map((host) => hostname(host, "a name of the site")) ?? [domain];
+  return { domain, hosts, asUser, accessLevel, previewUser, later: Boolean(booleans["--later"]), ssl: Boolean(booleans["--ssl"]), cached: Boolean(booleans["--cached"]) };
 }
 
 const DELEGATED_SITE_VERBS = new Set<DnsVerb>(["site-detail", "site-sync", "site-retry-ssl", "site-txt-add", "site-txt-delete"]);
@@ -3109,7 +3310,7 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
   const [rawVerb, ...args] = argv;
   const verb = VERBS.find((candidate) => candidate === rawVerb);
   if (!verb) failAction(`usage: clp-addons action dns {${VERBS.join("|")}}`);
-  const forSite = verb === "provision" || verb === "site-status" || DELEGATED_SITE_VERBS.has(verb);
+  const forSite = verb === "provision" || verb === "new-certificate" || verb === "request-ssl" || verb === "site-status" || DELEGATED_SITE_VERBS.has(verb);
   if (!forSite && args.length) failAction(`'${verb}' takes no arguments`);
   const paths = { ...DEFAULT_DNS_PATHS, ...options.paths };
   const provision = forSite ? provisionArguments(args) : null;
@@ -3145,6 +3346,8 @@ export async function executeDnsAction(argv: string[], options: DnsActionOptions
     return action.siteDetail(provision!.domain, Boolean(delegatedUser), provision!.cached);
   }
   if (verb === "site-retry-ssl") return retrySiteSsl(action, paths, provision!);
+  if (verb === "new-certificate") return newCertificate(action, paths, provision!);
+  if (verb === "request-ssl") return requestNow(action, paths, provision!.domain);
   if (verb === "reconcile") return reconcile(action, paths);
   // Every certificate CloudPanel writes wakes this, renewals included, so nothing waits for the lock unless there is work.
   if (verb === "sync-panel-host" && (!existsSync(paths.configFile) || !action.panelHostDue())) return { line: null };
@@ -3183,16 +3386,20 @@ function underDnsLock<T>(action: Action, paths: DnsPaths, wait: number, work: ()
   }, work);
 }
 
-/** Per-site SSL lock path shared between manual and automatic Let's Encrypt retries. */
-export function sslLockPath(lockFile: string, domain: string): string {
-  return `${lockFile}.ssl-${createHash("sha256").update(domain).digest("hex").slice(0, 16)}`;
-}
+const MINUTE = 60_000;
+/** Counted from the start of the check. An order takes at most a quarter of an hour, and the whole check is stopped after half an hour. */
+const LAST_ORDER = 10 * MINUTE;
+const CHECK_ORDERS = 25 * MINUTE;
+/** What a page waits for an order. The scheduled check goes on with one that takes longer. */
+const PAGE_ORDER = 2.5 * MINUTE;
 
 /**
- * The scheduled check, then the certificates it found due. As in a manual
- * retry, CloudPanel's CLI runs with only the site's own lock held.
+ * The scheduled check, then the certificates it found due, then the renewals.
+ * As in a manual retry, they run with only the site's own lock held.
  */
 async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: number }> {
+  const started = Date.now();
+  const options = { signal: AbortSignal.timeout(CHECK_ORDERS), mayOrder: () => Date.now() - started < LAST_ORDER };
   const { checked, due } = await underDnsLock(action, paths, 240, async () => {
     if (!existsSync(paths.configFile)) return { checked: 0, due: [] };
     action.syncDecisions();
@@ -3200,23 +3407,66 @@ async function reconcile(action: Action, paths: DnsPaths): Promise<{ checked: nu
     const plans = await action.check();
     return { checked: action.sites().length, due: action.dueSsl(plans) };
   });
-  for (const domain of due) {
-    const lock = tryAcquireFileLockSync(sslLockPath(paths.lockFile, domain));
-    if (!lock) continue;
-    try {
-      const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain) : null));
-      if (!attempt) continue;
-      let issued = false;
-      try { issued = await action.issueSslRetry(domain, attempt); }
-      catch (error) { log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`); }
-      await underDnsLock(action, paths, 240, async () => action.endSslAttempt(domain, attempt, issued));
-    } catch (error) {
-      log.warn(`DNS automatic SSL for ${domain} could not be recorded: ${errorMessage(error)}`);
-    } finally {
-      lock.release();
-    }
+  for (const domain of due) if (!options.signal.aborted) await attemptSsl(action, paths, domain, options);
+  if (existsSync(paths.configFile)) {
+    await action.keepCertificates(options).catch((error) => log.warn(`DNS could not look after its certificates: ${errorMessage(error)}`));
   }
   return { checked };
+}
+
+/** One attempt at a recorded request, if it is still due. */
+async function attemptSsl(action: Action, paths: DnsPaths, domain: string, options: Parameters<Action["giveCertificate"]>[2]): Promise<boolean> {
+  const lock = tryAcquireFileLockSync(sslLockPath(paths.lockFile, domain));
+  if (!lock) return false;
+  let issued = false;
+  try {
+    const attempt = await underDnsLock(action, paths, 240, async () => (existsSync(paths.configFile) ? action.beginSslAttempt(domain) : null));
+    if (!attempt) return false;
+    try { issued = await action.giveCertificate(domain, attempt.alternativeNames, options); }
+    catch (error) { log.warn(`DNS automatic SSL for ${domain} failed to run: ${errorMessage(error)}`); }
+    await underDnsLock(action, paths, 240, async () => action.endSslAttempt(domain, attempt, issued));
+  } catch (error) {
+    log.warn(`DNS automatic SSL for ${domain} could not be recorded: ${errorMessage(error)}`);
+  } finally {
+    lock.release();
+  }
+  return issued;
+}
+
+/** The first attempt at a new site's certificate, for the page that created it. */
+async function requestNow(action: Action, paths: DnsPaths, domain: string): Promise<{ installed: boolean }> {
+  await underDnsLock(action, paths, 30, async () => action.hurrySsl(domain));
+  return { installed: await attemptSsl(action, paths, domain, { signal: AbortSignal.timeout(PAGE_ORDER), quick: true }) };
+}
+
+/**
+ * A certificate for a site another addon made, which serves `hosts`. "own" is
+ * CloudPanel's own method: where DNS does not manage the site, and for
+ * registered domains alone, which it gives away nothing of, whenever DNS has no
+ * certificate for all of them yet. `later` leaves a new site to the next check,
+ * for a caller that others wait for.
+ */
+async function newCertificate(action: Action, paths: DnsPaths, { domain, hosts, later }: SiteVerbArguments): Promise<SiteCertificateResult | "own"> {
+  if (!existsSync(paths.configFile)) return "own";
+  action.cause = "New site";
+  try {
+    // Brings the site's records in line first, as it can be newer than the last check.
+    const { managed } = await underDnsLock(action, paths, 240, () => action.provision(domain, true));
+    if (!managed) return "own";
+    const sharing = action.sharing()(domain);
+    if (!sharing || "own" in sharing) return "own";
+    const names = "names" in sharing ? sharing.names : null;
+    if (hosts.every(isPublicName) && !(names && hosts.every((host) => covers(names, host)))) return "own";
+    const now = names && !(later && action.site(domain).selfSigned);
+    const installed = now && await withFileLock(sslLockPath(paths.lockFile, domain), 30, `a certificate for ${domain} is already being requested`, () =>
+      action.giveCertificate(domain, [], { signal: AbortSignal.timeout(PAGE_ORDER), quick: true }));
+    if (installed) return "issued";
+  } catch (error) {
+    if (!action.files.policy().automatic) return "own";
+    log.warn(`DNS certificate for ${domain}: ${errorMessage(error)}`);
+  }
+  await underDnsLock(action, paths, 60, async () => action.queueSsl(domain)).catch((error) => log.warn(`DNS certificate for ${domain}: ${errorMessage(error)}`));
+  return "pending";
 }
 
 /**
@@ -3234,7 +3484,7 @@ async function retrySiteSsl(action: Action, paths: DnsPaths, provision: SiteVerb
     const retry = await underDnsLock(action, paths, 30, () => action.prepareSslRetry(domain, delegated));
     let issued = false;
     try {
-      issued = await action.issueSslRetry(domain, retry);
+      issued = await action.giveCertificate(domain, retry.alternativeNames, { signal: AbortSignal.timeout(PAGE_ORDER), quick: true, manual: !delegated, plan: retry.plan });
     } catch (error) {
       log.warn(`DNS manual SSL retry for ${domain} failed to run: ${errorMessage(error)}`);
     }

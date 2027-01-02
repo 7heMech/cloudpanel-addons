@@ -4,7 +4,7 @@ import { dlopen, FFIType } from "bun:ffi";
 import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readlinkSync } from "node:fs";
 import { connect } from "node:net";
-import { decodeAnswer, nameservers, resolveAddresses } from "../addons/firewall/resolve";
+import { authoritativeTxt, decodeAnswer, nameservers, resolveAddresses } from "../addons/firewall/resolve";
 
 type Reply = (query: Buffer) => { answer: Buffer; pieces?: number } | "silence" | "hang up";
 type Closing = { stop(force?: boolean): void } | { close(): void };
@@ -142,6 +142,19 @@ test("a nameserver that answers only over TCP is asked there, whether UDP is ref
   expect(performance.now() - started).toBeLessThan(900);
   const dropped = await nameserver({ udp: () => "silence", tcp: records });
   expect(await ask("example.com", dropped.port, { timeoutMs: 200 })).toEqual(["192.0.2.7"]);
+});
+
+test("TXT is taken from the nameserver itself, its pieces put together, and not from a cache in between", async () => {
+  const text = (...pieces: string[]) => record(16, Buffer.concat(pieces.flatMap((piece) => [Buffer.of(piece.length), Buffer.from(piece)])));
+  const reply = (own: boolean): Reply => (query) => {
+    const message = answer(query, [text("one"), text("in ", "pieces")]);
+    if (own) message[2]! |= 0x04;
+    return { answer: message };
+  };
+  const { signal } = new AbortController();
+  const from = async (own: boolean) => authoritativeTxt(LOOPBACK, "_acme-challenge.example.com", signal, { port: (await nameserver({ udp: reply(own) })).port, timeoutMs: 1_000 });
+  expect(await from(true)).toEqual(["one", "in pieces"]);
+  expect(await failure(from(false))).toBe("the answer is not the nameserver's own");
 });
 
 test("the CNAMEs an address stands behind are passed over", async () => {

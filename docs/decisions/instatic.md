@@ -70,7 +70,8 @@ New Site tile, which adds `?from=new-site` to the form URL. Otherwise it returns
 to the Instatic dashboard. The query selects between these two fixed
 destinations and survives a reload.
 
-A creation job records `certificate` (`issued`, `failed` or `none`), and a failed
+A creation job records `certificate` (`issued`, `failed`, `pending` while DNS goes
+on with it, or `none`), and a failed
 request is a warning on the job page; records from 1.5.x, without it, keep the
 old wording. The creation log lives with the job record and expires with it.
 

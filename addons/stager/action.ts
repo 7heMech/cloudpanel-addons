@@ -29,6 +29,7 @@ import { dbNameFor, dbUserFor, replaceSiteUserPassword, siteUserFor, siteUserTak
 import { readPanelIdentity, validateDomain } from "../../lib/panel-identity";
 import { isDirectory, isRegularFile, randomSitePassword, readable, readFlatJsonField } from "../../lib/files";
 import { commandOutput, runCommand, type CommandResult } from "../../lib/command";
+import { giveSiteCertificate } from "../../lib/site-certificate";
 import { at, existsNoFollow, removeNoFollow } from "../../lib/no-follow";
 import { diskShortage, diskUse, type DiskNeed } from "../../lib/disk-space";
 import { validateEmail, validateFlag, validateJob, validateMfa, validatePort } from "../../lib/validate";
@@ -2343,9 +2344,13 @@ async function cmdRun(id: string, paths: StagerActionPaths): Promise<void> {
 
     if (ctx.tls === "yes") {
       setStep(ctx, `requesting a Let's Encrypt certificate for ${ctx.target}`);
-      const certificate = runCommand(paths.clpctl, ["lets-encrypt:install:certificate", `--domainName=${ctx.target}`]);
-      forwardCommandOutput(certificate);
-      if (!certificate.ok) ctx.notes.push(`the certificate request failed; point ${ctx.target} at this server and retry from Site -> SSL/TLS`);
+      const certificate = await giveSiteCertificate(ctx.target, () => {
+        const result = runCommand(paths.clpctl, ["lets-encrypt:install:certificate", `--domainName=${ctx.target}`]);
+        forwardCommandOutput(result);
+        return result.ok;
+      });
+      if (certificate === "pending") ctx.notes.push(`${ctx.target}'s certificate is installed automatically once it is issued`);
+      if (certificate === "failed") ctx.notes.push(`the certificate request failed; point ${ctx.target} at this server and retry from Site -> SSL/TLS`);
     }
     setStep(ctx, "recording the result");
     const result: JobResult = {

@@ -77,13 +77,14 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
   const domainEsc = esc(detail.domain);
   const domainJs = escJs(detail.domain);
 
+  const sslHint = detail.ssl.installed ? detail.ssl.note : [detail.ssl.state, detail.ssl.note].filter(Boolean).join(": ");
   const headingActions: string[] = [];
   if (canWrite && detail.connected && detail.managed && detail.automatic) {
     headingActions.push(
       `<button class="btn btn-primary" type="button"${disabled} onclick="dnsSiteSync('${domainJs}', this)">Sync DNS</button>`,
     );
   }
-  if (canWrite && detail.connected && !detail.ssl.installed && detail.httpRole) {
+  if (canWrite && detail.connected && (!detail.ssl.installed || detail.ssl.failing) && detail.httpRole) {
     const retryDisabled = preview || !detail.ssl.canRetry ? " disabled" : "";
     const retryTitle = !detail.ssl.canRetry ? ` title="${esc(detail.readyReason)}"` : "";
     headingActions.push(
@@ -151,7 +152,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       </div>
       <div>
         <dt>SSL certificate</dt>
-        <dd>${badgeHtml(detail.ssl.installed ? "Installed" : "Self-signed", detail.ssl.installed ? "ok" : "warn")}${detail.ssl.installed ? "" : `<div class="hint">${esc(detail.ssl.state)}</div>`}</dd>
+        <dd>${badgeHtml(detail.ssl.installed ? "Installed" : "Self-signed", detail.ssl.installed ? "ok" : "warn")}${sslHint ? `<div class="hint">${esc(sslHint)}</div>` : ""}</dd>
       </div>
     </dl>
   </div>`;

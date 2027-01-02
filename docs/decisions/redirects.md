@@ -127,7 +127,8 @@ On every `reconcile` pass, `retryStandInCertificates` checks whether each
 stand-in's installed certificate covers all effective hosts (`issuedForAll` from
 `lib/panel-custom-domain.ts`, checking both the apex and `www` when present)
 before marking the certificate job done. Failed attempts retry after 15 minutes,
-1 hour, 6 hours, and then daily.
+1 hour, 6 hours, and then daily. DNS is asked first, in a process of its own, for
+the certificate the site [shares](dns.md#shared-certificates).
 
 ## Ask first, Automatic, and provider transitions
 

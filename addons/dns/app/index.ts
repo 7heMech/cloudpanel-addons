@@ -48,18 +48,20 @@ function siteMutationReply(result: ActionResult<{ detail: SiteDnsDetail; notice:
 }
 
 /**
- * `/api/session` and `/api/provision` are routes a non-administrator reaches,
- * from CloudPanel's own page for a site they just created; `/api/site` is the
- * third, from the site's SSL/TLS page. The action checks that the site is
- * theirs and answers with readiness, or the zone and its nameservers, only.
+ * `/api/session`, `/api/provision` and `/api/certificate` are routes a
+ * non-administrator reaches, from CloudPanel's own page for a site they just
+ * created; `/api/site` is another, from the site's SSL/TLS page. The action
+ * checks that the site is theirs and answers with readiness, whether it has its
+ * certificate, or the zone and its nameservers, only.
  */
-async function provision(req: Request, auth: RequestAuth | null | undefined): Promise<Response> {
+async function provision(req: Request, auth: RequestAuth | null | undefined, certificate = false): Promise<Response> {
   const body = await readMutation(req, 4 * 1024);
   if (body instanceof Response) return body;
   const domain = validateDomain(body.domain);
   if (!domain) return jsonResponse({ ok: false, error: "invalid domain" }, { status: 400 });
   if (!auth?.user) return jsonResponse({ ok: false, error: "not found" }, { status: 404 });
   const admin = auth.roles.includes("ROLE_ADMIN");
+  if (certificate) return actionReply(await dnsService.requestSsl(domain, admin ? undefined : auth.user));
   const result = await dnsService.provision(domain, { asUser: admin ? undefined : auth.user, ssl: body.ssl === true });
   if (!result.ok || !admin || body.ssl === true) return actionReply(result);
   const state = await dnsService.state();
@@ -80,6 +82,7 @@ export async function handle(
 
   if (req.method === "GET" && path === "/api/session") return jsonResponse({ ok: true }, { csrf: newCsrfToken() });
   if (req.method === "POST" && path === "/api/provision") return provision(req, auth);
+  if (req.method === "POST" && path === "/api/certificate") return provision(req, auth, true);
   if (req.method === "GET" && path === "/api/site") {
     const domain = validateDomain(url.searchParams.get("domain"));
     if (!domain) return jsonResponse({ ok: false, error: "invalid domain" }, { status: 400 });

@@ -1328,6 +1328,11 @@ esac
     expect(readStandIns(paths)["shop.example.com"]!.certificate.done).toBe(false);
 
     const nextAt = readStandIns(paths)["shop.example.com"]!.certificate.nextAt;
+    // DNS's own leaves the www out for good, so there is nothing to ask for again.
+    const kept = readFileSync(paths.file, "utf8");
+    await retryStandInCertificates(paths, (_, hosts) => issuedForAll(currentPem, hosts), async () => "shared", nextAt);
+    expect(readStandIns(paths)["shop.example.com"]!.certificate.done).toBe(true);
+    writeFileSync(paths.file, kept);
     await retryStandInCertificates(
       paths,
       (domain, hosts) => domain === "shop.example.com" ? issuedForAll(currentPem, hosts) : null,

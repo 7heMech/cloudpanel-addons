@@ -16,13 +16,14 @@ function requireTrusted(path: string, uid: number): void {
   }
 }
 
-export function readState<T>(path: string, uid: number, fallback: () => T): T {
+/** `damaged` answers for a trusted file that is not JSON, which otherwise is an error. */
+export function readState<T>(path: string, uid: number, fallback: () => T, damaged: () => T = () => failAction(`state is not valid JSON: ${path}`)): T {
   if (!existsSync(path)) return fallback();
   requireTrusted(path, uid);
   try {
     return JSON.parse(readFileSync(path, "utf8")) as T;
   } catch {
-    failAction(`state is not valid JSON: ${path}`);
+    return damaged();
   }
 }
 
