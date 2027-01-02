@@ -16,6 +16,7 @@ import {
   ActionFailure, emitActionOk, failAction, parseActionFlags, parseDelegatedFlags, reportActionFailure, requireRoot,
 } from "../../lib/action";
 import { runCommand } from "../../lib/command";
+import { giveSiteCertificate, type SiteCertificateResult } from "../../lib/site-certificate";
 import { diskShortage, diskUse } from "../../lib/disk-space";
 import { validateDomain } from "../../lib/panel-identity";
 import { availableSiteUser, replaceSiteUserPassword, siteUserTaken } from "../../lib/site-user";
@@ -69,7 +70,7 @@ export interface InstaticJobView {
   tag: string;
   tls: boolean;
   /** Absent on records written before it was kept. */
-  certificate?: "issued" | "failed" | "none";
+  certificate?: SiteCertificateResult | "none";
   /** Records written before updates were jobs are creations. */
   kind: InstaticJobKind;
   /** Where a finished snapshot or deletion put its archive. */
@@ -112,7 +113,7 @@ function validateJobId(id: string): string {
 
 function certificateOf(dir: string): Pick<InstaticJobView, "certificate"> {
   const value = jobGet(dir, "certificate");
-  return value === "issued" || value === "failed" || value === "none" ? { certificate: value } : {};
+  return value === "issued" || value === "failed" || value === "pending" || value === "none" ? { certificate: value } : {};
 }
 
 const JOB_KINDS = { create: "the creation", update: "an update", snapshot: "a snapshot", delete: "the deletion", move: "the move off Docker" } as const;
@@ -1129,12 +1130,15 @@ async function provisionInstance(
 
     if (tls === "yes") {
       step(`requesting a Let's Encrypt certificate for ${domain}`);
-      const certificate = runCommand(paths.clpctl, ["lets-encrypt:install:certificate", `--domainName=${domain}`]);
-      forwardCommandOutput(certificate);
-      if (!certificate.ok) {
+      const certificate = await giveSiteCertificate(domain, () => {
+        const result = runCommand(paths.clpctl, ["lets-encrypt:install:certificate", `--domainName=${domain}`]);
+        forwardCommandOutput(result);
+        return result.ok;
+      });
+      if (certificate === "failed") {
         diagnostic(`[instatic] WARN: the certificate request failed; point ${domain} at this server and retry from Site -> SSL/TLS\n`);
       }
-      if (options.jobDir) jobSet(options.jobDir, "certificate", certificate.ok ? "issued" : "failed");
+      if (options.jobDir) jobSet(options.jobDir, "certificate", certificate);
     } else if (options.jobDir) {
       jobSet(options.jobDir, "certificate", "none");
     }

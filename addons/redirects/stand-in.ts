@@ -18,6 +18,7 @@ import { replaceSiteVhost, type SiteVhostPaths } from "../../lib/site-vhost";
 import { ownsStandInSite } from "../../lib/stand-ins";
 import type { Redirect } from "./model";
 import { standInHosts } from "./rules";
+import type { clpctlIssue } from "../../lib/site-certificate";
 
 /** What a stand-in site on this server redirects to now. */
 export type StandIn = Pick<Redirect, "target" | "status" | "keepPath" | "keepQuery"> & {
@@ -60,8 +61,6 @@ export interface StandInPaths {
 }
 
 const NO_LOGIN = "/usr/sbin/nologin";
-
-export type CertificateIssue = (domain: string, alternativeNames: string[]) => Promise<boolean>;
 
 /** Waits after each failed certificate attempt; the last repeats, since the domain may be pointed here any time. */
 const CERTIFICATE_DELAYS = [15 * 60_000, 60 * 60_000, 6 * 60 * 60_000, 24 * 60 * 60_000];
@@ -173,17 +172,6 @@ export function lockStandInUsers(paths: StandInPaths, panelSite: (domain: string
     }
   }
   return failed;
-}
-
-/** CloudPanel's own CLI, as root, with a deadline. */
-export function clpctlIssue(clpctlBin: string): CertificateIssue {
-  return async (domain, alternativeNames) => {
-    const process = Bun.spawn(
-      [clpctlBin, "lets-encrypt:install:certificate", `--domainName=${domain}`, `--subjectAlternativeName=${alternativeNames.join(",")}`],
-      { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 180_000, env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" } },
-    );
-    return await process.exited === 0;
-  };
 }
 
 /** Stand-ins through CloudPanel's own CLI. `current` holds those whose site is still the one Redirects made. */
@@ -301,7 +289,7 @@ export function clpctlStandIns(
 export async function retryStandInCertificates(
   paths: StandInPaths,
   certificateCovers: (domain: string, hosts: string[]) => boolean | null,
-  issue: CertificateIssue,
+  issue: ReturnType<typeof clpctlIssue>,
   now: number,
 ): Promise<void> {
   const records = readStandIns(paths);

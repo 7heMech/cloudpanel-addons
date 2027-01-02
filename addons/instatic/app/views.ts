@@ -251,6 +251,7 @@ ${canWrite ? `<dialog id="snapshot-dialog" aria-labelledby="snapshot-title">
 function certificateText(job: InstaticJobView): string {
   if (job.certificate === "issued") return "Let's Encrypt certificate issued";
   if (job.certificate === "failed") return "Let's Encrypt request failed";
+  if (job.certificate === "pending") return "Installed automatically once it is issued";
   if (job.certificate === "none") return "Not requested";
   // Records written before the outcome was kept.
   return job.tls ? "Let's Encrypt certificate requested" : "Self-signed or custom SSL";

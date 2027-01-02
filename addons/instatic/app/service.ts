@@ -43,7 +43,7 @@ export interface InstaticJobView {
   tag: string;
   tls: boolean;
   /** What came of the certificate; absent on records written before it was kept. */
-  certificate?: "issued" | "failed" | "none";
+  certificate?: "issued" | "failed" | "pending" | "none";
   /** Absent on records written before updates were jobs, which are creations. */
   kind?: "create" | "update" | "snapshot" | "delete" | "move";
   /** Where a finished snapshot or deletion put its archive. */
