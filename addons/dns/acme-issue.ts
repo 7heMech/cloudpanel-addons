@@ -126,7 +126,8 @@ export async function issueCertificate(options: IssueOptions): Promise<Issued> {
   try {
     return await issue({ client: new AcmeClient({ ...options, signal }), signal, clock, step }, names, options);
   } catch (error) {
-    if (!limit.aborted || error !== limit.reason) throw error;
+    const timedOut = (limit.aborted && error === limit.reason) || (stop?.aborted && error === stop.reason && stop.reason?.name === "TimeoutError");
+    if (!timedOut) throw error;
     failAction(`${current} did not finish in time`);
   }
 }

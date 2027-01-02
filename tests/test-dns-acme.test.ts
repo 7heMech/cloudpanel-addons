@@ -203,6 +203,13 @@ describe("stopping", () => {
     onlyTheirs();
   });
 
+  test("a caller's time limit says what it was waiting for", async () => {
+    const { dns, issue } = setup();
+    const stop = new AbortController();
+    dns.missing = () => { stop.abort(new DOMException("The operation timed out.", "TimeoutError")); return never(); };
+    expect((await failure(issue(["example.com"], { signal: stop.signal }))).message).toContain("the wait for _acme-challenge.example.com");
+  });
+
   test("the caller's signal ends it with the caller's reason, and records still go", async () => {
     const { dns, issue, onlyTheirs } = setup();
     const stop = new AbortController();
