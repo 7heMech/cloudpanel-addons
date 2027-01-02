@@ -280,6 +280,21 @@ test("a row's certificates link is among its actions, for the site in that row",
   expect(label(false)).toEqual([]);
 });
 
+test("a phone's SSL badge shortens Let's Encrypt, imported or not, and keeps another issuer's name", () => {
+  const short = (certificate: { type: string; issuer?: string }) => {
+    let phone = "";
+    new Function("badge", "certificate", `${sites().match(/var CERTIFICATE_NAMES = [\s\S]*?var LETS_ENCRYPT = [^;]*;/)![0]}
+      ${["cell", "certificatesUrl", "certificateName", "shortCertificateName", "sslCell"].map((name) => snippetFunction(sites(), name)).join("\n")}
+      function daysUntil() { return 89; }
+      var document = { createElement: function () { return { appendChild: function () {}, setAttribute: function () {} }; } };
+      sslCell({ certificate: certificate }, "shop.example.com");`)((...parts: string[]) => { phone = parts[4]!; return {}; }, certificate);
+    return phone;
+  };
+  expect(short({ type: "2" })).toBe("Let's Enc · 89d");
+  expect(short({ type: "3", issuer: "Let's Encrypt" })).toBe("Let's Enc · 89d");
+  expect(short({ type: "3", issuer: "ZeroSSL" })).toBe("ZeroSSL · 89d");
+});
+
 test("the options button opens its panel, and a tap outside or Escape closes it", () => {
   type Handler = (event: Record<string, unknown>) => void;
   const page: Record<string, Handler> = {};
@@ -464,14 +479,15 @@ test("the download sits in the toolbar and quotes formulas as text", async () =>
     (site: { application: string }) => site.application, (type: string) => type,
   );
   const site = {
-    user: "=cmd", application: 'a"b', runtime: "PHP 8.3", certificate: null, disk: null,
+    user: "=cmd", application: 'a"b', runtime: "PHP 8.3", disk: null,
+    certificate: { type: "3", issuer: "ZeroSSL", expiresAt: "2027-06-01 10:00:00" } satisfies PanelTweaksState["sites"][number]["certificate"],
     createdAt: "", cloudflareOnly: false, varnish: false,
   };
   buildDownload([{ domain: "shop.example.com", site, el: { hidden: false, compareDocumentPosition: () => 4 } }], false);
   expect(button.hidden).toBe(false);
   click();
   const lines = (await blobs[0]!.text()).split("\r\n");
-  expect(lines[1]).toBe('"shop.example.com","\'=cmd","a""b","PHP 8.3","None","","","no","no"');
+  expect(lines[1]).toBe('"shop.example.com","\'=cmd","a""b","PHP 8.3","ZeroSSL","2027-06-01 10:00:00","","no","no"');
 });
 
 // The addon's own page shows the panel's Sites page in a frame, so an operator

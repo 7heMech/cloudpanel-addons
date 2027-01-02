@@ -17,6 +17,7 @@ import { at, withDirNoFollow } from "../../lib/no-follow";
 import { normalizeIdentityHostname } from "../../lib/panel-identity";
 import { unitActive } from "../../lib/systemd";
 import { validatePort, validateTag } from "../../lib/validate";
+import { changedByHand } from "./app/container";
 import {
   checkStorage, enforceOwnership, inodeOf, instanceDir, instanceDomains, instanceStorage, panelSiteExists, pathsFor, readMeta, resolveOwner,
   runDiagnostic, secretKey, withPrivateFile, writePrivateNoFollow, type BoundDirs, type InstanceStorage, type InstaticActionOptions,
@@ -117,17 +118,36 @@ function withPinnedDirs<T>(domain: string, storage: SnapshotSources, dirs: Bound
   }
 }
 
-/** Whether Docker looks up exactly these two paths when it starts `name`. */
-function binds(name: string, wanted: Pick<SnapshotSources, "dataDir" | "uploadsDir">): boolean {
-  let mounts: Array<{ Type?: unknown; Source?: unknown; Destination?: unknown }> = [];
+/** Whether Docker looks up each of a container's directories at one of `places`. `mounts` is its JSON. */
+function binds(mounts: string, ...places: Pick<SnapshotSources, "dataDir" | "uploadsDir">[]): boolean {
+  let listed: Array<{ Type?: unknown; Source?: unknown; Destination?: unknown }> = [];
   try {
-    const listed: unknown = JSON.parse(runCommand("docker", ["inspect", "-f", "{{json .Mounts}}", name]).stdout);
-    if (Array.isArray(listed)) mounts = listed;
+    const parsed: unknown = JSON.parse(mounts);
+    if (Array.isArray(parsed)) listed = parsed;
   } catch {}
-  return ([["/app/data", wanted.dataDir], ["/app/uploads", wanted.uploadsDir]] as const).every(([target, source]) => {
-    const bound = mounts.filter((mount) => mount.Destination === target);
-    return bound.length === 1 && bound[0]!.Type === "bind" && bound[0]!.Source === source;
+  return (["data", "uploads"] as const).every((dir) => {
+    // Also one mounted inside, such as another database in the site's own directory.
+    const bound = listed.filter((mount) => `${mount.Destination}/`.startsWith(`/app/${dir}/`));
+    return bound.length === 1 && bound[0]!.Destination === `/app/${dir}` && bound[0]!.Type === "bind" && places.some((place) => place[`${dir}Dir`] === bound[0]!.Source);
   });
+}
+
+/** Whether a container is not as its site's record says, as one somebody made by hand. */
+export function containerChanged(domain: string, { image, mounts }: ContainerStatus, paths: InstaticActionPaths, storage = instanceStorage(domain, paths)): boolean {
+  // Without a record, as for a restore, there is no version to compare.
+  const tag = readMeta("tag", join(instanceDir(domain, paths), "meta.json"));
+  return !binds(mounts, pinnedDirs(domain, paths), storage) || tag !== "" && image !== `${REGISTRY_IMAGE}:${tag}`;
+}
+
+/** As `containerChanged`, for a site that can be without a container. Throws while Docker does not answer. */
+export function hasChangedContainer(domain: string, paths: InstaticActionPaths, storage?: InstanceStorage): boolean {
+  const name = containerName(domain);
+  return containerExists(name) && containerChanged(domain, containerStatus(name), paths, storage);
+}
+
+/** For what removes a site's container, which could lose the only copy of its data. */
+export function refuseChanged(domain: string, paths: InstaticActionPaths, storage?: InstanceStorage): void {
+  if (hasChangedContainer(domain, paths, storage)) failAction(changedByHand(domain));
 }
 
 /** The directories the running container `name` has; null once it has ended. */
@@ -154,6 +174,8 @@ function startContainer(
   if (!result.ok) throw commandFailure("docker", result);
   const mounted = mountedDirs(name, paths);
   if (mounted?.data === dirs.data && mounted.uploads === dirs.uploads) return;
+  // One made by hand has the directories somebody gave it.
+  if (mounted && !binds(containerStatus(name).mounts, pinnedDirs(domain, paths), storage)) return;
   const killed = runDiagnostic("docker", ["kill", name]);
   if (!mounted) failAction(`${name} did not stay up long enough for its directories to be checked`);
   failAction(`${name} started with a directory that is not its site's, ${killed ? "so it was stopped" : "and Docker could not stop it"}`);
@@ -172,13 +194,14 @@ export function dropRestartPolicy(name: string): void {
 /**
  * Starts the existing container `name` with its site's own directories, or
  * leaves it stopped. One an earlier release made looks up paths in the site
- * home, which its site user can change at any moment, so it is made again.
+ * home, which its site user can change at any moment, so it is made again. Not
+ * one made by hand: its data can be elsewhere, or of another version.
  */
 export function startInstance(name: string, domain: string, storage: InstanceStorage, paths: InstaticActionPaths, verb: "start" | "restart" = "start"): void {
+  const status = containerStatus(name);
   dropRestartPolicy(name);
-  const pinned = binds(name, pinnedDirs(domain, paths));
-  if (!pinned && !binds(name, storage)) failAction(`${name} does not have its site's directories; recreate ${domain}`);
-  if (pinned || storage.legacy) {
+  const pinned = binds(status.mounts, pinnedDirs(domain, paths));
+  if (pinned || storage.legacy || containerChanged(domain, status, paths)) {
     startContainer(name, domain, storage, enforceOwnership(storage, resolveOwner(domain, paths)), paths, verb);
     return;
   }
@@ -225,7 +248,7 @@ function createContainer(name: string, port: number, tag: string, domain: string
   ]));
   forwardCommandOutput(result);
   if (!result.ok) throw commandFailure("docker", result);
-  if (!binds(name, pins)) failAction(`Docker did not give ${name} its site's directories`);
+  if (!binds(containerStatus(name).mounts, pins)) failAction(`Docker did not give ${name} its site's directories`);
   return dirs;
 }
 
@@ -251,7 +274,7 @@ function bringUp(domain: string, paths: InstaticActionPaths): boolean {
   const storage = instanceStorage(domain, paths);
   if (containerState(name) === "running") {
     dropRestartPolicy(name);
-    if (hasOwnDirs(name, storage, paths)) return true;
+    if (hasOwnDirs(name, storage, paths) || !binds(containerStatus(name).mounts, pinnedDirs(domain, paths), storage)) return true;
     diagnostic(`[instatic] ${name} runs with a directory that is not its site's now, so it is started again\n`);
     docker("stop", name);
   }
@@ -345,15 +368,28 @@ export function containerState(name: string): string {
   return result.stdout.replace(/\s/g, "") || "absent";
 }
 
-/** Each container's state, and whether it is on the mail network, which one started before that existed is not. */
-export function containerStatuses(names: string[]): Map<string, { state: string; mail: boolean }> {
+interface ContainerStatus {
+  state: string;
+  /** Whether it is on the mail network, which one started before that existed is not. */
+  mail: boolean;
+  image: string;
+  /** As Docker's JSON. */
+  mounts: string;
+}
+
+export function containerStatuses(names: string[]): Map<string, ContainerStatus> {
   if (!names.length) return new Map();
   // Docker prints the containers it has and fails for the rest, which are then absent.
-  const result = runCommand("docker", ["inspect", "--type", "container", "-f", `{{.Name}} {{.State.Status}} {{if index .NetworkSettings.Networks "${MAIL_NETWORK}"}}mail{{end}}`, ...names]);
+  const result = runCommand("docker", ["inspect", "--type", "container", "-f", `{{.Name}} {{.State.Status}} {{if index .NetworkSettings.Networks "${MAIL_NETWORK}"}}mail{{end}} {{.Config.Image}} {{json .Mounts}}`, ...names]);
   return new Map(result.stdout.split("\n").flatMap((line) => {
-    const [name = "", state = "", mail = ""] = line.trim().split(/\s+/);
-    return name && state ? [[name.replace(/^\//, ""), { state, mail: mail === "mail" }] as const] : [];
+    const [name = "", state = "", mail = "", image = "", ...mounts] = line.split(" ");
+    return name && state ? [[name.replace(/^\//, ""), { state, mail: mail === "mail", image, mounts: mounts.join(" ") }] as const] : [];
   }));
+}
+
+/** Throws when there is none, or Docker does not answer. */
+export function containerStatus(name: string): ContainerStatus {
+  return containerStatuses([name]).get(name) ?? failAction(`Docker does not show ${name}; if it is gone, recreate the site`);
 }
 
 /** Stops container `name` for good, or for its site's rollback to start again. */

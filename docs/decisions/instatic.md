@@ -168,9 +168,16 @@ and enabling the addon queue a move for each one whose version has a server:
 - It is a recreate: when the new unit does not pass the health check, the
   container is started again. The container is removed only after the check.
 - A failed move is named on the site's row and not tried again while its job
-  record is kept, since each try takes the site down. One that failed at the
-  download took nothing down and is tried again after a day, and one a reboot ended
-  while it waited is tried again at once.
+  record is kept, since each try takes the site down. One that failed before that,
+  as at the download or for want of disk space, is tried again after a day, and one
+  a reboot ended while it waited is tried again at once. While Docker does not
+  answer, no move is queued.
+- A container with another image or other directories than the site's record says
+  was made by hand, and can have the only copy of the site's data. Nothing replaces
+  or removes it: a move, an update, a recreate, a restore and a deletion are refused,
+  and the window says how to save the data and remove the container. Until then it
+  starts, stops and runs under its unit as it is. The recreate after that takes a
+  snapshot first, as the version it ran can have changed the data.
 
 A site at a version without a server stays in its container until its next update
 or recreate, and its window says so. Nothing makes a new container except in place
@@ -198,7 +205,8 @@ this, and checks each path Docker is given around it:
 
 A container that fails a check is left stopped. One that binds the paths in the
 site home is made again at its next start, at the version and port in the
-instance record.
+instance record. One made by hand is started as it is, and its directories are not
+compared when they are others.
 
 ## Docker that is left
 
@@ -271,10 +279,11 @@ tables and neither a connector nor mail defaults, it adds a login-free SMTP conn
 the row Instatic's own form writes, and makes it the default sender as
 `noreply@<domain>`. The instance record then keeps `mailConnected`, set too
 when the mail setup was already there, so a connector the admin removes is not
-added again. An Instatic without mail tables is tried again at the next
-update. A restore from backup brings its own mail setup. In both, a
-connector for `smtp-relay:2525`, from when the site was in Docker, gets the new
-port.
+added again. An Instatic without mail tables is tried again at the next update. A
+site restored from backup has the mail setup of its backup, also when that is
+none. In both, a connector for `smtp-relay:2525`, from when the site was in
+Docker, gets the new port. When this fails, as on a locked database, the record
+keeps `mailFailed` and repair tries again, which changes only the database.
 
 `MAIL_ALLOW_PRIVATE_HOSTS` also lets an Instatic admin point a connector at
 other private addresses: the server's own services, and the rest of the server's
@@ -342,12 +351,13 @@ starts again. If those units cannot be removed, `clp-addons` stays installed.
 
 ## Replacement and rollback
 
-An update, and a recreate that moves older storage, take a clean local snapshot
-before the new version starts. The uploads are copied while the site still
-serves; once it is stopped, only those whose change time or inode moved on since
-are copied again, and any written less than a second before its first copy, as a
-later write might not show; then the database and the key. Storage from an older
-release is also copied into the site's home while the site is stopped, so moving
+An update, and a recreate that moves older storage or finds no container of a site
+still in Docker, take a clean local snapshot before the new version
+starts. The uploads are copied while the site still serves; once it is stopped,
+only those whose change time or inode moved on since are copied again, and any
+written less than a second before its first copy, as a later write might not show;
+then the database and the key. Storage from an older release is also copied
+into the site's home while the site is stopped, so moving
 it takes as long as its uploads do. The snapshot stays the directory
 this made, as compressing media takes minutes, saves nothing, and would have the
 site wait. Updates run one at a time, each unit waiting in `flock` for its turn,

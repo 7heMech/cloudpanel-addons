@@ -19,7 +19,7 @@ export const INSTATIC_ADDON = defineAddon({
     "To remove a site, delete it in Instatic CMS first.",
   ],
   changed: [
-    { in: "2.5.1", note: "Sites run without Docker." },
+    { in: "2.6.0", note: "Sites run without Docker." },
     { in: "2.5.0", note: "Sites are down for less time during an update, and can send email." },
   ],
   targets: INSTATIC_TARGETS,

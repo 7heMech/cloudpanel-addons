@@ -70,7 +70,7 @@ test("a container that ended is checked, started and waited for, and its end fai
   const order = result.calls.map((call) => call.slice(0, 2).join(" "));
   // Docker's record of the binds, ownership, the start, then the directories it mounted.
   const start = order.indexOf("docker start");
-  for (const before of [order.indexOf("chown -hR"), result.calls.findIndex((call) => call.includes("{{json .Mounts}}"))]) {
+  for (const before of [order.indexOf("chown -hR"), result.calls.findIndex((call) => call.some((arg) => arg.includes("{{json .Mounts}}")))]) {
     expect(before).toBeGreaterThanOrEqual(0);
     expect(before).toBeLessThan(start);
   }
@@ -114,6 +114,40 @@ test("a running container is taken over as it is, unless it has a directory that
     const result = supervise(f);
     expect(result.code).toBe(1);
     expect(transitions(result.calls)).toEqual(["stop site"]);
+  });
+});
+
+/** Gives the site's container something its record does not say. */
+function remake(f: Fixture, changed: Record<string, string>): void {
+  const file = join(f.root, "containers.json.details");
+  const details = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...details, [site]: { ...details[site], ...changed } }));
+}
+
+test("a container that is not as recorded is started as it is, never made again from the record", () => {
+  // `no` is what the repair of 2.5 left, which then refused to start one with other directories.
+  for (const policy of ["no", "unless-stopped"]) for (const other of ["image", "data"] as const) withFixture((f) => {
+    enabled(f, "exited", policy);
+    remake(f, { [other]: other === "image" ? "ghcr.io/corebunch/instatic:1.2.0" : place(f, "custom-data") });
+    const result = supervise(f);
+    expect(result.stderr).toContain(`${site} ended`);
+    expect(transitions(result.calls)).toEqual([...policy === "no" ? [] : ["update --restart no site"], "start site", "wait site"]);
+  });
+});
+
+test("a container with its data elsewhere is started, stopped and kept running like any other", () => {
+  withFixture((f) => {
+    contain(f, installCommands(f), "running", "unless-stopped");
+    remake(f, { data: place(f, "custom-data") });
+    // Moved away, not copied.
+    rmSync(f.storage.dataDir, { recursive: true });
+    const repaired = repair(f).calls;
+    expect(transitions(repaired)).toEqual(["update --restart no site", "unit enable"]);
+    expect(transitions(supervise(f).calls.slice(repaired.length))).toEqual(["wait site"]);
+    for (const [verb, state] of [["stop", "exited"], ["start", "running"], ["restart", "running"]] as const) {
+      const result = action(f, [verb, "--domain", domain]);
+      expect([result.reply.ok, result.containers, supervised(f)], verb).toEqual([true, { [site]: state }, state === "running"]);
+    }
   });
 });
 

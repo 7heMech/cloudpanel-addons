@@ -1,6 +1,7 @@
+import { readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { ActionFailure } from "./action";
-import { acquireFileLock, acquireFileLockSync, type FileLockHandle } from "./file-lock";
+import { acquireFileLock, acquireFileLockSync, isFileLockHeldSync, type FileLockHandle } from "./file-lock";
 import { LOCK_DIR } from "./paths";
 import { Fatal } from "./log";
 
@@ -46,6 +47,17 @@ function busy(holder: string | null): string {
   if (!operation) return "another clp-addons operation is running; try again when it has finished";
   const since = startedAt ? `since ${startedAt}` : "already";
   return `clp-addons ${operation} has been running ${since}; try again when it has finished`;
+}
+
+/** Whether an update runs. What a holder that died left in the file says nothing. */
+export function updateRuns(lockDir = LOCK_DIR): boolean {
+  const path = lockPath(lockDir);
+  try { return isFileLockHeldSync(path) && readFileSync(path, "utf8").startsWith("update\n"); } catch { return false; }
+}
+
+/** Whether another release took the place of the one this process runs. */
+export function binaryReplaced(procDir = "/proc"): boolean {
+  try { return readlinkSync(join(procDir, "self", "exe")).endsWith(" (deleted)"); } catch { return false; }
 }
 
 /** The lock was not to be had, so nothing of the operation has run. */

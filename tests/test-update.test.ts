@@ -13,7 +13,12 @@ const lockDir = nodeFs.mkdtempSync(join(tmpdir(), "clp-update-lock-"));
 afterAll(() => nodeFs.rmSync(lockDir, { recursive: true, force: true }));
 mock.module("../lib/paths", () => ({ ...realPaths, LOCK_DIR: lockDir, CONFFILES_RELEASED_FLAG: join(lockDir, "conffiles-released") }));
 
+const { DEFAULT_INSTATIC_ACTION_PATHS: instaticPaths } = await import("../addons/instatic/instance");
+Object.assign(instaticPaths, { lockDir, dataBaseDir: join(lockDir, "instatic"), systemdDir: join(lockDir, "systemd") });
+
 const calls: string[] = [];
+/** What happens on the server while the release downloads. */
+let whileDownloading = () => {};
 mock.module("../lib/php-guard", () => ({ reconcilePhpGuard: () => calls.push("reconcilePhpGuard") }));
 let hasInstalledAddon = true;
 let artifactsAvailable = false;
@@ -21,6 +26,8 @@ let artifactTampered = false;
 let resolvedReleaseTag = "v1.2.3";
 let handoffFailure = false;
 let handoffExit = 0;
+/** What the kernel says this process runs, or null for the truth. */
+let ownBinary: string | null = null;
 let manifestWriteFailure = false;
 let previousIsSecure = true;
 let keepAsideFailure = false;
@@ -59,6 +66,7 @@ function installedOnBox(binary: boolean, manifest = binary): void {
   if (manifest) present.add(ARTIFACT_MANIFEST_PATH);
 }
 function resetState(): void {
+  whileDownloading = () => {};
   calls.length = 0;
   hasInstalledAddon = true;
   artifactsAvailable = false;
@@ -99,6 +107,7 @@ const artifactChecksums = Object.fromEntries(installedArtifacts.map(({ name, pat
 const artifactManifest = JSON.stringify({ version: 1, tag: "1.2.3", artifacts: artifactChecksums });
 const originalLstatSync = nodeFs.lstatSync;
 const originalReadFileSync = nodeFs.readFileSync;
+const originalReadlinkSync = nodeFs.readlinkSync;
 const originalExistsSync = nodeFs.existsSync;
 const originalMkdirSync = nodeFs.mkdirSync;
 const originalRmSync = nodeFs.rmSync;
@@ -182,6 +191,9 @@ mock.module("node:fs", () => ({
     }
     return originalLstatSync(path, ...(rest as Parameters<typeof originalLstatSync> extends [any, ...infer T] ? T : never));
   },
+  readlinkSync(path: string, options?: any) {
+    return ownBinary && path === "/proc/self/exe" ? ownBinary : originalReadlinkSync(path, options);
+  },
   readFileSync(path: string | URL | number, options?: any) {
     const key = String(path);
     if (installedManifest !== null && key === ARTIFACT_MANIFEST_PATH) return installedManifest;
@@ -213,13 +225,14 @@ mock.module("../lib/cloudpanel-version", () => ({
   readPanelVersion: () => (installedPanel === null ? { version: null, gap: "dpkg has not finished installing it" } : { version: installedPanel, gap: null }),
 }));
 mock.module("../cli/release", () => ({
-  resolveRelease: async () => {
-    calls.push("resolveRelease");
+  resolveRelease: async (requested: string) => {
+    calls.push("resolveRelease", `resolve:${requested}`);
     if (resolveFailure) throw new Error(resolveFailure);
     return { tag: resolvedReleaseTag, assets: new Map<string, string>() };
   },
   fetchRelease: async (_release: unknown, names: string[], options: { skipAttestation?: boolean }) => {
     calls.push(options.skipAttestation ? "fetchRelease:unattested" : "fetchRelease");
+    whileDownloading();
     if (verificationFailure) throw new Error(verificationFailure);
     return { artifacts: names.map((name) => ({ name, bytes: Buffer.from(name, "utf-8") })), range: releaseRange };
   },
@@ -650,6 +663,34 @@ test("a downgrade below 2.2 waits until the addons whose settings it cannot read
   expect(downgradeRefusal("2.1.3", "2.2.0", ["dns"])).toBeNull();
 });
 
+test("a downgrade to a release that knows no Instatic site without Docker is refused while there is one, also one that moves during the download", async () => {
+  const { downgradeRefusal } = await import("../cli/update");
+  const put = (path: string) => { nodeFs.mkdirSync(join(path, ".."), { recursive: true }); nodeFs.writeFileSync(path, "{}"); };
+  const site = (domain: string, file: string) => join(instaticPaths.dataBaseDir, domain, file);
+  resolvedReleaseTag = "v1.2.2";
+  try {
+    // No Instatic here, or only sites still in Docker.
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
+    for (const domain of ["a", "b", "c"]) put(site(`${domain}.example.com`, "meta.json"));
+    expect(downgradeRefusal("2.6.0", "2.5.1", [])).toBeNull();
+    whileDownloading = () => {
+      // One moved, and one on its way.
+      put(join(instaticPaths.systemdDir, "clp-instatic@b.example.com.service"));
+      put(site("a.example.com", "change.json"));
+    };
+    hasInstalledAddon = false;
+    for (const downloads of [1, 0]) {
+      calls.length = 0;
+      await expect(cmdUpdate(["--version=v1.2.2"])).rejects.toThrow("a.example.com, b.example.com; stay on 2.6.0");
+      expect(calls.filter((call) => call === "fetchRelease").length).toBe(downloads);
+      expect(calls.filter((call) => /^(link|copy|rename|write)/.test(call))).toEqual([]);
+    }
+    for (const target of ["2.6.0-rc.1", "2.6.0", "2.7.0"]) expect(downgradeRefusal("2.6.1", target, [])).toBeNull();
+  } finally {
+    for (const dir of [instaticPaths.dataBaseDir, instaticPaths.systemdDir]) nodeFs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the handed-off target binary finalizes all provisioning before restarting services", async () => {
   artifactsAvailable = true;
 
@@ -756,6 +797,27 @@ test("a same-version update repairs a changed installed artifact", async () => {
 
   expect(calls).toContain("fetchRelease");
   expect(calls).toContain(handoffCall("v1.2.3", "--version=v1.2.3"));
+});
+
+test("the button and the menu install what the check offers, and nothing while it offers nothing", async () => {
+  artifactsAvailable = true;
+  const resolves = async (offer: { latest: string; hasUpdate: boolean } | null) => {
+    resetState();
+    await cmdUpdate([], { offered: () => offer && { current: "1.2.3", ...offer } });
+    return calls.filter((call) => call.startsWith("resolve:"));
+  };
+  expect(await resolves({ latest: "1.3.0", hasUpdate: true })).toEqual(["resolve:v1.3.0"]);
+  expect(await resolves({ latest: "1.2.3", hasUpdate: false })).toEqual([]);
+  expect(calls).toContain("log.ok:clp-addons 1.2.3 is up to date");
+  expect(await resolves(null)).toEqual(["resolve:latest"]);
+});
+
+test("a process whose binary another update replaced does not install its own older choice", async () => {
+  ownBinary = `${CLI_BIN} (deleted)`;
+  try {
+    await expect(cmdUpdate([], { offered: () => ({ current: "1.2.3", latest: "1.3.0", hasUpdate: true }) })).rejects.toThrow("was updated while this waited");
+  } finally { ownBinary = null; }
+  expect(calls).not.toContain("fetchRelease");
 });
 
 test("without --version an update never moves to an older version than the one installed", async () => {

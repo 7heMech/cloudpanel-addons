@@ -46,6 +46,10 @@ if [ "$1" = ps ]; then
   exit 0
 fi
 if [ "${scenario}" = docker-fails ]; then exit 1; fi
+if [ "$1" = inspect ]; then
+  echo '/instatic-example.com running  image ${JSON.stringify(["data", "uploads"].map((dir) => ({ Type: "bind", Source: join(data, dir), Destination: `/app/${dir}` })))}'
+  exit 0
+fi
 printf 'docker-removed\\n' >> '${actions}'
 `);
     executable(panel, `

@@ -29,7 +29,7 @@ import {
 import { standInDomains } from "../../lib/stand-ins";
 import { writeFileAtomic } from "../../lib/atomic-write";
 import { isTrustedFile } from "../../lib/trusted-file";
-import { certificateIssuer, issuerLabel } from "../../lib/certificate-issuer";
+import { issuerName } from "../../lib/certificate-issuer";
 import { PANEL_USER_NAME_RE, panelUserSites } from "../../lib/panel-users";
 import type { PanelAppearance } from "../../lib/panel-logos";
 import { appIcons, applyBranding, brandingAsset, headerLogos, MAX_BRANDING_INPUT_BYTES, readBranding, type Branding } from "./branding";
@@ -520,7 +520,7 @@ function runtimeOf(row: PanelSiteRow): string {
  */
 function issuerNames(row: PanelSiteRow): { issuer?: string } {
   if (row.certificate_type !== IMPORTED_CERTIFICATE || !row.certificate_pem) return {};
-  const name = issuerLabel(certificateIssuer(row.certificate_pem));
+  const name = issuerName(row.certificate_pem);
   return name ? { issuer: name } : {};
 }
 

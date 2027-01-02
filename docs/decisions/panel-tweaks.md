@@ -397,18 +397,15 @@ no Python runtime rather than failing the list. `PRAGMA table_info` answers the
 same question a column at a time, which is how the stored certificate is asked
 for.
 
-CloudPanel records a certificate's type, not its issuer, so an uploaded
-Cloudflare origin certificate and one from a public authority are both
-"imported" to it. The issuer is read out of the certificate the panel stored,
-by `lib/certificate-issuer.ts` walking the few DER fields in front of it rather
-than decoding a whole X.509. Only an imported certificate is read: a
+CloudPanel records a certificate's type, not its issuer, so a Cloudflare origin
+certificate and a public authority's are both "imported" to it.
+`lib/certificate-issuer.ts` reads the one the panel stored: `CF Origin` for
+Cloudflare's, because a browser reaching the origin directly rejects it exactly
+as it rejects the self-signed placeholder, else the authority's organisation
+rather than its common name -- `ZeroSSL`, not `ZeroSSL RSA Domain Secure Site CA`. Only an imported certificate is read: a
 self-signed one is issued in the site's own name and a Let's Encrypt one in
-whichever intermediate signed it that month, so in both cases the panel's own
-word is the better one. An authority is named by its organisation rather than
-its common name -- `ZeroSSL`, not `ZeroSSL RSA Domain Secure Site CA` -- except
-Cloudflare's origin CA, which is called `CF Origin` because a browser reaching
-the origin directly rejects it exactly as it rejects the self-signed
-placeholder. A certificate that cannot be parsed keeps the panel's own name.
+whichever intermediate signed it that month, so there the panel's own word is the
+better one, as it is for a certificate that cannot be read.
 
 Every SSL value, `None` included, links to the site's SSL/TLS tab at
 `/site/{domain}/certificates`, using the domain from the panel's own row.
