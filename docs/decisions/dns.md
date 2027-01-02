@@ -760,10 +760,13 @@ certificate per site would give each subdomain away; a wildcard shows none.
   alone. `www.shop.example.com` is not covered, as that would take showing `shop`.
 - **Which sites.** `sharing` answers with the names, `own` or `wait`. The names need
   Automatic, an HTTP role, an active zone a connection reaches, and a token not
-  known to lack DNS: Edit. `own` is for a site DNS positively does not manage, which
-  includes a zone it has not and may not create. Anything unsettled, such as two
-  connections with none chosen, a zone not created yet, a pending one or a provider
-  that does not answer, is `wait`: nobody asks for a certificate. Whoever creates a site thus
+  known to lack DNS: Edit. `own` is for a site DNS positively does not manage. A
+  missing zone is that only where the plan says `noZone`: there is no connection, or all
+  answered and there is no account to create it in, or a token or provider that cannot. Every
+  other missing zone, such as one in two connections or with two accounts and none
+  chosen, one not created yet, a role that could not be planned or a provider that
+  does not answer, is `wait`, as is a pending one: nobody asks for a certificate.
+  Whoever creates a site thus
   gets a certificate only where DNS would already point that name here for them,
   and never its key: that is in root's state and CloudPanel's database, and
   `/etc/nginx` is closed to site users.
@@ -771,6 +774,8 @@ certificate per site would give each subdomain away; a wildcard shows none.
   stands in only at a registered domain and its `www`, on a placeholder or in the
   last seven days, only after an order really failed, and then after an hour, six
   hours and once a day. A subdomain never falls back, as that would publish it.
+  For the same reason only names still secret make a site `wait`: one that serves
+  nothing but registered domains and their `www` gets CloudPanel's own meanwhile.
 - **One way in.** `giveCertificate` serves the page of a new site, **Retry Let's
   Encrypt** and the pass. Redirects, Instatic and Stager ask by
   `lib/site-certificate.ts`, which runs `clp-addons action dns new-certificate`,
@@ -808,7 +813,9 @@ certificate per site would give each subdomain away; a wildcard shows none.
   CloudPanel's seven days, since nothing else renews a subdomain, and only once two
   checks in a row found the site behind, as 45-day lifetimes start renewal just a
   day before that. **Retry Let's Encrypt** then works for it too. A site's own pages
-  give the reason to administrators only.
+  give the reason to administrators only: for a placeholder what the site's own last
+  try ended with, the order or the installing. After a retry by hand that failed,
+  the check starts over with the site's tries.
   The addons have no mail to administrators to use for it.
 - **Looking up.** `challenge-lookup.ts` asks the zone's nameservers directly and
   takes only authoritative answers, by whichever address answers. A silent one is

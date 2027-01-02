@@ -137,6 +137,8 @@ export interface SitePlan {
   held?: true;
   /** The connection DNS would create this entry's zone through, while no connection reaches one. */
   newZoneIn?: string;
+  /** No connection has its zone and none may create it, for certain: what only could not be read or is still to be chosen is not that. */
+  noZone?: true;
   /** The panel hostname. */
   panel?: true;
   /** The zone wildcard that covers this entry's own address records, when explicit ones are omitted. */
@@ -623,9 +625,16 @@ export class DnsRun {
 
   /** Whether a connection's token holds a permission on the zone, DNS: Edit if none is named, from its own policies; null when not known. */
   private writesRecords(ref: ZoneRef, permission: PermissionName = "dns"): boolean | null {
-    if (ref.provider !== "cloudflare") return true;
-    const token = this.connections.find((connection) => connection.id === ref.connectionId)?.token ?? this.context.tokens?.[ref.connectionId];
-    return tokenHoldsPermissions(token, { id: ref.zone.id, accountId: ref.zone.account.id }, [permission]);
+    return ref.provider !== "cloudflare" || this.tokenHolds(ref.connectionId, { id: ref.zone.id, accountId: ref.zone.account.id }, permission);
+  }
+
+  private tokenHolds(connectionId: string, zone: { id: string; accountId: string }, permission: PermissionName): boolean | null {
+    const token = this.connections.find((connection) => connection.id === connectionId)?.token ?? this.context.tokens?.[connectionId];
+    return tokenHoldsPermissions(token, zone, [permission]);
+  }
+
+  private cannotCreate({ connectionId, accountId }: { connectionId: string; accountId: string }): boolean {
+    return this.providers.get(connectionId)?.capabilities.createZone === false || this.tokenHolds(connectionId, { id: "", accountId }, "zone") === false;
   }
 
   plannedDomains(): string[] {
@@ -1006,6 +1015,7 @@ export class DnsRun {
     const resolved = cached.resolved ?? (cached.resolved = this.resolve(site.domain));
     if (resolved.kind === "unreachable") {
       plan.problems.push(resolved.reason);
+      if (!this.connections.length) plan.noZone = true;
       return plan;
     }
     if (resolved.kind === "choose") {
@@ -1039,6 +1049,7 @@ export class DnsRun {
     if (resolved.kind === "missing") {
       const { createIn } = resolved;
       if (createIn) plan.newZoneIn = createIn.connectionId;
+      if (createIn ? this.cannotCreate(createIn) : !resolved.accounts) plan.noZone = true;
       const account = createIn && this.connections.find((c) => c.id === createIn.connectionId)?.accounts.find((a) => a.id === createIn.accountId);
       const createProvider = createIn ? this.providers.get(createIn.connectionId) : undefined;
       if (!createIn) {

@@ -31,11 +31,13 @@ export const NEW_SITE_WINDOW = 15 * 60_000;
 export const MANUAL_RETRY_COOLDOWN = 5 * 60_000;
 const KEEP_FINISHED = 7 * 24 * 60 * 60_000;
 
-/** Records a request for a site that still has its placeholder certificate and was created moments ago, unless `root` asks. */
+/** Records a request for a site that still has its placeholder certificate and was created moments ago, unless `root` asks, which also takes up a finished one again. */
 export function requestSsl(requests: Record<string, SslRequest>, site: PanelSite, now: number, root = false): boolean {
   if (!site.selfSigned || (!root && (now - site.createdAt > NEW_SITE_WINDOW || site.createdAt > now + 60_000))) return false;
-  if (requests[site.domain]?.siteId === site.id) return true;
+  const before = requests[site.domain];
+  if (before?.siteId === site.id && !(root && before.done)) return true;
   requests[site.domain] = {
+    ...before?.siteId === site.id && { manualAttemptAt: before.manualAttemptAt },
     siteId: site.id, requestedAt: now, attempts: 0, nextAttemptAt: now + FIRST_DELAY,
     state: "Waiting for the page that created the site", done: false,
   };

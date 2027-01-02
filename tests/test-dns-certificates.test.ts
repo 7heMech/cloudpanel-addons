@@ -12,7 +12,9 @@ import { newKey, signingRequest } from "../addons/dns/acme-certificate";
 import { missingRecords } from "../addons/dns/challenge-lookup";
 import { certificateActions, savedCertificateActions } from "../addons/dns/setup";
 import { endingCertificates, SharedCertificates, sharedNames } from "../addons/dns/shared-certificates";
+import { writeAccessPolicy } from "../lib/delegated-access";
 import { giveSiteCertificate } from "../lib/site-certificate";
+import { levels } from "./fixtures/access-policy";
 import { CA, FakeCa, signed, useCa } from "./fixtures/acme-ca";
 import { FakeCloudflare, FakeMailcow, policy, routed } from "./fixtures/dns-api";
 
@@ -67,7 +69,7 @@ function setup() {
   const options = {
     paths: {
       configFile: join(dir, "dns.conf"), stateDir: join(dir, "state"), smtpConfig: join(dir, "smtp.json"), lockFile: join(dir, "dns.lock"),
-      panelDb: join(dir, "db.sq3"), rootUid: process.getuid!(), clpctl: join(dir, "clpctl"),
+      panelDb: join(dir, "db.sq3"), rootUid: process.getuid!(), clpctl: join(dir, "clpctl"), accessFile: join(dir, "access.json"),
       standInsFile: join(dir, "stand-ins.json"), redirectsStatusFile: join(dir, "redirects.json"), redirectsPolicyFile: join(dir, "redirects-policy.json"),
     },
     processUid: 0,
@@ -109,6 +111,22 @@ function setup() {
     async assign(...domains: string[]) {
       const { review } = await env.act("assign", { domains, profileId: "web" });
       if (review) await env.act("confirm", { token: review.token });
+    },
+    /** Gives bob, a panel user, these sites and Site Write on DNS. */
+    bob(...domains: string[]) {
+      db.run("CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER)");
+      db.run("CREATE TABLE user_sites (user_id INTEGER, site_id INTEGER)");
+      db.run("INSERT INTO user VALUES (1, 'bob', 'ROLE_USER', 1)");
+      for (const domain of domains) db.run("INSERT INTO user_sites SELECT 1, id FROM site WHERE domain_name = ?", [domain]);
+      writeAccessPolicy({ version: 1, roles: { ROLE_SITE_MANAGER: levels(), ROLE_USER: levels({ dns: "write" }) }, users: {} },
+        { file: options.paths.accessFile, lockFile: join(dir, "access.lock"), rootUid: process.getuid!(), serviceGid: null });
+    },
+    /** Edits what DNS saved, past the review a change on its page needs. */
+    edit(file: string, change: (saved: any) => void) {
+      const path = join(dir, "state", file);
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      change(saved);
+      writeFileSync(path, JSON.stringify(saved));
     },
     async start(...domains: string[]) {
       await env.act("save-connection", { token: TOKEN });
@@ -198,10 +216,7 @@ describe("a new site", () => {
 
   test("asked for by hand goes by what DNS has now, not by an older check that did not reach the zone", async () => {
     const env = await fresh();
-    const file = join(env.dir, "state", "status.json");
-    const status = JSON.parse(readFileSync(file, "utf8"));
-    status.plans["new.example.com"].zone = null;
-    writeFileSync(file, JSON.stringify(status));
+    env.edit("status.json", ({ plans }) => { plans["new.example.com"].zone = null; });
     await env.act("site-retry-ssl", undefined, ["--domain=new.example.com"]);
     expect(env.own).toEqual([]);
     expect(env.names("new.example.com")).toBe("DNS:example.com, DNS:*.example.com");
@@ -293,33 +308,65 @@ describe("a new site", () => {
     failing.cf.failOn = (method, path) => method === "POST" && path.endsWith("/zones");
     expect(await failing.newCertificate("new.example.org")).toBe("pending");
 
+    const choose = await fresh();
+    choose.cf.token(TOKEN, { owner: "user", accounts: [...choose.cf.accounts.keys(), choose.cf.account("Other")], zoneEdit: true });
+    choose.site("new.example.org", 1, undefined, { created: choose.clock.now });
+    choose.edit("policy.json", ({ assignments }) => { assignments["new.example.org"] = { http: "web", mail: null }; });
+    expect(await choose.newCertificate("new.example.org")).toBe("pending");
+
+    const unplanned = await fresh();
+    unplanned.edit("policy.json", ({ profiles, assignments }) => {
+      profiles.find(({ id }: { id: string }) => id === "google").records[0].content = "{mailcow.host}";
+      assignments["new.example.com"].mail = "google";
+    });
+    await unplanned.act("reconcile");
+    expect(await unplanned.newCertificate("new.example.com")).toBe("pending");
+
+    const down = await fresh();
+    down.cf.tokens.delete(TOKEN);
+    await down.act("reconcile");
+    expect(await down.newCertificate("new.example.com")).toBe("pending");
+
     const pending = await fresh();
     pending.cf.zones[0]!.status = "pending";
     await pending.act("reconcile");
     expect(await pending.newCertificate("new.example.com")).toBe("pending");
-    for (const env of [twice, failing, pending]) {
+    for (const env of [twice, failing, choose, unplanned, down, pending]) {
       expect(env.orders()).toEqual([]);
       expect(env.own).toEqual([]);
     }
   });
 
   test("is left to CloudPanel in a zone no connection has or may create", async () => {
-    const choose = setup();
-    choose.cf.token(TOKEN, { owner: "user", accounts: [...choose.cf.accounts.keys(), choose.cf.account("Other")], zoneEdit: true });
-    const reading = setup();
-    reading.cf.token(TOKEN, { owner: "user", accounts: [...reading.cf.accounts.keys()], zoneEdit: false, policies: [
+    const env = setup();
+    env.cf.token(TOKEN, { owner: "user", accounts: [...env.cf.accounts.keys()], zoneEdit: false, policies: [
       policy(["Zone Read", "DNS Write", "Account Settings Read", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" }),
     ] });
-    for (const env of [choose, reading]) {
-      env.site("example.com", 3);
-      await env.start("example.com");
-      env.site("new.example.org", 1, undefined, { created: env.clock.now });
-      const file = join(env.dir, "state", "policy.json");
-      const saved = JSON.parse(readFileSync(file, "utf8"));
-      saved.assignments["new.example.org"] = { http: "web", mail: null };
-      writeFileSync(file, JSON.stringify(saved));
-      expect(await env.newCertificate("new.example.org")).toBe("own");
-    }
+    env.site("example.com", 3);
+    await env.start("example.com");
+    env.site("new.example.org", 1, undefined, { created: env.clock.now });
+    env.edit("policy.json", ({ assignments }) => { assignments["new.example.org"] = { http: "web", mail: null }; });
+    expect(await env.newCertificate("new.example.org")).toBe("own");
+    const without = await fresh();
+    await without.act("remove-connection", { id: (await without.act("list")).connections[0]!.id });
+    expect(await without.newCertificate("new.example.com")).toBe("own");
+  });
+
+  test("at the zone itself does not wait for an unsettled zone, unless it serves a name that is not public yet", async () => {
+    const env = await fresh("www.example.com");
+    env.cf.zones[0]!.status = "pending";
+    await env.act("reconcile");
+    expect(await env.newCertificate("www.example.com", "www.example.com,example.com")).toBe("own");
+    expect(await env.newCertificate("www.example.com", "www.example.com,shop.example.com")).toBe("pending");
+  });
+
+  test("is left to the next check for a caller others wait for", async () => {
+    const env = await fresh();
+    expect(await env.act<string>("new-certificate", undefined, ["--domain=new.example.com", "--later"])).toBe("pending");
+    expect(env.orders()).toEqual([]);
+    env.clock.now += 3 * MINUTE;
+    await env.act("reconcile");
+    expect(env.installed()).toEqual(["new.example.com"]);
   });
 
   test("below a name handed to other nameservers is not ordered for", async () => {
@@ -334,16 +381,47 @@ describe("a new site", () => {
     env.ca.instead["/new-order"] = [refused("CAA says no")];
     await expect(env.act("site-retry-ssl", undefined, ["--domain=new.example.com"])).rejects.toThrow("CAA says no");
     expect((await env.act<SiteDnsDetail>("site-detail", undefined, ["--domain=new.example.com"])).ssl.note).toContain("CAA says no");
+    // However often it was tried before, also by CloudPanel's own method.
+    env.edit("ssl.json", (requests) => { requests["new.example.com"].attempts = 5; });
     env.clock.now += 20 * MINUTE;
+    env.ca.instead["/new-order"] = [refused()];
+    await expect(env.act("site-retry-ssl", undefined, ["--domain=new.example.com"])).rejects.toThrow("DNS goes on trying");
+    env.clock.now += 40 * MINUTE;
     await env.act("reconcile");
     expect(env.names("new.example.com")).toBe("DNS:example.com, DNS:*.example.com");
   });
 
+  test("is taken up again when another addon asks for it after DNS had given up", async () => {
+    const env = await fresh();
+    await env.act("provision", undefined, ["--domain=new.example.com", "--ssl"]);
+    env.edit("ssl.json", (requests) => { Object.assign(requests["new.example.com"], { attempts: 5, done: true }); });
+    env.ca.instead["/new-order"] = [refused()];
+    expect(await env.newCertificate("new.example.com")).toBe("pending");
+    env.clock.now += 20 * MINUTE;
+    await env.act("reconcile");
+    expect(env.installed()).toEqual(["new.example.com"]);
+  });
+
+  test("that CloudPanel does not install is told to an administrator, until it does", async () => {
+    const env = await fresh();
+    const detail = async () => (await env.act<SiteDnsDetail>("site-detail", undefined, ["--domain=new.example.com"])).ssl;
+    const refusal = join(env.dir, "refuse-new.example.com");
+    writeFileSync(refusal, "");
+    await expect(env.act("site-retry-ssl", undefined, ["--domain=new.example.com"])).rejects.toThrow("The certificate is not valid. DNS goes on trying.");
+    await env.act("reconcile");
+    expect((await detail()).note).toContain("The certificate is not valid.");
+    rmSync(refusal);
+    env.clock.now += 70 * MINUTE;
+    await env.act("reconcile");
+    expect(env.installed()).toEqual(Array(env.installed().length).fill("new.example.com"));
+    expect((await detail()).note).toBe("Renews automatically through DNS.");
+    env.certificate("new.example.com", 1, certificateFor("new.example.com"));
+    expect((await detail()).note ?? "").not.toContain("not valid");
+  });
+
   test("is asked for only by who owns it", async () => {
     const env = await fresh();
-    env.db.run("CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER)");
-    env.db.run("CREATE TABLE user_sites (user_id INTEGER, site_id INTEGER)");
-    env.db.run("INSERT INTO user VALUES (1, 'bob', 'ROLE_USER', 1)");
+    env.bob();
     await env.act("provision", undefined, ["--domain=new.example.com", "--ssl"]);
     await expect(env.act("request-ssl", undefined, ["--domain=new.example.com", "--as-user=bob"])).rejects.toThrow("not one of yours");
     expect(env.orders()).toEqual([]);
@@ -511,6 +589,82 @@ describe("renewal", () => {
     expect(env.pem("new.example.com")).toBe(env.pem("shop.example.com"));
   });
 
+  test("that fails is not replaced by the one there is on a site with a certificate of its own, nor called done", async () => {
+    const env = await moved();
+    env.ca.instead["/new-order"] = Array.from({ length: 9 }, () => refused("CAA says no"));
+    env.clock.now += 50 * DAY;
+    const own = certificateFor("new.example.com");
+    env.site("new.example.com", 2, own, { created: env.clock.now });
+    await env.assign("new.example.com");
+    expect(await env.newCertificate("new.example.com")).toBe("pending");
+    expect(env.pem("new.example.com")).toBe(own);
+    await env.act("reconcile");
+    await expect(env.act("site-retry-ssl", undefined, ["--domain=shop.example.com"])).rejects.toThrow("CAA says no. DNS goes on trying.");
+  });
+
+  test("that fails keeps its reasons from a panel user, whose own retry does not hurry the next order", async () => {
+    const env = await moved();
+    env.ca.instead["/new-order"] = Array.from({ length: 9 }, () => refused("CAA says no"));
+    env.clock.now += 50 * DAY;
+    await env.act("reconcile");
+    // Its own placeholder gets the same answer, as the one there is has ended.
+    env.edit("certificates.json", ({ certificates }) => { certificates["example.com"].current.notAfter = env.clock.now; });
+    env.site("new.example.com", 1, undefined, { created: env.clock.now });
+    await env.assign("new.example.com");
+    expect(await env.newCertificate("new.example.com")).toBe("pending");
+    env.bob("shop.example.com", "new.example.com");
+    const ordered = env.orders().length;
+    for (const [domain, administrators] of [["shop.example.com", "Could not be renewed: Let's Encrypt: CAA says no"], ["new.example.com", "Let's Encrypt: CAA says no"]] as const) {
+      const site = `--domain=${domain}`;
+      expect((await env.act<SiteDnsDetail>("site-detail", undefined, [site])).ssl.note).toBe(administrators);
+      expect(JSON.stringify(await env.act("site-detail", undefined, [site, "--as-user=bob"]))).not.toContain("CAA");
+      const error = await env.act("site-retry-ssl", undefined, [site, "--as-user=bob"]).catch((error) => error);
+      expect(error.message).toBe(`No certificate for ${domain} yet. DNS goes on trying.`);
+      expect(env.orders()).toHaveLength(ordered);
+    }
+  });
+
+  test("that Let's Encrypt puts off waits until then, also by hand", async () => {
+    const env = await moved();
+    env.ca.instead["/new-order"] = [{ ...refused("too many"), status: 429, headers: { "Retry-After": "7200" } }];
+    env.clock.now += 50 * DAY;
+    await env.act("reconcile");
+    const ordered = env.orders().length;
+    env.clock.now += 60 * MINUTE;
+    await env.act("reconcile");
+    await expect(env.act("site-retry-ssl", undefined, ["--domain=shop.example.com"])).rejects.toThrow("too many");
+    expect(env.orders()).toHaveLength(ordered);
+    env.clock.now += 61 * MINUTE;
+    await env.act("reconcile");
+    expect(env.ending()).toEqual([]);
+    expect(env.orders()).toHaveLength(ordered + 1);
+  });
+
+  test("goes back to CloudPanel's own method at a registered domain alone while no connection answers", async () => {
+    const env = setup();
+    for (const domain of ["example.com", "shop.example.com"]) env.site(domain, 2);
+    await env.start("example.com", "shop.example.com");
+    env.clock.now += 45 * DAY;
+    await env.act("reconcile");
+    env.cf.tokens.delete(TOKEN);
+    env.clock.now += 50 * DAY;
+    await env.act("reconcile");
+    expect(env.own).toEqual([]);
+    env.clock.now += 10 * DAY;
+    await env.act("reconcile");
+    expect(env.own.map(({ domain }) => domain)).toEqual(["example.com"]);
+  });
+
+  test("says that DNS goes on only where it does", async () => {
+    const env = await moved();
+    rmSync(join(env.dir, "state", "certificates.json"));
+    env.clock.now += 55 * DAY;
+    await env.act("reconcile");
+    const error = await env.act("site-retry-ssl", undefined, ["--domain=shop.example.com"]).catch((error) => error);
+    expect(error.message).toContain("somebody uploaded");
+    expect(error.message).not.toContain("goes on");
+  });
+
   test("removes the records a check that died left behind, and only those", async () => {
     const env = await moved();
     const name = "_acme-challenge.example.com";
@@ -570,6 +724,18 @@ describe("renewal", () => {
     const before = env.pem("shop.example.com");
     await env.act("reconcile");
     expect(env.pem("shop.example.com")).not.toBe(before);
+  });
+
+  test("is asked about again although a clock that was ahead put that off", async () => {
+    const env = await moved();
+    const then = env.clock.now;
+    env.clock.now += 20 * DAY;
+    await env.act("reconcile");
+    env.clock.now = then + DAY;
+    const { current } = env.store().certificates["example.com"];
+    env.ca.instead[`/renewal/${current.id}`] = [{ body: { suggestedWindow: { start: new Date(then - DAY).toISOString(), end: new Date(then).toISOString() } } }];
+    await env.act("reconcile");
+    expect(env.orders()).toHaveLength(2);
   });
 
   test("that fails does not bring the ending certificate to a site whose own still holds", async () => {

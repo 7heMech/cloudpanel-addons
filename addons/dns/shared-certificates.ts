@@ -145,13 +145,15 @@ interface Store {
   behind: Record<string, Behind>;
   /** CloudPanel's own method, where it stood in for a site and failed. */
   fallbacks: Record<string, Failure>;
+  /** Why a site on its placeholder got no certificate at the last try, whatever it was that failed. */
+  refused: Record<string, string>;
 }
 
 const CERTIFICATES_FILE = "certificates.json";
 
 /** A damaged file is an error: read as empty, every certificate made here would pass for an uploaded one. */
 function readStore(stateDir: string, rootUid: number): Store {
-  return { certificates: {}, ours: {}, behind: {}, fallbacks: {}, ...readState<Partial<Store>>(`${stateDir}/${CERTIFICATES_FILE}`, rootUid, () => ({})) };
+  return { certificates: {}, ours: {}, behind: {}, fallbacks: {}, refused: {}, ...readState<Partial<Store>>(`${stateDir}/${CERTIFICATES_FILE}`, rootUid, () => ({})) };
 }
 
 /**
@@ -216,7 +218,7 @@ export interface OrderOptions { signal: AbortSignal; manual?: boolean; mayOrder?
 /**
  * The names a site shares; `own`, why DNS does not manage it, which leaves it to
  * CloudPanel's own method; or `wait`, what has to be settled first, during which
- * nobody asks for a certificate. Undefined for a site that is not DNS's to look at.
+ * nobody asks for a certificate but for what `isPublicName`. Undefined for a site that is not DNS's to look at.
  */
 export type Sharing = { names: string[] } | { own: string } | { wait: string };
 export type SharingOf = (domain: string) => Sharing | undefined;
@@ -268,16 +270,11 @@ export class SharedCertificates {
     return this.change((store) => { store.accountKey ??= keyPem(generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey); }).accountKey!;
   }
 
-  /** Why the last order of a certificate failed, until one works. */
-  reason(names: string[]): string | null {
-    return this.read().certificates[names[0]!]?.failed?.reason ?? null;
-  }
-
-  /** Whether the certificate a site uses was made here, and why it has no newer one if it should. */
-  statusOf(domain: string, pem: string): { ours: boolean; problem?: string } {
+  /** Whether the certificate a site uses was made here, why it has no newer one if it should, and why the last try to give it one failed. */
+  statusOf(domain: string, pem: string): { ours: boolean; problem?: string; failure?: string } {
     try {
-      const { ours, behind } = this.read();
-      return { ours: fingerprint(pem) in ours, problem: behind[domain]?.reason };
+      const { ours, behind, refused } = this.read();
+      return { ours: fingerprint(pem) in ours, problem: behind[domain]?.reason, failure: refused[domain] };
     } catch {
       // Action needed says that the record cannot be read.
       return { ours: false };
@@ -371,7 +368,7 @@ export class SharedCertificates {
    * Whether CloudPanel's own method is to stand in now: where it takes nothing
    * away, on a placeholder or on ours in the week CloudPanel would renew its own,
    * and only since an order failed at or after `since`. `names` is null where DNS
-   * does not manage the site, and makes no order. Counts as one try.
+   * does not manage the site, or not for now, and makes no order. Counts as one try.
    */
   takeFallback(domain: string, names: string[] | null, since: number): boolean {
     const site = readCertificates(this.host.panelDb, domain).get(domain);
@@ -387,6 +384,14 @@ export class SharedCertificates {
 
   /** Gives a site the certificate for `names`. Its caller holds the site's own lock. */
   async give(domain: string, names: string[], options: OrderOptions): Promise<void> {
+    try { await this.tryToGive(domain, names, options); }
+    catch (error) {
+      this.change((store) => { store.refused[domain] = shorten(errorMessage(error), 500); });
+      throw error;
+    }
+  }
+
+  private async tryToGive(domain: string, names: string[], options: OrderOptions): Promise<void> {
     this.replaceable(domain, names);
     const { certificate, problem } = await this.current(domain, names, options);
     if (!certificate) failAction(problem!);
@@ -550,6 +555,7 @@ export class SharedCertificates {
     }
     const installed = new Set([...sites.values()].flatMap(({ all }) => all.map(({ pem }) => fingerprint(pem))));
     for (const [print, notAfter] of Object.entries(store.ours)) if (notAfter < this.now - DAY && !installed.has(print)) delete store.ours[print];
+    for (const domain of Object.keys(store.refused)) if (sites.get(domain)?.active?.type !== SELF_SIGNED) delete store.refused[domain];
     for (const [domain, { at }] of Object.entries(store.fallbacks)) if (at < this.now - 7 * DAY) delete store.fallbacks[domain];
   }
 }
