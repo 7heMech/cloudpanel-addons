@@ -553,8 +553,15 @@ class Action {
         || null;
       return issuedForAll(pem, hosts, now);
     };
-    const issue = async (domain: string, others: string[]) =>
-      await giveSiteCertificate(domain, () => clpctlIssue(this.paths.clpctl)(domain, others), [domain, ...others]) === "issued";
+    const issue = async (domain: string, others: string[]) => {
+      let own = false;
+      // DNS orders in its own check: this one holds the Redirects lock.
+      const result = await giveSiteCertificate(domain, () => {
+        own = true;
+        return clpctlIssue(this.paths.clpctl)(domain, others);
+      }, [domain, ...others], { later: true });
+      return result === "issued" && (own || "shared");
+    };
     await retryStandInCertificates(this.standInPaths(), covered, this.options.issue ?? issue, now);
   }
 

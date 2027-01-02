@@ -18,7 +18,6 @@ import { replaceSiteVhost, type SiteVhostPaths } from "../../lib/site-vhost";
 import { ownsStandInSite } from "../../lib/stand-ins";
 import type { Redirect } from "./model";
 import { standInHosts } from "./rules";
-import type { clpctlIssue } from "../../lib/site-certificate";
 
 /** What a stand-in site on this server redirects to now. */
 export type StandIn = Pick<Redirect, "target" | "status" | "keepPath" | "keepQuery"> & {
@@ -284,12 +283,13 @@ export function clpctlStandIns(
  * Asks Let's Encrypt for each stand-in whose certificate does not yet cover
  * every effective host (whether still self-signed or missing a newly added
  * alias), when it is due. It succeeds once the domain points here, which is the
- * operator's to do, so attempts go on daily rather than stopping.
+ * operator's to do, so attempts go on daily rather than stopping. "shared" is a
+ * certificate DNS gave, which leaves out a www below a subdomain for good.
  */
 export async function retryStandInCertificates(
   paths: StandInPaths,
   certificateCovers: (domain: string, hosts: string[]) => boolean | null,
-  issue: ReturnType<typeof clpctlIssue>,
+  issue: (domain: string, alternativeNames: string[]) => Promise<boolean | "shared">,
   now: number,
 ): Promise<void> {
   const records = readStandIns(paths);
@@ -303,9 +303,8 @@ export async function retryStandInCertificates(
       record.certificate.attempts++;
       record.certificate.nextAt = now + CERTIFICATE_DELAYS[Math.min(record.certificate.attempts, CERTIFICATE_DELAYS.length) - 1]!;
       saveStandIns(paths, records);
-      if (await issue(domain, hosts.filter((host) => host !== domain)) && certificateCovers(domain, hosts) === true) {
-        record.certificate.done = true;
-      }
+      const issued = await issue(domain, hosts.filter((host) => host !== domain));
+      if (issued === "shared" || (issued && certificateCovers(domain, hosts) === true)) record.certificate.done = true;
     }
     saveStandIns(paths, records);
   }

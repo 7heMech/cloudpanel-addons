@@ -14,8 +14,8 @@ export type SiteCertificateResult = "issued" | "failed" | "pending";
 /** DNS's own waits, for its lock, the provider and the order, end well before. */
 const DNS_MS = 12 * 60_000;
 
-async function askDns(command: string, domain: string, hosts: string[]): Promise<SiteCertificateResult | "own"> {
-  const result = await runCommandAsync(command, ["action", "dns", "new-certificate", `--domain=${domain}`, `--hosts=${hosts.join(",")}`], DNS_MS);
+async function askDns(command: string, domain: string, hosts: string[], later: boolean): Promise<SiteCertificateResult | "own"> {
+  const result = await runCommandAsync(command, ["action", "dns", "new-certificate", `--domain=${domain}`, `--hosts=${hosts.join(",")}`, ...later ? ["--later"] : []], DNS_MS);
   try {
     const { ok, data } = JSON.parse(result.stdout) as { ok: boolean; data?: SiteCertificateResult | "own" };
     if (ok && data) return data;
@@ -24,11 +24,11 @@ async function askDns(command: string, domain: string, hosts: string[]): Promise
   return "pending";
 }
 
-/** `own` asks by CloudPanel's own method. `hosts` is all the site serves. */
+/** `own` asks by CloudPanel's own method. `hosts` is all the site serves. With `later`, DNS orders in its next check. */
 export async function giveSiteCertificate(
-  domain: string, own: () => boolean | Promise<boolean>, hosts = [domain], { configFile = addonConfigFile("dns"), command = CLI_BIN } = {},
+  domain: string, own: () => boolean | Promise<boolean>, hosts = [domain], { later = false, configFile = addonConfigFile("dns"), command = CLI_BIN } = {},
 ): Promise<SiteCertificateResult> {
-  const answer = existsSync(configFile) ? await askDns(command, domain, hosts) : "own";
+  const answer = existsSync(configFile) ? await askDns(command, domain, hosts, later) : "own";
   return answer !== "own" ? answer : await own() ? "issued" : "failed";
 }
 
