@@ -1220,7 +1220,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect(immediateUi.panelCalls).toEqual(["POST /addons/dns/api/certificate"]);
     expect(immediateUi.alert.className).toBe("alert alert-success");
 
-    // 5. After FIRST_DELAY, reconcile asks for the paused PowerDNS site's certificate, which by DNS fails here, and then CloudPanel for it.
+    // 5. Once the zone is no longer new, reconcile asks for the paused PowerDNS site's certificate, which by DNS fails here, and then CloudPanel for it.
     const db = new Database(join(env.dir, "db.sq3"), { create: true });
     db.exec(`CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER);
       CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, certificate_id INTEGER);
@@ -1231,6 +1231,10 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     Object.assign(env.actionOptions, { acme: { fetch: async () => new Response("{}", { status: 403 }) } });
     env.sites.find((s) => s.domain === "existing.example")!.selfSigned = false;
     env.clock.now += 3 * 60_000;
+    await env.act("reconcile");
+    // PowerDNS calls a zone active from the start, so a new one is given time for its nameservers.
+    expect(env.issued).toEqual([]);
+    env.clock.now += NEW_SITE_WINDOW;
     env.clock.issue = true;
     // Simulate clpctl installing the certificate on brandnew-a.example when invoked.
     const origIssue = env.actionOptions.issue;

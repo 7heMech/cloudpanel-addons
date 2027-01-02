@@ -116,7 +116,7 @@
       syncBtn.addEventListener('click', function () { runAction('/api/site/sync', syncBtn, 'Syncing…'); });
       actions.appendChild(syncBtn);
     }
-    if (canWrite && detail.ssl && !detail.ssl.installed && detail.httpRole) {
+    if (canWrite && detail.ssl && (!detail.ssl.installed || detail.ssl.failing) && detail.httpRole) {
       var sslBtn = document.createElement('button');
       sslBtn.type = 'button';
       sslBtn.className = 'btn btn-sm btn-outline-primary';

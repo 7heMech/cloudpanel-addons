@@ -29,13 +29,13 @@ export function useCa(): void {
 
 const stamp = (time: number): string => new Date(time).toISOString().replace(/[-:T]|\.\d+/g, "");
 
-/** Signs a request as the CA would, 64 days long. */
-export function signed(csr: Buffer, { commonName = true, serial = "0A1B2C", from = Date.now() } = {}): string {
+/** Signs a request as the CA would. */
+export function signed(csr: Buffer, { commonName = true, serial = "0A1B2C", from = Date.now(), days = 64 } = {}): string {
   writeFileSync(join(dir, "leaf.csr"), `-----BEGIN CERTIFICATE REQUEST-----\n${csr.toString("base64").replace(/.{64}/g, "$&\n")}\n-----END CERTIFICATE REQUEST-----\n`);
   writeFileSync(join(dir, "index"), "");
   writeFileSync(join(dir, "serial"), `${serial}\n`);
   const leaf = openssl("ca", "-batch", "-config", "ca.cnf", "-in", "leaf.csr", "-cert", "ca.crt", "-keyfile", "ca.key", "-notext",
-    "-startdate", stamp(from), "-enddate", stamp(from + 64 * 86_400_000), ...(commonName ? [] : ["-subj", "/"]));
+    "-startdate", stamp(from), "-enddate", stamp(from + days * 86_400_000), ...(commonName ? [] : ["-subj", "/"]));
   return `${leaf}\n${readFileSync(join(dir, "ca.crt"), "utf8")}`;
 }
 

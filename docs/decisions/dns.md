@@ -755,48 +755,71 @@ certificate per site would give each subdomain away; a wildcard shows none.
 
 - **Names.** `sharedNames` alone decides them, and sites with the same names share
   one. A deeper `a.b.example.com` gets `*.b.example.com`, which shows `b` only. A
-  name below the zone is never ordered except as a wildcard.
-- **Which sites.** `namesFor` needs Automatic, an HTTP role, a zone a connection
-  reaches, and a token not known to lack DNS: Edit. Whoever creates a site thus
+  name below the zone is never ordered except as a wildcard. A zone that is a
+  subdomain itself is named for its own site, and sites below it get its wildcard
+  alone. `www.shop.example.com` is not covered, as that would take showing `shop`.
+- **Which sites.** `sharing` answers with the names, `own` or `wait`. The names need
+  Automatic, an HTTP role, an active zone a connection reaches, and a token not
+  known to lack DNS: Edit. `own` is for a site DNS positively does not manage, which
+  includes a zone it has not and may not create. Anything unsettled, such as two
+  connections with none chosen, a zone not created yet, a pending one or a provider
+  that does not answer, is `wait`: nobody asks for a certificate. Whoever creates a site thus
   gets a certificate only where DNS would already point that name here for them,
   and never its key: that is in root's state and CloudPanel's database, and
   `/etc/nginx` is closed to site users.
 - **CloudPanel's own method** stays for every other site. For a shared one it
   stands in only at a registered domain and its `www`, on a placeholder or in the
-  last seven days. A subdomain never falls back, as that would publish it.
+  last seven days, only after an order really failed, and then after an hour, six
+  hours and once a day. A subdomain never falls back, as that would publish it.
 - **One way in.** `giveCertificate` serves the page of a new site, **Retry Let's
   Encrypt** and the pass. Redirects, Instatic and Stager ask by
   `lib/site-certificate.ts`, which runs `clp-addons action dns new-certificate`,
   so they import nothing of DNS. While DNS fails the answer is `pending`, not
-  CloudPanel's method.
+  CloudPanel's method. Redirects, which holds its lock meanwhile, adds `--later`,
+  and DNS orders in its own next check.
 - **Somebody else's certificate.** `clpctl site:install:certificate` removes every
   other certificate of the site but self-signed ones, and CloudPanel calls ours
   imported like an uploaded one. Ours are told apart by fingerprint from
   `certificates.json`, never by issuer. Right before each install all the site's
   rows are read: one imported certificate that is not ours, used or not, leaves the
   site alone. So does a Let's Encrypt one that has, or whose vhost serves, a name
-  the shared one lacks. CloudPanel's default `www` and `www1` names count only when
-  the certificate has them. A damaged `certificates.json` is an error, since read
-  as empty it would make ours look uploaded.
+  the shared one lacks. The site's own `www` and `www1`, which CloudPanel writes into
+  every vhost, count only when the certificate has them. On a placeholder, or on
+  ours, other vhost names do not count: neither covers them, and leaving the site
+  alone would leave it without a certificate.
+- **A lost record.** A damaged `certificates.json` is an error and an Action needed
+  item, since read as empty it would make ours look uploaded. With the file gone,
+  an imported certificate near its end with exactly the shared names is reported,
+  never replaced. A fingerprint stays on record while a site has the certificate,
+  and a failure dated in the future holds nothing up, so a wrong clock heals.
 - **Installing.** Key, certificate and chain go to `clpctl` as root-only files in a
   root-only directory, removed whatever happens. It counts once the database has
   the new fingerprint.
 - **Renewal.** In the pass, which asks Let's Encrypt for its window every few hours.
   The old certificate stays until the new one is checked. Sites get it one after
   the other, past any that fails; the next pass finds those by fingerprint. Failed
-  orders are tried again after 10 and 30 minutes, 2 hours, then every 6. A
-  CloudPanel certificate moves to the shared one with a third of it left, well
-  before CloudPanel's own renewal at seven days.
+  orders are tried again after 10 and 30 minutes, 2 hours, then every 6, and after a
+  week of failing once a day. A CloudPanel certificate moves to the shared one with
+  a third of it left, well before CloudPanel's own renewal at seven days, at most
+  ten sites a check. None moves while a renewal fails, or to one that ends sooner.
+  The check starts no order after ten minutes and no install after 25, as it is
+  stopped after 30.
 - **Telling the administrator.** Action needed from 14 days before the end: twice
-  CloudPanel's seven days, since nothing else renews a subdomain, and yet a day or
-  more after renewal starts even at 45-day lifetimes, so one failure is no alarm.
+  CloudPanel's seven days, since nothing else renews a subdomain, and only once two
+  checks in a row found the site behind, as 45-day lifetimes start renewal just a
+  day before that. **Retry Let's Encrypt** then works for it too. A site's own pages
+  give the reason to administrators only.
   The addons have no mail to administrators to use for it.
 - **Looking up.** `challenge-lookup.ts` asks the zone's nameservers directly and
-  takes only authoritative answers, by whichever address answers. Where none can
+  takes only authoritative answers, by whichever address answers. A silent one is
+  waited for half a minute, then left out. Where none can
   be reached, `cloudflare-dns.com` is asked over HTTPS, after half a minute, since a
   resolver that misses the records remembers that.
 - **Records.** TXT values go beside others at the name with their TTL. A `CNAME` or
-  `NS` there is named and left alone. A record below a name ends a wildcard's
+  `NS` there, or an `NS` that hands a name above it to other nameservers, is named
+  before anything is ordered. Two servers that write the same PowerDNS zone at the
+  same moment can undo each other's values, as it replaces a whole set; the order
+  then fails and is tried again. A record below a name ends a wildcard's
   address for it (RFC 4592), so for a deeper wildcard the sites concerned get
   addresses of their own first. The change log leaves these records out.
 - **CloudPanel's domain** does not use this yet. `SharedCertificates.current` gives

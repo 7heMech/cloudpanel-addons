@@ -118,7 +118,8 @@ window a site opens, use the clipboard icon beside it.
 
 DNS gets that certificate itself: one for `example.com` and `*.example.com`,
 shared by the zone's sites and renewed through DNS. A certificate for a single
-name would put that name on public lists for good. A site with a Let's Encrypt
+name would put that name on public lists for good. It does not cover a `www` below
+a subdomain, such as `www.shop.example.com`. A site with a Let's Encrypt
 certificate from CloudPanel moves to the shared one when that is due for renewal.
 One you uploaded is never replaced. CloudPanel's own certificates stay in use
 where a site has no HTTP role, DNS is set to **Ask first**, or the token may not

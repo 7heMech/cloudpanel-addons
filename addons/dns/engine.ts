@@ -2081,6 +2081,8 @@ export class DnsRun {
     const { state: { records } } = await this.requireSiteZoneRecords(name);
     const at = records.filter((record) => record.name === name);
     if (action === "delete") return at.filter((record) => record.type === "TXT" && values.includes(record.content)).map((current) => ({ action, record: current, current }));
+    const cut = records.find((record) => record.type === "NS" && record.name !== this.zoneNameOf(name) && name.endsWith(`.${record.name}`));
+    if (cut) failAction(`${cut.name} is delegated to other nameservers by NS records, so a certificate cannot be proven here`);
     const other = at.find((record) => record.type === "CNAME" || record.type === "NS");
     if (other) failAction(`${name} has a ${other.type} record, which leaves no room for the TXT record a certificate needs`);
     const there = at.filter((record) => record.type === "TXT");

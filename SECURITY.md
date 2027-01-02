@@ -143,7 +143,9 @@ nothing about the server.
 
 With DNS set to Automatic, the server asks Let's Encrypt for the certificates of
 the zones DNS writes: `example.com` and `*.example.com`, or `*.b.example.com` for a
-deeper site, never a subdomain's own name. It gives no mail address. Before that it
+deeper site. Everyone can look up the names in a certificate: these show the
+zone's own name and the label right above a deeper site, and no site's own name
+below the zone. It gives no mail address. Before that it
 looks for the proof at the zone's nameservers, and, only where the network blocks
 that, at Cloudflare's `cloudflare-dns.com`, which then sees the zone's name.
 [Shared certificates](docs/decisions/dns.md#shared-certificates)
