@@ -14,9 +14,11 @@ export const DNS_ADDON = defineAddon({
   title: "DNS",
   description: "Keep each domain's HTTP and Mail DNS roles in sync across Cloudflare or PowerDNS, with optional Mailcow integration.",
   docs: "docs/dns.md",
-  disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider."],
+  disabling: ["DNS records, zones and Mailcow domains stay as they are, and nothing keeps them in sync. For a deleted site's records, choose Remove records in DNS first; delete any others at your DNS provider.",
+    "Certificates DNS got stay on their sites but are no longer renewed. Before they end, request a Let's Encrypt certificate under each site's SSL/TLS."],
   added: "2.0.0",
   changed: [
+    { in: "2.7.0", note: "Sites whose DNS it writes share one certificate that names no subdomain, renewed through DNS." },
     { in: "2.6.0", note: "One Cloudflare token now serves every addon, and DNS finds and follows the public address of a server behind a router." },
     { in: "2.5.0", note: "PowerDNS is a new provider, web and mail have separate profiles, and DMARC is a setting." },
   ],
@@ -27,7 +29,7 @@ export const DNS_ADDON = defineAddon({
   action: runDnsAction,
   // From the page a new site lands on and from its SSL/TLS page, by whoever
   // can open them; root refuses a site that is not the caller's.
-  selfScopedRoutes: ["GET /api/session", "POST /api/provision", "GET /api/site"],
+  selfScopedRoutes: ["GET /api/session", "POST /api/provision", "POST /api/certificate", "GET /api/site"],
   withdrawn: () => {
     tryRun("systemctl", ["stop", "clp-addon-dns-reconcile"]);
     // Nothing keeps the address found current any more, and others read it.

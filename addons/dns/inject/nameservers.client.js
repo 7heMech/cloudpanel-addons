@@ -148,12 +148,13 @@
     summary.textContent = parts.join(' \u00b7 ');
     body.appendChild(summary);
 
-    if (detail.status && detail.status.hint) {
+    [detail.status && detail.status.hint, detail.ssl && detail.ssl.note].forEach(function (text) {
+      if (!text) return;
       var hint = document.createElement('p');
       hint.className = 'text-muted small mb-0';
-      hint.textContent = detail.status.hint;
+      hint.textContent = text;
       body.appendChild(hint);
-    }
+    });
 
     if (detail.zone && detail.zone.status !== 'active' && detail.zone.nameServers && detail.zone.nameServers.length) {
       var nsBox = document.createElement('div');

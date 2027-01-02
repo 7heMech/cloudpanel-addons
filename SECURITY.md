@@ -141,6 +141,13 @@ every 15 minutes without, unless you set the address yourself. The request carri
 nothing about the server.
 [Server addresses](docs/decisions/dns.md#server-addresses)
 
+With DNS set to Automatic, the server asks Let's Encrypt for the certificates of
+the zones DNS writes: `example.com` and `*.example.com`, or `*.b.example.com` for a
+deeper site, never a subdomain's own name. It gives no mail address. Before that it
+looks for the proof at the zone's nameservers, and, only where the network blocks
+that, at Cloudflare's `cloudflare-dns.com`, which then sees the zone's name.
+[Shared certificates](docs/decisions/dns.md#shared-certificates)
+
 ### Can I uninstall, and what happens when CloudPanel updates?
 
 Every CloudPanel template and master vhost edit saves a pristine baseline copy

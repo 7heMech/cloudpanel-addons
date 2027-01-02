@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { executeDnsAction, type DnsReply, type ProvisionReply } from "../addons/dns/action";
 import { DNS_ADDON } from "../addons/dns/addon";
 import { dashboardContent } from "../addons/dns/app/views";
-import type { PanelSite } from "../addons/dns/engine";
+import { DnsRun, type PanelSite } from "../addons/dns/engine";
 import { seededPolicy } from "../addons/dns/presets";
 import {
   formatPowerDnsContent, parsePowerDnsServerId, parsePowerDnsUrl, powerDnsRecordId, PowerDnsProvider,
@@ -271,6 +271,23 @@ describe("PowerDNS wire formatting and TXT chunking", () => {
     expect(id1).toMatch(/^pdns:[a-f0-9]{32}$/);
     expect(id1).toBe(id2);
   });
+});
+
+test("a certificate's records go beside others at their name, which keep their text and TTL, and are looked for at the zone's own nameservers", async () => {
+  const pdns = new FakePowerDns();
+  const name = "_acme-challenge.example.com";
+  const theirs = { name: `${name}.`, type: "TXT", ttl: 900, records: [{ content: '"somebody else\'s"', disabled: false }] };
+  pdns.addZone("example.com", [theirs]);
+  const connection = { id: "pdns-1", label: "Own", url: PDNS_URL, serverId: "localhost", defaultTtl: 300, createZones: false, nameservers: [] };
+  const policy = { ...seededPolicy(), powerdns: [connection] };
+  const secrets = { cloudflare: {}, powerdns: { "pdns-1": PDNS_KEY }, mailcowKey: "" };
+  const run = new DnsRun({ policy, secrets, sites: [], addresses: { ipv4: "", ipv6: "" }, backoff: { cloudflare: 0, mailcow: 0 }, fetch: async (url, init) => pdns.handle(url, init!) });
+  await run.discover();
+  await run.writeChallenge(name, await run.challengeOps(name, ["one", "two"], "create"));
+  expect(pdns.rrsetsOf("example.com").find((rrset) => rrset.type === "TXT")).toMatchObject({ ttl: 900, records: [...theirs.records, { content: '"one"' }, { content: '"two"' }] });
+  expect(run.nameServersOf(name)).toEqual(["ns1.example.net", "ns2.example.net"]);
+  await run.writeChallenge(name, await run.challengeOps(name, ["one", "two"], "delete"));
+  expect(pdns.rrsetsOf("example.com").find((rrset) => rrset.type === "TXT")).toEqual(theirs);
 });
 
 describe("PowerDNS end-to-end DNS reconciliation", () => {
@@ -1087,6 +1104,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
       ready: true,
       reason: "DNS is in place",
       certificateNames: ["existing.example", "www.existing.example"],
+      shared: true,
     });
     expect(existingReply.zoneCreated).toBeUndefined();
 
@@ -1173,6 +1191,7 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
         if (url === "/addons/dns/api/session") return { ok: true, status: 200, json: async () => ({ ok: true }) };
         if (url === "/addons/dns/api/provision") return { ok: true, status: 200, json: async () => ({ ok: true, data: provisionReply }) };
         panelCalls.push(`${init?.method ?? "GET"} ${url}`);
+        if (url === "/addons/dns/api/certificate") return { ok: true, status: 200, json: async () => ({ ok: true, data: { installed: true } }) };
         return { url: init?.method === "POST" ? `https://panel.example:8443${certUrl}` : `https://panel.example:8443${issueUrl}`, text: async () => "ok" };
       };
       class FakeParser {
@@ -1197,13 +1216,19 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect(pausedUi.alert.parts.join("")).not.toContain("Cloudflare");
 
     const immediateUi = await runCompletion("existing.example", existingReply);
-    expect(immediateUi.panelCalls).toEqual([
-      "GET https://panel.example:8443/site/existing.example/certificates/lets-encrypt/new",
-      "POST https://panel.example:8443/site/existing.example/certificates/lets-encrypt/new",
-    ]);
+    // DNS gets this one itself, so CloudPanel's form is left alone.
+    expect(immediateUi.panelCalls).toEqual(["POST /addons/dns/api/certificate"]);
     expect(immediateUi.alert.className).toBe("alert alert-success");
 
-    // 5. After FIRST_DELAY, reconcile retries Let's Encrypt automatically for the paused PowerDNS site.
+    // 5. After FIRST_DELAY, reconcile asks for the paused PowerDNS site's certificate, which by DNS fails here, and then CloudPanel for it.
+    const db = new Database(join(env.dir, "db.sq3"), { create: true });
+    db.exec(`CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER);
+      CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT, certificate_id INTEGER);
+      CREATE TABLE certificate (id INTEGER PRIMARY KEY, site_id INTEGER, type INTEGER, certificate TEXT);
+      CREATE TABLE user_sites (user_id INTEGER, site_id INTEGER);
+      INSERT INTO certificate VALUES (1, 2, 1, '');
+      INSERT INTO site VALUES (2, 'brandnew-a.example', 1);`);
+    Object.assign(env.actionOptions, { acme: { fetch: async () => new Response("{}", { status: 403 }) } });
     env.sites.find((s) => s.domain === "existing.example")!.selfSigned = false;
     env.clock.now += 3 * 60_000;
     env.clock.issue = true;
@@ -1226,12 +1251,8 @@ describe("PowerDNS end-to-end DNS reconciliation", () => {
     expect(afterWindow.zoneCreated).toBeUndefined();
 
     // 7. Non-admin scoping (--as-user): sees own new PowerDNS zone nameservers, cannot touch other tenants, and never leaks provider errors.
-    const db = new Database(join(env.dir, "db.sq3"), { create: true });
-    db.exec(`CREATE TABLE user (id INTEGER PRIMARY KEY, user_name TEXT, role TEXT, status INTEGER);
-      CREATE TABLE site (id INTEGER PRIMARY KEY, domain_name TEXT);
-      CREATE TABLE user_sites (user_id INTEGER, site_id INTEGER);
-      INSERT INTO user VALUES (1, 'bob', 'ROLE_USER', 1), (2, 'alice', 'ROLE_USER', 1);
-      INSERT INTO site VALUES (1, 'existing.example'), (4, 'bob-new.example'), (5, 'bob-err.example'), (6, 'alice-secret.example');
+    db.exec(`INSERT INTO user VALUES (1, 'bob', 'ROLE_USER', 1), (2, 'alice', 'ROLE_USER', 1);
+      INSERT INTO site (id, domain_name) VALUES (1, 'existing.example'), (4, 'bob-new.example'), (5, 'bob-err.example'), (6, 'alice-secret.example');
       INSERT INTO user_sites VALUES (1, 1), (1, 4), (1, 5), (2, 6);`);
     db.close();
     env.sites.push(

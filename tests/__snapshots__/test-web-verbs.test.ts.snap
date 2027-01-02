@@ -18,6 +18,7 @@ dns:remove-connection              admin
 dns:remove-domain                  admin
 dns:remove-mailcow                 admin
 dns:remove-records                 admin
+dns:request-ssl                    panel-user
 dns:save-connection                admin
 dns:save-mailcow                   admin
 dns:save-profile                   admin
@@ -248,6 +249,7 @@ any panel user: GET /wp-tools/api/new-site-status
 any panel user: GET /wp-tools/api/plugin-search
 any panel user: GET /wp-tools/api/session
 any panel user: GET /wp-tools/api/site-kind
+any panel user: POST /dns/api/certificate
 any panel user: POST /dns/api/provision
 any panel user: POST /security-keys/api/register
 any panel user: POST /security-keys/api/register-options

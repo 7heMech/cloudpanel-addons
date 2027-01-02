@@ -7,14 +7,15 @@ import {
   MAX_VERIFICATION_TXT_RECORDS, isSafeVerificationTxtRecord, parseVerificationTxtInput,
 } from "../addons/dns/verification-txt";
 import { siteView } from "../addons/dns/app/site-view";
-import { executeDnsAction, sslLockPath, type DnsReply, type SiteDnsDetail } from "../addons/dns/action";
+import { executeDnsAction, type DnsReply, type SiteDnsDetail } from "../addons/dns/action";
+import { sslLockPath } from "../addons/dns/shared-certificates";
 import { withFileLock } from "../lib/file-lock";
 import { writeAccessPolicy } from "../lib/delegated-access";
 import { levels } from "./fixtures/access-policy";
 import { readState, writeState } from "../lib/root-state";
 import { seededPolicy } from "../addons/dns/presets";
 import type { ApiFetch } from "../lib/provider-http";
-import { FakeCloudflare, FakeMailcow, MAILCOW_KEY, routed } from "./fixtures/dns-api";
+import { FakeCloudflare, FakeMailcow, MAILCOW_KEY, policy, routed } from "./fixtures/dns-api";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -333,6 +334,7 @@ describe("delegated DNS root actions", () => {
     const synced = await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options) as { detail: SiteDnsDetail };
     expect(synced.detail.ready).toBe(true);
     expect(synced.detail.ssl.canRetry).toBe(true);
+    await leftToCloudPanel(f);
 
     // alpha has self-signed cert -> Site Manager claire can retry SSL.
     const retried = await executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], f.options) as { notice: string; detail: SiteDnsDetail };
@@ -345,6 +347,18 @@ describe("delegated DNS root actions", () => {
       .rejects.toThrow(/already has a certificate installed/);
   });
 });
+
+/**
+ * The zone as one whose token may not write, whose sites have CloudPanel's own
+ * method. Read by a check, which finds alpha's records already there.
+ */
+async function leftToCloudPanel(f: ReturnType<typeof dnsFixture>): Promise<void> {
+  const write = f.options.fetch;
+  f.options.fetch = async (url, init) => new URL(url).pathname.endsWith(`/user/tokens/${"9".repeat(32)}`)
+    ? Response.json({ success: true, result: { id: "9".repeat(32), status: "active", policies: [policy(["Zone Read", "DNS Read"], { "com.cloudflare.api.account.zone.*": "*" })] } })
+    : write(url, init);
+  await executeDnsAction(["reconcile"], f.options);
+}
 
 const SITE_MANAGER_WRITE_USER_WRITE = {
   version: 1 as const,
@@ -1069,6 +1083,7 @@ describe("delegated DNS review regressions", () => {
   test("automatic SSL retries skip a site while its per-site SSL lock is held by a manual retry", async () => {
     const f = dnsFixture();
     await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], f.options);
+    await leftToCloudPanel(f);
     // Seed a due, unfinished automatic SSL request for alpha.example.com (siteId=10).
     writeState(join(f.stateDir, "ssl.json"), {
       "alpha.example.com": {
@@ -1098,6 +1113,8 @@ describe("delegated DNS review regressions", () => {
     // CloudPanel's CLI takes three minutes to give up.
     const options = { ...f.options, now: () => now, issue: async (domain: string) => { issued.push(domain); now += 3 * 60_000; return false; } };
     await executeDnsAction(["site-sync", "--domain=alpha.example.com", "--as-user=claire"], options);
+    await leftToCloudPanel(f);
+    options.fetch = f.options.fetch;
     await expect(executeDnsAction(["site-retry-ssl", "--domain=alpha.example.com", "--as-user=claire"], options))
       .rejects.toThrow(/did not issue a certificate/);
     const ssl = readState<Record<string, { done: boolean; attempts: number; manualAttemptAt?: number }>>(join(f.stateDir, "ssl.json"), uid(), () => ({}));

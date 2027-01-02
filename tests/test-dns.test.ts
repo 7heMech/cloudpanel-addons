@@ -1091,7 +1091,7 @@ describe("zones and new sites", () => {
     await env.act("assign", { domains: ["example.com", "shop.example.com"], profileId: "web" });
     await env.automatic();
     expect(await env.act<ProvisionReply>("provision", undefined, ["--domain=example.com"]))
-      .toEqual({ managed: true, ready: true, reason: "DNS is in place", certificateNames: ["example.com", "www.example.com"] });
+      .toEqual({ managed: true, ready: true, reason: "DNS is in place", certificateNames: ["example.com", "www.example.com"], shared: true });
     expect((await env.act<ProvisionReply>("provision", undefined, ["--domain=shop.example.com"])).certificateNames).toEqual(["shop.example.com"]);
   });
 
@@ -1181,6 +1181,10 @@ describe("zones and new sites", () => {
 });
 
 describe("automatic SSL", () => {
+  /** CloudPanel's own method is for a zone DNS may not write, as the next check finds out. */
+  const readOnly = (env: ReturnType<typeof setup>) => env.cf.token(TOKEN, { owner: "user", accounts: [env.agency], zoneEdit: true, policies: [
+    policy(["Zone Read", "DNS Read", "API Tokens Read"], { "com.cloudflare.api.account.zone.*": "*" }),
+  ] });
   async function pending() {
     const env = setup();
     env.cf.zones[0]!.status = "pending";
@@ -1190,6 +1194,7 @@ describe("automatic SSL", () => {
     await env.automatic();
     const provision = await env.act<ProvisionReply>("provision", undefined, ["--domain=brand-new.example.com", "--ssl"]);
     expect(provision.ready).toBe(false);
+    readOnly(env);
     return env;
   }
 
@@ -1248,6 +1253,8 @@ describe("automatic SSL", () => {
       if (domain === second) return;
       const { review } = await env.act("save-profile", { ...web, records: [...web.records, { type: "A", name: "www.{domain}", content: "{ipv4}", proxied: true, ttl: 1 }] });
       await env.act("confirm", { token: review!.token });
+      readOnly(env);
+      await env.act("check");
     };
     await env.act("reconcile");
     expect(env.issued).toEqual([
@@ -1341,6 +1348,7 @@ describe("automatic SSL", () => {
       ready: true,
       reason: "DNS is in place",
       certificateNames: ["fresh-zone.example.org"],
+      shared: true,
     });
   });
 
@@ -1369,6 +1377,7 @@ describe("automatic SSL", () => {
     expect(status.certificate).toBe("automatic");
 
     // Reconcile retries Let's Encrypt automatically after FIRST_DELAY and stops once installed.
+    readOnly(env);
     env.clock.now += 3 * 60_000;
     env.clock.issue = true;
     await env.act("reconcile");
@@ -1753,7 +1762,7 @@ describe("wildcard DNS", () => {
     await env.act("sync-sites");
     expect(env.cf.writes().length).toBe(writes);
     const provision = await env.act<ProvisionReply>("provision", undefined, ["--domain=fresh.example.com"]);
-    expect(provision).toEqual({ managed: true, ready: true, reason: "DNS is in place", certificateNames: ["fresh.example.com"] });
+    expect(provision).toEqual({ managed: true, ready: true, reason: "DNS is in place", certificateNames: ["fresh.example.com"], shared: true });
   });
 
   test("adding an apex wildcard creates *.zone before deleting redundant subdomain records and clears orphan tracking", async () => {
@@ -1917,7 +1926,7 @@ describe("wildcard DNS", () => {
       "AAAA client.org 2001:db8::10 proxied",
     ]);
     const provision = await env.act<ProvisionReply>("provision", undefined, ["--domain=client.org"]);
-    expect(provision).toEqual({ managed: true, ready: true, reason: "DNS is in place", certificateNames: ["client.org"] });
+    expect(provision).toEqual({ managed: true, ready: true, reason: "DNS is in place", certificateNames: ["client.org"], shared: true });
 
     // Existing CNAME *.cname-wild.org is left untouched with no 81054 conflict error.
     expect(env.records("cname-wild.org")).toEqual([

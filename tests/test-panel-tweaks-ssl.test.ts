@@ -190,6 +190,17 @@ test("with DNS installed, its records are written first and name the certificate
   expect(done.alert.className).toBe("alert alert-success");
 });
 
+test("where DNS gets the certificate itself, CloudPanel is never asked for one, not even when that fails", async () => {
+  const data = { managed: true, ready: true, reason: "DNS is in place", certificateNames: [DOMAIN], shared: true };
+  for (const installed of [true, false]) {
+    const page = run({ box: true, dns: { provision: { ok: true, data: { ...data, installed } } } });
+    await page.settled();
+    expect(page.calls).toEqual([]);
+    expect(page.dnsCalls.map(({ url }) => url)).toEqual(["/addons/dns/api/session", "/addons/dns/api/provision", "/addons/dns/api/certificate"]);
+    expect(page.alert.className).toBe(installed ? "alert alert-success" : "alert alert-warning");
+  }
+});
+
 test("DNS that is not ready asks for no certificate and says why", async () => {
   const waiting = run({ box: true, dns: { provision: { ok: true, data: { managed: true, ready: false, reason: "Zone example.com is pending; set its nameservers", certificateNames: [] } } } });
   await waiting.settled();

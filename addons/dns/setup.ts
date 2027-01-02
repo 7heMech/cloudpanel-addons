@@ -8,6 +8,7 @@ import { panelUserUid } from "../../lib/sso-auth";
 import { isMailcowLinked, parsePolicy, parseSecrets, type Policy } from "./model";
 import { createsZones, type SitePlan } from "./engine";
 import { seededPolicy } from "./presets";
+import { endingCertificates } from "./shared-certificates";
 
 const PAGE = "/addons/dns/";
 
@@ -133,7 +134,22 @@ export function mailcowActions(state: DnsSetupState): ActionNeeded[] {
   }];
 }
 
+/** One item for all: what keeps one from being renewed mostly keeps the others. */
+export function certificateActions(ending: ReturnType<typeof endingCertificates>, now = Date.now()): ActionNeeded[] {
+  const [first] = ending;
+  if (!first) return [];
+  const days = Math.floor((first.until - now) / 86_400_000);
+  const ends = days < 0 ? "has ended" : days === 0 ? "ends today" : `ends in ${days} ${days === 1 ? "day" : "days"}`;
+  const others = ending.length - 1;
+  return [{
+    title: ending.length > 1 ? "Certificates could not be renewed" : "Certificate could not be renewed",
+    reason: `${first.domain}'s ${ends}${others ? `, with ${others} ${others === 1 ? "other" : "others"}` : ""}: ${first.reason.slice(0, 200)}`,
+    href: PAGE,
+  }];
+}
+
 export const DNS_ACTIONS: ActionNeededCheck[] = [
+  { id: "dns-certificates", check: () => certificateActions(endingCertificates(addonStateDir("dns"), 0)) },
   { id: "dns-permissions", check: () => permissionActions(dnsState()) },
   { id: "dns-mailcow", check: () => mailcowActions(dnsState()) },
 ];

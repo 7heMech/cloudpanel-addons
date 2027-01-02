@@ -99,6 +99,8 @@ export const dnsService = {
       [`--domain=${domain}`, ...(options.asUser ? [`--as-user=${options.asUser}`] : []), ...(options.ssl ? ["--ssl"] : [])],
       undefined, { timeout: 280_000 },
     ),
+  requestSsl: (domain: string, asUser?: string): Promise<ActionResult<{ installed: boolean }>> =>
+    callGatewayAction("dns", "request-ssl", [`--domain=${domain}`, ...(asUser ? [`--as-user=${asUser}`] : [])], undefined, { timeout: 280_000 }),
   siteDetail,
   async sitePage(domain: string, options: SiteDetailOptions = {}): Promise<DnsSitePage> {
     const [panel, res] = await Promise.all([
@@ -113,7 +115,7 @@ export const dnsService = {
   siteSync: (domain: string): Promise<ActionResult<{ detail: SiteDnsDetail; notice: string }>> =>
     siteWrite(domain, callGatewayAction("dns", "site-sync", [`--domain=${domain}`], undefined, { timeout: 120_000 })),
   siteRetrySsl: (domain: string): Promise<ActionResult<{ detail: SiteDnsDetail; notice: string }>> =>
-    siteWrite(domain, callGatewayAction("dns", "site-retry-ssl", [`--domain=${domain}`], undefined, { timeout: 210_000 })),
+    siteWrite(domain, callGatewayAction("dns", "site-retry-ssl", [`--domain=${domain}`], undefined, { timeout: 280_000 })),
   siteTxtAdd: (domain: string, body: { name: string; content: string }): Promise<ActionResult<{ detail: SiteDnsDetail; notice: string }>> =>
     siteWrite(domain, callGatewayAction("dns", "site-txt-add", [`--domain=${domain}`], JSON.stringify(body), { timeout: 60_000 })),
   siteTxtDelete: (domain: string, id: string): Promise<ActionResult<{ detail: SiteDnsDetail; notice: string }>> =>

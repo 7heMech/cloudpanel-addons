@@ -2822,7 +2822,7 @@ function dnsSitePreviewDetail(domain: string, url: URL): SiteDnsDetail {
       ? { installed: false, state: "Waiting for DNS: Zone example.com is pending; set its nameservers at the registrar", canRetry: false, certificateNames: [domain] }
       : retry
         ? { installed: false, state: "Using self-signed placeholder certificate", canRetry: true, certificateNames: [domain] }
-        : { installed: true, state: "Let's Encrypt or custom certificate installed", canRetry: false, certificateNames: [domain] },
+        : { installed: true, state: "Let's Encrypt or custom certificate installed", canRetry: false, certificateNames: [domain], note: "Renews automatically through DNS." },
     problems,
     checkedAt: new Date(Date.now() - 3 * 60_000).toISOString(),
     liveRead: true,

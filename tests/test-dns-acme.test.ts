@@ -1,155 +1,18 @@
 /** The ACME client against a Let's Encrypt made up here: no request leaves the test. */
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { createHash, createPrivateKey, createPublicKey, verify, X509Certificate } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, spyOn, test } from "bun:test";
+import { createHash, createPrivateKey, X509Certificate } from "node:crypto";
+import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { AcmeClient, type AcmeError, type Clock } from "../addons/dns/acme";
 import { certificateNames, keyPem, newKey, readChain, renewalTime, signingRequest } from "../addons/dns/acme-certificate";
 import {
   type ChallengeDns, type ChallengeTxt, cleanupFile, type CleanupList, issueCertificate, type IssueOptions, removeLeftovers, type Unfinished,
 } from "../addons/dns/acme-issue";
+import { type Answer, CA, dir, FakeCa, openssl, signed, TOKEN, useCa } from "./fixtures/acme-ca";
 
-const CA = "https://ca.example.net";
 const ACCOUNT_KEY = keyPem(newKey());
-const TOKEN = "t0ken-".padEnd(43, "x");
 
-let dir = "";
-function openssl(...args: string[]): string {
-  const run = Bun.spawnSync(["openssl", ...args], { cwd: dir });
-  if (!run.success) throw new Error(run.stderr.toString());
-  return run.stdout.toString();
-}
-
-beforeAll(() => {
-  dir = mkdtempSync(join(tmpdir(), "clp-acme-"));
-  openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "3650",
-    "-keyout", "ca.key", "-out", "ca.crt", "-subj", "/O=Let's Encrypt/CN=Test CA", "-addext", "subjectKeyIdentifier=hash");
-  writeFileSync(join(dir, "leaf.ext"), "authorityKeyIdentifier=keyid\n");
-});
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-/** Signs a request as the CA would, 64 days long. */
-function signed(csr: Buffer, { commonName = true, serial = "0x0a1b2c" } = {}): string {
-  writeFileSync(join(dir, "leaf.csr"), `-----BEGIN CERTIFICATE REQUEST-----\n${csr.toString("base64").replace(/.{64}/g, "$&\n")}\n-----END CERTIFICATE REQUEST-----\n`);
-  const leaf = openssl("x509", "-req", "-in", "leaf.csr", "-CA", "ca.crt", "-CAkey", "ca.key", "-days", "64", "-copy_extensions", "copyall",
-    "-extfile", "leaf.ext", "-set_serial", serial, ...(commonName ? [] : ["-subj", "/"]));
-  return `${leaf}\n${readFileSync(join(dir, "ca.crt"), "utf8")}`;
-}
-
-interface Call { path: string; payload: Record<string, unknown> | null; header: Record<string, unknown>; body: string }
-type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
-
-/** A CA that checks each signature, nonce and TXT value, and can be told to answer a path in another way. */
-class FakeCa {
-  readonly calls: Call[] = [];
-  /** Answers used up one by one before the usual one, which undefined stands for; null is no answer at all, and "lost" an answer that gets lost after the request took effect. */
-  readonly instead: Record<string, (Answer | null | undefined | "lost")[]> = {};
-  meta: unknown = { profiles: { classic: "", shortlived: "" } };
-  commonName = true;
-  /** Names proven before, for which nothing is asked. */
-  proven: string[] = [];
-  /** How often an order is read as `processing`; Infinity for one that never ends. */
-  processing = 1;
-  private nonces = 0;
-  private readonly open = new Set<string>();
-  private names: string[] = [];
-  /** What the check of a name came to, by its place in the order. */
-  private answered = new Map<number, "valid" | "invalid">();
-  private chain = "";
-  private jwk: Record<string, string> = {};
-
-  constructor(private readonly txt: (name: string) => string[]) {}
-
-  paths(path: string): Call[] { return this.calls.filter((call) => call.path === path); }
-
-  readonly fetch = async (url: string, init: RequestInit): Promise<Response> => {
-    const path = new URL(url).pathname;
-    // What makes the real `fetch` hand over a redirect instead of following it.
-    expect(init.redirect).toBe("manual");
-    const call = init.method === "POST" ? this.check(url, path, String(init.body)) : null;
-    if (call) this.calls.push(call);
-    const planned = this.instead[path]?.shift();
-    if (planned === null) throw new Error(`connection lost ${String(init.body)}`);
-    const answer = planned && planned !== "lost" ? planned : this.answer(path, call);
-    if (planned === "lost") throw new Error("connection lost");
-    const nonce = `nonce${++this.nonces}`;
-    // As in RFC 8555, reading without a signature brings none.
-    if (init.method !== "GET") this.open.add(nonce);
-    const text = typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body ?? {});
-    return new Response(init.method === "HEAD" ? null : text, { status: answer.status ?? 200, headers: { ...(init.method !== "GET" && { "Replay-Nonce": nonce }), ...answer.headers } });
-  };
-
-  private check(url: string, path: string, body: string): Call {
-    const jws = JSON.parse(body) as { protected: string; payload: string; signature: string };
-    const header = JSON.parse(Buffer.from(jws.protected, "base64url").toString()) as Record<string, unknown>;
-    if (header.jwk) this.jwk = header.jwk as Record<string, string>;
-    const key = createPublicKey({ key: this.jwk, format: "jwk" });
-    expect(verify("sha256", Buffer.from(`${jws.protected}.${jws.payload}`), { key, dsaEncoding: "ieee-p1363" }, Buffer.from(jws.signature, "base64url"))).toBe(true);
-    expect(header).toMatchObject({ alg: "ES256", url });
-    expect(header.kid).toBe(path === "/new-account" ? undefined : `${CA}/account/1`);
-    expect(this.open.delete(String(header.nonce))).toBe(true);
-    return { path, header, body, payload: jws.payload ? JSON.parse(Buffer.from(jws.payload, "base64url").toString()) : null };
-  }
-
-  private answer(path: string, call: Call | null): Answer {
-    const [, what, number] = path.split("/");
-    const at = Number(number);
-    switch (what) {
-      case "directory": return { body: {
-        newNonce: `${CA}/new-nonce`, newAccount: `${CA}/new-account`, newOrder: `${CA}/new-order`, revokeCert: `${CA}/revoke`,
-        renewalInfo: `${CA}/renewal`, meta: this.meta,
-      } };
-      case "new-account": return { status: 201, headers: { Location: `${CA}/account/1` } };
-      case "new-order":
-        this.chain = "";
-        this.answered.clear();
-        this.names = (call!.payload!.identifiers as { value: string }[]).map(({ value }) => value);
-        return { ...this.order(), status: 201, headers: { Location: `${CA}/order/1` } };
-      case "order": return this.order();
-      case "authz": return { body: this.authorization(at) };
-      case "challenge":
-        this.answered.set(at, this.txt(`_acme-challenge.${this.names[at]!.replace("*.", "")}`).includes(this.value(at)) ? "valid" : "invalid");
-        return { body: { status: "pending" } };
-      case "finalize":
-        if (this.chain) return { status: 403, body: { type: "urn:ietf:params:acme:error:orderNotReady", detail: "not ready" } };
-        this.chain = signed(Buffer.from(String(call!.payload!.csr), "base64url"), { commonName: this.commonName });
-        return this.order();
-      case "certificate": return { body: this.chain };
-      default: return {};
-    }
-  }
-
-  private order(): Answer {
-    const status = this.names.some((_, at) => this.authorization(at).status !== "valid") ? "pending"
-      : !this.chain ? "ready" : this.processing-- > 0 ? "processing" : "valid";
-    return { body: {
-      status, authorizations: this.names.map((_, at) => `${CA}/authz/${at}`), finalize: `${CA}/finalize`,
-      ...(status === "valid" && { certificate: `${CA}/certificate` }),
-    } };
-  }
-
-  private value(at: number): string {
-    const { crv, kty, x, y } = this.jwk;
-    const print = createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
-    return createHash("sha256").update(`${this.token(at)}.${print}`).digest("base64url");
-  }
-
-  private token(at: number): string { return `${at}${TOKEN.slice(1)}`; }
-
-  private authorization(at: number): { status: string } & Record<string, unknown> {
-    const name = this.names[at]!.replace("*.", "");
-    const status = this.proven.includes(this.names[at]!) ? "valid" : this.answered.get(at) ?? "pending";
-    return {
-      status, identifier: { type: "dns", value: name }, ...(this.names[at]!.startsWith("*.") && { wildcard: true }),
-      challenges: [
-        { type: "http-01", url: `${CA}/wrong`, token: this.token(at) },
-        { type: "dns-01", url: `${CA}/challenge/${at}`, token: this.token(at),
-          ...(status === "invalid" && { error: { type: "urn:ietf:params:acme:error:unauthorized", detail: `Incorrect TXT record found, wanted ${this.value(at)}` } }) },
-      ],
-    };
-  }
-}
+useCa();
 
 /** A zone that also holds somebody else's value at the same name. */
 class FakeDns implements ChallengeDns {
@@ -625,8 +488,8 @@ describe("the certificate", () => {
     const id = (serial: string) => readChain(signed(signingRequest(key, ["example.com"]), { serial }), key, ["example.com"]).id;
     const first = Buffer.from(keyId, "hex").toString("base64url");
     // The serial number is RFC 9773's own example.
-    expect(id("0x87654321")).toBe(`${first}.AIdlQyE`);
-    expect(id("0x1")).toBe(`${first}.AQ`);
+    expect(id("87654321")).toBe(`${first}.AIdlQyE`);
+    expect(id("01")).toBe(`${first}.AQ`);
   });
 });
 

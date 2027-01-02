@@ -77,7 +77,7 @@
             throw new Error((reply && reply.error ? reply.error : 'DNS could not be prepared').replace(/\.?$/, '.') + ' Refresh this page to try again');
           }
           if (!reply.data.managed) return [domain];
-          if (reply.data.ready && !reply.data.zoneCreated) return reply.data.certificateNames;
+          if (reply.data.ready && !reply.data.zoneCreated) return reply.data.shared ? byDns(csrf) : reply.data.certificateNames;
           if (reply.data.nameServers && reply.data.nameServers.length) {
             var next = reply.data.provider === 'powerdns'
               ? 'The Let\u2019s Encrypt certificate is requested automatically once delegation propagates.'
@@ -96,6 +96,20 @@
       });
     }
 
+    // DNS gets the certificate itself: CloudPanel's own would put this name on public lists.
+    function byDns(csrf) {
+      show('info', 'Installing a certificate for ' + domain + '…');
+      return fetch('/addons/dns/api/certificate', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-CLP-Addons-CSRF': csrf ? csrf[1] : '' },
+        body: JSON.stringify({ domain: domain })
+      }).then(function (response) { return response.json(); }).catch(function () { return null; }).then(function (reply) {
+        if (reply && reply.ok && reply.data.installed) installed();
+        else show('warning', 'The certificate for ' + domain + ' is not ready yet. It is installed automatically once it is.');
+        return null;
+      });
+    }
+
     dnsNames().then(function (names) {
       if (!names) return;
       show('info', 'Installing a Let\'s Encrypt certificate for ' + domain + '…');
@@ -109,11 +123,14 @@
       }).then(finish);
     }).catch(fail);
 
+    function installed() {
+      show('success', 'Let\'s Encrypt certificate installed for ' + domain + '.');
+      window.dispatchEvent(new CustomEvent('clp-addons:ssl-installed', { detail: domain }));
+    }
     function finish(response) {
       // CloudPanel redirects to the certificate list only once the certificate is installed.
       if (response.url === certificatesUrl) {
-        show('success', 'Let\'s Encrypt certificate installed for ' + domain + '.');
-        window.dispatchEvent(new CustomEvent('clp-addons:ssl-installed', { detail: domain }));
+        installed();
         return;
       }
       return parse(response).then(function (doc) {

@@ -29,6 +29,7 @@ export const DNS_VERBS = {
   // whoever can open it; a non-administrator is named with --as-user and held
   // to their own sites.
   provision: { web: "panel-user" },
+  "request-ssl": { web: "panel-user" },
   "site-status": { web: "panel-user" },
   // Site-scoped delegated DNS tab and SSL/TLS actions; gateway verifies
   // session and root-owned manager/access.json, and root enforces site ownership.
@@ -37,6 +38,7 @@ export const DNS_VERBS = {
   "site-retry-ssl": { web: "delegated-write" },
   "site-txt-add": { web: "delegated-write" },
   "site-txt-delete": { web: "delegated-write" },
+  "new-certificate": { web: false, why: "asked by the other addons for a site they made" },
   reconcile: { web: false, why: "the full check, run by the worker repair queues" },
   "sync-sites": { web: false, why: "run by the new-site watcher" },
   "sync-panel-host": { web: false, why: "run by the certificate watcher" },

@@ -77,6 +77,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
   const domainEsc = esc(detail.domain);
   const domainJs = escJs(detail.domain);
 
+  const sslHint = detail.ssl.installed ? detail.ssl.note : detail.ssl.state;
   const headingActions: string[] = [];
   if (canWrite && detail.connected && detail.managed && detail.automatic) {
     headingActions.push(
@@ -151,7 +152,7 @@ export function siteView(detail: SiteDnsDetail, options: SiteViewOptions): strin
       </div>
       <div>
         <dt>SSL certificate</dt>
-        <dd>${badgeHtml(detail.ssl.installed ? "Installed" : "Self-signed", detail.ssl.installed ? "ok" : "warn")}${detail.ssl.installed ? "" : `<div class="hint">${esc(detail.ssl.state)}</div>`}</dd>
+        <dd>${badgeHtml(detail.ssl.installed ? "Installed" : "Self-signed", detail.ssl.installed ? "ok" : "warn")}${sslHint ? `<div class="hint">${esc(sslHint)}</div>` : ""}</dd>
       </div>
     </dl>
   </div>`;

@@ -31,9 +31,9 @@ export const NEW_SITE_WINDOW = 15 * 60_000;
 export const MANUAL_RETRY_COOLDOWN = 5 * 60_000;
 const KEEP_FINISHED = 7 * 24 * 60 * 60_000;
 
-/** Records a request for a site created moments ago that still has its placeholder certificate. */
-export function requestSsl(requests: Record<string, SslRequest>, site: PanelSite, now: number): boolean {
-  if (!site.selfSigned || now - site.createdAt > NEW_SITE_WINDOW || site.createdAt > now + 60_000) return false;
+/** Records a request for a site that still has its placeholder certificate and was created moments ago, unless `root` asks. */
+export function requestSsl(requests: Record<string, SslRequest>, site: PanelSite, now: number, root = false): boolean {
+  if (!site.selfSigned || (!root && (now - site.createdAt > NEW_SITE_WINDOW || site.createdAt > now + 60_000))) return false;
   if (requests[site.domain]?.siteId === site.id) return true;
   requests[site.domain] = {
     siteId: site.id, requestedAt: now, attempts: 0, nextAttemptAt: now + FIRST_DELAY,
@@ -85,19 +85,10 @@ export function beginAttempt(request: SslRequest, now: number): void {
   request.state = `Requesting a certificate, attempt ${request.attempts} of ${MAX_ATTEMPTS}`;
 }
 
-export function endAttempt(request: SslRequest, installed: boolean): void {
+/** `keepTrying` is for a certificate DNS gets itself, as nobody else gives the site one. Its waits stay at an hour. */
+export function endAttempt(request: SslRequest, installed: boolean, keepTrying = false): void {
   if (installed) Object.assign(request, { done: true, state: "Certificate installed" });
+  else if (keepTrying) Object.assign(request, { attempts: Math.min(request.attempts, 2), state: "No certificate yet; trying again later" });
   else if (request.attempts >= MAX_ATTEMPTS) Object.assign(request, { done: true, state: `No certificate after ${MAX_ATTEMPTS} attempts; request one in the site's SSL/TLS tab` });
   else request.state = `Attempt ${request.attempts} of ${MAX_ATTEMPTS} failed; trying again later`;
-}
-
-/** CloudPanel's own CLI, as root, with a deadline. */
-export function clpctlIssue(clpctl: string): Issue {
-  return async (domain, alternativeNames) => {
-    const process = Bun.spawn(
-      [clpctl, "lets-encrypt:install:certificate", `--domainName=${domain}`, `--subjectAlternativeName=${alternativeNames.join(",")}`],
-      { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 180_000, env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" } },
-    );
-    return await process.exited === 0;
-  };
 }

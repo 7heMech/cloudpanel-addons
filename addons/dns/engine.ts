@@ -95,6 +95,8 @@ interface ZoneView {
   connection: string;
   connectionId?: string;
   provider?: ProviderKind;
+  /** The connection's token is known not to write its records. */
+  readOnly?: true;
 }
 
 export type Change = PlanChange;
@@ -869,6 +871,7 @@ export class DnsRun {
       id: zone.id, name: zone.name, status: zone.status, nameServers: zone.nameServers,
       account: zone.account.name || zone.account.id, connection: this.connectionLabel(ref.connectionId),
       connectionId: ref.connectionId, provider: ref.provider,
+      ...(this.writesRecords(ref) === false && { readOnly: true as const }),
     };
   }
 
@@ -2062,6 +2065,38 @@ export class DnsRun {
       await this.loadZone(resolved.ref);
     }
     return this.zoneStateFor(domain);
+  }
+
+  /** The nameservers of `domain`'s zone: those its provider gives, else its own NS records. */
+  nameServersOf(domain: string): string[] {
+    const target = this.zoneStateFor(domain);
+    if (!target) return [];
+    const { name, nameServers } = target.ref.zone;
+    return nameServers.length ? nameServers : (target.state.records ?? []).filter((record) => record.type === "NS" && record.name === name)
+      .map((record) => record.content.toLowerCase().replace(/\.$/, ""));
+  }
+
+  /** What adds `values` to the TXT records at `name`, or takes them away, leaving what else is there. */
+  async challengeOps(name: string, values: string[], action: "create" | "delete"): Promise<RecordOp[]> {
+    const { state: { records } } = await this.requireSiteZoneRecords(name);
+    const at = records.filter((record) => record.name === name);
+    if (action === "delete") return at.filter((record) => record.type === "TXT" && values.includes(record.content)).map((current) => ({ action, record: current, current }));
+    const other = at.find((record) => record.type === "CNAME" || record.type === "NS");
+    if (other) failAction(`${name} has a ${other.type} record, which leaves no room for the TXT record a certificate needs`);
+    const there = at.filter((record) => record.type === "TXT");
+    // PowerDNS has one TTL for all records of a name and type.
+    const ttl = there[0]?.ttl ?? 60;
+    return values.filter((value) => !there.some((record) => record.content === value))
+      .map((content) => ({ action, record: { type: "TXT", name, content, proxied: false, ttl, priority: null } }));
+  }
+
+  /** Writes what `challengeOps` gave. They are gone again in a minute, so the change log leaves them out. */
+  async writeChallenge(name: string, ops: RecordOp[]): Promise<void> {
+    if (!ops.length) return;
+    const { ref, state, provider } = await this.requireSiteZoneRecords(name);
+    // Taking them away only brings back what was there before.
+    if (ops[0]!.action === "create") await this.keepPanel(state, ops);
+    await provider.applyRecords(ref.zone, ops, state.records, { comment: RECORD_COMMENT, onApplied: (_, records) => { state.records = records; } });
   }
 
   private async requireSiteZoneRecords(domain: string): Promise<{ ref: ZoneRef; state: ZoneState & { records: DnsRecord[] }; provider: DnsProvider }> {

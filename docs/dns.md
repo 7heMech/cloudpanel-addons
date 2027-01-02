@@ -116,6 +116,19 @@ can open the site, site managers and the site's own users included. Click a
 nameserver or its clipboard icon in either message to copy that one. In the
 window a site opens, use the clipboard icon beside it.
 
+DNS gets that certificate itself: one for `example.com` and `*.example.com`,
+shared by the zone's sites and renewed through DNS. A certificate for a single
+name would put that name on public lists for good. A site with a Let's Encrypt
+certificate from CloudPanel moves to the shared one when that is due for renewal.
+One you uploaded is never replaced. CloudPanel's own certificates stay in use
+where a site has no HTTP role, DNS is set to **Ask first**, or the token may not
+write the zone, and for a site that also serves names the shared one lacks.
+
+A shared certificate that could not be renewed shows under **Action needed** from
+14 days before its end, with the reason. Should it end, or before you turn DNS
+off for good, request a certificate under the site's **SSL/TLS**; that one does
+name the site publicly.
+
 Click a site to see its zone and every pending change. Drift is
 corrected every 15 minutes, or at once with **Check now**. **Activity** lists
 every record, zone and Mailcow change DNS made, newest first, and what made it.
