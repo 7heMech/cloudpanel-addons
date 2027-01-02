@@ -87,7 +87,7 @@ When reviewing or refactoring tests:
 ## Organisation and execution
 
 - Follow the project's established testing framework, naming conventions and directory structure.
-- Ensure all tests are discoverable by the configured test runner.
+- Ensure all tests are discoverable by the configured test runner, except the standalone scripts in `tests/integration/`, which are run directly with Bun.
 - Keep tests isolated and independent of execution order.
 - Use disposable test environments and databases. Never run destructive tests against production data.
 - Use the appropriate runtime or infrastructure when testing platform-specific behaviour.
